@@ -191,18 +191,6 @@ private final class ScreenRegionSelectionWindow: NSWindow {
             view.setSelection(rect)
         }
     }
-
-    func setOverlayVisible(_ visible: Bool) {
-        if visible {
-            alphaValue = 1.0
-            ignoresMouseEvents = false
-            orderFront(nil)
-        } else {
-            alphaValue = 0.0
-            ignoresMouseEvents = true
-            orderOut(nil)
-        }
-    }
 }
 
 private final class ScreenShareOverlayWindow: NSWindow {
@@ -324,8 +312,6 @@ private final class ScreenRegionSelectionView: NSView {
     private var selectionRect: CGRect?
     private var dragMode: DragMode = .none
     private var didFinish = false
-    private var didDrag = false
-    private var hadSelectionAtMouseDown = false
     private let minSize: CGFloat = 20
     private let handleSize: CGFloat = 8
     private let instructions =
@@ -344,8 +330,6 @@ private final class ScreenRegionSelectionView: NSView {
             onSelection?(rect)
             return
         }
-        didDrag = false
-        hadSelectionAtMouseDown = (selectionRect != nil)
         let point = convert(event.locationInWindow, from: nil)
         startPoint = point
 
@@ -373,7 +357,6 @@ private final class ScreenRegionSelectionView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard !didFinish else { return }
-        didDrag = true
         let point = convert(event.locationInWindow, from: nil)
         switch dragMode {
         case .creating:

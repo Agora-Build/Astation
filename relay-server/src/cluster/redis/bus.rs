@@ -1,7 +1,7 @@
 //! ReplicaBus over Redis pub/sub. Each replica subscribes to its own inbox
-//! (`relay:inbox:<replica_id>`), the broadcast channel and, as a pattern,
-//! every voice-reply channel. Redis keeps order per publisher and channel,
-//! so one Astation → Atem stream (one replica to one inbox) stays ordered.
+//! (`relay:inbox:<replica_id>`) and the broadcast channel. Redis keeps order
+//! per publisher and channel, so one Astation → Atem stream (one replica to
+//! one inbox) stays ordered.
 
 use std::time::{Duration, Instant};
 
@@ -139,7 +139,6 @@ async fn subscribe(client: &redis::Client, replica_id: &str) -> Result<redis::ai
         let mut pubsub = client.get_async_pubsub().await?;
         pubsub.subscribe(keys::inbox_channel(replica_id)).await?;
         pubsub.subscribe(keys::BROADCAST_CHANNEL).await?;
-        pubsub.psubscribe(keys::VOICE_REPLY_PATTERN).await?;
         Ok::<_, redis::RedisError>(pubsub)
     };
     match tokio::time::timeout(REDIS_TIMEOUT, subscribing).await {
@@ -171,12 +170,6 @@ fn decode(message: &redis::Msg) -> Decoded {
         Ok(payload) => payload,
         Err(_) => return Decoded::Undecodable,
     };
-    if let Some(escaped_id) = channel.strip_prefix(keys::VOICE_REPLY_CHANNEL_PREFIX) {
-        return Decoded::Event(BusEvent::VoiceReply {
-            session_id: keys::unpart(escaped_id),
-            reply: payload,
-        });
-    }
     let event = if channel == keys::BROADCAST_CHANNEL {
         serde_json::from_str(&payload).ok().map(BusEvent::Broadcast)
     } else {
@@ -322,7 +315,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore]
-    async fn redis_bus_delivers_inbox_broadcast_and_voice_replies() {
+    async fn redis_bus_delivers_inbox_and_broadcast() {
         let _guard = REDIS_LOCK.lock().await;
         let conn = fresh_conn().await;
         let (bus_a, mut events_a, task_a) = RedisBus::start(conn.clone(), "replica-a").await.unwrap();
@@ -354,20 +347,6 @@ mod tests {
         bus_b.broadcast(message.clone()).await.unwrap();
         assert_eq!(next_event(&mut events_a).await, BusEvent::Broadcast(message.clone()));
         assert_eq!(next_event(&mut events_b).await, BusEvent::Broadcast(message));
-
-        // Voice replies arrive on every replica, id unescaped.
-        conn.run(|mut c| async move {
-            redis::cmd("PUBLISH")
-                .arg(keys::voice_reply_channel("v:1"))
-                .arg("the answer")
-                .query_async::<i64>(&mut c)
-                .await
-        })
-        .await
-        .unwrap();
-        let expected = BusEvent::VoiceReply { session_id: "v:1".into(), reply: "the answer".into() };
-        assert_eq!(next_event(&mut events_a).await, expected);
-        assert_eq!(next_event(&mut events_b).await, expected);
 
         // A publisher-only bus (admin) reaches subscribers too.
         let admin = RedisBus::publisher(conn.clone(), "admin");

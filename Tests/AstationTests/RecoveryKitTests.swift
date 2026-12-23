@@ -36,15 +36,6 @@ final class RecoveryKitTests: XCTestCase {
         XCTAssertThrowsError(try RemoteRecoveryKit(text: text.replacingOccurrences(of: "acct-test-1", with: "acct-test-2")))
     }
 
-    func testValidatesTheGeneratedIdForm() {
-        XCTAssertTrue(RecoveryKit.isValidAstationId(id))
-        XCTAssertTrue(RecoveryKit.isValidAstationId("astation-\(UUID().uuidString)"))
-        XCTAssertFalse(RecoveryKit.isValidAstationId("46307CB4-1707-433C-855D-8B6B27279625"))
-        XCTAssertFalse(RecoveryKit.isValidAstationId("astation-not-a-uuid"))
-        XCTAssertFalse(RecoveryKit.isValidAstationId("astation-"))
-        XCTAssertFalse(RecoveryKit.isValidAstationId(""))
-    }
-
     func testSavesRecoveryKitWithOwnerOnlyPermissions() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -82,23 +73,6 @@ final class RecoveryKitTests: XCTestCase {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         XCTAssertThrowsError(try RecoveryKit.save("secret", to: destination))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["existing-directory"])
-    }
-
-    func testDeleteAllSessionsPersistsAnEmptyStore() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("sessions.json")
-        let store = SessionStore(storageURL: url)
-        _ = store.create(hostname: "old-device", atemId: "old-device")
-
-        try store.deleteAll()
-
-        XCTAssertEqual(store.count, 0)
-        let data = try Data(contentsOf: url)
-        let persisted = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertEqual(persisted?.count, 0)
     }
 
     func testMaskShowsTheStartAndEnd() {

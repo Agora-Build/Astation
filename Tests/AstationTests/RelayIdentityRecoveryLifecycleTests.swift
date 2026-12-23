@@ -80,7 +80,6 @@ private final class RecoveryFixture {
         let sessions = SessionStore(storageURL: directory.appendingPathComponent("sessions.json"))
         _ = sessions.createTest(id: "existing-pairing", hostname: "test", lastActivity: Date())
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso.enc")),
             relayIdentityKeyManager: keyManager, relayIdentityRepairDefaults: defaults,
             makeIdentityRelayTask: { [weak self] _ in
                 let socket = RecoverySocket()

@@ -2,6 +2,12 @@ import AVFoundation
 
 extension Notification.Name { static let voiceDictationChanged = Notification.Name("AstationVoiceDictationChanged") }
 
+enum VoiceCodingMode {
+    case off
+    case ptt
+    case handsFree
+}
+
 private final class DictationResults: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = TranscriptBuffer()

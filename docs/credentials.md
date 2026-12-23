@@ -146,9 +146,9 @@ The relay is transport/storage, not the authority for device identity or
 encryption state. With encryption on, shared memory, skills and vault content
 are encrypted before reaching it, while routing identifiers, timestamps and
 ciphertext sizes remain visible. Migration cannot prove erasure of old
-plaintext backups. Turning encryption off migrates shared content to plaintext;
-it does not alter Atem credentials. Atem's local `knowledge.db`
-remains plaintext with mode 0600.
+plaintext backups. Encryption stays on once an account has it; it does not
+alter Atem credentials. Atem's local `knowledge.db` remains plaintext with
+mode 0600.
 
 ## Copy and delete
 

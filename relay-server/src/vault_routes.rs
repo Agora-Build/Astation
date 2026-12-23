@@ -389,7 +389,6 @@ pub(crate) mod tests {
     use crate::rtc_session::RtcSessionStore;
     use crate::session_store::SessionStore;
     use crate::vault_store::InMemoryVaultStore;
-    use crate::voice_session::VoiceSessionStore;
     use axum::body::Body;
     use axum::http::Request;
     use axum::routing::{get, post};
@@ -417,7 +416,6 @@ pub(crate) mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
             knowledge: Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -596,7 +594,6 @@ pub(crate) mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
             knowledge: Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),

@@ -230,7 +230,6 @@ async fn protected_service_against_real_host_keeps_public_execution_closed() {
         sessions: crate::session_store::SessionStore::new(),
         relay,
         rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
-        voice_sessions: crate::voice_session::VoiceSessionStore::new(),
         vault: Arc::new(crate::vault_store::PgVaultStore::new(pool.clone())),
         knowledge: Arc::new(crate::knowledge_store::PgKnowledgeStore::new(pool.clone())),
         identity,

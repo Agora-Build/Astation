@@ -99,7 +99,6 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
     private val unlocks = mutableMapOf<String, Unlock>()
     private val listFetchedAt = mutableMapOf<String, Long>()
 
-    val openUnlocks get() = unlocks.filterValues { it.isOpen }.keys
     fun isPrompting(unlockId: String) = unlocks[unlockId]?.phase is Phase.Prompting
     fun knows(unlockId: String) = unlockId in unlocks
 

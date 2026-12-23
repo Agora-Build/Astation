@@ -70,9 +70,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private var agentJob: Job? = null
-    private var tasksJob: Job? = null
-    private var tasksHost: MobileAgentWorkspace? = null
-    private var tasksHead: String? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
@@ -111,7 +108,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var homeHosts = emptySet<String>()
     private var homeRelay: MobileHomeRelay? = null
     private val custody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
-    private val taskHints = MobileTaskHintBoard()
     private val channelApproval = MobileChannelApproval(android.os.SystemClock::elapsedRealtime)
     private var custodyLog: Pair<String, uniffi.atem_client_ffi.MembershipLog>? = null
     /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
@@ -204,7 +200,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "deviceName" to MobilePhoneName.current(this), "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
             "deviceListHead" to deviceListHead,
             "loginAvailable" to (account != null),
-            "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
+            "enrollmentAvailable" to managerSetupAvailable,
             "hostPairingAvailable" to hostPairingAvailable,
             "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
             "deviceInvitationAvailable" to deviceInvitationAvailable,
@@ -290,7 +286,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
-            tasksJob?.cancel()
             integrationReview = null
             stationServerReview = null
             processReview = null
@@ -353,8 +348,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerContext = if (managerAccess == "unavailable") null else active to owner
         }
         if (foreground && managerAccess == "enrolled" && deviceListGenesis != null) updateRecentChats()
-        if (tasksHead != null && (managerAccess != "enrolled" || tasksHead != deviceListHead)) tasksJob?.cancel()
-        tasksHost?.let { if (it !== agentWorkspace || !it.online || hostDirectory[it.host] != it.trust) tasksJob?.cancel() }
         updateManagerRequestPolling()
         revision++
         events?.success(snapshot())
@@ -734,7 +727,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "offerManagerAccess" -> offerManagerAccess(call, result)
             "checkManagerOffer", "withdrawManagerOffer" -> managerOfferStatus(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
-            "openDeviceTasks" -> openDeviceTasks(result)
             "connectHost" -> connectAgents(call, result)
             "listWorkspaces", "browseWorkspace" -> accountScope.launch {
                 try {
@@ -1058,8 +1050,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             return withManager(scope, active) { manager, _ -> manager.takeCustodyBridge(log, take) }
         }
 
-        override fun taskHinted(hint: MobileTaskHint) = taskHints.put(hint)
-
         override fun changed() {
             revision++
             events?.success(snapshot())
@@ -1205,7 +1195,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, taskHints, ::current) { publish() }
+        workspace = MobileAgentWorkspace(owner, host, trust, ::current) { publish() }
         agentWorkspace = workspace
         publish()
         agentJob = accountScope.launch {
@@ -1230,11 +1220,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 log.use { journal.use {
                     check(current())
                     active.memberRelay(owner, log.genesisHash(), host).use { relay ->
-                        workspace.serve(relay, log, device, journal, mayResolveOutcome = {
-                            current() && managerSetupAvailable && managerAccess == "enrolled" &&
-                                workspace.head == deviceListHead && hostDirectory[host] == trust &&
-                                active.config.station == MobileOAuthConfig.builtInStation(true) && host == getString(R.string.astation_outcome_test_host)
-                        }) { request ->
+                        workspace.serve(relay, log, device, journal) { request ->
                             identityLock.withLock {
                                 check(current())
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -1264,61 +1250,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
         return workspace
-    }
-
-    private fun openDeviceTasks(result: MethodChannel.Result) {
-        val context = contextId
-        val owner = account?.subject
-        val head = deviceListHead
-        val roster = hostDirectory.toMap()
-        fun current() = foreground && contextId == context && owner != null && account?.subject == owner &&
-            managerSetupAvailable && managerAccess == "enrolled" && head != null && deviceListHead == head
-        if (!current() || tasksJob != null || managerJob != null) {
-            result.error("tasks_unavailable", "Refresh Chats and open tasks again.", null)
-            return
-        }
-        val screen = MobileHostTasksScreen(this)
-        tasksHead = head
-        tasksJob = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            var outcomes: MobileHostOutcomes? = null
-            try {
-                if (roster.isEmpty()) screen.message("Tasks", "Pair an Atem host to use tasks on this phone.")
-                else {
-                    val hosts = roster.keys.sorted()
-                    val index = screen.choose("Choose Atem", hosts)
-                    if (index != null) {
-                        val host = hosts[index]
-                        val trust = roster.getValue(host)
-                        check(current() && hostDirectory[host] == trust)
-                        if (agentWorkspace?.let { it.host == host && it.tasks?.outcomes?.needsReconnect == true } == true) disconnectAgents()
-                        val workspace = connectAgents(context, host, trust)
-                        kotlinx.coroutines.withTimeout(120_000) {
-                            while (agentWorkspace === workspace && workspace.connecting) kotlinx.coroutines.delay(100)
-                        }
-                        check(current() && agentWorkspace === workspace && workspace.online &&
-                            workspace.head == head && hostDirectory[host] == trust)
-                        tasksHost = workspace
-                        val tasks = requireNotNull(workspace.tasks)
-                        outcomes = tasks.outcomes
-                        screen.run(tasks, host)
-                    }
-                }
-                result.success(null)
-            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-                result.error("tasks_timeout", "Atem did not answer in time. Reopen Tasks to check the saved task ID.", null)
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                if (current() && outcomes?.needsReconnect == true) {
-                    result.error("outcome_unconfirmed", "Reconnect to the same host and check its unknown outcomes.", null)
-                } else result.success(null)
-            } catch (_: Exception) {
-                result.error("tasks_unavailable", "Check the host connection and reopen Tasks.", null)
-            } finally {
-                tasksHead = null
-                tasksHost = null
-                tasksJob = null
-            }
-        }
-        tasksJob?.start()
     }
 
     private fun reviewStationOwnership(call: MethodCall, result: MethodChannel.Result) {
@@ -2449,7 +2380,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         retireVerifierCheck()
         foreground = false
         if (credential == null || (!agentConfirming && agentWorkspace?.awaitingManagerCredential != true)) {
-            tasksJob?.cancel(); disconnectAgents(); publish()
+            disconnectAgents(); publish()
         }
         directoryJob?.cancel()
         updatePresencePolling()

@@ -485,10 +485,6 @@ public final class RemoteControlSigningJournal {
         try endBarrier(barrier)
     }
 
-    public func reconcileAbandonment(_ proof: RemoteStationAbandonment) throws {
-        try reconcilePlanEnd(proof.receipt)
-    }
-
     public func reconcilePlanEnd(_ proof: RemoteStationPlanEnd) throws {
         guard !operating else { throw RemoteControlPublicationError.busy }
         try checkStorage()

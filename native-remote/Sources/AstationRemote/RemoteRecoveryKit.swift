@@ -53,7 +53,6 @@ public struct RemoteRecoveryKit: Equatable, Sendable {
 
     public static let title = "Astation Recovery Kit v2"
     public static let integrityCheckLabel = "Recovery Kit Integrity Check"
-    public static let integrityCheckHelp = "Confirms that your recovery secret, account, and original trust record belong together."
     public static let maximumTextBytes = 16_384
 
     public let relayURL: String

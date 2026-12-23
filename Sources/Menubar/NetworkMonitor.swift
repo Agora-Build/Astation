@@ -51,17 +51,6 @@ class NetworkMonitor {
         }
     }
 
-    /// Stop monitoring network changes.
-    func stopMonitoring() {
-        guard isMonitoring, let reachability = reachability else { return }
-
-        SCNetworkReachabilityUnscheduleFromRunLoop(reachability, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        self.reachability = nil
-        isMonitoring = false
-
-        Log.info("Network monitoring stopped")
-    }
-
     private func networkChanged(flags: SCNetworkReachabilityFlags) {
         Log.info("Network configuration changed")
 

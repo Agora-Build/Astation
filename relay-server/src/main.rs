@@ -1,5 +1,4 @@
 mod admin;
-mod approval_escalation;
 mod account_identity;
 mod account_store;
 mod auth;
@@ -24,11 +23,6 @@ mod session_store;
 mod station_ai;
 mod service_keys;
 mod service_signing_ceilings;
-mod voice_session;
-#[cfg(test)]
-mod voice_routes;
-#[cfg(test)]
-mod llm_proxy;
 mod push_tokens;
 mod push_delivery;
 mod vault_store;
@@ -50,7 +44,6 @@ use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_LIMIT_PER_MINUT
 use relay::RelayHub;
 use rtc_session::RtcSessionStore;
 use session_store::SessionStore;
-use voice_session::VoiceSessionStore;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower_governor::{
@@ -67,7 +60,6 @@ pub struct AppState {
     pub sessions: SessionStore,
     pub relay: RelayHub,
     pub rtc_sessions: RtcSessionStore,
-    pub voice_sessions: VoiceSessionStore,
     pub vault: Arc<dyn vault_store::VaultStore>,
     pub knowledge: Arc<dyn knowledge_store::KnowledgeStore>,
     /// Astation keys + durable session bindings (Postgres when DATABASE_URL is set).
@@ -281,7 +273,7 @@ async fn run_supervisor(
 }
 
 /// The background sweeps every replica runs: every 60 s, expired pairing
-/// sessions, room upkeep, expired RTC and voice sessions; every 1 s, the
+/// sessions, room upkeep and expired RTC sessions; every 1 s, the
 /// slow-client sweep (closes sockets stalled for 10 s). Shared by `main`
 /// (which supervises them for the life of the process) and the two-relay
 /// test harness (which aborts them).
@@ -289,7 +281,6 @@ fn spawn_upkeep(
     relay: &RelayHub,
     sessions: &SessionStore,
     rtc_sessions: &RtcSessionStore,
-    voice_sessions: &VoiceSessionStore,
     accounts: &Arc<dyn account_store::AccountStore>,
 ) -> Vec<NamedTask> {
     // Spawn background cleanup for expired sessions
@@ -335,18 +326,6 @@ fn spawn_upkeep(
         }
     });
 
-    // Spawn background cleanup for expired voice sessions
-    let cleanup_voice = voice_sessions.clone();
-    let voice_sweep = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
-        loop {
-            interval.tick().await;
-            if let Err(error) = cleanup_voice.cleanup_expired().await {
-                tracing::debug!("Voice session sweep failed: {}", error);
-            }
-            tracing::debug!("Cleaned up expired voice sessions");
-        }
-    });
     // Close clients whose send queue has stayed full for 10 s while no new
     // frame arrived (a new frame checks on its own).
     let sweep_slow = relay.clone();
@@ -395,7 +374,6 @@ fn spawn_upkeep(
         ("session sweep", sessions_sweep),
         ("room keep-alive", rooms_sweep),
         ("RTC session sweep", rtc_sweep),
-        ("voice session sweep", voice_sweep),
         ("slow-client sweep", slow_sweep),
         ("account merge sweep", account_merge_sweep),
     ]
@@ -820,12 +798,12 @@ async fn serve() {
         .expect("Failed to load Astation relay keys");
     tracing::info!("Loaded {} Astation relay key(s)", key_count);
 
-    // Rooms, pairing/voice/RTC sessions and rate limits: Redis when
+    // Rooms, pairing/RTC sessions and rate limits: Redis when
     // REDIS_URL is set (several replicas), else in memory (one replica).
     // Startup order in Redis mode: keys above → Redis connect (bounded
     // retries, then exit 1) → presence (one refresh, so peers are known) →
     // bus subscription + dispatcher → background sweeps below → listener.
-    let (relay, sessions, rtc_sessions, voice_sessions, cluster_tasks) = match redis_url {
+    let (relay, sessions, rtc_sessions, cluster_tasks) = match redis_url {
         Some(url) => {
             tracing::info!("Connecting to Redis for shared relay state...");
             let auth_timeout = std::time::Duration::from_secs(relay::RELAY_AUTH_TIMEOUT_SECS);
@@ -844,7 +822,6 @@ async fn serve() {
                 cluster.relay,
                 cluster.sessions,
                 cluster.rtc_sessions,
-                cluster.voice_sessions,
                 tasks,
             )
         }
@@ -854,7 +831,7 @@ async fn serve() {
                 std::process::exit(1);
             }
             tracing::warn!(
-                "REDIS_URL not set — rooms, pairing/voice/RTC sessions and rate limits are \
+                "REDIS_URL not set — rooms, pairing/RTC sessions and rate limits are \
                  IN-MEMORY: run exactly ONE relay replica. Set REDIS_URL to run several."
             );
             let relay = RelayHub::from_keys(keys, ws_max_per_ip);
@@ -862,7 +839,6 @@ async fn serve() {
                 relay,
                 SessionStore::new(),
                 RtcSessionStore::new(),
-                VoiceSessionStore::new(),
                 Vec::new(),
             )
         }
@@ -937,7 +913,6 @@ async fn serve() {
         &relay,
         &sessions,
         &rtc_sessions,
-        &voice_sessions,
         &accounts,
     ));
     let recovery_cleanup = recovery.clone();
@@ -960,7 +935,6 @@ async fn serve() {
         sessions,
         relay,
         rtc_sessions,
-        voice_sessions,
         vault,
         knowledge,
         identity,
@@ -1026,7 +1000,6 @@ mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: Arc::new(vault_store::InMemoryVaultStore::new()),
             knowledge: Arc::new(knowledge_store::InMemoryKnowledgeStore::new()),
             identity: Arc::new(identity_store::InMemoryIdentityStore::new()),
@@ -1202,7 +1175,6 @@ mod tests {
             &hub,
             &SessionStore::new(),
             &RtcSessionStore::new(),
-            &VoiceSessionStore::new(),
             &accounts,
         );
         tokio::time::sleep(SLOW_CLIENT_TIMEOUT + std::time::Duration::from_secs(2)).await;

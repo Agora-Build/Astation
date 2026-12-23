@@ -89,6 +89,11 @@ struct AccountKeychainDataStorage: AccountDataStorage {
     }
 }
 
+enum SsoError: Error, LocalizedError {
+    case timeout
+    var errorDescription: String? { "Login timed out." }
+}
+
 enum AccountSwitchError: LocalizedError {
     case outcomeUnknown
     var errorDescription: String? { "The browser switch could not be confirmed. Sign in to continue." }

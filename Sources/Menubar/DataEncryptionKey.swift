@@ -78,23 +78,6 @@ final class DataEncryptionKeyManager {
         try write(current, previous: values.dropFirst().map { StoredKey(kid: $0.kid, key: $0.key.base64EncodedString()) }, dataAccount: dataAccount)
     }
 
-    /// Account grouping can change the server-side data-account id while the
-    /// same key remains authoritative. Re-home that key before granting it to
-    /// Atems connected through the newly grouped account.
-    func makeAvailable(
-        dataAccount: String,
-        kid: String,
-        preferredDataAccount: String? = nil
-    ) throws {
-        if try load(dataAccount: dataAccount, kid: kid) != nil { return }
-        if let preferredDataAccount,
-           let value = try load(dataAccount: preferredDataAccount, kid: kid) {
-            try store(value, dataAccount: dataAccount)
-            return
-        }
-        throw DataEncryptionKeyError.invalidKey
-    }
-
     private func value(from stored: Stored, kid requestedKid: String?) throws -> AccountDataKey? {
         let candidates = [StoredKey(kid: stored.kid, key: stored.key)] + (stored.previous ?? [])
         let candidate = requestedKid.flatMap { kid in
@@ -125,12 +108,6 @@ final class DataEncryptionKeyManager {
         return stored
     }
 
-    func generate(dataAccount: String) throws -> AccountDataKey {
-        let value = try generate()
-        try store(value, dataAccount: dataAccount)
-        return value
-    }
-
     func generate() throws -> AccountDataKey {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
@@ -143,26 +120,6 @@ final class DataEncryptionKeyManager {
 
     func install(_ value: AccountDataKey, dataAccount: String) throws {
         try store(value, dataAccount: dataAccount)
-    }
-
-    func retainOnly(kid: String, dataAccount: String) throws {
-        guard let value = try load(dataAccount: dataAccount, kid: kid) else {
-            throw DataEncryptionKeyError.invalidKey
-        }
-        try write(value, previous: [], dataAccount: dataAccount)
-    }
-
-    func restore(_ recoveryKey: String, dataAccount: String) throws -> AccountDataKey {
-        let value = try Self.decodeRecoveryKey(recoveryKey)
-        try store(value, dataAccount: dataAccount)
-        return value
-    }
-
-    func delete(dataAccount: String) throws {
-        let status = SecItemDelete(baseQuery(dataAccount: dataAccount) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw DataEncryptionKeyError.keychain(status)
-        }
     }
 
     func recoveryKey(for value: AccountDataKey) throws -> String {
@@ -211,16 +168,6 @@ final class DataEncryptionKeyManager {
         var wrapped = ephemeral.publicKey.rawRepresentation
         wrapped.append(combined)
         return WrappedAccountKey(kid: value.kid, wrappedKey: wrapped.base64EncodedString())
-    }
-
-    static func fingerprint(publicKeyBase64: String) -> String? {
-        guard let key = Data(base64Encoded: publicKeyBase64), key.count == 32 else { return nil }
-        let hex = SHA256.hash(data: key).prefix(8).map { String(format: "%02X", $0) }.joined()
-        return stride(from: 0, to: hex.count, by: 4).map { offset in
-            let start = hex.index(hex.startIndex, offsetBy: offset)
-            let end = hex.index(start, offsetBy: min(4, hex.count - offset))
-            return String(hex[start..<end])
-        }.joined(separator: "-")
     }
 
     private func store(_ value: AccountDataKey, dataAccount: String) throws {

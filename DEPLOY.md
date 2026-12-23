@@ -302,9 +302,7 @@ and new `/ws` upgrades get `503` (nginx then retries another replica), every
 WebSocket is closed with code `1012` (clients reconnect, landing on another
 replica), the relay waits up to 5 s for its sockets to leave their rooms,
 withdraws its presence (a Valkey call, up to 3 s), and in-flight HTTP requests
-get at most 5 s more before the relay exits. A long voice request
-(`/api/llm/chat`, which can wait up to 30 s) still running then is abandoned.
-With nothing in flight the drain takes well under a second; the worst case is
+get at most 5 s more before the relay exits. With nothing in flight the drain takes well under a second; the worst case is
 about 13 s (5 + 3 + 5). Docker's default stop timeout is 10 s, so a stuck
 drain may be SIGKILLed; its presence then ages out within 30 s and the other
 replicas ignore its leftover room entries. A second SIGTERM during the drain
@@ -446,15 +444,13 @@ work. `/api/agent/v1`, `/mcp` and `/v1/chat/completions` remain closed
 until their respective runtime verification. Default and custom agent
 endpoints require the same protected provisioning. Existing live R9 gates remain separate. No deployment is
 authorized by adding configuration/examples to this document.
-The old `/api/llm/chat` and `/api/voice-sessions` bridge now uses that closed
-gate too; its session-ID-only authentication cannot substitute for the new
-assistant session contract. The former voice coding bridge stops working in
-this branch until the replacement is provisioned. RTC sharing is unaffected.
+The old `/api/llm/chat` and `/api/voice-sessions` routes are refused; the voice
+coding bridge behind them has been removed. RTC sharing is unaffected.
 
 #### Relay replicas and Valkey
 
 Each relay replica keeps only its own WebSockets. Rooms, pairing/OTP
-sessions, voice and RTC sessions, and the shared rate-limit counters live in
+sessions, RTC sessions, and the shared rate-limit counters live in
 Valkey (`REDIS_URL`), and replicas deliver frames to each other through Valkey
 pub/sub. Postgres stays the only durable store. Design:
 `docs/specs/2026-09-30-relay-multi-replica.md`.
@@ -521,8 +517,8 @@ most 2 pending (not yet verified) Astation sockets from one client IP and 32
 in all; one more is closed with `1013`. The per-IP cap keeps one address from
 filling a room's pending slots and locking its owner's reconnects out.
 
-**If Valkey is unreachable:** new WebSockets are refused (`503`), the pairing,
-voice and RTC endpoints return `503`, and `/health` returns `503`. Vault and
+**If Valkey is unreachable:** new WebSockets are refused (`503`), the pairing
+and RTC endpoints return `503`, and `/health` returns `503`. Vault and
 Atem Memory keep working (Postgres only). Shared rate limits fall back to each
 replica's own limit. Nothing durable is lost; rooms rebuild as clients
 reconnect. Known behaviors:

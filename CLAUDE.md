@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Astation is a macOS menubar hub that routes tasks between Chisel (browser dev panel), Atem (terminal), and Claude Code. It acts as a central coordinator -- receives annotation tasks from the browser, picks the right Atem instance, and tracks task status.
+Astation is a macOS menubar app that manages Atem hosts for an Agora.Build account. It pairs and verifies hosts, signs the account device list as a manager, keeps custody of host credentials, and carries agent sessions and chat over encrypted r9 channels. `relay-server/` is the Station that apps and hosts connect through; `mobile/` holds the iPhone and Android manager apps.
 
 ## Build Commands
 
@@ -56,18 +56,14 @@ Sources/
   Menubar/
     main.swift                     # App entry point (NSApplication)
     AstationApp.swift              # App lifecycle, wires handlers
-    AstationHubManager.swift       # Business logic, task tracking, client routing
+    AstationHubManager.swift       # Business logic, Atem connections and sessions
     AstationMessage.swift          # Codable message types (encode/decode)
     AstationWebSocketServer.swift  # NIO-based WebSocket server
     AuthGrantController.swift      # Auth request approval flow
-    SsoSessionStore.swift          # AES-GCM encrypted SSO session storage
-    SsoAuthManager.swift           # Browser OAuth 2.0 + PKCE login
-    SsoTokenProvider.swift         # Lazy access-token refresh
-    AgoraAPIClient.swift           # Agora REST API (projects, credentials)
+    AstationAccountAuth.swift      # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift               # Agora RTC audio management
     HotkeyManager.swift            # Global hotkeys (Ctrl+V, Ctrl+Shift+V)
     StatusBarController.swift      # macOS menubar UI
-    MachineIdentity.swift          # Hardware UUID for key derivation
 core/
   src/astation_core.cpp            # C++ session management
   src/astation_rtc.cpp             # RTC audio processing hooks
@@ -109,44 +105,36 @@ it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote -
 
 **AstationHubManager** (`AstationHubManager.swift`): Central business logic:
 - `connectedClients: [ConnectedClient]` - tracked Atem connections
-- `markTasks: [MarkTask]` - task tracker (taskId, description, status, assignedTo)
 - `broadcastHandler` - sends to all clients
 - `sendHandler` - sends to specific client by ID
 - `handleMessage(_:from:)` - dispatches incoming messages
-- `routeMarkTask(taskId:)` - picks focused > first available Atem
-- `focusedClient()` - returns the currently focused Atem
 
 **AstationMessage** (`AstationMessage.swift`): Codable enum with manual encode/decode:
 - Uses `type`/`data`/`timestamp` top-level keys
-- Each case has its own nested CodingKeys enum (e.g., `MarkTaskNotifyKeys`)
+- Each case has its own nested CodingKeys enum (e.g., `TokenRequestKeys`)
 - Pattern: add case to enum + `MessageType` + encode switch + decode switch + CodingKeys
 
 Message types:
-- `markTaskNotify(taskId:, status:, description:)` - from Chisel
-- `markTaskAssignment(taskId:)` - to Atem
-- `markTaskResult(taskId:, success:, message:)` - from Atem
 - `projectListRequest/Response` - project management
 - `tokenRequest/Response` - Agora token generation
-- `claudeLaunchRequest/Response` - Claude Code spawning
 - `authRequest/Response` - authentication grant flow
-- `voiceToggle/videoToggle` - media state
+- `videoToggle` - media state
 - `heartbeat/pong` - keep-alive
 - `statusUpdate` - connection status
-- `commandRequest/Response` - user commands
 - `atem_instance_list` - peer broadcast
+- `credentialProjectListRequest/Response` - Git-project suggestions from a host
+- `verify*`, `deviceVerified` - host verification
+- `custodyUnlockRequest/Grant/Denied` - credential custody
+- `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
+
+Retired commands (mark tasks, voice, Claude launch, user commands, `agentInput`, the agent list) are still
+decoded so the hub can refuse them with `unsupported_version` instead of dropping the link.
 
 **AstationWebSocketServer** (`AstationWebSocketServer.swift`):
 - NIO-based WebSocket server with HTTP upgrade handler
 - `sendMessageToClient(_:clientId:)` - targeted send
 - `broadcastMessage(_:)` - send to all
 - Listens on configurable host/port (default: 0.0.0.0:8080)
-
-**SSO session management** (`SsoSessionStore.swift`, `SsoAuthManager.swift`, `SsoTokenProvider.swift`):
-- Browser OAuth 2.0 + PKCE login with a loopback callback
-- AES-GCM encryption using key derived via HKDF from hardware UUID
-- Stores at `~/Library/Application Support/Astation/credentials.enc`
-- Lazy access-token refresh; `SsoConfig` resolves SSO/BFF URLs from environment,
-  UserDefaults, then defaults. See README for configuration keys.
 
 ### Dependencies
 
@@ -159,23 +147,6 @@ Message types:
 
 - Skip auto-download and use a local SDK root:
   `cmake -S . -B build -DAGORA_SKIP_DOWNLOAD=ON -DAGORA_SDK_DIR=/path/to/sdk`
-
-## Mark Task Routing
-
-```
-Chisel (browser) ──WS markTaskNotify──→ Astation
-  handleMarkTaskNotify():
-    1. Store MarkTask in markTasks array
-    2. routeMarkTask(): pick focusedClient() ?? first
-    3. sendHandler?(markTaskAssignment, clientId)
-    4. Update status to "assigned"
-
-Atem ──WS markTaskResult──→ Astation
-  handleMarkTaskResult():
-    1. Find task by taskId
-    2. Update status to "completed"/"failed"
-    3. Store resultMessage
-```
 
 ## CI
 

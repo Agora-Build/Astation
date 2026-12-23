@@ -790,7 +790,6 @@ mod tests {
     use crate::rtc_session::RtcSessionStore;
     use crate::session_store::SessionStore;
     use crate::vault_store::{InMemoryVaultStore, VaultStore};
-    use crate::voice_session::VoiceSessionStore;
     use axum::body::Body;
     use axum::http::Request;
     use axum::routing::{get, post};
@@ -806,7 +805,6 @@ mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
             knowledge: Arc::new(InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -1529,7 +1527,6 @@ mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
             knowledge: Arc::new(InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -1659,7 +1656,6 @@ mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: vault.clone(),
             knowledge,
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -1722,7 +1718,6 @@ mod tests {
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: vault.clone(),
             knowledge: knowledge.clone(),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),

@@ -90,11 +90,6 @@ public struct RemoteStationPlanEnd: Sendable {
     }
 }
 
-public struct RemoteStationAbandonment: Sendable {
-    let receipt: RemoteStationPlanEnd
-    fileprivate init(receipt: RemoteStationPlanEnd) { self.receipt = receipt }
-}
-
 /// An SDK-decoded challenge received from the selected Station for this exact plan.
 public struct RemoteStationSignerChallenge: Sendable {
     public let context: RemoteControlRecoveryContext
@@ -507,12 +502,6 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             throw RemoteRecoveryTransportError.invalidResponse
         }
         return RemoteStationPlanEnd(context: held, outcome: outcome)
-    }
-
-    public func abandonment(of held: RemoteControlRecoveryContext) async throws -> RemoteStationAbandonment? {
-        guard let end = try await planEnd(for: held) else { return nil }
-        guard end.outcome == .abandoned else { throw RemoteRecoveryTransportError.invalidResponse }
-        return RemoteStationAbandonment(receipt: end)
     }
 
     public func signerChallenge(for context: RemoteControlRecoveryContext, memberID: String, slot: String,

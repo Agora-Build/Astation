@@ -71,7 +71,7 @@ final class StationRouteRelayBridgeTests: XCTestCase {
         f.bridge.wakeHosts()
         XCTAssertTrue(f.socket.sent.isEmpty)
         f.current = true
-        try f.store.deleteAll()
+        f.store.delete(sessionId: f.session.id)
         XCTAssertNil(f.bridge.session(host: f.host, connection: f.connection))
         f.bridge.close(); f.bridge.close()
         XCTAssertEqual(f.socket.cancelCount, 1)

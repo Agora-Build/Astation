@@ -108,11 +108,14 @@ cargo test --manifest-path relay-server/Cargo.toml rtc_session
 ```
 
 An optional test publishes the primary display and system audio to a temporary
-Agora channel for 20 seconds using the existing Astation sign-in. It skips when
-the test runner lacks Screen Recording permission or the sign-in needs refresh:
+Agora channel for 20 seconds, using an Agora project's App ID and certificate
+from the environment. It skips when either is missing or the test runner lacks
+Screen Recording permission:
 
 ```sh
-ASTATION_SCREEN_SHARE_LIVE_TEST=1 swift test --filter ScreenShareLiveValidationTests
+ASTATION_SCREEN_SHARE_LIVE_TEST=1 ASTATION_SCREEN_SHARE_APP_ID=<app id> \
+  ASTATION_SCREEN_SHARE_APP_CERTIFICATE=<certificate> \
+  swift test --filter ScreenShareLiveValidationTests
 ```
 
 The live test reports frames accepted by Agora and checks that native dimensions

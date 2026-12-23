@@ -44,18 +44,13 @@ final class PhoneRecentChats {
     store = try RemoteRecoveryStore(accountID: scope, operation: "phone-last-chat")
     guard let data = try store.read(), !data.isEmpty else { return }
     guard data.count <= 131072 else { throw RemoteRecoveryError.invalidCheckpoint }
-    let decoder = JSONDecoder()
-    if let legacy = try? decoder.decode(AtemSessionTarget.self, from: data), legacy.valid {
-      entries = [PhoneRecentChat(target: legacy, name: legacy.session_id, provider: "", activitySince: 0)]
-    } else {
-      let rows = try decoder.decode([PhoneRecentChat].self, from: data)
-      guard rows.count <= 32, Set(rows.map(\.target)).count == rows.count,
-            rows.allSatisfy({ $0.target.valid && !$0.name.isEmpty && $0.name.utf8.count <= 256 &&
-              $0.provider.utf8.count <= 128 && $0.activitySince <= AtemSessionWire.maximumCounter }) else {
-        throw RemoteRecoveryError.invalidCheckpoint
-      }
-      entries = rows
+    let rows = try JSONDecoder().decode([PhoneRecentChat].self, from: data)
+    guard rows.count <= 32, Set(rows.map(\.target)).count == rows.count,
+          rows.allSatisfy({ $0.target.valid && !$0.name.isEmpty && $0.name.utf8.count <= 256 &&
+            $0.provider.utf8.count <= 128 && $0.activitySince <= AtemSessionWire.maximumCounter }) else {
+      throw RemoteRecoveryError.invalidCheckpoint
     }
+    entries = rows
   }
 
   func remember(_ chat: PhoneRecentChat) throws {

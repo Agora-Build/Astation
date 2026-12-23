@@ -208,7 +208,7 @@ async fn closes_and_host_answers_cross_replicas() {
         });
         let (tx, rx) = mpsc::unbounded_channel();
         bus.0.lock().unwrap().insert(replica.into(), tx);
-        tasks.push(hub.spawn_bus_dispatcher(identity.clone(), ReplyWaiters::default(), rx));
+        tasks.push(hub.spawn_bus_dispatcher(identity.clone(), rx));
         hubs.push(hub);
     }
     let (owner, other_owner, target) = (ConnRef::new("owner", "r1"), ConnRef::new("other", "r1"), ConnRef::new("host", "r2"));

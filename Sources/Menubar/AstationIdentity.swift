@@ -55,12 +55,4 @@ class AstationIdentity {
         let astationDir = appSupport.appendingPathComponent("Astation")
         return astationDir.appendingPathComponent("identity.txt")
     }
-
-    /// For testing: clear saved identity (will regenerate on next access)
-    #if DEBUG
-    static func clearForTesting() {
-        let path = identityPath()
-        try? FileManager.default.removeItem(at: path)
-    }
-    #endif
 }

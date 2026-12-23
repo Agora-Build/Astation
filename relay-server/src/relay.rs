@@ -37,7 +37,6 @@ use crate::account_store::{
 use crate::identity_store::{
     BindOutcome, IdentityError, IdentityStore, RegisterOutcome, REVOKED_PUBLIC_KEY,
 };
-use crate::voice_session::ReplyWaiters;
 use crate::AppState;
 
 mod verification;
@@ -910,7 +909,6 @@ impl RelayHub {
     pub(crate) fn spawn_bus_dispatcher(
         &self,
         identity: Arc<dyn IdentityStore>,
-        waiters: ReplyWaiters,
         mut events: mpsc::UnboundedReceiver<BusEvent>,
     ) -> JoinHandle<()> {
         let hub = self.clone();
@@ -965,9 +963,6 @@ impl RelayHub {
                             keys.reload_one(identity.as_ref(), &astation_id).await;
                             hub.drop_verified_owner_if_key_forgotten(&astation_id).await;
                         });
-                    }
-                    BusEvent::VoiceReply { session_id, reply } => {
-                        waiters.wake(&session_id, &reply);
                     }
                     BusEvent::Resubscribed => {
                         hub.inner.delegated_updates.notify_one();
@@ -3746,7 +3741,6 @@ pub(crate) mod tests {
             .collect();
         serde_json::json!({"type":"relaySessions","sessions":sessions,"hosts":hosts})
     }
-    use crate::voice_session::VoiceSessionStore;
     use super::*;
     use tokio::net::TcpStream;
     use tokio_tungstenite::{
@@ -4197,9 +4191,8 @@ pub(crate) mod tests {
         });
         let identity = std::sync::Arc::new(InMemoryIdentityStore::new());
         identity.register_key_if_absent("astation-k", "04AB", 1).await.unwrap();
-        let waiters = crate::voice_session::ReplyWaiters::default();
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = hub.spawn_bus_dispatcher(identity.clone(), waiters.clone(), events_rx);
+        let task = hub.spawn_bus_dispatcher(identity.clone(), events_rx);
 
         let mut socket = hub.local().register("c1", "room", SocketRole::Astation);
         events_tx
@@ -4209,12 +4202,6 @@ pub(crate) mod tests {
             }))
             .unwrap();
         assert_eq!(socket.frames.recv().await.as_deref(), Some("hi"));
-
-        let reply = waiters.register("voice-1");
-        events_tx
-            .send(BusEvent::VoiceReply { session_id: "voice-1".into(), reply: "answer".into() })
-            .unwrap();
-        assert_eq!(reply.await.unwrap(), "answer");
 
         events_tx
             .send(BusEvent::Broadcast(BusBroadcast::KeyChanged { astation_id: "astation-k".into() }))
@@ -4253,9 +4240,8 @@ pub(crate) mod tests {
             ..HubParts::single_instance(directory.clone(), TEST_AUTH_TIMEOUT)
         });
         let identity = std::sync::Arc::new(InMemoryIdentityStore::new());
-        let waiters = crate::voice_session::ReplyWaiters::default();
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = hub.spawn_bus_dispatcher(identity.clone(), waiters, events_rx);
+        let task = hub.spawn_bus_dispatcher(identity.clone(), events_rx);
         let owner = |hub: RelayHub, code: &'static str| async move {
             hub.route_view(code).await.unwrap().unwrap().owner
         };
@@ -4382,11 +4368,7 @@ pub(crate) mod tests {
         let store = std::sync::Arc::new(FlakyList::default());
         let hub = RelayHub::in_memory(InMemoryRoomDirectory::new(), TEST_AUTH_TIMEOUT);
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = hub.spawn_bus_dispatcher(
-            store.clone(),
-            crate::voice_session::ReplyWaiters::default(),
-            events_rx,
-        );
+        let task = hub.spawn_bus_dispatcher(store.clone(), events_rx);
         let calls = || store.calls.load(Ordering::SeqCst);
         let settle = || tokio::time::sleep(Duration::from_millis(100));
         events_tx.send(BusEvent::Resubscribed).unwrap();
@@ -4438,7 +4420,6 @@ pub(crate) mod tests {
             sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -4905,7 +4886,6 @@ pub(crate) mod tests {
             sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
@@ -5081,7 +5061,6 @@ pub(crate) mod tests {
             sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity,
@@ -5126,7 +5105,6 @@ pub(crate) mod tests {
             sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
-            voice_sessions: VoiceSessionStore::new(),
             vault,
             knowledge,
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),

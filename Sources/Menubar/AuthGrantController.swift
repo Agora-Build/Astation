@@ -15,8 +15,6 @@ struct AuthSession {
 }
 
 class AuthGrantController {
-    private var pendingSessions: [String: AuthSession] = [:]
-
     /// Show a Grant/Deny dialog for an auth request.
     /// Returns true if granted, false if denied.
     func showAuthDialog(request: AuthRequest) -> Bool {
@@ -53,7 +51,6 @@ class AuthGrantController {
             session.sessionToken = generateSessionToken()
         }
 
-        pendingSessions[request.sessionId] = session
         return session
     }
 
@@ -61,16 +58,5 @@ class AuthGrantController {
     private func generateSessionToken() -> String {
         let bytes = (0..<32).map { _ in UInt8.random(in: 0...255) }
         return bytes.map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Get a pending session by ID.
-    func getSession(_ sessionId: String) -> AuthSession? {
-        return pendingSessions[sessionId]
-    }
-
-    /// Clean up expired sessions (older than 5 minutes).
-    func cleanupExpiredSessions() {
-        let cutoff = Date().addingTimeInterval(-300) // 5 minutes
-        pendingSessions = pendingSessions.filter { $0.value.request.timestamp > cutoff }
     }
 }

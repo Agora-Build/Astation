@@ -105,7 +105,6 @@ final class TerminalHubFixture {
         }
         let journal = AtemSessionJournal()
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso.enc")),
             relayIdentityKeyManager: manager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: identity, sessionJournal: journal, makeIdentityRelayTask: { _ in sockets.makeIdentity() },
             makePairingRelayTask: { _ in sockets.pairing }, workspaceNotifications: workspaceNotifications,

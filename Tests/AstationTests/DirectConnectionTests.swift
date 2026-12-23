@@ -220,7 +220,6 @@ final class DirectConnectionTests: XCTestCase {
         let results = try EventLoopFuture.whenAllSucceed(connections, on: group.next()).wait()
 
         XCTAssertEqual(results.map(\.0), Array(repeating: "authenticated:local_proof", count: 5))
-        XCTAssertEqual(fixture.server.getConnectedClientsCount(), 5)
         results.forEach { _ = $0.1.close() }
     }
 

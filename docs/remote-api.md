@@ -223,43 +223,19 @@ key-hints route, and no provider push is ever sent for them.
 Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`);
 without it, puts go unanswered and reads return 503.
 
-## Notification policy foundation
+## Manager request notices
 
-`relay-server/src/approval_escalation.rs` evaluates a delivery stage using
-explicit time and lifecycle inputs, without an app or external provider:
-
-- Initial desktop OS notice when no desktop is connected; presence only
-  affects routing and never supplies authorization.
-- Mobile at original creation plus 60 seconds, or immediately if opted in;
-  an authenticated active-user seen suppresses mobile without resolving it.
-- Optional desktop reminder at 60 seconds; delivered stages are separate
-  so an initial desktop notice does not consume a mobile notice.
-- Known resolution, revoked authority or an already delivered stage prevents
-  another provider attempt. Changing mobile preferences cannot resend it.
-- The delivery cutoff is original expiry minus a supplied margin. It stops
-  provider delivery without expiring an actionable approval card.
-
-The policy takes original signed times, not a new relay receipt time; late
-admission, restart and retry cannot postpone the 60-second deadline. The
-margin remains an input; the signed-off r9 contract at `c685aba` specifies
-15 seconds and agrees on the original-creation deadlines. Authenticated
-lifecycle/shared-core integration still precedes ingress/provider wiring.
-
-This module is not an authenticated ingress, durable outbox, job claimant,
-retry scheduler or provider dispatcher. Its inputs must come from validated,
-durable lifecycle records; a future worker must recheck current membership,
-recipient key/token generation, resolution, seen and expiry before each
-attempt. Per-recipient/stage receipts and claims need shared durable storage
-across relay replicas. External provider delivery remains best effort; a
-race after submission can produce a late notification, whose tap fetches the
-current authoritative approval.
+`relay-server/src/remote_api/manager_requests.rs` routes a manager request's
+notice. Active desktop managers get it first (each reports presence every
+10 s). Phones get it at once when no desktop is present, otherwise 60 s after
+Station accepted the request, or sooner if the desktops go away, unless a
+manager has already seen it.
 
 ## Verification without phone apps
 
 ```sh
 cd relay-server
 cargo test remote_api
-cargo test approval_escalation
 ```
 
 These tests cover discovery, account privacy, independent concurrent channels,

@@ -639,21 +639,6 @@ private final class RecoveryCoordinatorHarness {
 
 @MainActor
 final class AstationRecoveryCoordinatorTests: XCTestCase {
-    private func localVerifierGate(_ h: RecoveryCoordinatorHarness, others: [RemoteVerifierID] = []) async throws
-        -> (MembershipLog, RemoteVerifierSigningGate, SignRequest) {
-        let stored = await h.relay.log
-        let log = try XCTUnwrap(stored).snapshot()
-        let gate = try RemoteVerifierSigningGate(log: log,
-            verifiers: [.member("manager-a"), .stationReplica("server")] + others)
-        let server = try gate.connect(.stationReplica("server"))
-        try gate.observeConsumer(verifierInventory(), on: server)
-        let body = try log.draftEntry(signer: "manager-a", signedAt: AstationRecoveryCoordinator.clock().wallMs,
-            actionJson: hostSenderRevokeAction(hostId: "host-a", interruptRunning: false,
-                signedAt: AstationRecoveryCoordinator.clock().wallMs))
-        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: "manager-a")
-        return (log, gate, request)
-    }
-
     func testStationTransferUsesTheExistingMacManagerKeyToSignAFreshChallenge() async throws {
         let h = RecoveryCoordinatorHarness()
         var callsAtConfirmation: Int?
@@ -728,141 +713,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(checked.atHead)
         XCTAssertEqual(checked.expectedBinding, previous)
         XCTAssertEqual(checked.signer, "member:manager-a")
-    }
-
-    func testLocalVerifierUsesTheLoadedCoreAndExactExistingNativeKeys() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let (log, gate, request) = try await localVerifierGate(h)
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        let evidence = try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: h.identity, current: { true })
-        XCTAssertNoThrow(try gate.authorize(request, log: log))
-        try evidence.refresh(log: log)
-        XCTAssertNoThrow(try gate.authorize(request, log: log))
-        evidence.retire()
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        XCTAssertThrowsError(try evidence.refresh(log: log))
-    }
-
-    func testLocalVerifierNeverConfirmsAnotherSDKAndDisposalDropsItsEvidence() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let (log, gate, request) = try await localVerifierGate(h, others: [.other("sdk")])
-        var evidence: AstationLocalVerifierEvidence? = try AstationLocalVerifierEvidence(gate: gate, log: log,
-            memberID: "manager-a", identity: h.identity, current: { true })
-        XCTAssertNotNil(evidence)
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        let sdk = try gate.connect(.other("sdk"))
-        try gate.observeConsumer(verifierInventory(), on: sdk)
-        XCTAssertNoThrow(try gate.authorize(request, log: log))
-        evidence = nil
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-    }
-
-    func testLocalVerifierMissingIdentityNeverCreatesReplacementKeys() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let (log, gate, request) = try await localVerifierGate(h)
-        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
-        let missing = AtemE2EIdentity(storage: storage, crypto: crypto)
-        XCTAssertThrowsError(try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: missing, current: { true }))
-        XCTAssertNil(storage.data)
-        XCTAssertEqual(storage.writes, 0)
-        XCTAssertEqual(crypto.creates, 0)
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-    }
-
-    func testLocalVerifierWithRealProtectedKeysStopsWhenItsOwnTestIdentityIsRemoved() async throws {
-        guard SecureEnclave.isAvailable else { throw XCTSkip("Secure Enclave unavailable") }
-        let name = "atem-local-verifier-test-" + UUID().uuidString
-        let storage = AtemIdentityKeychainStorage(astationId: name)
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "build.agora.astation.atem-e2e-v1", kSecAttrAccount as String: name,
-            kSecUseDataProtectionKeychain as String: true]
-        defer { SecItemDelete(query as CFDictionary) }
-        let h = RecoveryCoordinatorHarness()
-        h.identity = AtemE2EIdentity(storage: storage)
-        let coordinator = try h.coordinator()
-        do { _ = try await coordinator.setup() }
-        catch {
-            let ns = error as NSError
-            let optional = ProcessInfo.processInfo.environment["ASTATION_REQUIRE_KEYCHAIN_TESTS"] != "1"
-            if optional, case AtemIdentityError.keychain(let status) = error,
-               [errSecMissingEntitlement, errSecInteractionNotAllowed].contains(status) {
-                throw XCTSkip("Provisioned signing and an unlocked Mac are required")
-            }
-            if optional, ns.domain == NSOSStatusErrorDomain, ns.code == Int(errSecInteractionNotAllowed) {
-                throw XCTSkip("Unlock this Mac to test protected verifier keys")
-            }
-            throw error
-        }
-        let (log, gate, request) = try await localVerifierGate(h)
-        let evidence = try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: h.identity, current: { true })
-        XCTAssertNoThrow(try gate.authorize(request, log: log))
-        XCTAssertEqual(SecItemDelete(query as CFDictionary), errSecSuccess)
-        XCTAssertThrowsError(try evidence.refresh(log: log))
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        XCTAssertNil(try storage.read(), "Inventory checks must never recreate removed protected keys")
-    }
-
-    func testLocalVerifierLosingProtectedStorageClearsEvidenceWithoutWriting() async throws {
-        for missing in [false, true] {
-            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-            _ = try await coordinator.setup()
-            let (log, gate, request) = try await localVerifierGate(h)
-            let evidence = try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-                identity: h.identity, current: { true })
-            XCTAssertNoThrow(try gate.authorize(request, log: log))
-            let writes = h.identityStorage.writes, creates = h.identityCryptography.creates
-            if missing { h.identityStorage.data = nil } else { h.identityStorage.failRead = true }
-            XCTAssertThrowsError(try evidence.refresh(log: log))
-            XCTAssertThrowsError(try gate.authorize(request, log: log))
-            XCTAssertEqual(h.identityStorage.writes, writes)
-            XCTAssertEqual(h.identityCryptography.creates, creates)
-            if missing { XCTAssertNil(h.identityStorage.data) }
-        }
-    }
-
-    func testLocalVerifierWrongKeysOrAnObsoleteAccountNeverConfirms() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let (log, gate, request) = try await localVerifierGate(h)
-        let other = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography())
-        _ = try other.remotePublicKeys()
-        XCTAssertThrowsError(try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: other, current: { true }))
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        var active = true
-        let evidence = try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: h.identity, current: { active })
-        XCTAssertNoThrow(try gate.authorize(request, log: log))
-        active = false
-        XCTAssertThrowsError(try evidence.refresh(log: log))
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        active = true
-        XCTAssertThrowsError(try evidence.refresh(log: log), "Retired account evidence cannot revive")
-    }
-
-    func testLocalVerifierHeadMovementClearsTheOldGateAndCannotCrossAnchors() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let (log, gate, request) = try await localVerifierGate(h)
-        let evidence = try AstationLocalVerifierEvidence(gate: gate, log: log, memberID: "manager-a",
-            identity: h.identity, current: { true })
-        _ = try await addSecondManager(harness: h)
-        let stored = await h.relay.log
-        let next = try XCTUnwrap(stored).snapshot()
-        XCTAssertThrowsError(try evidence.refresh(log: next))
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
-        XCTAssertThrowsError(try evidence.refresh(log: log), "An older snapshot cannot revive retired evidence")
-        XCTAssertThrowsError(try AstationLocalVerifierEvidence(gate: gate, log: next, memberID: "manager-a",
-            identity: h.identity, current: { true }))
-        let roster = try RemoteStationVerifierRoster(origin: "https://configured.example", generation: 1, replicas: ["server"])
-        XCTAssertThrowsError(try RemoteStationVerifierEvidence(gate: gate, roster: roster, log: next))
-        XCTAssertThrowsError(try gate.authorize(request, log: log))
     }
 
     func testVerifierRosterAcceptanceIsProtectedDurableAndGrantsNoLiveSigningEvidence() async throws {
@@ -3445,7 +3295,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             clientID: "astation", resource: "https://portal.example")
         let hub = AstationHubManager(skipProjectLoad: true,
             deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")),
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso")),
             relayIdentityRepairDefaults: defaults, atemE2EIdentity: h.identity,
             sessionJournal: AtemSessionJournal(), portalSettings: settings, accountDefaults: defaults)
         hub._testRelayUrlOverride = "https://configured.example"
@@ -5456,7 +5305,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             clientID: "astation", resource: "https://portal.example")
         let hub = AstationHubManager(skipProjectLoad: true,
             deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")),
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso")),
             relayIdentityRepairDefaults: defaults, atemE2EIdentity: h.identity,
             sessionJournal: AtemSessionJournal(), portalSettings: settings, accountDefaults: defaults)
         hub._testRelayUrlOverride = "https://configured.example"
