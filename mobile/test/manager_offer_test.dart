@@ -347,9 +347,7 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('an ended offer is settled once its page closes', (
-    tester,
-  ) async {
+  testWidgets('an ended offer is settled once its page closes', (tester) async {
     final gateway = OfferGateway()
       ..steps.addAll([
         ManagerOfferProgress(
