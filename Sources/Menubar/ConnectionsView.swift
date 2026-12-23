@@ -94,11 +94,11 @@ enum AtemClientListModel {
         }
     }
 
-    /// "1 connected · 3 offline", in status order.
+    /// "1 Connected · 3 Offline": the status labels the rows show, in status order.
     static func summary(_ rows: [HostRow]) -> String {
         let parts = RemoteHostStatus.allCases.compactMap { status -> String? in
             let count = rows.filter { $0.status == status }.count
-            return count == 0 ? nil : "\(count) " + status.label.replacingOccurrences(of: "…", with: "").lowercased()
+            return count == 0 ? nil : "\(count) \(status.label)"
         }
         return parts.isEmpty ? "no hosts" : parts.joined(separator: " · ")
     }

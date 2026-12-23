@@ -116,7 +116,7 @@ final class ConnectionsViewModelTests: XCTestCase {
             "Available · Paired on Truck", "Offline · Paired on another device"], "a host off the list has no pairing label")
         XCTAssertEqual(rows.map(\.route), [.relay, .station, .thisMac, .station])
         XCTAssertEqual(rows.last?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-listed"))
-        XCTAssertEqual(AtemClientListModel.summary(rows), "1 connected · 1 disconnected · 1 available · 1 offline")
+        XCTAssertEqual(AtemClientListModel.summary(rows), "1 Connected · 1 Disconnected · 1 Available · 1 Offline")
         XCTAssertEqual(AtemClientListModel.summary([]), "no hosts")
     }
 
@@ -132,11 +132,11 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(rows.map(\.atemId), ["c", "a", "b"])
         XCTAssertEqual(rows.map(\.detail), ["Available · Paired on another device", "Offline · Paired on another device",
             "Paired on another device"])
-        XCTAssertEqual(AtemClientListModel.summary(rows), "1 available · 1 offline", "an unknown status isn't counted")
+        XCTAssertEqual(AtemClientListModel.summary(rows), "1 Available · 1 Offline", "an unknown status isn't counted")
     }
 
     func testSummaryCountsConnectingWithoutItsEllipsis() {
         let rows = AtemClientListModel.hostRows(online: [], listed: ["a", "b"], status: { _ in .connecting })
-        XCTAssertEqual(AtemClientListModel.summary(rows), "2 connecting")
+        XCTAssertEqual(AtemClientListModel.summary(rows), "2 Connecting…")
     }
 }
