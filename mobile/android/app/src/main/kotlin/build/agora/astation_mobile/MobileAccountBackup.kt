@@ -111,7 +111,7 @@ internal object MobileAccountBackup {
             val key = AccountKey(keyId(raw), raw)
             if (log.kBackup() == null) {
                 require(!saved.has("verified_hash"))
-                write(saved, log, listOf(key), kit.recoveryKey(), identity.deviceId, auth, owner, now, check, { body, list ->
+                write(saved, log, listOf(key), emptyList(), kit.recoveryKey(), identity.deviceId, auth, owner, now, check, { body, list ->
                     if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
                     check()
                     identity.initialBackupSigner(body, list, key.kid, kit)
@@ -147,10 +147,11 @@ internal object MobileAccountBackup {
     /**
      * Publishes a `k_backup` sealing [keys] (the first is current) to [recoveryKey] through a [KBackupWriter] whose
      * checkpoint lives in [saved] (`writer`, `writer_list`), persisted before each step, so a restart resumes it. [sign]
-     * gets the body and the writer's list at signing. On return [log] has the committed entry.
+     * gets the body and the writer's list at signing. [pruned]: kids of the newest `k_backup` left out on purpose (trailing
+     * ones an `on` retired). On return [log] has the committed entry.
      */
-    suspend fun write(saved: JSONObject, log: MembershipLog, keys: List<AccountKey>, recoveryKey: PublicKeyData, device: String,
-        auth: MobileAccountAuth, owner: String, now: () -> HostClock, check: () -> Unit,
+    suspend fun write(saved: JSONObject, log: MembershipLog, keys: List<AccountKey>, pruned: List<String>,
+        recoveryKey: PublicKeyData, device: String, auth: MobileAccountAuth, owner: String, now: () -> HostClock, check: () -> Unit,
         sign: suspend (String, MembershipLog) -> AppKeyProvider, persist: () -> Unit) {
         val genesis = log.genesisHash()
         val resumed = saved.has("writer")
@@ -158,20 +159,28 @@ internal object MobileAccountBackup {
             else log.snapshot()
         original.use { list ->
             require(log.entries().take(list.entries().size) == list.entries())
-            val writer = if (resumed) KBackupWriter.resume(saved.getString("writer"))
-                else KBackupWriter.start(list, keys.map { it.kid }, recoveryKey, device)
+            // An earlier build's state, which resume refuses, is never resent: it fails, so the caller settles it.
+            val writer = if (resumed) runCatching { KBackupWriter.resume(saved.getString("writer")) }
+                .getOrElse { throw MobileDeviceIdentityFailure(BACKUP_FAILED) }
+                else KBackupWriter.start(list, keys.map { it.kid }, pruned, emptyList(), recoveryKey, device)
             writer.use {
                 var step = if (resumed) writer.restart() else writer.step()
                 var steps = 0
                 while (step !is BackupStep.Done) {
                     check()
-                    if (step is BackupStep.Failed) throw MobileDeviceIdentityFailure(BACKUP_FAILED)
+                    if (step is BackupStep.Failed) {
+                        // The writer re-bases on another manager's newer k_backup and stops when it lacks that one's key.
+                        if (list.kBackup()?.backupHash != log.kBackup()?.backupHash) throw MobileKeyRotationError.Superseded()
+                        throw MobileDeviceIdentityFailure(BACKUP_FAILED)
+                    }
                     require(++steps <= 128)
                     saved.put("writer_list", list.storedJson()).put("writer", requireNotNull(writer.preparedJson()))
                     persist()
                     step = when (val next = step) {
-                        is BackupStep.Seal -> writer.sealed(list, sealKBackup(log.accountId(), genesis,
-                            next.blobVersion, recoveryKey, keys), now().wallMs)
+                        // Exactly the writer's kids, in its order: it re-bases them on the newest committed k_backup.
+                        is BackupStep.Seal -> writer.sealed(list, sealKBackup(log.accountId(), genesis, next.blobVersion, recoveryKey,
+                            next.kids.map { kid -> keys.firstOrNull { it.kid == kid } ?: throw MobileKeyRotationError.KeysMissing() }),
+                            now().wallMs)
                         is BackupStep.Sign -> {
                             val provider = sign(next.bodyJson, list)
                             check()

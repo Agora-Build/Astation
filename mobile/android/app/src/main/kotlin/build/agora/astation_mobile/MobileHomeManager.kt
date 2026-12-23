@@ -1103,7 +1103,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 } finally { held.forEach { it.k.fill(0) } }
                 val kids = keys.map { it.kid }
                 try {
-                    MobileAccountBackup.write(saved.value, log, keys, log.recoveryKey(), identity.deviceId, auth, owner, ::now, ::check,
+                    MobileAccountBackup.write(saved.value, log, keys, MobileKeyRotation.pruned(saved.replaces, kids), log.recoveryKey(),
+                        identity.deviceId, auth, owner, ::now, ::check,
                         sign = { body, signing ->
                             // Another manager's rotation landed first: this one stops.
                             if (signing.kBackup()?.kids.orEmpty() != saved.replaces) throw MobileKeyRotationError.Superseded()

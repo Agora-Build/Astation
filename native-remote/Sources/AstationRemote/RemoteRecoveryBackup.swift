@@ -44,9 +44,13 @@ public final class RemoteRecoveryBackup {
         return json
     }
 
-    public init(log: MembershipLog, kids: [String], signer: String, persist: @escaping (Data) throws -> Void) throws {
+    /// `pruned`: kids of the newest `k_backup` this one leaves out on purpose (trailing ones an `on` retired).
+    /// `relist`: kids it lists again that the newest one dropped. A listed kid in neither is never dropped.
+    public init(log: MembershipLog, kids: [String], pruned: [String] = [], relist: [String] = [], signer: String,
+        persist: @escaping (Data) throws -> Void) throws {
         self.log = log.snapshot()
-        let writer = try KBackupWriter.start(log: self.log, kids: kids, kitRecoveryKey: log.recoveryKey(), signer: signer)
+        let writer = try KBackupWriter.start(log: self.log, kids: kids, pruned: pruned, relist: relist,
+            kitRecoveryKey: log.recoveryKey(), signer: signer)
         self.writer = writer
         self.persist = persist
         step = writer.step()
@@ -65,9 +69,14 @@ public final class RemoteRecoveryBackup {
         self.persist = persist
         if let prepared = saved.prepared {
             guard saved.committedVersion == nil, saved.failure == nil else { throw RemoteRecoveryError.invalidCheckpoint }
-            let writer = try KBackupWriter.resume(savedJson: prepared)
-            self.writer = writer
-            step = try writer.restart()
+            if let writer = try? KBackupWriter.resume(savedJson: prepared) {
+                self.writer = writer
+                step = try writer.restart()
+            } else {
+                // An earlier build's state, which resume refuses: its bytes are never resent. It ends as failed, so
+                // the caller settles it against the log and starts a new writer.
+                step = .failed(code: "k_backup_saved_state_refused", detail: "The saved backup can't resume in this version.")
+            }
         } else if let version = saved.committedVersion {
             guard saved.failure == nil, log.kBackup()?.blobVersion == version else { throw RemoteRecoveryError.invalidCheckpoint }
             step = .done(committed: version)
@@ -79,10 +88,15 @@ public final class RemoteRecoveryBackup {
 
     @discardableResult
     public func seal(keys: [AccountKey], signedAt: UInt64) throws -> BackupStep {
-        guard case .seal(let version) = step else { throw RemoteChannelError.notReady }
+        guard case .seal(let version, let kids) = step else { throw RemoteChannelError.notReady }
+        // Exactly the writer's kids, in its order: it re-bases them on the newest committed k_backup.
+        let sealing = try kids.map { kid in
+            guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteKeyRotationError.keysMissing }
+            return key
+        }
         return try transaction { log, writer in
             let envelope = try sealKBackup(accountId: log.accountId(), genesisHash: log.genesisHash(),
-                blobVersion: version, recoveryKey: log.recoveryKey(), keys: keys)
+                blobVersion: version, recoveryKey: log.recoveryKey(), keys: sealing)
             return try writer.sealed(log: log, envelopeJson: envelope, signedAt: signedAt)
         }
     }

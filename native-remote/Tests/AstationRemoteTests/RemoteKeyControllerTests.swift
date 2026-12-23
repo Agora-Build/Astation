@@ -527,6 +527,15 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: many, on: [many[2]]), ["n"] + many.prefix(3))
     }
 
+    func testTheKidsTheNextKBackupLeavesOutArePrunedTrailingOnes() {
+        XCTAssertEqual(RemoteKeyRotation.pruned(listed: [kid2, kid1],
+            kids: RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid2])), [kid1])
+        XCTAssertEqual(RemoteKeyRotation.pruned(listed: [kid2, kid1], kids: ["n", kid2, kid1]), [])
+        let many = (0..<12).map { String(format: "%08x", $0) }
+        XCTAssertEqual(RemoteKeyRotation.pruned(listed: many, kids: RemoteKeyRotation.kids(new: "n", listed: many, on: [])),
+            Array(many.dropFirst(7)))
+    }
+
     func testStatusReadsNoKeyRotatingDueAndFailed() throws {
         XCTAssertEqual(RemoteKeyStatus.read(log: try log(7), book: nil, hosts: ["host-a"], due: false), .noKey)
         XCTAssertEqual(RemoteKeyStatus.read(log: try log(8), book: nil, hosts: ["host-a"], due: false), .on(kid: kid1))

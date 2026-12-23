@@ -2726,7 +2726,9 @@ final class AstationRecoveryCoordinator {
                 backup = try RemoteRecoveryBackup(checkpoint: checkpoint, accountID: accountID, genesisHash: genesis,
                     now: now(), persist: { [unowned self] bytes in try self.persist { $0.backup = bytes } })
             } else {
-                backup = try RemoteRecoveryBackup(log: log, kids: keys.map(\.kid), signer: managerID,
+                let kids = keys.map(\.kid)
+                backup = try RemoteRecoveryBackup(log: log, kids: kids,
+                    pruned: RemoteKeyRotation.pruned(listed: saved.pendingDataKey?.replaces ?? [], kids: kids), signer: managerID,
                     persist: { [unowned self] bytes in try self.persist { $0.backup = bytes } })
             }
         }
@@ -2751,10 +2753,15 @@ final class AstationRecoveryCoordinator {
             // A writer that failed never resumes: its key is settled like a superseded one, so a rotation can start over.
             var failed = false
             if case .failed = backup?.step { failed = true }
+            // The writer re-bases on another manager's newer k_backup and stops when it lacks that one's key. Without
+            // a new key it only re-lists the newest one's kids.
+            let newest = failed ? (try? backup?.committedLog())?.kBackup()?.kids : nil
+            let expected = saved.pendingDataKey == nil ? keys.map(\.kid) : saved.pendingDataKey?.replaces
             if error as? AstationKeyRotationError == .superseded || failed {
                 if saved.pendingDataKey?.replaces != nil { try settlePendingKey(log, keys: keys) }
                 else if saved.pendingDataKey == nil { try abandonPendingKey() }
             }
+            if let expected, let newest, newest != expected { throw AstationKeyRotationError.superseded }
             throw error
         }
         try commitLog(committed) { $0.backup = nil }
