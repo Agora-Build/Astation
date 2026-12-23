@@ -320,6 +320,9 @@ pub(super) async fn run(
             evidence["offered_rule"] = json!(offered);
         }
         if decision == "deny" {
+            // A host admits deny text only from a service that also holds prompt (Atem #129). Checked before the
+            // evidence names an answer, so a narrower grant on a resumed run leaves it resumable.
+            authorize(runtime, id, raw, "agent.prompt").await;
             payload["message"] = json!("Denied by the explicit Astation disposable approval test.");
         }
         let answer = new_id();
