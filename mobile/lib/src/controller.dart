@@ -44,6 +44,7 @@ class WorkspaceController extends ChangeNotifier {
   WorkspaceSnapshot? snapshot;
   (String, String, DateTime)? _settledOffer;
   Timer? _settleRetry;
+  int _offerPages = 0;
   WorkspaceCatalog? _catalog;
   int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
@@ -290,12 +291,23 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// An open offer page checks the offer itself, so it alone sees how it
+  /// ended; the settle below waits until the page closes.
+  void offerPageOpened() => _offerPages++;
+  void offerPageClosed() {
+    if (_offerPages > 0) _offerPages--;
+    if (snapshot case final state? when _offerPages == 0) {
+      _settleEndedOffer(state);
+    }
+  }
+
   /// An unanswered offer past its expiry still holds Trusted devices until
   /// Station's answer is read, so read it once, as opening the offer would.
   void _settleEndedOffer(WorkspaceSnapshot next) {
     final offer = next.managerOffer;
     final account = next.account?.id;
-    if (offer == null ||
+    if (_offerPages > 0 ||
+        offer == null ||
         offer.accepted ||
         account == null ||
         !foreground ||

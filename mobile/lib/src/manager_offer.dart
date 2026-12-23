@@ -57,6 +57,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
   @override
   void initState() {
     super.initState();
+    widget.controller.offerPageOpened();
     widget.controller.addListener(sync);
     if (widget.offering != null) {
       unawaited(offer(widget.offering!));
@@ -180,6 +181,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
   @override
   void dispose() {
     widget.controller.removeListener(sync);
+    widget.controller.offerPageClosed();
     closed = true;
     timer?.cancel();
     attempt++;

@@ -169,8 +169,15 @@ final class RemotePhoneManagerOffersTests: XCTestCase {
         XCTAssertEqual(action["signer"] as? String, phone)
         XCTAssertEqual(action["prev_hash"] as? String, saved.offer.body.head)
         XCTAssertEqual(tabletRoles, ["control", "manage", "view"])
-        XCTAssertNil(try offers.saved())
+        // Review fix (#384, Codex): kept until the new manager's handoff is answered, so a restart still sends its keys.
+        XCTAssertEqual(try offers.saved()?.accepted, true)
         XCTAssertFalse(try offers.blocks(list.log))
+        try await expect(offers, .added("tablet"))
+        XCTAssertEqual(appended.count, 1, "nothing is sent again")
+        try offers.finish("laptop")
+        XCTAssertNotNil(try offers.saved(), "another device's handoff doesn't finish it")
+        try offers.finish("tablet")
+        XCTAssertNil(try offers.saved())
         try await expect(offers, .none)
     }
 
