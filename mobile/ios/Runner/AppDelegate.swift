@@ -1341,6 +1341,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       default: custody.dismissRemoval(host)
       }
       reply(nil)
+    // The owner confirmed in the app; no biometric prompt.
+    case "leaveKeyRowsBehind":
+      guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
+            let kid = args["kid"] as? String, kid.utf8.count <= 64 else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
+      }
+      reply(custody.keys.leaveRowsBehind(kid: kid))
     case "offerManagerAccess", "checkManagerOffer", "withdrawManagerOffer":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,

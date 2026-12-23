@@ -780,7 +780,9 @@ impl InMemoryAccountStore {
                     .map_err(|error| AccountError::Db(error.to_string()))?;
                 counts.add(self.vault.encryption_counts(data_account, Some(kid)).await
                     .map_err(|error| AccountError::Db(error.to_string()))?);
-                match finish(next, counts) {
+                // No device list in memory: every kid with fields counts as listed.
+                let every: Vec<String> = counts.obsolete_kids.keys().cloned().collect();
+                match finish(next, counts, &every, false) {
                     Ok(next) => next,
                     Err(refused) => return Ok(Err(refused)),
                 }
@@ -1619,14 +1621,17 @@ impl AccountStore for PgAccountStore {
 /// Moves `data_account`'s replica for a verified `atem-account-state-v2`, in
 /// the caller's transaction (the device list's). It takes the same account
 /// lock as every content write first, so finishing a migration and an upload
-/// are atomic. `None`: the replica is already there.
+/// are atomic. `listed`: the kids of the list's newest `k_backup`. `None`: the
+/// replica is already there. `leave_obsolete`: an `on` finishes even with
+/// fields left under other listed kids (the owner's choice).
 pub(crate) async fn apply_key_state(
     conn: &mut sqlx::PgConnection,
     data_account: &str,
     mode: KeyMode,
     kid: &str,
-    listed: usize,
+    listed: &[String],
     now: i64,
+    leave_obsolete: bool,
 ) -> Result<Result<Option<EncryptionState>, Refused>, AccountError> {
     lock_data_account(conn, data_account).await?;
     let locked: Option<PgEncryptionState> = sqlx::query_as(
@@ -1640,7 +1645,7 @@ pub(crate) async fn apply_key_state(
     let current = locked
         .map(EncryptionState::from)
         .unwrap_or_else(|| EncryptionState::off(data_account));
-    let next = match transition(&current, mode, kid, listed, now) {
+    let next = match transition(&current, mode, kid, listed.len(), now) {
         Err(refused) => return Ok(Err(refused)),
         Ok(Step::Keep) => return Ok(Ok(None)),
         Ok(Step::Set(next)) => next,
@@ -1653,7 +1658,7 @@ pub(crate) async fn apply_key_state(
                     .await
                     .map_err(|error| AccountError::Db(error.to_string()))?,
             );
-            match finish(next, counts) {
+            match finish(next, counts, listed, leave_obsolete) {
                 Ok(next) => next,
                 Err(refused) => return Ok(Err(refused)),
             }
@@ -1685,11 +1690,12 @@ impl PgAccountStore {
         data_account: &str,
         mode: KeyMode,
         kid: &str,
-        listed: usize,
+        listed: &[&str],
         now: i64,
     ) -> Result<Result<EncryptionState, Refused>, AccountError> {
+        let listed: Vec<String> = listed.iter().map(|kid| kid.to_string()).collect();
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let moved = apply_key_state(&mut tx, data_account, mode, kid, listed, now).await?;
+        let moved = apply_key_state(&mut tx, data_account, mode, kid, &listed, now, false).await?;
         tx.commit().await.map_err(db_err)?;
         match moved {
             Ok(None) => self.encryption_state(data_account).await.map(Ok),
@@ -2248,20 +2254,20 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode([0_u8; 40])
             )
         };
-        let (kid1, kid2) = ("0123abcd", "89abcdef");
+        let (kid0, kid1, kid2) = ("fedcba98", "0123abcd", "89abcdef");
 
         // More than one listed kid: an on needs its enabling first.
         assert_eq!(
-            accounts.set_key_state("a", KeyMode::On, kid1, 2, 1).await.unwrap(),
+            accounts.set_key_state("a", KeyMode::On, kid1, &[kid1, kid0], 1).await.unwrap(),
             Err(Refused::MigrationNotStarted)
         );
-        accounts.set_key_state("a", KeyMode::Enabling, kid1, 2, 1).await.unwrap().unwrap();
+        accounts.set_key_state("a", KeyMode::Enabling, kid1, &[kid1, kid0], 1).await.unwrap().unwrap();
         assert!(matches!(
             knowledge.add_memory("a", memory("m-plain", "late plaintext")).await,
             Err(KnowledgeError::EncryptionConflict)
         ));
         // The plain rows from before stay, and don't hold the on.
-        let on1 = accounts.set_key_state("a", KeyMode::On, kid1, 2, 2).await.unwrap().unwrap();
+        let on1 = accounts.set_key_state("a", KeyMode::On, kid1, &[kid1, kid0], 2).await.unwrap().unwrap();
         assert_eq!((on1.mode.as_str(), on1.plaintext_fields, on1.obsolete_fields), ("on", 4, 0));
         assert!(matches!(
             vault.append("a", &vault_id, "atem", "late plaintext").await,
@@ -2269,13 +2275,13 @@ mod tests {
         ));
         let sealed = vault.append("a", &vault_id, "atem", &envelope(kid1)).await.unwrap();
 
-        accounts.set_key_state("a", KeyMode::Enabling, kid2, 2, 3).await.unwrap().unwrap();
+        accounts.set_key_state("a", KeyMode::Enabling, kid2, &[kid2, kid1], 3).await.unwrap().unwrap();
         assert!(matches!(
             vault.append("a", &vault_id, "atem", &envelope(kid1)).await,
             Err(VaultError::EncryptionConflict)
         ));
         assert_eq!(
-            accounts.set_key_state("a", KeyMode::On, kid2, 2, 4).await.unwrap(),
+            accounts.set_key_state("a", KeyMode::On, kid2, &[kid2, kid1], 4).await.unwrap(),
             Err(Refused::MigrationIncomplete { obsolete: 1 })
         );
         vault
@@ -2311,7 +2317,7 @@ mod tests {
         let finalizer_pool = pool.clone();
         let mut finalizer = tokio::spawn(async move {
             PgAccountStore::new(finalizer_pool)
-                .set_key_state("a", KeyMode::On, kid2, 2, 5)
+                .set_key_state("a", KeyMode::On, kid2, &[kid2, kid1], 5)
                 .await
         });
         assert!(timeout(Duration::from_millis(100), &mut finalizer).await.is_err());
@@ -2329,9 +2335,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let on2 = accounts.set_key_state("a", KeyMode::On, kid2, 2, 6).await.unwrap().unwrap();
+        let on2 = accounts.set_key_state("a", KeyMode::On, kid2, &[kid2, kid1], 6).await.unwrap().unwrap();
         assert_eq!((on2.mode.as_str(), on2.kid.as_deref(), on2.enabled_at), ("on", Some(kid2), Some(2)));
-        assert_eq!(accounts.set_key_state("a", KeyMode::Enabling, kid2, 2, 7).await.unwrap(), Err(Refused::Superseded));
+        assert_eq!(accounts.set_key_state("a", KeyMode::Enabling, kid2, &[kid2, kid1], 7).await.unwrap(), Err(Refused::Superseded));
         assert!(matches!(
             vault.append("a", &vault_id, "atem", &envelope(kid1)).await,
             Err(VaultError::EncryptionConflict)

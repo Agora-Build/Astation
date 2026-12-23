@@ -28,6 +28,11 @@ struct AtemKeyBook: Codable, Equatable {
     var failure: String?
     /// The last rotation waits for this Mac to hold every listed key; cleared by the next commit.
     var waitingForKeys = false
+    /// Hosts whose latest migration report for `rowsLeftKid` left rows, and how many: for the status only.
+    var rowsLeft: [String: UInt64] = [:]
+    var rowsLeftKid: String?
+    /// The kid whose rows no host could move the owner chose to leave behind (an in-app confirmation).
+    var leaveRowsFor: String?
 
     init(genesis: String) { self.genesis = genesis }
 
@@ -45,6 +50,9 @@ struct AtemKeyBook: Codable, Equatable {
         hostsOnKid = try values.decodeIfPresent(String.self, forKey: .hostsOnKid)
         failure = try values.decodeIfPresent(String.self, forKey: .failure)
         waitingForKeys = try values.decodeIfPresent(Bool.self, forKey: .waitingForKeys) ?? false
+        rowsLeft = try values.decodeIfPresent([String: UInt64].self, forKey: .rowsLeft) ?? [:]
+        rowsLeftKid = try values.decodeIfPresent(String.self, forKey: .rowsLeftKid)
+        leaveRowsFor = try values.decodeIfPresent(String.self, forKey: .leaveRowsFor)
     }
 
     var known: [RemoteKeyCustodian.KnownState] {
@@ -80,6 +88,18 @@ struct AtemKeyBook: Codable, Equatable {
         on.insert(kid)
         retired.formUnion(RemoteKeyCustodian.retired(byOn: kid, listed: listed))
     }
+
+    /// The rows `host`'s latest migration report for `kid` left; 0 clears it.
+    mutating func hostRowsLeft(_ host: String, kid: String, remaining: UInt64) {
+        if rowsLeftKid != kid { rowsLeftKid = kid; rowsLeft = [:] }
+        rowsLeft[host] = remaining > 0 ? remaining : nil
+    }
+
+    /// The most rows any of `hosts` reports left for `kid`.
+    func rowsLeft(kid: String, hosts: [String]) -> UInt64 {
+        guard rowsLeftKid == kid else { return 0 }
+        return hosts.compactMap { rowsLeft[$0] }.max() ?? 0
+    }
 }
 
 /// Where the account key stands, for Settings.
@@ -87,7 +107,9 @@ enum AtemKeyStatus: Equatable {
     case unavailable
     case noKey
     case on(kid: String)
-    case rotating(kid: String, hostsOn: Int, hosts: Int)
+    /// `rowsLeft`: the most rows a host reports it can't move (no host knows their project); `leavingRows`: the owner
+    /// chose to leave them behind.
+    case rotating(kid: String, hostsOn: Int, hosts: Int, rowsLeft: UInt64 = 0, leavingRows: Bool = false)
     case rotationDue
     case rotationWaitsForKeys
     case rotationFailed(String)
@@ -102,7 +124,8 @@ enum AtemKeyStatus: Equatable {
         if listed.count == 1 { return .on(kid: current) }
         let on = (book?.hostsOn(kid: current, log: log) ?? []).intersection(hosts)
         if book?.on.contains(current) == true, on.count == hosts.count { return .on(kid: current) }
-        return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count)
+        return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count,
+            rowsLeft: book?.rowsLeft(kid: current, hosts: hosts) ?? 0, leavingRows: book?.leaveRowsFor == current)
     }
 
     static let staleRecoveryKeyText = "The key changed. Your saved encryption recovery key is out of date. Show it to save the new one."
@@ -117,8 +140,11 @@ enum AtemKeyStatus: Equatable {
         case .unavailable: return "The key status is unavailable."
         case .noKey: return "No key yet. Astation makes one when it backs up your account keys."
         case .on(let kid): return "On. Key \(kid)."
-        case let .rotating(kid, on, hosts):
-            return "Rotating to key \(kid). \(on) of \(hosts) \(hosts == 1 ? "host is" : "hosts are") on it."
+        case let .rotating(kid, on, hosts, rows, leaving):
+            let rotating = "Rotating to key \(kid). \(on) of \(hosts) \(hosts == 1 ? "host is" : "hosts are") on it."
+            if leaving { return rotating + " The rows no host could move are being left behind." }
+            if rows > 0 { return rotating + " \(rows) \(rows == 1 ? "row" : "rows") can't move to the new key: no host knows their project." }
+            return rotating
         case .rotationDue: return "Rotation due. A device or host was removed, so the key needs to change."
         case .rotationWaitsForKeys: return "Rotation waits for this Mac to receive every account key."
         case .rotationFailed(let reason): return "Rotation failed. \(reason) Astation tries again."
@@ -365,6 +391,26 @@ final class AtemKeyController {
         return AtemKeyStatus.read(log: log, book: try? book(session), hosts: hosts, due: due)
     }
 
+    /// The owner confirmed leaving the rows no host could move behind for `kid`, the current one: an `on` for it now
+    /// goes past a report with rows left, and the Station takes it with those fields left under the retired kids.
+    /// Every ready host is asked again. False when `kid` isn't current or the record can't be written.
+    @discardableResult
+    func leaveRowsBehind(kid: String) -> Bool {
+        guard let session = current(), let log = try? env.log(), keyCurrentKid(log: log) == kid else { return false }
+        do {
+            var book = try self.book(session)
+            book.leaveRowsFor = kid
+            try env.writeBook(session.scope, book)
+        } catch {
+            Log.error("[Keys] The key record is unavailable: \(error.localizedDescription)")
+            return false
+        }
+        Log.info("[Keys] The owner chose to leave the rows no host could move behind for key \(kid)")
+        env.changed()
+        for host in env.ready() { start(host, session: session) }
+        return true
+    }
+
     // MARK: The exchange
 
     private func start(_ host: String, session: Session) {
@@ -377,7 +423,7 @@ final class AtemKeyController {
 
     private func custodian(_ session: Session, book: AtemKeyBook) throws -> RemoteKeyCustodian {
         RemoteKeyCustodian(device: session.scope.device, keys: try env.keys(session.scope), states: book.known,
-            retired: book.retired, committed: book.committed)
+            retired: book.retired, committed: book.committed, leaveRowsFor: book.leaveRowsFor)
     }
 
     private func received(_ info: KeyInfoMessage, host: String, session: Session) {
@@ -397,6 +443,10 @@ final class AtemKeyController {
                 book.hostOn(host, kid: state.kid, generation: generation)
             } else {
                 book.hostsOn[host] = nil
+            }
+            if let current = head.currentKid {
+                let report = info.migration.flatMap { $0.kid == current ? $0 : nil }
+                book.hostRowsLeft(host, kid: current, remaining: report?.remaining ?? 0)
             }
             if book != before {
                 try env.writeBook(session.scope, book)
@@ -520,8 +570,9 @@ final class AtemKeyController {
     /// Stores this Mac's `state` at the Station, recording it; nil when the Station couldn't be reached.
     private func store(_ state: RemoteKeyCustodian.KnownState, session: Session) async -> RemoteKeyStateStore? {
         do {
+            let leave = try state.mode == .on && self.book(session).leaveRowsFor == state.kid
             let outcome = try await env.station(session.scope).storeKeyState(state.wire, genesis: session.scope.genesis,
-                signer: session.scope.device)
+                signer: session.scope.device, leaveObsolete: leave)
             guard self.session === session else { return nil }
             switch outcome {
             case .stored, .superseded:

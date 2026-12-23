@@ -1,14 +1,17 @@
 use atem_client::account_key::KeyMode;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 pub const ENVELOPE_VERSION: &str = "e1";
 pub const HASH_VERSION: &str = "h1";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EncryptionCounts {
     pub plaintext: i64,
     pub ciphertext: i64,
     pub obsolete: i64,
+    /// `obsolete` by the kid each field is sealed under.
+    pub obsolete_kids: BTreeMap<String, i64>,
 }
 
 impl EncryptionCounts {
@@ -16,6 +19,24 @@ impl EncryptionCounts {
         self.plaintext += other.plaintext;
         self.ciphertext += other.ciphertext;
         self.obsolete += other.obsolete;
+        for (kid, count) in other.obsolete_kids {
+            *self.obsolete_kids.entry(kid).or_default() += count;
+        }
+    }
+
+    /// The obsolete fields under kids the newest `k_backup` still lists. A
+    /// field under a kid it no longer lists can't move (no device keeps that
+    /// K), so it never holds an `on`.
+    pub fn blocking(&self, listed: &[String]) -> i64 {
+        self.obsolete_kids
+            .iter()
+            .filter(|(kid, _)| listed.contains(kid))
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    fn obsolete_under(kid: &str) -> Self {
+        Self { obsolete: 1, obsolete_kids: BTreeMap::from([(kid.to_string(), 1)]), ..Default::default() }
     }
 }
 
@@ -153,14 +174,23 @@ pub fn transition(
 }
 
 /// Plain fields never block: hosts don't read them, and nothing migrates them.
-pub fn finish(next: EncryptionState, counts: EncryptionCounts) -> Result<EncryptionState, Refused> {
-    if counts.obsolete != 0 {
-        return Err(Refused::MigrationIncomplete { obsolete: counts.obsolete });
+/// Fields under other `listed` kids block, unless the owner chose to leave
+/// them behind (`leave_obsolete`): then they stay, unread, under kids the `on`
+/// retires. Every obsolete field stays counted in `obsolete_fields`.
+pub fn finish(
+    next: EncryptionState,
+    counts: EncryptionCounts,
+    listed: &[String],
+    leave_obsolete: bool,
+) -> Result<EncryptionState, Refused> {
+    let blocking = counts.blocking(listed);
+    if blocking != 0 && !leave_obsolete {
+        return Err(Refused::MigrationIncomplete { obsolete: blocking });
     }
     Ok(EncryptionState {
         plaintext_fields: counts.plaintext,
         ciphertext_fields: counts.ciphertext,
-        obsolete_fields: 0,
+        obsolete_fields: counts.obsolete,
         ..next
     })
 }
@@ -174,10 +204,7 @@ pub fn classify_envelope(value: &str, kid: Option<&str>) -> EncryptionCounts {
             ciphertext: 1,
             ..Default::default()
         },
-        (Some(_), _) => EncryptionCounts {
-            obsolete: 1,
-            ..Default::default()
-        },
+        (Some(found), _) => EncryptionCounts::obsolete_under(found),
         _ => EncryptionCounts {
             plaintext: 1,
             ..Default::default()
@@ -194,10 +221,7 @@ pub fn classify_hash(value: &str, kid: Option<&str>) -> EncryptionCounts {
             ciphertext: 1,
             ..Default::default()
         },
-        (Some(_), _) => EncryptionCounts {
-            obsolete: 1,
-            ..Default::default()
-        },
+        (Some(found), _) => EncryptionCounts::obsolete_under(found),
         _ => EncryptionCounts {
             plaintext: 1,
             ..Default::default()
@@ -268,13 +292,23 @@ mod tests {
     }
 
     #[test]
-    fn finishing_waits_only_for_fields_under_other_kids() {
+    fn finishing_waits_only_for_fields_under_other_listed_kids() {
         let Ok(Step::Finish(next)) = transition(&at("enabling", Some(K1)), KeyMode::On, K1, 2, 1) else { panic!() };
-        let obsolete = EncryptionCounts { obsolete: 2, ciphertext: 3, ..Default::default() };
-        assert_eq!(finish(next.clone(), obsolete), Err(Refused::MigrationIncomplete { obsolete: 2 }));
-        let plain = EncryptionCounts { plaintext: 5, ciphertext: 3, obsolete: 0 };
-        let on = finish(next, plain).unwrap();
+        let listed = [K1.to_string(), K2.to_string()];
+        let mut obsolete = EncryptionCounts { ciphertext: 3, ..Default::default() };
+        for value in [format!("h1.{K2}.{}", "a".repeat(64)), format!("h1.{K2}.{}", "b".repeat(64))] {
+            obsolete.add(classify_hash(&value, Some(K1)));
+        }
+        assert_eq!(finish(next.clone(), obsolete.clone(), &listed, false), Err(Refused::MigrationIncomplete { obsolete: 2 }));
+        let plain = EncryptionCounts { plaintext: 5, ciphertext: 3, ..Default::default() };
+        let on = finish(next.clone(), plain, &listed, false).unwrap();
         assert_eq!((on.mode.as_str(), on.plaintext_fields, on.ciphertext_fields), ("on", 5, 3));
+        // The owner chose to leave the rest behind: they stay, counted.
+        let left = finish(next.clone(), obsolete.clone(), &listed, true).unwrap();
+        assert_eq!((left.mode.as_str(), left.ciphertext_fields, left.obsolete_fields), ("on", 3, 2));
+        // Once a list no longer names K2, its fields are counted but hold nothing.
+        let retired = finish(next, obsolete, &[K1.to_string()], false).unwrap();
+        assert_eq!((retired.mode.as_str(), retired.obsolete_fields), ("on", 2));
     }
 
     #[test]

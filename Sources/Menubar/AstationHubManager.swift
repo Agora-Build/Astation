@@ -815,6 +815,9 @@ class AstationHubManager: ObservableObject {
         return try await coordinator.rotateKey(on: on, manual: true)
     }
 
+    /// The owner's in-app confirmation: finish the switch to `kid` without the rows no host could move.
+    @MainActor func leaveKeyRowsBehind(kid: String) -> Bool { atemKeys.leaveRowsBehind(kid: kid) }
+
     @MainActor func accountKeyStatus() -> AtemKeyStatus {
         guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
               let log = try? coordinator.custodyMembership() else { return .unavailable }

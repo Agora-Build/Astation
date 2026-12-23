@@ -24,6 +24,15 @@ fn append(f: &mut Fixture, action: Action) {
     f.log = next.next;
 }
 
+#[test]
+fn a_put_takes_only_the_leave_obsolete_query() {
+    assert_eq!(leave_obsolete(None).unwrap(), false);
+    assert_eq!(leave_obsolete(Some("leave_obsolete=true")).unwrap(), true);
+    for other in ["leave_obsolete=1", "leave_obsolete=false", "leave=true", "leave_obsolete=true&x=1", ""] {
+        assert_eq!(leave_obsolete(Some(other)).unwrap_err().0, StatusCode::BAD_REQUEST, "{other}");
+    }
+}
+
 fn back_up(f: &mut Fixture, version: u64, kids: &[&str]) {
     let recovery_key = f.keys.public_key(&KeyId::new("recovery")).unwrap();
     append(f, Action::KBackup(KBackupRecord {
@@ -398,8 +407,18 @@ mod postgres {
 
     /// A PUT as the route sends it, with what it would announce.
     async fn put(store: &RecoveryStore, f: &Fixture, signer: &str, s: &SignedStatement) -> (Reply, Option<ReplicaChange>) {
+        put_leaving(store, f, signer, s, false).await
+    }
+
+    async fn put_leaving(
+        store: &RecoveryStore,
+        f: &Fixture,
+        signer: &str,
+        s: &SignedStatement,
+        leave_obsolete: bool,
+    ) -> (Reply, Option<ReplicaChange>) {
         let notice = Notice::default();
-        let command = Command::Put { signer: signer.into(), state: s.clone(), notice: notice.clone() };
+        let command = Command::Put { signer: signer.into(), state: s.clone(), notice: notice.clone(), leave_obsolete };
         let reply = store.perform(&f.log.genesis_hash().to_hex(), "alice", Operation::ManagerState(command)).await;
         let change = notice.lock().unwrap().take();
         (reply, change)
@@ -480,6 +499,55 @@ mod postgres {
         assert_eq!(rows(&pool).await, [pair("phone")]);
         publish_next(&store, &mut f, |f| back_up(f, 3, &[K3])).await;
         assert!(rows(&pool).await.is_empty(), "a k_backup that drops K1 deletes its on");
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated Postgres"]
+    async fn postgres_an_on_the_owner_confirmed_leaves_fields_no_host_migrated() {
+        let database = TestDatabase::migrated(ENV, 2).await;
+        let pool = database.pool.clone();
+        let mut f = fixture();
+        let store = RecoveryStore::postgres(pool.clone());
+        f.publish_for(&store, "alice").await;
+        PgAccountStore::new(pool.clone()).register(ACCOUNT, "alice", "Mac", 1).await.unwrap();
+        let on1 = state(DESK, "on", K1);
+        assert_eq!(put(&store, &f, "desk", &on1).await.0 .0, StatusCode::OK);
+        publish_next(&store, &mut f, |f| back_up(f, 2, &[K2, K1])).await;
+        assert_eq!(put(&store, &f, "desk", &state(DESK, "enabling", K2)).await.0 .0, StatusCode::OK);
+        // A project no host can name: its field stays under K1.
+        memory(&pool, "m-unnamed", &envelope(K1), &hash(K1)).await;
+
+        let on2 = state(DESK, "on", K2);
+        let (reply, change) = put(&store, &f, "desk", &on2).await;
+        assert_eq!(refusal(&reply), (StatusCode::CONFLICT, &json!("migration_incomplete")), "unconfirmed, it still waits");
+        assert_eq!(change, None);
+        let (reply, change) = put_leaving(&store, &f, "desk", &on2, true).await;
+        assert_eq!(reply.1 .0, record(None, Some(&on2)));
+        assert_eq!(change.map(|c| (c.mode, c.kid)), Some(("on".into(), K2.into())));
+        assert_eq!(replica(&pool).await, Some(("on".into(), K2.into())));
+        let counted = PgAccountStore::new(pool.clone()).encryption_state(ACCOUNT).await.unwrap();
+        assert_eq!(counted.obsolete_fields, 2, "the fields left behind stay, under the retired K1");
+        // Another manager's on for the same kid needs no confirmation: the account is already on.
+        let (reply, change) = put(&store, &f, "phone", &state(PHONE, "on", K2)).await;
+        assert_eq!((reply.0, change), (StatusCode::OK, None));
+
+        // The next k_backup no longer lists K1, so its fields hold nothing; a
+        // field under the still-listed K2 does.
+        publish_next(&store, &mut f, |f| back_up(f, 3, &[K3, K2])).await;
+        assert_eq!(put(&store, &f, "desk", &state(DESK, "enabling", K3)).await.0 .0, StatusCode::OK);
+        memory(&pool, "m-named", &envelope(K2), &hash(K2)).await;
+        let on3 = state(DESK, "on", K3);
+        let (reply, change) = put(&store, &f, "desk", &on3).await;
+        assert_eq!((reply.0, &reply.1 .0["error"]), (StatusCode::CONFLICT, &json!({"code": "migration_incomplete", "obsolete_fields": 2})));
+        assert_eq!(change, None);
+        memory(&pool, "m-named", &envelope(K3), &hash(K3)).await;
+        let (reply, change) = put(&store, &f, "desk", &on3).await;
+        assert_eq!(reply.0, StatusCode::OK);
+        assert_eq!(change.map(|c| (c.mode, c.kid)), Some(("on".into(), K3.into())));
+        let counted = PgAccountStore::new(pool.clone()).encryption_state(ACCOUNT).await.unwrap();
+        assert_eq!(counted.obsolete_fields, 2, "K1's fields stay counted");
+        drop(store);
         database.cleanup().await;
     }
 

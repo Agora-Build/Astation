@@ -122,10 +122,10 @@ final class RemoteKeyCustodianTests: XCTestCase {
     }
 
     private func custodian(_ device: String = "dev-mac", keys: [String]? = nil, states: [String] = [],
-                           retired: Set<String> = [], committed: String? = nil) throws -> Custodian {
+                           retired: Set<String> = [], committed: String? = nil, leaveRowsFor: String? = nil) throws -> Custodian {
         let all = try v.keys
         return Custodian(device: device, keys: keys.map { names in all.filter { names.contains($0.key) } } ?? all,
-            states: try states.map(v.known), retired: retired, committed: committed)
+            states: try states.map(v.known), retired: retired, committed: committed, leaveRowsFor: leaveRowsFor)
     }
 
     private func head(_ seq: Int, device: String = "dev-mac") throws -> Custodian.Head {
@@ -450,6 +450,25 @@ final class RemoteKeyCustodianTests: XCTestCase {
             .put(state: .send(try v.known("S5")), grants: []), "a later report that left none")
         XCTAssertNotNil(try subject.put(.put(state: .send(try v.known("S5")), grants: []), info: none, log: log,
             signer: signer("dev-mac")))
+    }
+
+    func testTheOwnersChoiceLetsAnOnPastAReportThatLeftRows() throws {
+        let log = try v.log(head: 11), two = try head(11)
+        let left = try v.info("migrating_with_rows_left")
+        XCTAssertEqual(try custodian(states: ["S4"], leaveRowsFor: v.kid1).answer(left, host: "host-a", head: two),
+            .nothing(.rowsLeft(37)), "a choice for another kid changes nothing")
+        let subject = try custodian(states: ["S4"], leaveRowsFor: v.kid2)
+        XCTAssertEqual(subject.answer(left, host: "host-a", head: two), .put(state: .sign(.on, kid: v.kid2), grants: []))
+        XCTAssertNotNil(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: left, log: log,
+            signer: signer("dev-mac")))
+        XCTAssertEqual(signatures, 1)
+        // The report must still check.
+        var bad = left
+        bad.migration?.keyProof = String(repeating: "0", count: 64)
+        XCTAssertEqual(subject.answer(bad, host: "host-a", head: two), .nothing(.reportRefused))
+        XCTAssertThrowsError(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: bad, log: log,
+            signer: signer("dev-mac")))
+        XCTAssertEqual(signatures, 1)
     }
 
     func testAnOnThatCountsRetiresTheOlderKidsForGood() throws {

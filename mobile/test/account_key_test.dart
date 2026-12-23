@@ -47,11 +47,39 @@ class _KeyGateway extends ManagerGateway {
     String genesis,
     String kid,
   ) async => shown.add((context, account, genesis, kid));
+
+  final left = <(String, String)>[];
+
+  @override
+  Future<bool> leaveKeyRowsBehind(String context, String kid) async {
+    left.add((context, kid));
+    final key = keyStatus!;
+    keyStatus = KeyStatus(
+      key.state,
+      kid: key.kid,
+      hostsOn: key.hostsOn,
+      hosts: key.hosts,
+      rowsLeft: key.rowsLeft,
+      leavingRows: true,
+    );
+    // Native's book changed: the next read is a new revision.
+    revision++;
+    return true;
+  }
 }
+
+const _rowsLeft = KeyStatus(
+  KeyStatusState.rotating,
+  kid: _rotated,
+  hostsOn: 0,
+  hosts: 1,
+  rowsLeft: 37,
+);
 
 final _statusTile = find.byKey(const ValueKey('account-key-status'));
 final _showTile = find.byKey(const ValueKey('show-encryption-recovery-key'));
 final _staleNote = find.byKey(const ValueKey('recovery-key-stale'));
+final _leaveTile = find.byKey(const ValueKey('leave-key-rows'));
 
 Future<void> _show(
   WidgetTester tester,
@@ -177,6 +205,140 @@ void main() {
       stale: true,
     );
     expect(find.text(_stale), findsNothing);
+  });
+
+  testWidgets('Leave rows behind shows only for rows left, on a manager', (
+    tester,
+  ) async {
+    final gateway = _KeyGateway();
+    await launch(tester, gateway, null);
+    await tapTab(tester, 'Account');
+    for (final status in statuses) {
+      await _show(tester, gateway, status: status);
+      expect(_leaveTile, findsNothing, reason: status.text);
+    }
+    await _show(tester, gateway, status: _rowsLeft);
+    expect(_leaveTile, findsOneWidget);
+    expect(
+      find.text(
+        "Rotating to key $_rotated. 0 of 1 host is on it. 37 rows can't move to the new key: no host knows their project.",
+      ),
+      findsOneWidget,
+    );
+    await _show(
+      tester,
+      gateway,
+      status: const KeyStatus(
+        KeyStatusState.rotating,
+        kid: _rotated,
+        hostsOn: 0,
+        hosts: 1,
+        rowsLeft: 37,
+        leavingRows: true,
+      ),
+    );
+    expect(_leaveTile, findsNothing);
+    gateway.managesList = false;
+    await _show(tester, gateway, status: _rowsLeft);
+    expect(_leaveTile, findsNothing);
+  });
+
+  testWidgets('Cancel leaves the rows; Leave behind passes the kid', (
+    tester,
+  ) async {
+    final gateway = _KeyGateway();
+    await launch(tester, gateway, null);
+    await tapTab(tester, 'Account');
+    await _show(tester, gateway, status: _rowsLeft);
+    await tester.ensureVisible(_leaveTile);
+    await tester.tap(_leaveTile);
+    await tester.pumpAndSettle();
+    expect(find.text('Leave 37 rows behind?'), findsOneWidget);
+    expect(
+      find.text(
+        "No host knows the project these rows belong to, so they can't move to the new key. They stay on Station, but no device or host can read them again. The key switch then finishes.",
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave 37 rows behind?'), findsNothing);
+    expect(gateway.left, isEmpty);
+    expect(_leaveTile, findsOneWidget);
+
+    await tester.tap(_leaveTile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Leave behind'));
+    await tester.pumpAndSettle();
+    expect(gateway.left, [('preview-0', _rotated)]);
+    expect(gateway.shown, isEmpty);
+    // The status reads again: the rows are being left behind.
+    expect(_leaveTile, findsNothing);
+    expect(
+      find.text(
+        'Rotating to key $_rotated. 0 of 1 host is on it. The rows no host could move are being left behind.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('one row reads as one', (tester) async {
+    final gateway = _KeyGateway();
+    await launch(tester, gateway, null);
+    await tapTab(tester, 'Account');
+    await _show(
+      tester,
+      gateway,
+      status: const KeyStatus(
+        KeyStatusState.rotating,
+        kid: _rotated,
+        hostsOn: 0,
+        hosts: 1,
+        rowsLeft: 1,
+      ),
+    );
+    await tester.ensureVisible(_leaveTile);
+    await tester.tap(_leaveTile);
+    await tester.pumpAndSettle();
+    expect(find.text('Leave 1 row behind?'), findsOneWidget);
+  });
+
+  group('leaveKeyRowsBehind', () {
+    late _KeyGateway gateway;
+    late WorkspaceController controller;
+    setUp(() async {
+      gateway = _KeyGateway()..keyStatus = _rowsLeft;
+      controller = WorkspaceController(gateway);
+      await controller.start();
+    });
+    tearDown(() async {
+      controller.dispose();
+      await gateway.dispose();
+    });
+
+    test('refuses when the key or its rows changed since review', () async {
+      final reviewed = controller.snapshot!;
+      gateway
+        ..keyStatus = const KeyStatus(KeyStatusState.on, kid: _rotated)
+        ..emit();
+      await pumpEventQueue();
+      await controller.leaveKeyRowsBehind(reviewed);
+      gateway
+        ..keyStatus = _rowsLeft
+        ..managesList = false
+        ..emit();
+      await pumpEventQueue();
+      await controller.leaveKeyRowsBehind(reviewed);
+      expect(gateway.left, isEmpty);
+
+      gateway
+        ..managesList = true
+        ..emit();
+      await pumpEventQueue();
+      await controller.leaveKeyRowsBehind(reviewed);
+      expect(gateway.left, [('preview-0', _rotated)]);
+      expect(controller.snapshot!.keyStatus!.leavingRows, isTrue);
+    });
   });
 
   group('showEncryptionRecoveryKey', () {

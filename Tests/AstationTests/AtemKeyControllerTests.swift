@@ -20,7 +20,11 @@ final class AtemKeyControllerTests: XCTestCase {
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
-        func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
+        /// The `leaveObsolete` flag of each store, in order.
+        var leaving: [Bool] = []
+        func storeKeyState(_ state: KeySignedState, genesis: String, signer: String, leaveObsolete: Bool) async throws
+            -> RemoteKeyStateStore {
+            leaving.append(leaveObsolete)
             if fails { throw RemoteCustodyStationError.unavailable }
             if outcome == .stored { stored.append(state) }
             return outcome
@@ -268,6 +272,41 @@ final class AtemKeyControllerTests: XCTestCase {
             state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
         try await settle { lastIsPut }
         XCTAssertEqual(try lastPut().state?.mode, .on)
+    }
+
+    func testTheOwnersChoiceSendsOnPastRowsLeftAndTheStationLeavesThemBehind() async throws {
+        try await committedEnabling()
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        var get = try XCTUnwrap(lastGet)
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(lastIsPut)
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37))
+
+        XCTAssertFalse(keys.leaveRowsBehind(kid: kid1), "only the current kid")
+        XCTAssertTrue(keys.leaveRowsBehind(kid: kid2))
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37, leavingRows: true))
+        get = try XCTUnwrap(lastGet, "every ready host is asked again")
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        try await settle { lastIsPut }
+        XCTAssertEqual(try lastPut().state?.mode, .on)
+        XCTAssertEqual(station.leaving, [false, true], "only the on asks the Station to leave fields behind")
+        keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: .applied, grants: [])))
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
+        XCTAssertTrue(book?.retired.contains(kid1) == true)
+    }
+
+    func testABookSavedBeforeRowsLeftStillReads() throws {
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(AtemKeyBook(genesis: genesis))) as? [String: Any])
+        for key in ["rowsLeft", "rowsLeftKid", "leaveRowsFor"] { saved[key] = nil }
+        let book = try JSONDecoder().decode(AtemKeyBook.self, from: JSONSerialization.data(withJSONObject: saved))
+        XCTAssertNil(book.leaveRowsFor)
+        XCTAssertEqual(book.rowsLeft(kid: kid2, hosts: ["host-a"]), 0)
     }
 
     func testAPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() async throws {
@@ -526,6 +565,10 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertEqual(AtemKeyStatus.read(log: try log(12), book: book, hosts: ["host-a"], due: true),
             .rotationFailed("The Station is unavailable."))
         XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).text, "Rotating to key 7a3c9e10. 1 of 3 hosts are on it.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13).text,
+            "Rotating to key 7a3c9e10. 1 of 3 hosts are on it. 13 rows can't move to the new key: no host knows their project.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13, leavingRows: true).text,
+            "Rotating to key 7a3c9e10. 1 of 3 hosts are on it. The rows no host could move are being left behind.")
     }
 
     func testOnlyAShownRecoveryKeyForAnOlderKidIsOutOfDate() {

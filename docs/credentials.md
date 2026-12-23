@@ -136,7 +136,10 @@ The first key comes with the account's first backup and is On at once. After
 a device or host is removed, Astation rotates the key without asking; each
 host moves to the new key in the background while it is connected, and
 Settings counts the hosts on it. **Rotate Key…** starts the same rotation and
-asks you to approve the backup. See
+asks you to approve the backup. When a host reports rows it can't move (no host
+knows their project), Settings shows the count and **Leave Rows Behind…**.
+After you confirm, the switch finishes; those rows stay on Station, but no
+device or host can read them again. See
 [account encryption on the Mac](../designs/e2e-encryption.md).
 
 The relay is transport/storage, not the authority for device identity or
