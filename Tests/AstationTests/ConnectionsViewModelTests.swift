@@ -135,7 +135,7 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(AtemClientListModel.summary(rows), "1 Available · 1 Offline", "an unknown status isn't counted")
     }
 
-    func testSummaryCountsConnectingWithoutItsEllipsis() {
+    func testSummaryCountsConnectingWithItsLabel() {
         let rows = AtemClientListModel.hostRows(online: [], listed: ["a", "b"], status: { _ in .connecting })
         XCTAssertEqual(AtemClientListModel.summary(rows), "2 Connecting…")
     }
