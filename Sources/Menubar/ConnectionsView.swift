@@ -465,10 +465,8 @@ private struct AgentListPanel: View {
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
                     // Until Station first answers, nothing says whether the host is there.
-                    if status == nil {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text(offline ? RemoteHostStatus.offline.label : RemoteHostStatus.available.label)
+                    if let status {
+                        Text(status.label)
                             .font(.headline)
                         Text(notice ?? (offline ? StationChannelSocket.notConnected
                             : "This host is connected to Station. Its agents open here once you confirm with Touch ID or your password."))
@@ -476,6 +474,8 @@ private struct AgentListPanel: View {
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                             .textSelection(.enabled)
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
                     if status != nil, !offline {
                         Button(notice == nil ? "Connect" : "Retry") {
