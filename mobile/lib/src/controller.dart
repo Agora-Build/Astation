@@ -78,6 +78,8 @@ class WorkspaceController extends ChangeNotifier {
   // A launch or return owes one reconnect, retried as state arrives until
   // the sign-in and saved chats are there to choose a host.
   bool _owesReconnect = true;
+  // The reconnect waits for Station to say which hosts it reaches.
+  bool _reconnectWaits = false;
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   Timer? _expiry;
   int _hostLists = 0;
@@ -985,6 +987,8 @@ class WorkspaceController extends ChangeNotifier {
         !_reopenChat ||
         machine == null ||
         machine.status == HostStatus.connecting ||
+        // Confirming a host Station doesn't reach would be in vain.
+        machine.status == HostStatus.offline ||
         machine.trustGeneration != target.trustGeneration ||
         machine.status == HostStatus.connected) {
       return;
@@ -1793,6 +1797,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setForeground(bool value) async {
     foreground = value;
     _owesReconnect = value;
+    _reconnectWaits = false;
     if (!value) _generation++;
     _watchHostPresence();
     notifyListeners();
@@ -1809,33 +1814,53 @@ class WorkspaceController extends ChangeNotifier {
 
   /// Leaving the app closes the host connection, and a launch starts
   /// without one. Bring back the host chosen in Agents, else the last one
-  /// connected, else the newest chat's, so nothing needs Reconnect.
+  /// connected, else the newest chat's, so nothing needs Reconnect. A host
+  /// Station doesn't reach is passed over: confirming it would be in vain.
   Future<void> _reconnect() async {
     final chosen = selectedHost;
     final state = snapshot;
-    final id = chosen ?? _lastOnline ?? recentChats.firstOrNull?.target.host;
-    final machine = id == null ? null : host(id);
-    final trust = machine?.trustGeneration;
     if (_disposed ||
         !_owesReconnect ||
         !foreground ||
-        id == null ||
         state == null ||
         state.nativeScreen ||
         !state.enrolled ||
-        state.account == null ||
-        machine == null ||
-        trust == null) {
+        state.account == null) {
       return;
     }
-    _owesReconnect = false;
     // One host connects at a time: never displace one that is up.
     bool up(HostSummary item) =>
         item.status == HostStatus.connected ||
         item.status == HostStatus.connecting;
-    if (up(machine) || (chosen == null && state.hosts.any(up))) return;
+    HostSummary? machine;
+    var listed = false;
+    for (final id in {
+      ?chosen,
+      ?_lastOnline,
+      for (final chat in recentChats) chat.target.host,
+    }) {
+      final candidate = host(id);
+      if (candidate == null || candidate.trustGeneration == null) continue;
+      listed = true;
+      if (candidate.status == null) {
+        _waitForPresence(true);
+        return;
+      }
+      if (candidate.status == HostStatus.offline) continue;
+      machine = candidate;
+      break;
+    }
+    if (!listed) return;
+    _owesReconnect = false;
+    _waitForPresence(false);
+    if (machine == null ||
+        up(machine) ||
+        (machine.id != chosen && state.hosts.any(up))) {
+      return;
+    }
+    final id = machine.id;
     try {
-      await gateway.connectHost(state.context, id, trust);
+      await gateway.connectHost(state.context, id, machine.trustGeneration!);
     } catch (failure) {
       // Only a host the user chose reports here; a chat card shows the rest.
       if (!_disposed &&
@@ -1847,13 +1872,20 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _waitForPresence(bool value) {
+    if (_reconnectWaits == value) return;
+    _reconnectWaits = value;
+    _watchHostPresence();
+  }
+
   void clearError() {
     error = null;
     notifyListeners();
   }
 
   /// A host list came on screen or left it. Station is asked which hosts it
-  /// reaches only while one shows, in front.
+  /// reaches only while one shows, or a reconnect waits for the answer, in
+  /// front.
   void showHostList(bool shown) {
     _hostLists += shown ? 1 : -1;
     _watchHostPresence();
@@ -1864,7 +1896,10 @@ class WorkspaceController extends ChangeNotifier {
     if (_disposed || state == null) return;
     final watch = (
       state.context,
-      _hostLists > 0 && foreground && state.enrolled && !state.nativeScreen,
+      (_hostLists > 0 || _reconnectWaits) &&
+          foreground &&
+          state.enrolled &&
+          !state.nativeScreen,
     );
     final previous = _presenceWatch;
     _presenceWatch = watch;

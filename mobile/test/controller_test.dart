@@ -623,13 +623,71 @@ void main() {
             name: 'Truck-1234567-89abcdef',
             platform: 'Atem host',
             trustGeneration: 1,
-            status: HostStatus.offline,
+            status: HostStatus.available,
           ),
         ]
         ..emit();
       await Future<void>.delayed(Duration.zero);
       await controller.setForeground(true);
       expect(gateway.connects, ['Truck-1234567-89abcdef']);
+    });
+
+    test('a return passes over a chosen host Station doesn\'t reach', () async {
+      const old = 'Old-1234567-89abcdef';
+      final (launched, app) = await launch(
+        (g) => g.extraHosts = const [
+          HostSummary(
+            id: old,
+            name: old,
+            platform: 'Atem host',
+            trustGeneration: 1,
+            status: HostStatus.offline,
+          ),
+        ],
+      );
+      // Genie is up at launch, so it is the last one connected.
+      await app.selectHost(app.host(old)!);
+      expect(app.selectedHost, old);
+      await app.setForeground(false);
+      launched
+        ..genieOnline = false
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await app.setForeground(true);
+      expect(launched.connects, ['genie-preview']);
+    });
+
+    test('a return asks nothing for a host Station doesn\'t reach', () async {
+      final (launched, app) = await launch((_) {});
+      await app.setForeground(false);
+      launched
+        ..genieOnline = false
+        ..genieAway = HostStatus.offline
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await app.setForeground(true);
+      expect(launched.connects, isEmpty);
+      expect(launched.presenceWatches, isEmpty);
+    });
+
+    test('a return waits for Station to say it reaches the host', () async {
+      final (launched, app) = await launch((_) {});
+      final context = launched.state().context;
+      await app.setForeground(false);
+      launched
+        ..genieOnline = false
+        ..genieAway = null
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await app.setForeground(true);
+      expect(launched.connects, isEmpty);
+      expect(launched.presenceWatches.last, (context, true));
+      launched
+        ..genieAway = HostStatus.available
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      expect(launched.presenceWatches.last, (context, false));
     });
 
     test('closing Pair an Atem brings the host back', () async {
