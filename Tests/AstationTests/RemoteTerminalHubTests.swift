@@ -54,6 +54,7 @@ final class TerminalHubFixture {
     let sockets = TerminalHubSockets()
     var socket: TerminalHubSocket { sockets.current }
     let workspaceNotifications = NotificationCenter()
+    let screenNotifications = NotificationCenter()
     let directory: URL
     let defaults: UserDefaults
     let suite = "Astation.terminal-hub.\(UUID().uuidString)"
@@ -108,7 +109,7 @@ final class TerminalHubFixture {
             relayIdentityKeyManager: manager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: identity, sessionJournal: journal, makeIdentityRelayTask: { _ in sockets.makeIdentity() },
             makePairingRelayTask: { _ in sockets.pairing }, workspaceNotifications: workspaceNotifications,
-            prepareR9Channel: prepareR9Channel, stationRouteCodec: stationRouteCodec, loadStationRouteAnchor: loadStationRouteAnchor,
+            screenNotifications: screenNotifications, prepareR9Channel: prepareR9Channel, stationRouteCodec: stationRouteCodec, loadStationRouteAnchor: loadStationRouteAnchor,
             stationConnector: stationConnector)
     }
 
@@ -537,6 +538,22 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertFalse(delivered)
         XCTAssertEqual(f.hub.remoteAccessBlockReason(for: f.clientId), .identityUnavailable)
         XCTAssertFalse(f.hub.sendTerminalMessage(.list, to: route))
+    }
+
+    func testAHostThatConnectedWhileLockedGetsItsSessionAtUnlock() async throws {
+        let f = try TerminalHubFixture()
+        try await f.start()
+        f.identityStorage.failRead = true
+        try await f.authenticate()
+        XCTAssertNil(f.hub.sessionStatusByClientId[f.clientId], "verification is unreadable while locked")
+        f.identityStorage.failRead = false
+        f.screenNotifications.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await f.drain()
+        XCTAssertNotNil(f.hub.sessionStatusByClientId[f.clientId], "the session starts as it would have at connect")
+        let client = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
+        f.screenNotifications.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await f.drain()
+        XCTAssertTrue(f.hub.sessionClient(for: f.clientId) === client, "a later unlock keeps the session it has")
     }
 
     func testRetiredAgentListIsReadAndIgnored() async throws {

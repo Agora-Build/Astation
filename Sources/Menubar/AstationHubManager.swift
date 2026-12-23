@@ -3410,10 +3410,19 @@ class AstationHubManager: ObservableObject {
             self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
             // The verification identity reads only while unlocked; a host checked while locked showed it
-            // unavailable until something else changed. Recheck without opening any channel.
+            // unavailable until something else changed, and one that connected while locked got no session.
             self.refreshSessionConnections()
+            self.startSessionsMissedWhileLocked()
             self.objectWillChange.send()
             self.terminalConnectionsDidChange?()
+        }
+    }
+
+    /// A connected Atem's session starts as it does at connect. The owner's confirmation for its channel still
+    /// waits until Astation is in front.
+    private func startSessionsMissedWhileLocked() {
+        for client in connectedClients where client.clientType == "Atem" && nativeSessionClients[client.id] == nil {
+            requestAgentList(from: client.id)
         }
     }
 
