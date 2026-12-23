@@ -163,7 +163,7 @@ final class PhoneHostPairingViewController: UIViewController {
     } else {
       input.resignFirstResponder()
       do {
-        pairing = try applicant.beginHostPairing(code: input.text ?? "", label: UIDevice.current.model,
+        pairing = try applicant.beginHostPairing(code: input.text ?? "", label: PhoneDeviceName.current,
           current: { [weak self] in self?.valid(id) == true }, observe: { [weak self] state in
             guard let self, valid(id) else { return }
             render(state)

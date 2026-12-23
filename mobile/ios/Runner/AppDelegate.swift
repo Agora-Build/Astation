@@ -22,6 +22,22 @@ import AtemClient
 }
 
 /// Reads `--astation-open <target>` from a development launch. Flutter knows the target names.
+/// This phone's name on Station and in new device-list entries: the owner's, else the real one (a release
+/// build with Apple's user-assigned-device-name entitlement), else the model, such as "iPhone 16 Pro".
+enum PhoneDeviceName {
+  static var current: String {
+    var info = utsname()
+    uname(&info)
+    let hardware: String = withUnsafeBytes(of: &info.machine) { bytes in
+      String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }
+    let simulated: String? = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
+    let saved: String? = UserDefaults.standard.string(forKey: RemotePhoneName.defaultsKey)
+    return RemotePhoneName.resolve(custom: saved, system: UIDevice.current.name, generic: UIDevice.current.model,
+      machine: simulated ?? hardware)
+  }
+}
+
 enum PhoneOpenTarget {
   static func requested(in arguments: [String]) -> String? {
     guard let flag = arguments.firstIndex(of: "--astation-open"), flag + 1 < arguments.count else { return nil }
@@ -60,6 +76,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
   private var homeGeneration = UUID()
+  /// Changed to end only the home link, so its next registration carries a new device name.
+  private var homeLink = UUID()
   /// Hosts the running home link has authenticated (`homeSettled`).
   private var homeHosts: Set<String> = []
   private var custody: RemotePhoneCustody?
@@ -317,7 +335,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
        return account
      } as Any? ?? NSNull(),
      "access": access,
-     "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
+     "deviceName": PhoneDeviceName.current, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
      "deviceListHead": deviceListHead as Any? ?? NSNull(),
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
@@ -449,23 +467,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         homeOwner = owner
       }
       guard !applicant.wasRemoved() else { return }
-      let generation = homeGeneration
+      let generation = homeGeneration, link = homeLink
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
-        return self.homeGeneration == generation && self.accountLogin === login && login.subject == owner
-          && UIApplication.shared.isProtectedDataAvailable
+        return self.homeGeneration == generation && self.homeLink == link && self.accountLogin === login
+          && login.subject == owner && UIApplication.shared.isProtectedDataAvailable
       }
       let custody = self.custody ?? makeCustody()
       applicant.custody = custody
       homeTask = Task { [weak self] in
-        defer { if self?.homeGeneration == generation { self?.homeTask = nil } }
+        defer { if self?.homeGeneration == generation, self?.homeLink == link { self?.homeTask = nil } }
         var delay = 1
         while current() && !Task.isCancelled {
           let start = ProcessInfo.processInfo.systemUptime
           // A new home link challenges every host again.
           self?.homeHosts = []
           do {
-            try await applicant.serveHome(label: UIDevice.current.model, current: current, hostAuthenticated: { [weak self] host in
+            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, hostAuthenticated: { [weak self] host in
               if current() { self?.homeHosts.insert(host) }
             })
           } catch {
@@ -921,6 +939,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       selectServer(environment: selected, station: savedStation(for: selected), reply: reply)
+    case "renameDevice":
+      guard args["context"] as? String == contextID, let name = args["name"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Open This device again.", details: nil)); return
+      }
+      if let failure = renameDevice(name) { reply(failure); return }
+      revision += 1
+      reply(nil)
+      sink?(snapshot())
     case "selectStation":
       guard args["context"] as? String == contextID, let station = args["station"] as? String else {
         reply(FlutterError(code: "context_changed", message: "Open Station settings again.", details: nil)); return
@@ -1337,7 +1363,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                   let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
               $0.device == id && $0.genesis == genesis && $0.head == head && !$0.roles.contains("manage")
             }) == true else { throw RemoteRecoveryError.requiresReview }
-            status = try await device.offerManagerAccess(to: id, name: Self.offerName, current: current) {
+            status = try await device.offerManagerAccess(to: id, name: PhoneDeviceName.current, current: current) {
               await self.confirmManagerAction("Offer manager access to \(id).", current: current)
             }
           } else {
@@ -1811,13 +1837,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  /// The name the offered device shows. Station refuses control and format characters.
-  private static var offerName: String {
-    let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let valid = !name.isEmpty && name.utf8.count <= 80 && !name.unicodeScalars.contains {
-      $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+  /// Saves the owner's name (empty restores the phone's own) and registers it with Station again.
+  private func renameDevice(_ input: String) -> FlutterError? {
+    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      UserDefaults.standard.removeObject(forKey: RemotePhoneName.defaultsKey)
+    } else if let name = RemotePhoneName.checked(input) {
+      UserDefaults.standard.set(name, forKey: RemotePhoneName.defaultsKey)
+    } else {
+      return FlutterError(code: "invalid_name",
+        message: "Use a shorter name, without tabs, line breaks or other control characters.", details: nil)
     }
-    return valid ? name : "iPhone"
+    if homeTask != nil {
+      homeLink = UUID()
+      homeTask?.cancel()
+      homeTask = nil
+      resumeHome()
+    }
+    return nil
   }
 
   private static func offerPresentation(_ status: RemotePhoneManagerOfferStatus) -> [String: Any] {

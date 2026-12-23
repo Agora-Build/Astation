@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'controller.dart';
 import 'models.dart';
+import 'note.dart';
 import 'theme.dart';
 import 'reveal.dart';
 
@@ -255,4 +257,96 @@ Future<void> showDeviceAccess(
       ),
     ),
   );
+}
+
+/// This phone's name as Station and new device-list entries show it, with a
+/// rename action.
+class DeviceNameRow extends StatelessWidget {
+  const DeviceNameRow({super.key, required this.controller});
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => Row(
+      children: [
+        Expanded(
+          child: Text(
+            controller.snapshot?.deviceName ?? '',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+          ),
+        ),
+        IconButton(
+          key: const ValueKey('rename-device'),
+          tooltip: 'Rename this device',
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: controller.busy
+              ? null
+              : () => _renameDevice(context, controller),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _renameDevice(
+  BuildContext context,
+  WorkspaceController controller,
+) async {
+  var input = controller.snapshot?.deviceName ?? '';
+  String? message;
+  var saving = false;
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => StatefulBuilder(
+      builder: (dialog, change) {
+        Future<void> save() async {
+          change(() => saving = true);
+          final failure = await controller.renameDevice(input);
+          if (!dialog.mounted) return;
+          if (failure == null) {
+            Navigator.pop(dialog, true);
+          } else {
+            change(() {
+              saving = false;
+              message = failure;
+            });
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('Device name'),
+          content: TextFormField(
+            key: const ValueKey('device-name-field'),
+            initialValue: input,
+            autofocus: true,
+            // The core's limit, without a counter crowding the hint.
+            inputFormatters: [LengthLimitingTextInputFormatter(64)],
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              helperText: 'Your Mac and other devices show this name. Leave it empty to use the phone’s own.',
+              helperMaxLines: 3,
+              errorText: message,
+              errorMaxLines: 2,
+            ),
+            onChanged: (value) => input = value,
+            onFieldSubmitted: (_) {
+              if (!saving) save();
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: saving ? null : save,
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  if (saved == true && context.mounted) showNote(context, 'Device name saved');
 }

@@ -234,7 +234,7 @@ final class PhoneManagerAccessViewController: UIViewController {
       let active = { self.visible && self.generation == id && !Task.isCancelled }
       defer { if generation == id { operation = nil; authentication = nil } }
       do {
-        let value = try await applicant.managerAccess(action, name: UIDevice.current.name, current: active) {
+        let value = try await applicant.managerAccess(action, name: PhoneDeviceName.current, current: active) {
           guard active() else { return false }
           let auth = LAContext()
           self.authentication = auth

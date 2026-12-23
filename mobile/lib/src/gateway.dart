@@ -205,6 +205,10 @@ abstract class AstationGateway {
   /// Once the verified list removed this phone, forgets its enrollment and
   /// device identity so setup starts over as a new device.
   Future<void> forgetRemovedDevice(String context, String account);
+
+  /// Names this phone for Station and new device-list entries; an empty
+  /// [name] restores the phone's own.
+  Future<void> renameDevice(String context, String name);
   Future<void> pairHost(String context);
 
   /// Sends [text] as a task to [target] through [route]; answers its ID.
@@ -868,6 +872,9 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'account': account,
       });
+  @override
+  Future<void> renameDevice(String context, String name) =>
+      _invoke<void>('renameDevice', {'context': context, 'name': name});
   @override
   Future<String> sendTask(
     String context,

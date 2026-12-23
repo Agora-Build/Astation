@@ -1253,6 +1253,8 @@ class AstationHubManager: ObservableObject {
         }, closed: { [weak self] host, link, reason in self?.stationLinkClosed(host: host, link: link, reason: reason) })
     /// Hosts on the committed signed device list, which the Connections list offers through Station.
     @Published private(set) var listedHostIDs: [String] = []
+    /// The Astation that signed each listed host's newest add_host.
+    @Published private(set) var hostPairingSigners: [String: String] = [:]
     @Published private(set) var stationSessionHosts: Set<String> = []
     /// Why a Station session could not start, by host, until the owner retries.
     @Published private(set) var stationHostNotices: [String: String] = [:]
@@ -3000,21 +3002,30 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func refreshListedHosts() {
-        var hosts: [String] = [], genesis: String?
+        var hosts: [String] = [], genesis: String?, signers: [String: String] = [:]
         if let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, coordinator.relayURL == stationRelayUrl,
            let log = try? coordinator.custodyMembership(), log.accountId() == coordinator.accountID, log.frozen() == nil,
            let member = log.member(deviceId: coordinator.managerID), member.kind == "native", member.status == .active,
            member.roles.contains("view") {
             hosts = (try? RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)) ?? []
             genesis = log.genesisHash()
+            signers = HostPairing.signers(entries: log.entries()).filter { hosts.contains($0.key) }
         }
         listedGenesis = genesis
         if hosts != listedHostIDs { listedHostIDs = hosts }
+        if signers != hostPairingSigners { hostPairingSigners = signers }
         updateStationPresence()
+    }
+
+    /// "Paired on …" for a listed host, named as Station's device list names the Astation that paired it.
+    func pairedOnLabel(host: String) -> String {
+        HostPairing.label(signer: hostPairingSigners[host], thisMac: AstationIdentity.shared.id, devices: relayAccountDevices)
     }
 
     /// Station is asked which listed hosts it reaches only while a host list is on screen.
     @MainActor func hostListVisible(_ visible: Bool) {
+        // Phones can rename themselves on Station, so reread the device names each time the list opens.
+        if visible, !hostListShown { requestRelayAccountState() }
         hostListShown = visible
         updateStationPresence()
     }
@@ -3395,6 +3406,11 @@ class AstationHubManager: ObservableObject {
             self.unlocksSeen += 1
             self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
+            // The verification identity reads only while unlocked; a host checked while locked showed it
+            // unavailable until something else changed. Recheck without opening any channel.
+            self.refreshSessionConnections()
+            self.objectWillChange.send()
+            self.terminalConnectionsDidChange?()
         }
     }
 

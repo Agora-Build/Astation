@@ -43,6 +43,40 @@ final class HostStatusTests: XCTestCase {
         XCTAssertEqual(HostRoute.of(clientID: "socket-1"), .thisMac)
     }
 
+    func testThePairingIsTheNewestAddHostsSigner() throws {
+        func entry(_ body: [String: Any]) throws -> String {
+            let json = try JSONSerialization.data(withJSONObject: ["body": body, "sig": String(repeating: "A", count: 86)])
+            return String(decoding: json, as: UTF8.self)
+        }
+        func addHost(_ host: String, by signer: String) throws -> String {
+            try entry(["type": "atem-membership-entry", "v": 1, "account_id": "account-a", "seq": 2,
+                "prev_hash": String(repeating: "0", count: 64), "action": "add_host", "signer": signer, "signed_at": 1,
+                "host": ["host_id": host, "host_trust_gen": 1, "host_key": ["alg": "ed25519", "pub": "AA"]]])
+        }
+        let entries = try [addHost("truck", by: "mac"), addHost("genie", by: "mac"), addHost("genie", by: "phone"),
+            entry(["type": "atem-membership-entry", "v": 1, "action": "remove_host", "signer": "mac",
+                "host_id": "truck"]), "not json"]
+        XCTAssertEqual(HostPairing.signers(entries: entries), ["truck": "mac", "genie": "phone"],
+            "a host re-paired on another device counts as paired there")
+    }
+
+    func testThePairingIsNamedAsStationNamesThatAstation() {
+        func device(_ id: String, _ label: String) -> RelayAccountDevice {
+            RelayAccountDevice(astationId: id, label: label, dataAccount: "account-a", registeredAt: 1, lastSeenAt: 1, online: true)
+        }
+        let devices = [device("mac", "Brents-Working-Truck"), device("phone", "iPhone"), device("odd", "\u{0}")]
+        func label(_ signer: String?, macName: String? = "Truck") -> String {
+            HostPairing.label(signer: signer, thisMac: "mac", devices: devices, macName: macName)
+        }
+        XCTAssertEqual(label("phone"), "Paired on \u{2068}iPhone\u{2069}")
+        XCTAssertEqual(label("mac"), "Paired on \u{2068}Brents-Working-Truck\u{2069}", "Station's name comes first")
+        XCTAssertEqual(HostPairing.label(signer: "mac", thisMac: "mac", devices: [], macName: "Truck"),
+            "Paired on \u{2068}Truck\u{2069}", "this Mac's own name when Station has none")
+        XCTAssertEqual(label("tablet"), "Paired on another device")
+        XCTAssertEqual(label("odd"), "Paired on another device", "a name that isn't readable isn't shown")
+        XCTAssertEqual(label(nil), "Paired on another device")
+    }
+
     func testFailureKindsAndTheMismatchText() {
         XCTAssertEqual(AstationR9Connection.failureKind(RemoteOwnerAuthenticationError.denied), .confirmation)
         XCTAssertEqual(AstationR9Connection.failureKind(RemoteRecoveryError.confirmationRequired), .confirmation)

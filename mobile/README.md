@@ -395,6 +395,16 @@ As on the Mac, resolution uses the built-in dev Station and the exact
 environment or when building the Android debug app. A control connection to
 another host advertising `host.alerts` can still read its outcomes.
 
+**Account → This device** shows the name this phone gives Station and new
+device-list entries; the Mac's host list reads "Paired on" with it. Tap the
+pencil to rename the phone; an empty name restores the phone's own. The
+phone's own name is the one set in Android's settings, else its model. iOS
+answers an app's request for the real name ("Hai's Wraith") only with Apple's
+`com.apple.developer.device-information.user-assigned-device-name`
+entitlement, which a release build needs. Without it the iPhone shows its model,
+such as "iPhone 16 Pro". A rename registers with Station again at once;
+existing signed entries keep the name they were signed with.
+
 ## Toolchain and dependencies
 
 - Flutter **3.47.9**, framework revision

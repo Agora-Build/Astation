@@ -275,7 +275,7 @@ class PreviewGateway implements AstationGateway {
         ? const AccountSummary(id: 'preview-account', name: 'Brent Guo')
         : null,
     access: signedIn ? access : DeviceAccess.notEnrolled,
-    deviceName: 'Preview phone',
+    deviceName: deviceName ?? 'Preview phone',
     hostPairingAvailable: signedIn && hostPairing,
     nativeScreen: nativeScreen,
     deviceId: 'preview-device',
@@ -808,6 +808,17 @@ class PreviewGateway implements AstationGateway {
   }
 
   int forgetCalls = 0;
+  String? deviceName;
+
+  @override
+  Future<void> renameDevice(String context, String name) async {
+    if (name.contains('\t')) {
+      throw const GatewayFailure('invalid_name', 'Use up to 64 characters.');
+    }
+    deviceName = name.trim().isEmpty ? null : name.trim();
+    emit();
+  }
+
   @override
   Future<void> forgetRemovedDevice(String context, String account) async {
     forgetCalls++;

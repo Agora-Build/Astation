@@ -340,6 +340,21 @@ final class AccountServiceSettingsTests: XCTestCase {
         try await lockedReadWaitsForUnlock("retries outlived a successful read")
     }
 
+    func testAnUnlockRedrawsRemoteAccessChecksWithoutOpeningAChannel() async throws {
+        let screen = NotificationCenter()
+        let fixture = try PortalHubFixture(config: settings(), http: await linkedHTTP(), screenNotifications: screen)
+        defer { fixture.cleanup() }
+        var redraws = 0, terminalChanges = 0
+        let watch = fixture.hub.objectWillChange.sink { redraws += 1 }
+        defer { watch.cancel() }
+        fixture.hub.terminalConnectionsDidChange = { terminalChanges += 1 }
+        let before = redraws
+        screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await waitUntil { terminalChanges > 0 }
+        XCTAssertGreaterThan(redraws, before, "a host checked while locked is checked again")
+        XCTAssertTrue(fixture.hub.sessionStatusByClientId.isEmpty, "no session opens on its own")
+    }
+
     func testAnUnlockDuringALockedReadStillRetries() async throws {
         let screen = NotificationCenter()
         let fixture = try PortalHubFixture(config: settings(), http: await linkedHTTP(), screenNotifications: screen)

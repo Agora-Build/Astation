@@ -2573,13 +2573,7 @@ class _AccountHomeState extends State<AccountHome> {
               'This device',
               Icons.smartphone_rounded,
               () => _info(context, 'This device', [
-                Text(
-                  state.deviceName,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+                DeviceNameRow(controller: controller),
                 const SizedBox(height: 12),
                 Text(switch (state.access) {
                   DeviceAccess.control => 'Verified · Control access',
