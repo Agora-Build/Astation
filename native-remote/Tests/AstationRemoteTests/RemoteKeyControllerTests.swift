@@ -19,7 +19,11 @@ final class RemoteKeyControllerTests: XCTestCase {
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
-        func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
+        /// The `leaveObsolete` flag of each store, in order.
+        var leaving: [Bool] = []
+        func storeKeyState(_ state: KeySignedState, genesis: String, signer: String, leaveObsolete: Bool) async throws
+            -> RemoteKeyStateStore {
+            leaving.append(leaveObsolete)
             if fails { throw RemoteCustodyStationError.unavailable }
             if outcome == .stored { stored.append(state) }
             return outcome
@@ -246,6 +250,41 @@ final class RemoteKeyControllerTests: XCTestCase {
             state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
         try await settle { lastIsPut }
         XCTAssertEqual(try lastPut().state?.mode, .on)
+    }
+
+    func testTheOwnersChoiceSendsOnPastRowsLeftAndTheStationLeavesThemBehind() async throws {
+        try await committedEnabling()
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        var get = try XCTUnwrap(lastGet)
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(lastIsPut)
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37))
+
+        XCTAssertFalse(keys.leaveRowsBehind(kid: kid1), "only the current kid")
+        XCTAssertTrue(keys.leaveRowsBehind(kid: kid2))
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37, leavingRows: true))
+        get = try XCTUnwrap(lastGet, "every ready host is asked again")
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        try await settle { lastIsPut }
+        XCTAssertEqual(try lastPut().state?.mode, .on)
+        XCTAssertEqual(station.leaving, [false, true], "only the on asks the Station to leave fields behind")
+        keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: .applied, grants: [])))
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
+        XCTAssertTrue(book?.retired.contains(kid1) == true)
+    }
+
+    func testABookSavedBeforeRowsLeftStillReads() throws {
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(RemoteKeyBook(genesis: genesis))) as? [String: Any])
+        for key in ["rowsLeft", "rowsLeftKid", "leaveRowsFor"] { saved[key] = nil }
+        let book = try JSONDecoder().decode(RemoteKeyBook.self, from: JSONSerialization.data(withJSONObject: saved))
+        XCTAssertNil(book.leaveRowsFor)
+        XCTAssertEqual(book.rowsLeft(in: try log(11), hosts: ["host-a"]), 0)
     }
 
     func testAPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() async throws {
@@ -564,6 +603,8 @@ final class RemoteKeyControllerTests: XCTestCase {
             "only while due")
         XCTAssertEqual(RemoteKeyStatus.rotationWaitsForKeys(kid: kid2).presentation as NSDictionary,
             ["state": "waitingForKeys", "kid": kid2] as NSDictionary)
+        XCTAssertEqual(RemoteKeyStatus.rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37, leavingRows: true).presentation
+            as NSDictionary, ["state": "rotating", "kid": kid2, "hostsOn": 0, "hosts": 1, "rowsLeft": 37, "leavingRows": true])
         XCTAssertEqual(RemoteKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).presentation as NSDictionary,
             ["state": "rotating", "kid": kid2, "hostsOn": 1, "hosts": 3] as NSDictionary)
         XCTAssertEqual(RemoteKeyStatus.noKey.presentation as NSDictionary, ["state": "none"] as NSDictionary)

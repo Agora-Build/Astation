@@ -60,6 +60,19 @@ final class RemoteKeyStationTests: XCTestCase {
         XCTAssertEqual(requests.last?.url?.path, "/api/remote/v1/logs/\(genesis)/account-states/dev-laptop")
     }
 
+    func testOnlyTheOwnersChoiceAsksTheStationToLeaveFieldsBehind() async throws {
+        let on = try KeyVectors().state("S5")
+        var urls: [URL] = []
+        let kept = try station { request in
+            urls.append(try XCTUnwrap(request.url))
+            return (200, try Self.json(["on": Self.wire(on)]))
+        }
+        _ = try await kept.storeKeyState(on, genesis: genesis, signer: "dev-mac")
+        _ = try await kept.storeKeyState(on, genesis: genesis, signer: "dev-mac", leaveObsolete: true)
+        XCTAssertEqual(urls.map(\.query), [nil, "leave_obsolete=true"])
+        XCTAssertEqual(Set(urls.map(\.path)), ["/api/remote/v1/logs/\(genesis)/account-states/dev-mac"])
+    }
+
     func testRefusalsMapToWhatTheMacDoesNext() async throws {
         let v = try KeyVectors()
         let on = try v.state("S5")

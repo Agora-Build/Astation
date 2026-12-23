@@ -34,6 +34,7 @@ class MobileKeyCustodianLogicTest {
     private val allKeys = listOf(k1, k2, k3).associateWith { hex(inputs.getJSONObject("k").getJSONObject(it).getString("secret")) }
     private val hostPub = hex(inputs.getJSONObject("host").getString("device_pub"))
     private val proof = info("on_needed").migration!!.keyProof
+    private val rowsLeftProof = info("migrating_with_rows_left").migration!!.keyProof
     private val report get() = info("on_needed").migration!!
 
     private fun hex(text: String) = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
@@ -83,16 +84,16 @@ class MobileKeyCustodianLogicTest {
             LogHead(seq ?: head.seq, hash ?: head.hash), current, locked, held, current?.takeIf { it !in held },
             state?.let { KeyCountingState(it.first, it.second) }, need, 0uL, migration)
 
-    /** The core's proof check stood in for: R1's proof for host-a, K2 and S4. */
+    /** The core's proof check stood in for: R1's and R3's (rows left) proofs for host-a, K2 and S4. */
     private val check = MobileKeyCustodian.ReportCheck { key, account, host, kid, stateHash, report ->
         key.contentEquals(allKeys[k2]) && account == this.account && host == "host-a" && kid == k2 &&
-            stateHash == known("S4").stateHash && report.keyProof == proof
+            stateHash == known("S4").stateHash && report.keyProof in setOf(proof, rowsLeftProof)
     }
 
     private fun custodian(device: String = "dev-mac", keys: List<String>? = null, states: List<String> = emptyList(),
-        retired: Set<String> = emptySet(), committed: String? = null) =
+        retired: Set<String> = emptySet(), committed: String? = null, leaveRowsFor: String? = null) =
         MobileKeyCustodian(device, keys?.let { names -> allKeys.filterKeys { it in names } } ?: allKeys, states.map(::known), retired,
-            committed, check)
+            committed, leaveRowsFor, check)
 
     private fun put(state: MobileKeyCustodian.StatePlan?, vararg grants: String) = MobileKeyCustodian.Answer.Put(state, grants.toList())
     private fun nothing(reason: MobileKeyCustodian.Reason) = MobileKeyCustodian.Answer.NoPut(reason)
@@ -222,10 +223,21 @@ class MobileKeyCustodianLogicTest {
         for ((name, answer, expected) in rows) assertEquals(name, expected, answer())
     }
 
+    @Test fun theOwnersChoiceLetsAnOnPastAReportThatLeftRows() {
+        val two = head(11)
+        val left = info("migrating_with_rows_left")
+        assertEquals("a choice for another kid changes nothing", nothing(Reason.RowsLeft(37uL)),
+            custodian(states = listOf("S4"), leaveRowsFor = k1).answer(left, "host-a", two))
+        val subject = custodian(states = listOf("S4"), leaveRowsFor = k2)
+        assertEquals(put(sign(KeyModeKind.ON, k2)), subject.answer(left, "host-a", two))
+        val tampered = left.copy(migration = left.migration!!.copy(keyProof = "0".repeat(64)))
+        assertEquals("the report must still check", nothing(Reason.ReportRefused), subject.answer(tampered, "host-a", two))
+    }
+
     @Test fun atMostEightGrantsGoInOnePut() {
         val kids = (0 until 10).map { "%08x".format(it) }
         val head = MobileKeyCustodian.Head(account, 20uL, "h", false, kids[0], kids, setOf("dev-mac"), setOf("host-a"))
-        val subject = MobileKeyCustodian("dev-mac", kids.associateWith { ByteArray(32) }, emptyList(), emptySet(), kids[0], check)
+        val subject = MobileKeyCustodian("dev-mac", kids.associateWith { ByteArray(32) }, emptyList(), emptySet(), kids[0], checkReport = check)
         assertEquals(put(sign(KeyModeKind.ENABLING, kids[0]), *kids.take(8).toTypedArray()), subject.answer(info(head, held = listOf()), "host-a", head))
     }
 

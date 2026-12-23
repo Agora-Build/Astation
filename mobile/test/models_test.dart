@@ -461,9 +461,61 @@ void main() {
         {'state': 'rotationDue', 'reason': 'A host was removed.'},
         {'state': 'waitingForKeys', 'reason': 'Keys missing.'},
         {'state': 'waitingForKeys', 'hostsOn': 0, 'hosts': 1},
+        // Rows left only while rotating, as a count and a flag.
+        {'state': 'on', 'kid': '0a1b2c3d', 'rowsLeft': 37},
+        {'state': 'rotationDue', 'leavingRows': true},
+        {
+          'state': 'rotating',
+          'kid': 'ffee0011',
+          'hostsOn': 0,
+          'hosts': 1,
+          'rowsLeft': -1,
+        },
+        {
+          'state': 'rotating',
+          'kid': 'ffee0011',
+          'hostsOn': 0,
+          'hosts': 1,
+          'rowsLeft': '37',
+        },
+        {
+          'state': 'rotating',
+          'kid': 'ffee0011',
+          'hostsOn': 0,
+          'hosts': 1,
+          'leavingRows': 1,
+        },
       ]) {
         expect(() => status(json), throwsFormatException, reason: '$json');
       }
+    });
+
+    test('rows left and the owner\'s choice read only while rotating', () {
+      final rotating = {
+        'state': 'rotating',
+        'kid': 'ffee0011',
+        'hostsOn': 0,
+        'hosts': 1,
+      };
+      final plain = status(rotating)!;
+      expect((plain.rowsLeft, plain.leavingRows), (0, false));
+      expect(plain.canLeaveRows, isFalse);
+      final left = status({...rotating, 'rowsLeft': 37})!;
+      expect((left.rowsLeft, left.leavingRows), (37, false));
+      expect(left.canLeaveRows, isTrue);
+      final leaving = status({
+        ...rotating,
+        'rowsLeft': 37,
+        'leavingRows': true,
+      })!;
+      expect((leaving.rowsLeft, leaving.leavingRows), (37, true));
+      expect(leaving.canLeaveRows, isFalse);
+      final absent = status({
+        ...rotating,
+        'rowsLeft': null,
+        'leavingRows': null,
+      })!;
+      expect((absent.rowsLeft, absent.leavingRows), (0, false));
     });
 
     test('each state reads as a plain sentence', () {
@@ -520,6 +572,37 @@ void main() {
             hosts: 0,
           ),
           'Rotating to key ffee0011. 0 of 0 hosts are on it.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 0,
+            hosts: 1,
+            rowsLeft: 37,
+          ),
+          "Rotating to key ffee0011. 0 of 1 host is on it. 37 rows can't move to the new key: no host knows their project.",
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 1,
+            hosts: 2,
+            rowsLeft: 1,
+          ),
+          "Rotating to key ffee0011. 1 of 2 hosts are on it. 1 row can't move to the new key: no host knows their project.",
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 0,
+            hosts: 1,
+            rowsLeft: 37,
+            leavingRows: true,
+          ),
+          'Rotating to key ffee0011. 0 of 1 host is on it. The rows no host could move are being left behind.',
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue),

@@ -79,7 +79,14 @@ kids they retire, the last committed kid, and the states the Station keeps.
   again.
 - `on` goes to a host only after that host's migration report verifies with no
   rows left (`remaining` 0) and the Station stored the `on`, or at once when the
-  backup lists one kid. A host whose report left rows gets no `on`.
+  backup lists one kid. A host whose report left rows gets no `on`, and Settings
+  shows the most rows any host reports left.
+- Rows a host can't move are under projects no host has used, so no host can
+  name them. **Leave Rows Behind…** (Mac) or **Leave rows behind** (phones),
+  after one in-app confirmation, records the owner's choice for the current kid:
+  the `on` then goes past a verified report with rows left, and its `PUT` carries
+  `?leave_obsolete=true`. Hosts that apply it retire the old kid and wipe its K;
+  the rows stay on Station, unread for good.
 
 ## Hosts
 

@@ -31,8 +31,12 @@ internal sealed class MobileKeyStateStore {
 internal interface MobileKeyStation {
     /** The signer's kept states, `enabling` first; empty when it keeps none. The caller verifies each against its own list. */
     suspend fun keyStates(genesis: String, signer: String): List<KeySignedState>
-    /** Stores the signer's own state. Throws for a state the Station finds malformed (400 `invalid_account_state`). */
-    suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String): MobileKeyStateStore
+    /**
+     * Stores the signer's own state. Throws for a state the Station finds malformed (400 `invalid_account_state`).
+     * [leaveObsolete]: the owner chose to leave rows no host could move behind, so an `on` finishes with fields still
+     * under older kids (`?leave_obsolete=true`) instead of waiting for them.
+     */
+    suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String, leaveObsolete: Boolean = false): MobileKeyStateStore
 }
 
 internal object MobileKeyStateWire {

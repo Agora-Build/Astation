@@ -31,7 +31,11 @@ class MobileKeyControllerTest {
             if (signer == "dev-mac") return stored.takeLast(1)
             return listOfNotNull(others[signer])
         }
-        override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String): MobileKeyStateStore {
+        /** The `leaveObsolete` flag of each store, in order. */
+        val leaving = mutableListOf<Boolean>()
+        override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String, leaveObsolete: Boolean):
+            MobileKeyStateStore {
+            leaving += leaveObsolete
             if (fails) throw java.io.IOException("unavailable")
             if (outcome == MobileKeyStateStore.Stored) stored += state
             return outcome
@@ -235,6 +239,31 @@ class MobileKeyControllerTest {
             KeyNeedKind.ON, report("R1"))))
         settle { lastIsPut }
         assertEquals(KeyModeKind.ON, lastPut().second?.mode)
+    }
+
+    @Test fun theOwnersChoiceSendsOnPastRowsLeftAndTheStationLeavesThemBehind() = runBlocking<Unit> {
+        committedEnabling()
+        val keys = controller(this)
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        var get = requireNotNull(lastGet)
+        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
+        assertFalse(lastIsPut)
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37uL), keys.status(log(), listOf("host-a"), false))
+
+        assertFalse("only the current kid", keys.leaveRowsBehind(kid1))
+        assertTrue(keys.leaveRowsBehind(kid2))
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37uL, leavingRows = true), keys.status(log(), listOf("host-a"), false))
+        val again = requireNotNull(lastGet)
+        assertNotEquals("every ready host is asked again", get, again)
+        get = again
+        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
+        assertEquals("only the on asks the Station to leave fields behind", listOf(false, true), station.leaving)
+        reply(keys, MobileKeyCustodian.Reply.Result(result(lastPut().first, KeyItemOutcome.APPLIED, emptyList())))
+        assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
+        assertTrue(book?.retired?.contains(kid1) == true)
     }
 
     @Test fun aPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() = runBlocking<Unit> {

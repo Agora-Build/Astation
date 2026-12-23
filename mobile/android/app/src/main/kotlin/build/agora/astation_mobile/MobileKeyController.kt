@@ -288,6 +288,25 @@ internal class MobileKeyController(private val env: Environment, private val wor
         return MobileKeyStatus.read(log, book, hosts, due)
     }
 
+    /**
+     * The owner confirmed leaving the rows no host could move behind for [kid], the current one: an `on` for it now
+     * goes past a report with rows left, and the Station takes it with those fields left under the retired kids.
+     * Every ready host is asked again. False when [kid] isn't current or the record can't be written.
+     */
+    suspend fun leaveRowsBehind(kid: String): Boolean {
+        val session = current() ?: return false
+        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return false }
+        if (this.session !== session || keyCurrentKid(log) != kid) return false
+        try {
+            val book = book(session)
+            book.leaveRowsFor = kid
+            env.writeBook(session.scope, book)
+        } catch (_: Exception) { return false }
+        env.changed()
+        for (host in env.ready()) start(host, session)
+        return true
+    }
+
     /** The saved book for the current scope, or null. */
     fun savedBook(): MobileKeyBook? = env.scope()?.let { scope -> try { book(scope) } catch (_: Exception) { null } }
 
@@ -308,7 +327,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
     }
 
     private fun custodian(session: Session, book: MobileKeyBook, keys: Map<String, ByteArray>) =
-        MobileKeyCustodian(session.scope.device, keys, book.states, book.retired, book.committed)
+        MobileKeyCustodian(session.scope.device, keys, book.states, book.retired, book.committed, book.leaveRowsFor)
 
     private suspend fun received(info: KeyInfoMessage, host: String, entry: Host, session: Session) {
         var keys: Map<String, ByteArray> = emptyMap()
@@ -327,6 +346,9 @@ internal class MobileKeyController(private val env: Environment, private val wor
                 book.hostOn(host, claim.kid, generation)
             } else {
                 book.hostNotOn(host)
+            }
+            head.currentKid?.let { current ->
+                book.hostRowsLeft(host, current, info.migration?.takeIf { it.kid == current }?.remaining ?: 0uL)
             }
             if (book.json() != before) {
                 env.writeBook(session.scope, book)
@@ -459,7 +481,8 @@ internal class MobileKeyController(private val env: Environment, private val wor
 
     /** Stores this phone's [state] at the Station, recording it; null when the Station couldn't be reached. */
     private suspend fun store(state: MobileKeyCustodian.KnownState, session: Session): MobileKeyStateStore? = try {
-        val outcome = env.station(session.scope).storeKeyState(state.wire, session.scope.genesis, session.scope.device)
+        val leave = state.mode == KeyModeKind.ON && book(session).leaveRowsFor == state.kid
+        val outcome = env.station(session.scope).storeKeyState(state.wire, session.scope.genesis, session.scope.device, leave)
         if (this.session !== session) null else {
             if (outcome == MobileKeyStateStore.Stored || outcome == MobileKeyStateStore.Superseded) {
                 val listed = if (outcome == MobileKeyStateStore.Stored && state.mode == KeyModeKind.ON) keyListedKids(env.log()) else null

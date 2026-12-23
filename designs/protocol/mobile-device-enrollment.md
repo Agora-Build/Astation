@@ -610,12 +610,18 @@ transaction that stores the state, and refuses a state that can't move it:
 | Off | On(k) | On(k), only when the newest `k_backup` lists one kid; otherwise `409 migration_not_started` |
 | Enabling(k) | Enabling(k′) | Enabling(k′) |
 | On(k) | Enabling(k′) | Enabling(k′) |
-| Enabling(k) | On(k) | On(k), only when no field is sealed under another kid; otherwise `409 migration_incomplete` with `obsolete_fields` |
+| Enabling(k) | On(k) | On(k), only when no field is sealed under another kid the newest `k_backup` lists; otherwise `409 migration_incomplete` with `obsolete_fields` (those fields only). With `?leave_obsolete=true`, On(k) regardless |
 | On(k) | Enabling(k) | `409 account_state_superseded` |
 | Any other | On(k) | `409 migration_not_started` |
 
 A refused state is not stored. Plain fields never block `On`, and binary skill
-files count as plain. Content writes take the same per-account lock, so a
+files count as plain. Neither does a field under a kid the newest `k_backup` no
+longer lists: no device keeps that K, so nothing can move it.
+`?leave_obsolete=true` is the only query a `PUT` takes (any other is a `400`).
+A manager sends it only with an `On` the owner confirmed in the app, to finish
+the switch while rows no host could move (their project is unknown to every
+host) stay under older kids. Those fields stay on Station, unread, counted in
+`obsolete_fields`. Content writes take the same per-account lock, so a
 write in flight can't slip past a finishing `On`. After a `PUT` moves the
 replica, each verified Astation of the account gets `{"type":
 "relayEncryptionChanged", "data_account", "mode", "kid"}`.

@@ -1746,6 +1746,8 @@ class KeyStatus {
     this.hostsOn,
     this.hosts,
     this.reason,
+    this.rowsLeft = 0,
+    this.leavingRows = false,
   });
   final KeyStatusState state;
 
@@ -1758,13 +1760,31 @@ class KeyStatus {
   /// Why the last rotation failed, a full sentence.
   final String? reason;
 
+  /// While rotating: the most rows a host reports it can't move (no host
+  /// knows their project), and whether the owner chose to leave them behind.
+  final int rowsLeft;
+  final bool leavingRows;
+
+  /// The owner may choose to leave the rows behind, so the switch finishes.
+  bool get canLeaveRows =>
+      state == KeyStatusState.rotating && rowsLeft > 0 && !leavingRows;
+
+  /// The number of rows, as a noun phrase.
+  String get rows => '$rowsLeft ${rowsLeft == 1 ? 'row' : 'rows'}';
+
+  String get _rowsNote => leavingRows
+      ? ' The rows no host could move are being left behind.'
+      : rowsLeft > 0
+      ? " $rows can't move to the new key: no host knows their project."
+      : '';
+
   String get text => switch (state) {
     KeyStatusState.none =>
       'No key yet. Astation makes one when it backs up your account keys.',
     KeyStatusState.on => 'On. Key $kid.',
     KeyStatusState.rotating =>
       'Rotating to key $kid. $hostsOn of $hosts '
-          '${hosts == 1 ? 'host is' : 'hosts are'} on it.',
+          '${hosts == 1 ? 'host is' : 'hosts are'} on it.$_rowsNote',
     KeyStatusState.rotationDue =>
       'Rotation due. A device or host was removed, so the key needs to change.',
     KeyStatusState.waitingForKeys =>
@@ -1781,6 +1801,12 @@ class KeyStatus {
     final hostsOn = rotating ? _integer(json, 'hostsOn') : null;
     final hosts = rotating ? _integer(json, 'hosts') : null;
     final reason = failed ? _string(json, 'reason', maximum: 1000) : null;
+    final rowsLeft = rotating && json['rowsLeft'] != null
+        ? _integer(json, 'rowsLeft')
+        : 0;
+    final leavingRows = rotating && json['leavingRows'] != null
+        ? _bool(json, 'leavingRows')
+        : false;
     // Null where a key is optional (a due, waiting or failed rotation).
     final keyed = switch (state) {
       KeyStatusState.on || KeyStatusState.rotating => true,
@@ -1791,7 +1817,11 @@ class KeyStatus {
     };
     if ((kid != null && !RegExp(r'^[0-9a-f]{8}$').hasMatch(kid)) ||
         (keyed != null && keyed != (kid != null)) ||
-        (!rotating && (json['hostsOn'] != null || json['hosts'] != null)) ||
+        (!rotating &&
+            (json['hostsOn'] != null ||
+                json['hosts'] != null ||
+                json['rowsLeft'] != null ||
+                json['leavingRows'] != null)) ||
         (rotating && hostsOn! > hosts!) ||
         (!failed && json['reason'] != null)) {
       throw const FormatException('Invalid key status.');
@@ -1802,6 +1832,8 @@ class KeyStatus {
       hostsOn: hostsOn,
       hosts: hosts,
       reason: reason,
+      rowsLeft: rowsLeft,
+      leavingRows: leavingRows,
     );
   }
 }

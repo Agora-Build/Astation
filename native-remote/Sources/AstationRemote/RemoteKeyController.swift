@@ -231,6 +231,22 @@ public final class RemoteKeyController {
         return RemoteKeyStatus.read(log: log, book: try? book(session), hosts: hosts, due: due)
     }
 
+    /// The owner confirmed leaving the rows no host could move behind for `kid`, the current one: an `on` for it now
+    /// goes past a report with rows left, and the Station takes it with those fields left under the retired kids.
+    /// Every ready host is asked again. False when `kid` isn't current or the record can't be written.
+    @discardableResult
+    public func leaveRowsBehind(kid: String) -> Bool {
+        guard let session = current(), let log = try? env.log(), keyCurrentKid(log: log) == kid else { return false }
+        do {
+            var book = try self.book(session)
+            book.leaveRowsFor = kid
+            try env.writeBook(session.scope, book)
+        } catch { return false }
+        env.changed()
+        for host in env.ready() { start(host, session: session) }
+        return true
+    }
+
     /// The account, list or device changed, or the phone signed out.
     public func reset() { session = nil }
 
@@ -249,7 +265,7 @@ public final class RemoteKeyController {
 
     private func custodian(_ session: Session, book: RemoteKeyBook) throws -> RemoteKeyCustodian {
         RemoteKeyCustodian(device: session.scope.device, keys: try env.keys(session.scope), states: book.known,
-            retired: book.retired, committed: book.committed)
+            retired: book.retired, committed: book.committed, leaveRowsFor: book.leaveRowsFor)
     }
 
     private func received(_ info: KeyInfoMessage, host: String, session: Session) {
@@ -268,6 +284,10 @@ public final class RemoteKeyController {
                 book.hostOn(host, kid: state.kid, generation: generation)
             } else {
                 book.hostNotOn(host)
+            }
+            if let current = head.currentKid {
+                let report = info.migration.flatMap { $0.kid == current ? $0 : nil }
+                book.hostRowsLeft(host, kid: current, remaining: report?.remaining ?? 0)
             }
             if book != before {
                 try env.writeBook(session.scope, book)
@@ -381,8 +401,9 @@ public final class RemoteKeyController {
     /// Stores this phone's `state` at the Station, recording it; nil when the Station couldn't be reached.
     private func store(_ state: RemoteKeyCustodian.KnownState, session: Session) async -> RemoteKeyStateStore? {
         do {
+            let leave = try state.mode == .on && self.book(session).leaveRowsFor == state.kid
             let outcome = try await env.station(session.scope).storeKeyState(state.wire, genesis: session.scope.genesis,
-                signer: session.scope.device)
+                signer: session.scope.device, leaveObsolete: leave)
             guard self.session === session else { return nil }
             switch outcome {
             case .stored, .superseded:

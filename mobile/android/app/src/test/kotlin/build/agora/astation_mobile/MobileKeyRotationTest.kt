@@ -181,6 +181,49 @@ class MobileKeyRotationTest {
         assertNull("another build's book starts again", MobileKeyBook.read("{\"version\":2}"))
     }
 
+    @Test fun rowsLeftShowWhileRotatingAndTheOwnersChoiceToLeaveThem() {
+        val book = MobileKeyBook(genesis)
+        book.hostRowsLeft("host-a", kid2, 37uL)
+        book.hostRowsLeft("host-b", kid2, 5uL)
+        assertEquals("the most any current host reports", MobileKeyStatus.Rotating(kid2, 0, 2, rowsLeft = 37uL),
+            status(11, book, listOf("host-a", "host-b"), false))
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 5uL), status(11, book, listOf("host-b"), false))
+        book.hostRowsLeft("host-a", kid2, 0uL)
+        assertEquals("a report of none clears it", mapOf("host-b" to 5uL), book.rowsLeft)
+        book.leaveRowsFor = kid2
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 2, rowsLeft = 5uL, leavingRows = true), status(11, book, listOf("host-a", "host-b"), false))
+        val read = requireNotNull(MobileKeyBook.read(book.json()))
+        assertEquals(book, read)
+        assertEquals(mapOf("host-b" to 5uL), read.rowsLeft)
+        assertEquals(kid2, read.leaveRowsFor)
+        book.hostRowsLeft("host-a", kid3, 2uL)
+        assertEquals("a new kid counts again", mapOf("host-a" to 2uL), book.rowsLeft)
+        assertEquals("only the current kid's", MobileKeyStatus.Rotating(kid2, 0, 2, leavingRows = true),
+            status(11, book, listOf("host-a", "host-b"), false))
+
+        assertEquals(mapOf("state" to "rotating", "kid" to kid2, "hostsOn" to 0, "hosts" to 1, "rowsLeft" to 37L, "leavingRows" to true),
+            MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37uL, leavingRows = true).presentation)
+        assertEquals(mapOf("state" to "rotating", "kid" to kid2, "hostsOn" to 0, "hosts" to 1),
+            MobileKeyStatus.Rotating(kid2, 0, 1).presentation)
+        assertEquals("what Flutter reads", 9_007_199_254_740_991L, MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = ULong.MAX_VALUE).presentation["rowsLeft"])
+    }
+
+    @Test fun aBookSavedBeforeRowsLeftStillReads() {
+        val saved = JSONObject(MobileKeyBook(genesis).json())
+        for (key in listOf("rows_left", "rows_left_kid", "leave_rows_for")) saved.remove(key)
+        val book = requireNotNull(MobileKeyBook.read(saved.toString()))
+        assertNull(book.leaveRowsFor)
+        assertEquals(0uL, book.rowsLeft(kid2, listOf("host-a")))
+    }
+
+    @Test fun onlyTheOwnersChoiceAsksTheStationToLeaveFieldsBehind() {
+        val station = MobileCustodyStation("https://station.example/") { "token" }
+        assertEquals("https://station.example/api/remote/v1/logs/$genesis/account-states/dev-mac",
+            station.stateUrl(genesis, "dev-mac", leaveObsolete = false))
+        assertEquals("https://station.example/api/remote/v1/logs/$genesis/account-states/dev-mac?leave_obsolete=true",
+            station.stateUrl(genesis, "dev-mac", leaveObsolete = true))
+    }
+
     @Test fun aMissingKeyWaitsAMinuteOnEveryPathAndACommitOrBusyRunnerRetriesAtOnce() = kotlinx.coroutines.runBlocking {
         var clock = 1_000L
         val runner = MobileKeyRotationRunner { clock }

@@ -2214,6 +2214,33 @@ class AccountHome extends StatefulWidget {
 
 class _AccountHomeState extends State<AccountHome> {
   final _title = GlobalKey();
+
+  /// An in-app confirmation only: no biometric prompt.
+  Future<void> _leaveKeyRows(WorkspaceSnapshot reviewed, KeyStatus key) async {
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Leave ${key.rows} behind?'),
+        content: const Text(
+          "No host knows the project these rows belong to, so they can't move to the new key. They stay on Station, but no device or host can read them again. The key switch then finishes.",
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Leave behind'),
+          ),
+        ],
+      ),
+    );
+    if (leave != true || !mounted) return;
+    await widget.controller.leaveKeyRowsBehind(reviewed);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -2622,6 +2649,17 @@ class _AccountHomeState extends State<AccountHome> {
                 leading: const Icon(Icons.lock_outline),
                 title: const Text('Account data encryption'),
                 subtitle: Text(key.text),
+              ),
+            if (state.keyStatus case final key?
+                when state.managesDeviceList && key.canLeaveRows)
+              ListTile(
+                key: const ValueKey('leave-key-rows'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.playlist_remove_rounded),
+                title: const Text('Leave rows behind'),
+                onTap: !controller.foreground || controller.busy
+                    ? null
+                    : () => _leaveKeyRows(state, key),
               ),
             if (state.managesDeviceList && state.keyStatus?.kid != null)
               ListTile(

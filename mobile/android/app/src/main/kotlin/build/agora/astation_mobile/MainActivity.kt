@@ -683,6 +683,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
+            // The owner confirmed in the app; no biometric prompt.
+            "leaveKeyRowsBehind" -> {
+                val kid = call.argument<String>("kid")
+                if (call.argument<String>("context") != contextId || custodyScope() == null || !managesList || kid == null ||
+                    kid.toByteArray().size > 64) {
+                    result.error("context_changed", "Open Account again and retry.", null); return
+                }
+                accountScope.launch { result.success(custody.keyController.leaveRowsBehind(kid)) }
+            }
             "readIntegrationRevocation" -> accountScope.launch {
                 try {
                     val active = requireNotNull(account)

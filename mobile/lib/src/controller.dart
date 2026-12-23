@@ -720,6 +720,21 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  /// Leaves the rows no host could move behind for the key the owner
+  /// reviewed, once they confirmed; the status then reads again.
+  Future<void> leaveKeyRowsBehind(WorkspaceSnapshot reviewed) async {
+    final kid = reviewed.keyStatus?.kid;
+    if (kid == null) return;
+    await _custody(
+      reviewed,
+      (state) =>
+          state.managesDeviceList &&
+          state.keyStatus?.kid == kid &&
+          state.keyStatus?.canLeaveRows == true,
+      (context) => gateway.leaveKeyRowsBehind(context, kid),
+    );
+  }
+
   Future<String?> reviewStationOwnership(WorkspaceSnapshot reviewed) async {
     final account = reviewed.account?.id;
     bool isCurrent() =>

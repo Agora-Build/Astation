@@ -70,8 +70,13 @@ internal class MobileCustodyStation(private val station: String, private val tok
         if (refused.status == 404 && refused.code == "account_state_not_found") emptyList() else throw refused
     }
 
-    override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String): MobileKeyStateStore = try {
-        val kept = MobileKeyStateWire.parseKept(call(url(genesis, "account-states", signer), "PUT", MobileKeyStateWire.json(state), 8192))
+    /** A state's PUT. The Station takes no query there but exactly `leave_obsolete=true`. */
+    fun stateUrl(genesis: String, signer: String, leaveObsolete: Boolean) =
+        url(genesis, "account-states", signer) + if (leaveObsolete) "?leave_obsolete=true" else ""
+
+    override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String, leaveObsolete: Boolean):
+        MobileKeyStateStore = try {
+        val kept = MobileKeyStateWire.parseKept(call(stateUrl(genesis, signer, leaveObsolete), "PUT", MobileKeyStateWire.json(state), 8192))
         if (kept.none { MobileKeyStateWire.same(it, state) }) throw IOException("The Station's account state is invalid.")
         MobileKeyStateStore.Stored
     } catch (refused: MobileCustodyStationFailure) {

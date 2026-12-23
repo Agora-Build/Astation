@@ -68,6 +68,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var encryptionStatusLabel: NSTextField?
     private var encryptionRotateButton: NSButton?
     private var encryptionShowButton: NSButton?
+    private var encryptionLeaveRowsButton: NSButton?
     private var pendingEncryptionRecoveryKey: String?
     /// The last key action's progress or error, under the key status.
     private var encryptionMessage: String?
@@ -595,6 +596,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         }
         encryptionRotateButton = rotate
         encryptionShowButton = show
+        let leaveRows = NSButton(title: "Leave Rows Behind…", target: self, action: #selector(leaveEncryptionRowsBehind))
+        leaveRows.bezelStyle = .rounded
+        leaveRows.isHidden = true
+        encryptionActions.addArrangedSubview(leaveRows)
+        encryptionLeaveRowsButton = leaveRows
         content.addArrangedSubview(encryptionActions)
 
         let restoreEncryption = NSButton(
@@ -865,6 +871,32 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         }
         encryptionRotateButton?.isEnabled = hasKey && !rotatingKey
         encryptionShowButton?.isEnabled = hasKey
+        encryptionLeaveRowsButton?.isHidden = Self.rowsToLeave(status) == nil
+    }
+
+    /// The kid and row count the owner can choose to leave behind: a rotation whose hosts report rows they can't move.
+    private static func rowsToLeave(_ status: AtemKeyStatus) -> (kid: String, rows: UInt64)? {
+        guard case let .rotating(kid, _, _, rows, leaving) = status, rows > 0, !leaving else { return nil }
+        return (kid, rows)
+    }
+
+    @objc private func leaveEncryptionRowsBehind() {
+        guard let (kid, rows) = Self.rowsToLeave(MainActor.assumeIsolated({ hubManager.accountKeyStatus() })) else {
+            renderEncryptionState()
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Leave \(rows) \(rows == 1 ? "row" : "rows") behind?"
+        alert.informativeText = "No host knows the project these rows belong to, so they can't move to the new key. "
+            + "They stay on Station, but no device or host can read them again. The key switch then finishes."
+        // Cancel is the default: leaving rows behind can't be undone.
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Leave Behind").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        let left = MainActor.assumeIsolated { hubManager.leaveKeyRowsBehind(kid: kid) }
+        encryptionMessage = left ? nil : "The key changed or its record is unavailable. Try again."
+        renderEncryptionState()
     }
 
     /// The same rotation a removal starts, after the owner confirms the new backup.
