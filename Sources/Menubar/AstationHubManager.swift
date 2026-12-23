@@ -3327,9 +3327,16 @@ class AstationHubManager: ObservableObject {
 
     /// A connected Atem's session starts as it does at connect. The owner's confirmation for its channel still
     /// waits until Astation is in front.
-    private func startSessionsMissedWhileLocked() {
+    private func startSessionsMissedWhileLocked(retries: Int = 5) {
+        var missed = false
         for client in connectedClients where client.clientType == "Atem" && nativeSessionClients[client.id] == nil {
             requestAgentList(from: client.id)
+            missed = missed || nativeSessionClients[client.id] == nil
+        }
+        // The Keychain can refuse the identity read for a moment after the unlock notice.
+        guard missed, retries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.startSessionsMissedWhileLocked(retries: retries - 1)
         }
     }
 

@@ -555,6 +555,22 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertTrue(f.hub.sessionClient(for: f.clientId) === client, "a later unlock keeps the session it has")
     }
 
+    func testAnIdentityStillUnreadableAtUnlockStartsTheSessionOnARetry() async throws {
+        let f = try TerminalHubFixture()
+        try await f.start()
+        f.identityStorage.failRead = true
+        try await f.authenticate()
+        f.screenNotifications.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await f.drain()
+        XCTAssertNil(f.hub.sessionStatusByClientId[f.clientId], "the identity is still unreadable")
+        f.identityStorage.failRead = false
+        for _ in 0..<30 where f.hub.sessionStatusByClientId[f.clientId] == nil {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            await f.drain()
+        }
+        XCTAssertNotNil(f.hub.sessionStatusByClientId[f.clientId], "a retry starts the session once the identity reads")
+    }
+
     func testRetiredAgentListIsReadAndIgnored() async throws {
         let f = try TerminalHubFixture()
         try await f.start()
