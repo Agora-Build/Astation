@@ -25,6 +25,9 @@ final class RemotePhoneNameTests: XCTestCase {
         XCTAssertEqual(RemotePhoneName.checked("  Hai’s Wraith \n"), "Hai’s Wraith")
         XCTAssertEqual(RemotePhoneName.checked(String(repeating: "a", count: 64)), String(repeating: "a", count: 64))
         XCTAssertNil(RemotePhoneName.checked(String(repeating: "a", count: 65)))
+        // 26 CJK characters are 78 bytes; 27 are 81, over a manager request's limit though the core allows 64.
+        XCTAssertEqual(RemotePhoneName.checked(String(repeating: "中", count: 26)), String(repeating: "中", count: 26))
+        XCTAssertNil(RemotePhoneName.checked(String(repeating: "中", count: 27)))
         XCTAssertNil(RemotePhoneName.checked("tab\there"))
         XCTAssertNil(RemotePhoneName.checked("bidi\u{202E}name"))
         XCTAssertNil(RemotePhoneName.checked(""))

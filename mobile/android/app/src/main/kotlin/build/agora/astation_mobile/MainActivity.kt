@@ -624,7 +624,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("context_changed", "Open This device again.", null); return
                 }
                 if (!MobilePhoneName.save(this, name)) {
-                    result.error("invalid_name", "Use up to 64 characters, without tabs, line breaks or other control characters.", null)
+                    result.error("invalid_name", "Use a shorter name, without tabs, line breaks or other control characters.", null)
                     return
                 }
                 // The home link registers again, so Station shows the new name.

@@ -1845,7 +1845,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       UserDefaults.standard.set(name, forKey: RemotePhoneName.defaultsKey)
     } else {
       return FlutterError(code: "invalid_name",
-        message: "Use up to 64 characters, without tabs, line breaks or other control characters.", details: nil)
+        message: "Use a shorter name, without tabs, line breaks or other control characters.", details: nil)
     }
     if homeTask != nil {
       homeLink = UUID()

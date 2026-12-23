@@ -24,5 +24,8 @@ class MobilePhoneNameTest {
         assertNull(MobilePhoneName.checked("tab\there", core))
         assertNull(MobilePhoneName.checked("bidi‮name", core))
         assertNull(MobilePhoneName.checked("   ", core))
+        // The core counts characters; 27 CJK characters are 81 bytes.
+        assertEquals("中".repeat(26), MobilePhoneName.checked("中".repeat(26), core))
+        assertNull(MobilePhoneName.checked("中".repeat(27), core))
     }
 }

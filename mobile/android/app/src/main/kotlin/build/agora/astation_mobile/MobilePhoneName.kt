@@ -10,7 +10,7 @@ internal object MobilePhoneName {
     private const val PREFS = "mobile.device-name.v1"
     private const val KEY = "name"
 
-    /** `input`, trimmed, in the core's canonical display form (which also caps its length); null when refused. */
+    /** `input`, trimmed, in the core's canonical display form and within a manager request's 80 bytes; null when refused. */
     fun checked(input: String, check: (String) -> String? = { displayNameCheck(it).displayName }): String? =
         check(input.trim())?.takeIf(MobileManagerReview::validName)
 

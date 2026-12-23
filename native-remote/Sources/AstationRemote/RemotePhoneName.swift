@@ -5,9 +5,15 @@ import Foundation
 public enum RemotePhoneName {
     /// Where the owner's own name for this phone is kept.
     public static let defaultsKey = "astation.device-name"
-    /// `input`, trimmed, in the core's canonical display form (which also caps its length); nil when refused.
+    /// A manager request carries at most this many UTF-8 bytes of name (Station's label takes 128). The core's
+    /// rule counts 64 characters, so a name in a multi-byte script can pass it and still be too long.
+    public static let maxBytes = 80
+
+    /// `input`, trimmed, in the core's canonical display form and within `maxBytes`; nil when refused.
     public static func checked(_ input: String) -> String? {
-        displayNameCheck(input: input.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
+        guard let name = displayNameCheck(input: input.trimmingCharacters(in: .whitespacesAndNewlines)).displayName,
+              name.utf8.count <= maxBytes else { return nil }
+        return name
     }
 
     /// The owner's name, else the system's (real only with Apple's user-assigned-device-name entitlement;
