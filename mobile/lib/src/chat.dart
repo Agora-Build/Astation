@@ -67,45 +67,71 @@ class _ConversationPaneState extends State<ConversationPane> {
     final agent = controller.agent(widget.target);
     if (agent == null) {
       final host = controller.host(widget.target.host);
-      final connecting = host?.status == HostStatus.connecting;
-      return Material(
-        color: AppColors.surface,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              IconButton(
-                tooltip: 'Back to conversations',
-                onPressed: controller.closeConversation,
-                icon: const Icon(Icons.chevron_left),
-              ),
-              Expanded(
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        host?.displayName ?? widget.target.host,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      if (connecting)
-                        const Text('Connecting to host…')
-                      else
-                        OutlinedButton(
-                          onPressed: controller.foreground && !controller.busy
-                              ? () => controller.reconnectConversation(
-                                  widget.target,
-                                )
-                              : null,
-                          child: const Text('Reconnect to chat'),
+      final status = host?.status;
+      // Station is asked whether it reaches the host while this shows.
+      return HostListWatch(
+        controller: controller,
+        child: Material(
+          color: AppColors.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IconButton(
+                  tooltip: 'Back to conversations',
+                  onPressed: controller.closeConversation,
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Expanded(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          host?.displayName ?? widget.target.host,
+                          textAlign: TextAlign.center,
                         ),
-                    ],
+                        const SizedBox(height: 12),
+                        if (status == HostStatus.connecting)
+                          const Text('Connecting to host…')
+                        else ...[
+                          if (status != null) ...[
+                            Row(
+                              key: const ValueKey('chat-page-host-status'),
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                HostStatusDot(status: status),
+                                const SizedBox(width: 6),
+                                Text(
+                                  status.label,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          OutlinedButton(
+                            onPressed:
+                                controller.foreground &&
+                                    !controller.busy &&
+                                    status != HostStatus.offline
+                                ? () => controller.reconnectConversation(
+                                    widget.target,
+                                  )
+                                : null,
+                            child: const Text('Reconnect to chat'),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );

@@ -237,8 +237,9 @@ class PreviewGateway implements AstationGateway {
   List<RecentChat> savedChats = const [];
   bool genieConnecting = false;
 
-  /// Genie's status while neither connected nor connecting.
-  HostStatus genieAway = HostStatus.available;
+  /// Genie's status while neither connected nor connecting; null while
+  /// Station hasn't said whether it reaches Genie.
+  HostStatus? genieAway = HostStatus.available;
 
   /// Offers Pair an Atem, and counts the requests.
   bool hostPairing = false;

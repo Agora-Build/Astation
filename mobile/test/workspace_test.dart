@@ -1026,9 +1026,7 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('a saved chat says Connecting while its host connects', (
-    tester,
-  ) async {
+  testWidgets('a saved chat shows its host\'s status', (tester) async {
     tester.view.physicalSize = const Size(402, 874);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1052,21 +1050,89 @@ void main() {
         ),
       ];
     await tester.pumpWidget(AstationApp(gateway: gateway));
-    await tester.pumpAndSettle();
+    // Connecting's spinner never settles.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     final card = find.byKey(ValueKey('chat-${old.key}'));
     await tester.ensureVisible(card);
     expect(
       find.descendant(of: card, matching: find.text('Connecting…')),
       findsOneWidget,
     );
+    // While the card shows, Station is asked which hosts it reaches.
+    expect(gateway.presenceWatches.last, (gateway.state().context, true));
+    for (final (status, label) in [
+      (HostStatus.available, 'Available'),
+      (HostStatus.disconnected, 'Disconnected'),
+      (HostStatus.offline, 'Offline'),
+    ]) {
+      gateway
+        ..genieConnecting = false
+        ..genieAway = status
+        ..emit();
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: card, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
     gateway
-      ..genieConnecting = false
+      ..genieAway = null
       ..emit();
     await tester.pumpAndSettle();
     expect(
-      find.descendant(of: card, matching: find.text('Not connected')),
+      find.descendant(
+        of: card,
+        matching: find.byKey(const ValueKey('chat-host-status')),
+      ),
+      findsNothing,
+      reason: 'no status while Station hasn\'t answered',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('an Offline host\'s saved chat asks for no confirmation', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const old = AgentTarget(
+      account: 'preview-account',
+      host: 'genie-preview',
+      trustGeneration: 1,
+      session: 'old-session',
+      processGeneration: 'old-process',
+    );
+    final gateway = PreviewGateway(signedIn: true)
+      ..genieOnline = false
+      ..genieAway = HostStatus.offline
+      ..savedChats = [
+        RecentChat(
+          old,
+          'Earlier chat',
+          'Claude',
+          DateTime.now().millisecondsSinceEpoch,
+        ),
+      ];
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('chat-${old.key}')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('chat-page-host-status')),
+        matching: find.text('Offline'),
+      ),
       findsOneWidget,
     );
+    final reconnect = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'Reconnect to chat'),
+    );
+    expect(reconnect.onPressed, isNull);
+    expect(gateway.connects, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });

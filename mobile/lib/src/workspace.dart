@@ -264,6 +264,13 @@ class ChatsHome extends StatelessWidget {
                   ],
                 ),
               ),
+            // A saved chat's card shows whether Station reaches its host.
+            if (chats.any((chat) => chat.agent == null))
+              HostListWatch(
+                key: const ValueKey('chats-presence'),
+                controller: controller,
+                child: const SizedBox.shrink(),
+              ),
             for (final chat in chats)
               ChatCard(controller: controller, chat: chat),
             if (controller.snapshot?.notice case final String notice) ...[
@@ -828,14 +835,17 @@ class _ChatTile extends StatelessWidget {
                 children: [
                   if (agent != null)
                     AgentStatus(agent: agent)
-                  else
-                    StatusDot(
-                      label:
-                          controller.host(chat.target.host)?.status ==
-                              HostStatus.connecting
-                          ? 'Connecting…'
-                          : 'Not connected',
-                      color: AppColors.muted,
+                  // A saved chat shows its host's status, none while unknown.
+                  else if (controller.host(chat.target.host)?.status
+                      case final HostStatus status)
+                    Row(
+                      key: const ValueKey('chat-host-status'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        HostStatusDot(status: status),
+                        const SizedBox(width: 6),
+                        Text(status.label, style: quiet),
+                      ],
                     ),
                   if (host case final String host) ...[
                     const SizedBox(width: 12),
