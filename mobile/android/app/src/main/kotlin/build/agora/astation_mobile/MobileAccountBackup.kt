@@ -170,7 +170,7 @@ internal object MobileAccountBackup {
                     check()
                     if (step is BackupStep.Failed) {
                         // The writer re-bases on another manager's newer k_backup and stops when it lacks that one's key.
-                        if (list.kBackup()?.backupHash != log.kBackup()?.backupHash) throw MobileKeyRotationError.Superseded()
+                        if (list.kBackup()?.kids != log.kBackup()?.kids) throw MobileKeyRotationError.Superseded()
                         throw MobileDeviceIdentityFailure(BACKUP_FAILED)
                     }
                     require(++steps <= 128)

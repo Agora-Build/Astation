@@ -44,12 +44,12 @@ public final class RemoteRecoveryBackup {
         return json
     }
 
-    /// `pruned`: kids of the newest `k_backup` this one leaves out on purpose (trailing ones an `on` retired).
-    /// `relist`: kids it lists again that the newest one dropped. A listed kid in neither is never dropped.
-    public init(log: MembershipLog, kids: [String], pruned: [String] = [], relist: [String] = [], signer: String,
+    /// `pruned`: kids of the newest `k_backup` this one leaves out on purpose (trailing ones an `on` retired). Any
+    /// other listed kid is kept.
+    public init(log: MembershipLog, kids: [String], pruned: [String] = [], signer: String,
         persist: @escaping (Data) throws -> Void) throws {
         self.log = log.snapshot()
-        let writer = try KBackupWriter.start(log: self.log, kids: kids, pruned: pruned, relist: relist,
+        let writer = try KBackupWriter.start(log: self.log, kids: kids, pruned: pruned, relist: [],
             kitRecoveryKey: log.recoveryKey(), signer: signer)
         self.writer = writer
         self.persist = persist
