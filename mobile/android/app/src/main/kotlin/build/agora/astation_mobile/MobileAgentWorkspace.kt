@@ -11,6 +11,7 @@ import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.ClientIdentity
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
@@ -78,6 +79,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
+    private var items: MobileHostItems? = null
     private data class PendingExchange(val wire: String, val answer: CompletableDeferred<String>)
     private val hostExchanges = mutableMapOf<String, PendingExchange>()
     val supportsWorkspaces get() = online && !profileReconnectRequired && access == "control" &&
@@ -129,6 +131,19 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 launches = MobileLaunchRecovery(info, journal, { online }) { json ->
                     relay.frame(client.sendJson(json, now().toULong()))
                 }
+                items = MobileHostItems({ request ->
+                    val time = now().toULong()
+                    when (request) {
+                        is MobileHostItems.Request.Activity -> client.sendActivityList(request.project, request.after.toULong(), time)
+                        is MobileHostItems.Request.Resume -> client.sendWorkResume(request.task, request.request, time)
+                        is MobileHostItems.Request.Done -> client.sendWorkDone(request.task, request.request, time)
+                        // The core has no typed `work_cancel`: it goes as a host-work message.
+                        is MobileHostItems.Request.Cancel -> UUID.randomUUID().toString().let { id ->
+                            Outgoing(id, client.sendJson(info.hostWorkRequest("work_cancel", id,
+                                fields = JSONObject().put("task_id", request.item)), time))
+                        }
+                    }
+                }, relay::frame)
                 changed()
                 coroutineScope {
                     launch {
@@ -160,6 +175,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 reviews = null
                 launchProfiles = null
                 launches = null
+                items?.disconnect()
+                items = null
                 core = null
                 socket = null
                 client.disconnect()
@@ -203,6 +220,18 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             check(online)
             return JSONObject(result)
         } finally { hostExchanges.remove(id) }
+    }
+
+    /** One page of the host's activity list for `project`, as the gateway hands it over. */
+    suspend fun activity(project: String, after: Long): Map<String, Any> {
+        check(online)
+        return requireNotNull(items).activity(project, after)
+    }
+
+    /** The owner's `cancel`, `resume` or `done` on the item `id`. */
+    suspend fun decide(id: String, request: String) {
+        check(online)
+        requireNotNull(items).decide(id, request)
     }
 
     private fun receiveHostWork(json: String): Boolean {
@@ -286,6 +315,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
             is ClientEvent.Error -> {
                 hostExchanges[event.re]?.answer?.completeExceptionally(HostWorkRefused(event.code))
+                items?.refused(event.re, event.code)
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
@@ -298,7 +328,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op == "host_work_result" -> {
-                    if (receiveHostWork(event.json) || launchProfiles?.receive(event.json) == true) update = true
+                    if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
+                        launchProfiles?.receive(event.json) == true) update = true
                     else if (launches?.receive(event.json, now()) == true) {
                         val receipt = launches?.last
                         if (receipt?.status == "started" && listRequest == null &&
