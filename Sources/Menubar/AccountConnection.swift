@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-/// A place where agents can use something a connection brings: one of Atem's four scopes.
+/// One of Atem's four scopes. What a connection brings can be used in several; a credential, a fact or a vault is in one.
 enum ConnectionPlace: Hashable {
     /// A repo key.
     case repo(String)
@@ -62,9 +62,14 @@ struct AccountConnection: Equatable, Identifiable {
     var seen: Seen = .only([])
     var items: [Item]
 
+    /// Atem's rule for a service's name: 1 to 32 letters, digits, spaces, `.`, `_` or `-`, with a letter or digit at each end.
+    static func isService(_ name: String) -> Bool {
+        name.wholeMatch(of: #/[A-Za-z0-9]([A-Za-z0-9 ._\-]{0,30}[A-Za-z0-9])?/#) != nil
+    }
+
     /// Atem's reference to an item, `Service:name`. nil when the service or the item's name can't be part of one.
     func ref(_ item: Item) -> String? {
-        guard service.wholeMatch(of: #/[A-Za-z0-9]([A-Za-z0-9 ._\-]{0,30}[A-Za-z0-9])?/#) != nil,
+        guard Self.isService(service),
               let name = displayNameCheck(input: item.name.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
         else { return nil }
         return "\(service):\(name)"

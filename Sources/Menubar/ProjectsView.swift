@@ -8,7 +8,11 @@ struct ProjectsPage: View {
     /// Hosts whose messaging key is on the device list.
     let hostKeys: Set<String>
     let saving: ProjectSaving
+    /// What the Connections page lists, for the Credentials tab.
+    var connections: [AccountConnection] = []
+    let items: ScopedItemStore
     var showAgents: (String?) -> Void = { _ in }
+    var showConnections: () -> Void = {}
     @State private var revoking: HostRevokePrompt.Host?
 
     private var hosts: [ProjectHost] {
@@ -23,8 +27,8 @@ struct ProjectsPage: View {
     }
 
     var body: some View {
-        ProjectsView(projects: projects, hosts: hosts, saving: saving, showAgents: showAgents,
-            revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
+        ProjectsView(projects: projects, hosts: hosts, saving: saving, connections: connections, items: items,
+            showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
     }
 }
@@ -71,7 +75,7 @@ struct HostRevokePrompt: ViewModifier {
     }
 }
 
-/// The account's projects, and one project's hosts, messaging and repos.
+/// The account's projects, and one project's hosts, messaging and repos, with what its agents can use.
 struct ProjectsView: View {
     let projects: [AccountProject]
     /// Every paired host.
@@ -79,11 +83,15 @@ struct ProjectsView: View {
     /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
     var repoSeen: [String: [String]] = [:]
     let saving: ProjectSaving
+    var connections: [AccountConnection] = []
+    let items: ScopedItemStore
     /// Opens the Agents window, at a host when one is given.
     var showAgents: (String?) -> Void = { _ in }
+    var showConnections: () -> Void = {}
     var revokeHost: (ProjectHost) -> Void = { _ in }
 
     @State private var selected: String?
+    @State private var tab = Tab.overview
     @State private var drafts: [String: ProjectDraft] = [:]
     @State private var showOffline = false
     @State private var addingRepo = false
@@ -91,6 +99,22 @@ struct ProjectsView: View {
     @State private var sheet: Sheet?
     @State private var busy = false
     @State private var failure: String?
+
+    private enum Tab: String, CaseIterable, Identifiable {
+        case overview = "Overview", credentials = "Credentials", memory = "Memory", vault = "Vault"
+
+        var id: Self { self }
+
+        /// What the tab lists. Overview has the hosts, messaging and repos.
+        var kind: ScopedItem.Kind? {
+            switch self {
+            case .overview: return nil
+            case .credentials: return .credential
+            case .memory: return .fact
+            case .vault: return .vault
+            }
+        }
+    }
 
     private enum Sheet: Identifiable {
         case add, save(ProjectSave), rename(AccountProject), delete(AccountProject)
@@ -175,10 +199,23 @@ struct ProjectsView: View {
         let draft = draft(project)
         return ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                header(project)
-                hostsSection(project, draft)
-                section("Messaging") { messagingBox(project, draft) }
-                reposSection(project, draft)
+                VStack(alignment: .leading, spacing: 14) {
+                    header(project)
+                    // A narrow page gets smaller tabs, across its width.
+                    ViewThatFits(in: .horizontal) {
+                        tabs.fixedSize()
+                        tabs.controlSize(.small)
+                    }
+                }
+                if let kind = tab.kind {
+                    ScopedItemsView(kind: kind, project: project, projects: projects, hosts: hosts, connections: connections,
+                        store: items, showConnections: showConnections)
+                        .id(project.id + tab.rawValue)
+                } else {
+                    hostsSection(project, draft)
+                    section("Messaging") { messagingBox(project, draft) }
+                    reposSection(project, draft)
+                }
             }
             .padding(.horizontal, 24).padding(.vertical, 20)
         }
@@ -203,6 +240,14 @@ struct ProjectsView: View {
             follow(url, project)
             return .handled
         })
+    }
+
+    private var tabs: some View {
+        Picker("View", selection: $tab) {
+            ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 
     private func header(_ project: AccountProject) -> some View {
@@ -495,7 +540,7 @@ private struct StatusLabel: View {
 // MARK: - Sheets
 
 /// A sheet's title, text, fields, and its buttons after Cancel. `refusal` takes the note's place, in red.
-private struct ProjectSheet<Fields: View, Actions: View>: View {
+struct ProjectSheet<Fields: View, Actions: View>: View {
     let title: String
     let text: String
     let note: String
