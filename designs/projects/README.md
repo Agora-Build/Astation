@@ -2,7 +2,8 @@
 
 Agreed with the owner, 2026-12-23. Atem's answers of 2026-12-24 (Agora-Build/Atem #320) are folded in. The host's side is in
 [atem-connections.md](atem-connections.md) (credentials) and [atem-commands.md](atem-commands.md) (every
-command in v0.20.0). The UI mocks these documents mention aren't in the repository.
+command in v0.20.0). Station's calls for the host lock and the network check of an automatic unlock are in
+[host-lock-station.md](host-lock-station.md). The UI mocks these documents mention aren't in the repository.
 
 ## Why
 
