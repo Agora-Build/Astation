@@ -421,6 +421,12 @@ final class RemoteCustodyHTTPTests: XCTestCase {
         }
         let got = try await hints.unlockHints(genesis: genesis, device: "dev-mac")
         XCTAssertEqual(got, [#"{"body":{}}"#])
+        let messages = try transport { request in
+            XCTAssertEqual(request.url!.path, "/api/remote/v1/logs/\(genesis)/message-hints/dev-mac")
+            return (200, Data(#"{"hints":["{\"body\":{}}"]}"#.utf8))
+        }
+        let read = try await messages.messageHints(genesis: genesis, device: "dev-mac")
+        XCTAssertEqual(read, [#"{"body":{}}"#])
         let notText = try transport { _ in (200, Data(#"{"hints":[{"body":{}}]}"#.utf8)) }
         do {
             _ = try await notText.unlockHints(genesis: genesis, device: "dev-mac")

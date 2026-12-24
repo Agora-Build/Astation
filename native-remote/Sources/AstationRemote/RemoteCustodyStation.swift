@@ -28,6 +28,8 @@ public protocol RemoteCustodyStation: Sendable {
     func unlockHints(genesis: String, device: String) async throws -> [String]
     /// `device`'s own `task_status` hints: the latest of each task until it is stale.
     func taskHints(genesis: String, device: String) async throws -> [String]
+    /// The `astation_message` hints addressed to `device`: one per message, until it is stale.
+    func messageHints(genesis: String, device: String) async throws -> [String]
     /// Every `key_needed` hint open for `device` and every resolved one (K rotation v2). Silent: no push.
     func keyHints(genesis: String, device: String) async throws -> [String]
 }
@@ -144,6 +146,10 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
 
     public func taskHints(genesis: String, device: String) async throws -> [String] {
         try await hints(genesis, ["task-hints", device])
+    }
+
+    public func messageHints(genesis: String, device: String) async throws -> [String] {
+        try await hints(genesis, ["message-hints", device])
     }
 
     public func keyHints(genesis: String, device: String) async throws -> [String] {

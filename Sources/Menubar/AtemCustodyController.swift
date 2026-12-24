@@ -82,6 +82,8 @@ final class AtemCustodyController {
         var started: @MainActor () -> Void = {}
         /// A verified, opened hint about one of this Mac's own tasks.
         var taskHinted: @MainActor (RemoteTaskHint) -> Void = { _ in }
+        /// A verified, opened hint of an agent's message to the people in Astation.
+        var messageHinted: @MainActor (RemoteAstationMessage) -> Void = { _ in }
         /// This custodian's `key_needed` hints from each poll (empty when the read failed), for K rotation v2.
         var keyHints: @MainActor ([String]) -> Void = { _ in }
         var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
@@ -98,6 +100,7 @@ final class AtemCustodyController {
         let station: RemoteCustodyStation
         let hints: RemoteUnlockHints
         let tasks: RemoteTaskHints
+        let messages: RemoteAstationMessages
         var flow: RemoteUnlockCustodian!
         var routes: [String: AtemVerificationRoute] = [:]
         var waiting = HintedUnlocks()
@@ -108,6 +111,7 @@ final class AtemCustodyController {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
             tasks = RemoteTaskHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
+            messages = RemoteAstationMessages(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
         }
     }
 
@@ -233,6 +237,7 @@ final class AtemCustodyController {
         session.waiting.prune(now: env.wall())
         guard let log = try? env.log() else { return Self.pollInterval }
         await readTaskHints(session, log: log)
+        await readMessageHints(session, log: log)
         guard self.session === session, custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
             return Self.pollInterval
         }
@@ -261,6 +266,15 @@ final class AtemCustodyController {
         for json in hints { receiveTaskHint(json) }
     }
 
+    /// A manager's message hints ride the same poll; a failure here leaves the unlock poll as it is.
+    private func readMessageHints(_ session: Session, log: MembershipLog) async {
+        guard let member = log.member(deviceId: session.scope.device), member.status == .active,
+              member.roles.contains("manage"),
+              let hints = try? await session.station.messageHints(genesis: session.scope.genesis, device: session.scope.device),
+              self.session === session else { return }
+        for json in hints { receiveMessageHint(json) }
+    }
+
     /// Key hints ride the same poll and are answered at once, with no notification; a failure here leaves the
     /// unlock poll as it is.
     private func readKeyHints(_ session: Session) async {
@@ -275,6 +289,15 @@ final class AtemCustodyController {
         guard let session = current(), let log = try? env.log(),
               let hint = try? session.tasks.receive(json, log: log, now: env.wall()) else { return false }
         env.taskHinted(hint)
+        return true
+    }
+
+    /// A message hint from the Station's list; false when it isn't one this Mac takes.
+    @discardableResult
+    func receiveMessageHint(_ json: String) -> Bool {
+        guard let session = current(), let log = try? env.log(),
+              let hint = try? session.messages.receive(json, log: log, now: env.wall()) else { return false }
+        env.messageHinted(hint)
         return true
     }
 

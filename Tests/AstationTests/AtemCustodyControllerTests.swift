@@ -25,6 +25,7 @@ final class AtemCustodyControllerTests: XCTestCase {
     private var flaky: FlakyKeys?
     private var notices: [RemoteUnlockCustodian.Notice] = []
     private var storeFails = false
+    private var messages: [RemoteAstationMessage] = []
     /// Custody starts: each one offers a saved host removal again.
     private var starts = 0
 
@@ -48,6 +49,8 @@ final class AtemCustodyControllerTests: XCTestCase {
         }
         var taskHintTexts: [String] = []
         func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
+        var messageHintTexts: [String] = []
+        func messageHints(genesis: String, device: String) async throws -> [String] { messageHintTexts }
         var keyHintTexts: [String] = []
         func keyHints(genesis: String, device: String) async throws -> [String] { keyHintTexts }
         func unlockHints(genesis: String, device: String) async throws -> [String] {
@@ -142,6 +145,7 @@ final class AtemCustodyControllerTests: XCTestCase {
             revoke: { [unowned self] host, generation in revoked.append((host, generation)) },
             notify: { [unowned self] notice in notices.append(notice) },
             started: { [unowned self] in starts += 1 },
+            messageHinted: { [unowned self] in messages.append($0) },
             after: { _, _ in },
             wall: { [unowned self] in wall }))
     }
@@ -309,6 +313,26 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertFalse(custody.receiveHint("{}"))
         XCTAssertFalse(custody.receiveHint(hints[2]), "resolved")
         XCTAssertTrue(custody.hintedUnlocks.hosts.isEmpty, "a resolved hint stops waiting")
+    }
+
+    func testThePollReadsThisMacsMessageHintsOnce() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json")
+        let push = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        station.messageHintTexts = try XCTUnwrap(push["astation_message"] as? [Any]).map { try Self.json($0) }
+        let facts = try XCTUnwrap((push["astation_message_details"] as? [[String: Any]])?.first?["facts"] as? [String: String])
+        let custody = controller()
+        await custody.poll()
+        XCTAssertEqual(messages.count, 1, "dev-mac's; dev-phone's and a second hint of the same message are left")
+        let message = try XCTUnwrap(messages.first)
+        XCTAssertEqual(message.host, RemoteWorkHost(account: account, device: "host-a", trust: 1))
+        XCTAssertEqual(message.messageID, facts["message_id"])
+        XCTAssertEqual(message.fromSession, "ses-aaaaaaaaaaaa")
+        XCTAssertEqual(message.text, facts["text"])
+        XCTAssertEqual(message.createdAt, 1_793_264_004_000)
+        await custody.poll()
+        XCTAssertEqual(messages.count, 1, "a repeat")
+        XCTAssertFalse(custody.receiveMessageHint("{}"))
     }
 
     func testExpiredHintsStopWaitingOnTheNextPollOrHintWithoutAChannel() async throws {
