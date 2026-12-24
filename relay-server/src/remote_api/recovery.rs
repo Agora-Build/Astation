@@ -61,6 +61,9 @@ pub(crate) mod host_presence;
 #[path = "host_lock.rs"]
 pub(crate) mod host_lock;
 
+#[path = "host_link.rs"]
+pub(crate) mod host_link;
+
 #[cfg(feature = "host-senders")]
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;

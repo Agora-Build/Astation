@@ -25,10 +25,26 @@ pub(crate) struct PresenceQuery {
 }
 
 /// Where `host_target` sends a channel for one listed host.
-struct Listed {
-    host: String,
+pub(super) struct Listed {
+    pub(super) host: String,
     room: String,
-    binding: Option<HostBinding>,
+    pub(super) binding: Option<HostBinding>,
+}
+
+impl Listed {
+    /// `None`: not a current host.
+    pub(super) fn of(
+        routes: &BTreeMap<String, HostBinding>,
+        log: &Membership,
+        host: &str,
+    ) -> Option<Self> {
+        let (room, binding, _) = route_of(routes, log, host).ok()?;
+        Some(Listed {
+            host: host.to_owned(),
+            room: binding.map_or(room, |binding| binding.room.clone()),
+            binding: binding.cloned(),
+        })
+    }
 }
 
 pub(crate) async fn presence(
@@ -105,14 +121,7 @@ impl RecoveryStore {
         log.advance(&now());
         Ok(log
             .hosts()
-            .filter_map(|host| {
-                let (room, binding, _) = route_of(&routes, &log, &host.host_id).ok()?;
-                Some(Listed {
-                    host: host.host_id.clone(),
-                    room: binding.map_or(room, |binding| binding.room.clone()),
-                    binding: binding.cloned(),
-                })
-            })
+            .filter_map(|host| Listed::of(&routes, &log, &host.host_id))
             .collect())
     }
 }
@@ -121,7 +130,10 @@ impl RecoveryStore {
 /// live replica: a host's socket leaves it on close, a dead replica's entries
 /// are dropped, and a replacement overwrites it. A proved binding outlives its
 /// socket in storage, so the binding alone never counts.
-async fn connected(hub: &crate::relay::RelayHub, listed: &[Listed]) -> Result<BTreeSet<String>, StoreError> {
+pub(super) async fn connected(
+    hub: &crate::relay::RelayHub,
+    listed: &[Listed],
+) -> Result<BTreeSet<String>, StoreError> {
     let rooms: BTreeSet<&str> = listed.iter().map(|l| l.room.as_str()).collect();
     let views = futures_util::future::try_join_all(rooms.iter().map(|room| hub.room(room))).await?;
     let views: HashMap<&str, RoomInfo> = rooms

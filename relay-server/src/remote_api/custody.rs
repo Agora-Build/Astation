@@ -246,16 +246,18 @@ impl RecoveryStore {
         Ok(Some(step))
     }
 
-    /// The owner's list and the transaction it was read in. `Err` is the reply.
-    async fn custody_root(
+    /// The owner's list and the transaction it was read in. `Err` is the reply,
+    /// with `unavailable` as its 503 code.
+    pub(super) async fn custody_root(
         &self,
         genesis: &str,
         owner: &str,
+        unavailable: &'static str,
     ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Membership), Response> {
+        let storage = || custody_error(StatusCode::SERVICE_UNAVAILABLE, unavailable);
         let (Some(pool), true) = (&self.pool, self.delegated_enabled()) else {
-            return Err(custody_error(StatusCode::SERVICE_UNAVAILABLE, "custody_unavailable"));
+            return Err(storage());
         };
-        let storage = || custody_error(StatusCode::SERVICE_UNAVAILABLE, "custody_unavailable");
         let mut tx = pool.begin().await.map_err(|_| storage())?;
         let saved: Option<(String, Value)> = sqlx::query_as(
             "SELECT account_subject, state FROM remote_recovery_roots WHERE genesis_hash=$1",
@@ -273,7 +275,7 @@ impl RecoveryStore {
     }
 
     pub(crate) async fn custody_challenge(&self, genesis: &str, owner: &str, device: &str) -> Response {
-        let (mut tx, log) = match self.custody_root(genesis, owner).await {
+        let (mut tx, log) = match self.custody_root(genesis, owner, "custody_unavailable").await {
             Ok(found) => found,
             Err(reply) => return reply,
         };
@@ -326,27 +328,13 @@ impl RecoveryStore {
     }
 
     pub(crate) async fn custody_read(&self, genesis: &str, owner: &str, read: Read) -> Response {
-        let (mut tx, log) = match self.custody_root(genesis, owner).await {
+        let (mut tx, log) = match self.custody_root(genesis, owner, "custody_unavailable").await {
             Ok(found) => found,
             Err(reply) => return reply,
         };
         let served = async {
-            // Spent by any read that presents it, whatever the outcome.
-            let issued: Option<(String, String, i64)> = sqlx::query_as(
-                "DELETE FROM station_custody_challenges WHERE challenge=$1
-                 RETURNING genesis_hash, device_id, expires_at_ms",
-            )
-            .bind(&read.challenge)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let signed = read.signed(&mut tx, genesis, &log, ASTATION_CUSTODY_READ).await?;
             let slot = Slot { host_id: read.host.clone(), device_id: read.device.clone() };
-            let fresh = issued.is_some_and(|(g, d, expires)| {
-                g == genesis && d == read.device && expires > now().wall_ms as i64
-            });
-            let signed = fresh
-                && custodian(&log, &read.device).is_some_and(|c| {
-                    read.message(genesis).is_some_and(|message| c.auth_key.verify_raw(&message, &read.signature).is_ok())
-                });
             let copy = if signed {
                 slot_bytes(&mut tx, genesis, &slot, false).await?.filter(|bytes| keeps(&slot, bytes, &log))
             } else {
@@ -472,11 +460,11 @@ pub(crate) async fn keys(
     state.recovery.key_hints(&genesis, &owner, &device).await
 }
 
-fn custody_error(status: StatusCode, code: &'static str) -> Response {
+pub(super) fn custody_error(status: StatusCode, code: &'static str) -> Response {
     error(status, code).into_response()
 }
 
-fn invalid_custody() -> Response {
+pub(super) fn invalid_custody() -> Response {
     custody_error(StatusCode::BAD_REQUEST, "invalid_custody_request")
 }
 
@@ -484,17 +472,30 @@ fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
 }
 
-/// A custodian's signed read of its own slot.
+/// A custodian's signed call about one host: the read of its own slot, or the
+/// report of an unlock.
 pub(crate) struct Read {
-    host: String,
-    device: String,
+    pub(super) host: String,
+    pub(super) device: String,
     challenge: String,
     signature: [u8; 64],
 }
 
 impl Read {
+    /// The call's path and its two headers, or `None` when one is malformed.
+    pub(super) fn parse(genesis: &str, host: String, device: String, headers: &HeaderMap) -> Option<Self> {
+        let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+        let challenge = header("astation-custody-challenge")
+            .filter(|c| b64u_decode_array::<32>(c).is_ok_and(|raw| b64u(&raw) == *c))?;
+        let signature = header("astation-custody-signature").and_then(|s| b64u_decode_array::<64>(s).ok())?;
+        if !delegated_recovery::canonical_genesis(genesis) || !id_ok(&host) || !id_ok(&device) {
+            return None;
+        }
+        Some(Read { host, device, challenge: challenge.to_owned(), signature })
+    }
+
     /// `enc([label, jcs({challenge, device_id, genesis_hash, host_id})])`.
-    fn message(&self, genesis: &str) -> Option<Vec<u8>> {
+    pub(super) fn message(&self, genesis: &str, label: &str) -> Option<Vec<u8>> {
         let body = jcs(&json!({
             "challenge": self.challenge,
             "device_id": self.device,
@@ -502,7 +503,34 @@ impl Read {
             "host_id": self.host,
         }))
         .ok()?;
-        Some(enc(&[ASTATION_CUSTODY_READ.as_bytes(), body.as_bytes()]))
+        Some(enc(&[label.as_bytes(), body.as_bytes()]))
+    }
+
+    /// Whether a custodian at the head signed this call under `label` over a
+    /// fresh challenge of its own. The challenge is spent by any call that
+    /// presents it, whatever the outcome.
+    pub(super) async fn signed(
+        &self,
+        db: &mut PgConnection,
+        genesis: &str,
+        log: &Membership,
+        label: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let issued: Option<(String, String, i64)> = sqlx::query_as(
+            "DELETE FROM station_custody_challenges WHERE challenge=$1
+             RETURNING genesis_hash, device_id, expires_at_ms",
+        )
+        .bind(&self.challenge)
+        .fetch_optional(&mut *db)
+        .await?;
+        let fresh = issued.is_some_and(|(g, d, expires)| {
+            g == genesis && d == self.device && expires > now().wall_ms as i64
+        });
+        Ok(fresh
+            && custodian(log, &self.device).is_some_and(|c| {
+                self.message(genesis, label)
+                    .is_some_and(|message| c.auth_key.verify_raw(&message, &self.signature).is_ok())
+            }))
     }
 }
 
@@ -538,15 +566,7 @@ pub(crate) async fn read(
         Ok(owner) => owner,
         Err(reply) => return reply.into_response(),
     };
-    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    let challenge = header("astation-custody-challenge")
-        .filter(|c| b64u_decode_array::<32>(c).is_ok_and(|raw| b64u(&raw) == *c));
-    let signature = header("astation-custody-signature").and_then(|s| b64u_decode_array::<64>(s).ok());
-    let (Some(challenge), Some(signature)) = (challenge, signature) else { return invalid_custody() };
-    if !delegated_recovery::canonical_genesis(&genesis) || !id_ok(&host) || !id_ok(&device) {
-        return invalid_custody();
-    }
-    let read = Read { host, device, challenge: challenge.to_owned(), signature };
+    let Some(read) = Read::parse(&genesis, host, device, &headers) else { return invalid_custody() };
     state.recovery.custody_read(&genesis, &owner, read).await
 }
 

@@ -3119,6 +3119,8 @@ async fn handle_ws(
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
+                                // Before the link is published, so a read that sees it finds its network.
+                                recovery.record_host_link(&binding, permit.ip()).await;
                                 let exposed = hub
                                     .publish_host_route(&binding, Some(disposition["verdict"].to_string()))
                                     .await;
