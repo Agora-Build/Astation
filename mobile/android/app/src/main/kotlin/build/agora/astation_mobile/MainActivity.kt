@@ -758,6 +758,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
                 }
             }
+            "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "launchAgent", "queryLaunch" -> {
                 val workspace = agentWorkspace
                 val trust = call.argument<Any>("trustGeneration")
