@@ -1246,7 +1246,7 @@ class AstationHubManager: ObservableObject {
                   connection.generation == link else { return }
             connection.receive(bytes)
         }, closed: { [weak self] host, link, reason in self?.stationLinkClosed(host: host, link: link, reason: reason) })
-    /// Hosts on the committed signed device list, which the Connections list offers through Station.
+    /// Hosts on the committed signed device list, which the Agents window offers through Station.
     @Published private(set) var listedHostIDs: [String] = []
     /// The Astation that signed each listed host's newest add_host.
     @Published private(set) var hostPairingSigners: [String: String] = [:]
@@ -2916,7 +2916,7 @@ class AstationHubManager: ObservableObject {
 
     // MARK: - Station sessions
 
-    /// The Connections window's entry: the committed list, read once this account's coordinator is loaded.
+    /// The Agents window's entry: the committed list, read once this account's coordinator is loaded.
     @MainActor func loadListedHosts() {
         if !needsAccountSignIn, signedInAccount != nil, portalSettings != nil { _ = try? recoveryCoordinator() }
         refreshListedHosts()

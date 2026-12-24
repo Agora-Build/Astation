@@ -11,7 +11,7 @@ shared-terminal support. Run `atem --version` and `atem status` on the host to
 check the runtime's protocol and device list. If a verified host has no pinned
 list, run `atem pair verify` on that host. Compare the safety codes, confirm on
 the host, and approve on the paired Mac. If the session does not reconnect,
-select the host in **Connections** and click **Retry Session Connection**.
+select the host in **Tools > Agents** and click **Retry Session Connection**.
 
 Launch the agent on the serving machine with the same Atem binary.
 
@@ -28,7 +28,7 @@ addresses each original session separately.
 
 ## Open and control
 
-1. Open **Tools > Connections > Clients & Agents** and select the online host.
+1. Open **Tools > Agents** and select the online host.
 2. Click **Open Terminal** on its agent, or **Terminals** in the panel header.
 3. Select a session to open its current screen automatically without taking
    control. Switching releases control of the previous session. **View** retries
@@ -93,7 +93,7 @@ If an acknowledgment is lost or times out, the outcome is unknown. Astation
 does not retry typing. Open a fresh View, inspect the screen, then decide whether
 to take control and submit something again.
 
-Refresh requests the shared session-v1 registry. Connections and terminal
+Refresh requests the shared session-v1 registry. The Agents and terminal
 windows reuse one client, so opening a window never sends a second hello. A missing response can mean an old
 Atem build or a connection problem. No shared terminals means the host must
 launch an agent through Atem. Unsupported versions/width profiles, malformed

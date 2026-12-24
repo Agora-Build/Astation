@@ -66,10 +66,10 @@ swift build -c release
 
 Astation runs as a macOS menubar app with direct and relay WebSocket transports. Multiple Atem instances can use loopback, LAN, and relay connections concurrently, and the hub routes work to the focused (or first available) authenticated Atem.
 
-### Atem Connections
+### Agents
 
-Open **Tools > Connections** from the menubar popout to view connected Atems,
-their agents, and the active routing target. The Connections entry shows the
+Open **Tools > Agents** from the menubar popout to view connected Atems,
+their agents, and the active routing target. The Agents entry shows the
 online Atem count; the popout does not repeat the client list or a separate
 "Status: ... clients connected" row.
 
@@ -107,7 +107,7 @@ The phone connects to the Mac by USB or Android wireless debugging.
 
 1. Install Android SDK Platform-Tools on both computers. Use matching
    Platform-Tools across different machines.
-2. On the Mac, open Astation's **Connections > Android Devices** tab. Astation finds ADB
+2. On the Mac, open Astation's **Tools > Device Sharing**. Astation finds ADB
    in common SDK/Homebrew locations, or use **Choose ADB** to select it.
 3. Connect and authorize the phone. For USB, enable USB debugging and accept the
    authorization prompt on the unlocked phone.
@@ -231,7 +231,7 @@ tools cannot all be detected.
 
 ### Remote Agent Control
 
-Open **Connections > Clients & Agents**, select a connected Atem and an agent,
+Open **Tools > Agents**, select a connected Atem and an agent,
 then click **Open Terminal**. The **Terminals** button also opens the session
 chooser without requiring an active agent row. The resizable window shows the
 original Claude/Codex terminal, including live output, colors and prompts.

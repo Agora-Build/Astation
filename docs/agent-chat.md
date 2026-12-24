@@ -1,6 +1,6 @@
 # Agent browser preview
 
-For a live agent on your Mac, open **Connections**, choose the host and agent,
+For a live agent on your Mac, open **Tools > Agents**, choose the host and agent,
 then select **Open Terminal**. The native client authenticates the host with
 its pinned device list and carries agent traffic over r9. If an older host
 needs its first pin, follow the [Remote Terminal setup](remote-terminal.md#start-a-session).

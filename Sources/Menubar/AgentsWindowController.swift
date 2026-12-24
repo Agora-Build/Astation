@@ -1,28 +1,24 @@
 import Cocoa
 import SwiftUI
 
-/// A window that shows connected Atem clients and their registered agents.
+/// A window that shows Atem hosts and their registered agents.
 /// Opens as a separate panel from the menubar, stays on screen until closed.
-class ConnectionsWindowController: NSWindowController {
+class AgentsWindowController: NSWindowController {
     private var remoteControlWindowController: RemoteControlWindowController?
     private weak var hubManager: AstationHubManager?
 
-    convenience init(hubManager: AstationHubManager, androidDeviceManager: AndroidDeviceManager) {
+    convenience init(hubManager: AstationHubManager) {
         let remoteControl = RemoteControlWindowController(hubManager: hubManager)
-        let clients = ConnectionsView(
+        let content = ConnectionsView(
             hubManager: hubManager,
             onRemoteControl: { clientId, agent in
                 remoteControl.showWindow(clientId: clientId, agent: agent)
             }
         )
-        let content = TabView {
-            clients.tabItem { Text("Clients & Agents") }
-            AndroidDevicesView(manager: androidDeviceManager).tabItem { Text("Android Devices") }
-        }
         let host = NSHostingController(rootView: content)
 
         let window = NSWindow(contentViewController: host)
-        window.title = "Connections"
+        window.title = "Agents"
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.setContentSize(NSSize(width: 720, height: 480))
         window.minSize = NSSize(width: 620, height: 360)
