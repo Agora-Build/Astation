@@ -289,33 +289,23 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(ProjectSave.note, "One Touch ID signs everything as one change.")
     }
 
-    func testUnsavedRepoEditsSurviveEnableMessagingUnsigned() {
+    func testEnableMessagingListsAndSignsTheRepoEdits() {
         let project = project(hosts: ["Truck-1a2b"], messaging: false)
         var draft = ProjectDraft()
         draft.tick("Genie-3c4d", true, in: project)
         draft.keep(repo: atem, true, in: project)
         draft.keep(repo: astation, false, in: project)
 
-        // The Enable sheet lists hosts only, so the repo edits are no part of what it signs.
         let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts)
-        XCTAssertEqual(save.project.hosts, ["Truck-1a2b", "Genie-3c4d"])
-        XCTAssertTrue(save.project.messaging)
-        XCTAssertEqual(save.project.repos, [astation], "the repos stay as they are saved")
-        XCTAssertEqual(save.lines.map(\.title), ["Truck (Truck-1a2b)", "Genie (Genie-3c4d)"], "and the sheet lists all it signs")
-
-        let left = draft.left(after: .enable)
-        XCTAssertEqual(left.addedHosts + left.removedHosts, [])
-        XCTAssertEqual([left.addedRepos, left.removedRepos], [[atem], [astation]])
-        XCTAssertEqual(ProjectPage.unsaved(left.current(for: save.project, paired: hosts.map(\.id)), hosts: hosts),
-            "Unsaved: Adding 1 repo, removing 1 repo.", "they wait for Save Changes…")
-        let later = ProjectSave(save.project, draft: left, mode: .changes, hosts: hosts)
-        XCTAssertEqual(later.project.repos, [atem])
-        XCTAssertEqual(later.lines.suffix(2), [.init(mark: .added, title: atem), .init(mark: .removed, title: astation)])
-
-        XCTAssertEqual(draft.signed(by: .changes), draft)
-        XCTAssertTrue(draft.left(after: .changes).isEmpty)
-        XCTAssertTrue(draft.signed(by: .turnOff).isEmpty)
-        XCTAssertEqual(draft.left(after: .turnOff), draft, "Turn Off… signs none of it")
+        XCTAssertEqual(save.lines, [
+            .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
+            .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link", status: .available),
+            .init(mark: .added, title: atem),
+            .init(mark: .removed, title: astation),
+        ], "the sheet lists every host and every repo edit the change signs")
+        XCTAssertEqual(save.project, AccountProject(id: project.id, name: "truck-genie", address: "truck-genie",
+            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [atem]), "the whole draft, with messaging on")
+        XCTAssertTrue(draft.current(for: save.project, paired: hosts.map(\.id)).isEmpty, "once it is saved nothing is left unsaved")
     }
 
     func testTurnOffKeepsTheProjectAndItsHosts() {

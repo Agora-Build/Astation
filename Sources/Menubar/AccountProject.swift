@@ -148,23 +148,6 @@ struct ProjectDraft: Equatable {
         Set(project.repos).subtracting(removedRepos).union(addedRepos).sorted()
     }
 
-    /// What a sheet signs of the draft: all of it for Save Changes…, the host edits its sheet lists for Enable
-    /// Messaging…, and none for Turn Off….
-    func signed(by mode: ProjectSave.Mode) -> ProjectDraft {
-        var draft = self
-        if mode == .turnOff { (draft.addedHosts, draft.removedHosts) = ([], []) }
-        if mode != .changes { (draft.addedRepos, draft.removedRepos) = ([], []) }
-        return draft
-    }
-
-    /// What is still unsaved once that sheet's change is signed.
-    func left(after mode: ProjectSave.Mode) -> ProjectDraft {
-        var draft = self
-        if mode != .turnOff { (draft.addedHosts, draft.removedHosts) = ([], []) }
-        if mode == .changes { (draft.addedRepos, draft.removedRepos) = ([], []) }
-        return draft
-    }
-
     /// Ticking a host back to what the project has leaves nothing to save.
     mutating func tick(_ host: String, _ on: Bool, in project: AccountProject) {
         addedHosts.removeAll { $0 == host }
@@ -247,7 +230,7 @@ enum ProjectPage {
         return text.isEmpty ? nil : "Unsaved: " + text.prefix(1).uppercased() + text.dropFirst() + "."
     }
 
-    /// The Messaging section's sentence. Enable Messaging… turns it on between the ticked hosts.
+    /// The Messaging section's sentence.
     static func messaging(_ project: AccountProject, ticked: [String], hosts: [ProjectHost]) -> String {
         if project.messaging {
             return names(project.hosts, in: hosts) + " can send each other messages and tasks. Controlled here, with nothing "
@@ -351,12 +334,12 @@ struct ProjectSave: Equatable, Identifiable {
     let refusal: String?
     var id: String { title }
 
-    /// Save Changes… signs the draft, and Enable Messaging… its host edits with messaging on. Turn Off… changes
-    /// messaging on the project as it is saved. Each sheet lists all it signs, and the rest of the draft stays
-    /// unsaved. `credentials` are the names of the project's own.
+    /// Save Changes… and Enable Messaging… sign the draft, and their sheet lists it. Turn Off… lists nothing, so
+    /// it changes messaging on the project as it is saved and leaves the draft alone. `credentials` are the names
+    /// of the project's own.
     init(_ project: AccountProject, draft: ProjectDraft = ProjectDraft(), mode: Mode, hosts: [ProjectHost],
         credentials: [String] = []) {
-        let draft = draft.current(for: project, paired: hosts.map(\.id)).signed(by: mode)
+        let draft = mode == .turnOff ? ProjectDraft() : draft.current(for: project, paired: hosts.map(\.id))
         let members = draft.hosts(in: project)
         // Messaging needs two hosts, so fewer turns it off.
         let messaging = (mode == .enable || (mode == .changes && project.messaging)) && members.count >= 2

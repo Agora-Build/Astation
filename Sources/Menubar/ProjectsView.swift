@@ -492,7 +492,7 @@ struct ProjectsView: View {
         change(project) { $0.tick(host.id, on, in: project) }
     }
 
-    /// What a sheet signs: the draft, its host edits with messaging on, or the saved project with messaging off.
+    /// What a sheet signs: the draft, or for Turn Off… the saved project with messaging off.
     private func signing(_ project: AccountProject, _ mode: ProjectSave.Mode) -> ProjectSave {
         ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project) ?? [])
     }
@@ -529,9 +529,8 @@ struct ProjectsView: View {
             ProjectSaveSheet(save: save) {
                 run {
                     try await saving.set(save.project, save.reason)
-                    // Only what the sheet signed leaves the draft.
-                    let left = drafts[save.project.id]?.left(after: save.mode)
-                    drafts[save.project.id] = left?.isEmpty == false ? left : nil
+                    // Turn Off… signs none of the draft, so it stays unsaved.
+                    if save.mode != .turnOff { drafts[save.project.id] = nil }
                 }
             }
         case .rename(let project):
