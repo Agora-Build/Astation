@@ -46,6 +46,8 @@ class MobileDelegatedProtocolTest {
         is AtemException.State -> "state"
         is AtemException.Custody -> code
         is AtemException.Keys -> code
+        is AtemException.Field -> code
+        is AtemException.Repos -> code
     }
 
     private fun refuses(code: String, block: () -> Unit) {
