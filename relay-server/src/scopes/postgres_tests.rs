@@ -283,3 +283,101 @@ async fn a_repos_document_put_judges_its_manager_again_under_the_lists_lock() {
     assert_eq!(kept, [(ACCOUNT.to_string(), "2".repeat(64))]);
     stored.database.cleanup().await;
 }
+
+fn project(id: &str) -> Scope {
+    Scope { scope: "project".into(), project: id.into(), ..Default::default() }
+}
+
+/// One row in each scope, interleaved so that a page of a host's rows skips the others'.
+fn scopes() -> [(&'static str, Scope); 7] {
+    [
+        ("g-1", Scope::global()),
+        ("z-1", Scope::host("host-z")),
+        ("a-1", Scope::host("host-a")),
+        ("p-1", project("p-1")),
+        ("z-2", Scope::host("host-z")),
+        ("r-1", Scope::repo("repo-a")),
+        ("a-2", Scope::host("host-a")),
+    ]
+}
+
+fn hosts() -> (Reach, Reach) {
+    (Reach::Host("host-a".into()), Reach::Host("host-z".into()))
+}
+
+/// A host's reach with another host's rows beside its own: it is sent `global`,
+/// `repo` and its own rows, and its delete, invalidate and rewrite of the
+/// others' change nothing.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() {
+    let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let knowledge = PgKnowledgeStore::new(database.pool.clone());
+    for (id, scope) in &scopes() {
+        knowledge.add_memory(ACCOUNT, memory(id, scope)).await.unwrap();
+        knowledge.push_skill(ACCOUNT, skill(id, 1, scope), 0).await.unwrap();
+    }
+    let (a, z) = hosts();
+    for (reach, limit, sent) in [
+        (&a, 100, vec!["g-1", "a-1", "r-1", "a-2"]),
+        (&z, 100, vec!["g-1", "z-1", "z-2", "r-1"]),
+        (&Reach::Manager, 100, vec!["g-1", "z-1", "a-1", "p-1", "z-2", "r-1", "a-2"]),
+        // The rows left out don't count against the limit.
+        (&a, 3, vec!["g-1", "a-1", "r-1"]),
+        (&z, 2, vec!["g-1", "z-1"]),
+    ] {
+        let memories = knowledge.pull_memories(ACCOUNT, reach, 0, limit).await.unwrap();
+        assert_eq!(memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), sent, "{reach:?} {limit}");
+        let skills = knowledge.pull_skills(ACCOUNT, reach, 0, limit).await.unwrap();
+        assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), sent, "{reach:?} {limit}");
+    }
+
+    // A rewrite is a key migration's: the account is `enabling`.
+    sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ($1, 'enabling', '0123abcd', 1)")
+        .bind(ACCOUNT)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let sealed = format!("e1.0123abcd.{}", "QUFB".repeat(14));
+    let hash = format!("h1.0123abcd.{}", "b".repeat(64));
+    let stored = knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap();
+    for id in ["z-1", "z-2", "p-1"] {
+        assert_eq!(knowledge.delete_memory(ACCOUNT, &a, id).await.unwrap(), 0, "{id}");
+        assert_eq!(knowledge.invalidate_memory(ACCOUNT, &a, id, 1_700_000_100, None).await.unwrap(), 0, "{id}");
+        assert_eq!(knowledge.rewrite_memory_fields(ACCOUNT, &a, id, "", &sealed, &hash).await.unwrap(), 0, "{id}");
+    }
+    assert_eq!(knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap(), stored);
+
+    // Its own rows it changes.
+    assert_ne!(knowledge.rewrite_memory_fields(ACCOUNT, &a, "a-1", "", &sealed, &hash).await.unwrap(), 0);
+    assert_ne!(knowledge.invalidate_memory(ACCOUNT, &a, "a-1", 1_700_000_100, None).await.unwrap(), 0);
+    assert_ne!(knowledge.delete_memory(ACCOUNT, &a, "a-2").await.unwrap(), 0);
+    let theirs = knowledge.pull_memories(ACCOUNT, &z, 0, 100).await.unwrap();
+    let kept: Vec<_> = theirs.iter().map(|m| (m.id.as_str(), m.content.as_str(), m.deleted, m.invalid_at)).collect();
+    assert_eq!(
+        kept,
+        [("g-1", "fact g-1", false, None), ("z-1", "fact z-1", false, None), ("z-2", "fact z-2", false, None), ("r-1", "fact r-1", false, None)]
+    );
+    database.cleanup().await;
+}
+
+/// The vault list with another host's vaults beside a host's own.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn a_host_is_not_listed_another_hosts_vaults() {
+    let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let vault = PgVaultStore::new(database.pool.clone());
+    for (name, scope) in &scopes() {
+        vault.create_vault(ACCOUNT, "host-a", scope, name).await.unwrap();
+    }
+    let (a, z) = hosts();
+    for (reach, sent) in [
+        (&a, vec!["g-1", "a-1", "r-1", "a-2"]),
+        (&z, vec!["g-1", "z-1", "z-2", "r-1"]),
+        (&Reach::Manager, vec!["g-1", "z-1", "a-1", "p-1", "z-2", "r-1", "a-2"]),
+    ] {
+        let listed = vault.list_readable(ACCOUNT, reach).await.unwrap();
+        assert_eq!(listed.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>(), sent, "{reach:?}");
+    }
+    database.cleanup().await;
+}
