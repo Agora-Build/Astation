@@ -50,9 +50,10 @@ final class AtemCredentialServiceTests: XCTestCase {
         let first = try AtemCredentialService.saving(scope: .global, name: "TOKEN", value: "one", list: none)
         let listed = CredNamesList(entries: [entry("TOKEN", .global)], defaults: [])
         XCTAssertEqual(first, [.put(scope: .global, reference: "TOKEN", content: value("one")), .names(listed)])
-        // Its next version leaves the list as it is; the same name in a repo is a separate credential.
+        // Its next version, typed in any case, keeps its stored spelling and leaves the list as it is;
+        // the same name in a repo is a separate credential.
         XCTAssertEqual(try AtemCredentialService.saving(scope: .global, name: "token", value: "two", list: listed),
-            [.put(scope: .global, reference: "token", content: value("two"))])
+            [.put(scope: .global, reference: "TOKEN", content: value("two"))])
         XCTAssertEqual(try AtemCredentialService.saving(scope: repo, name: "TOKEN", value: "three", list: listed),
             [.put(scope: repo, reference: "TOKEN", content: value("three")),
              .names(CredNamesList(entries: [entry("TOKEN", .global), entry("TOKEN", repo)], defaults: []))])
@@ -61,6 +62,10 @@ final class AtemCredentialServiceTests: XCTestCase {
         XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_BASE_URL", value: "http://api.example.com",
             list: none)) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidURL) }
         XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_API_KEY", value: "sk ant", list: none))
+        // Typed in another case, it is still the stored credential and held to its rules.
+        let based = CredNamesList(entries: [entry("ANTHROPIC_BASE_URL", .global)], defaults: [])
+        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "anthropic_base_url", value: "http://api.example.com",
+            list: based)) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidURL) }
         let keyed = CredNamesList(entries: [entry("ANTHROPIC_API_KEY", .global)], defaults: [])
         XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_AUTH_TOKEN", value: "token", list: keyed)) {
             XCTAssertEqual(($0 as? RemoteCredentialError)?.errorDescription?.contains("ANTHROPIC_API_KEY"), true)

@@ -26,11 +26,11 @@ extension CredScope {
     public static func project(_ id: String) -> CredScope { CredScope(kind: .project, id: id) }
     public static func repo(_ key: String) -> CredScope { CredScope(kind: .repo, id: key) }
 
-    /// A repo's scope from a picked or typed Git remote, normalized by the shared core. A `local:` key is never a scope.
+    /// A repo's scope from a picked or typed Git remote, by `RemoteProjectRepo.key`. A `local:` key is never a scope.
     public static func repo(remote: String) throws -> CredScope {
         let text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localProject }
-        guard let key = projectKeyOfRemote(url: text) ?? projectKeyOfRemote(url: "https://" + text),
+        guard let key = RemoteProjectRepo.key(text),
               (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), scope: .repo(key))) != nil else {
             throw RemoteCredentialError.invalidProject
         }
@@ -198,6 +198,9 @@ public actor RemoteCredentialCustodian {
     private let signing: RemoteCredentialSigning
     private let random: @Sendable (Int) throws -> Data
     private let clock: @Sendable () -> HostClock
+    /// The operations that use the keystore run one at a time: an actor's calls interleave at every await.
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// `listView` is the device list's part that decides who holds which key: its current hosts
     /// and its live projects (by default the current hosts and no project).
@@ -221,6 +224,15 @@ public actor RemoteCredentialCustodian {
         self.clock = clock
     }
 
+    private func enter() async {
+        if busy { await withCheckedContinuation { waiting.append($0) } } else { busy = true }
+    }
+
+    /// Hands the turn to the next waiting operation.
+    private func leave() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+    }
+
     public static func secureRandom(_ count: Int) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
@@ -233,6 +245,8 @@ public actor RemoteCredentialCustodian {
 
     /// The list of names, the scopes with their rows and versions, and each host's grants.
     public func overview() async throws -> RemoteCredentialOverview {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         let hosts = try await hostStates(loaded.log)
         var names = CredNamesList(entries: [], defaults: [])
@@ -296,11 +310,15 @@ public actor RemoteCredentialCustodian {
 
     /// The list of names: global's `atem.names` row, empty when it has none yet.
     public func names() async throws -> CredNamesList {
-        try await names(load())
+        await enter()
+        defer { leave() }
+        return try await names(load())
     }
 
     /// One credential's content, opened with this manager's scope key after the core checks its row.
     public func content(scope: CredScope, reference: String) async throws -> CredContent {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { throw RemoteCredentialError.notFound }
         let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) }
@@ -340,8 +358,14 @@ public actor RemoteCredentialCustodian {
 
     /// The changes as one commit, built by the core from the verified state. The core says which
     /// confirmation it asks: a routine one is signed with no prompt, a fresh one asks the owner.
-    /// A conflict re-reads, checks against the floor and builds again.
+    /// A conflict whose directory moved re-reads, checks against the floor and builds again.
     public func apply(_ changes: [RemoteCredentialChange]) async throws {
+        await enter()
+        defer { leave() }
+        try await write(changes)
+    }
+
+    private func write(_ changes: [RemoteCredentialChange]) async throws {
         for attempt in 0..<Self.maxCommitAttempts {
             let loaded = try await load()
             let draft = try await build(changes, loaded: loaded, retry: attempt > 0)
@@ -360,37 +384,72 @@ public actor RemoteCredentialCustodian {
             let signed = try Self.core { try draft.commit.finish(signatures: Array(signatures.prefix(requests.count))) }
             let grantWires = try zip(grants, signatures.dropFirst(requests.count)).map { try $0.wire(signature: $1) }
             let body = try draft.body(signed, grants: grantWires)
+            // Bytes the Station can never take are never kept to resend.
+            guard body.count <= RemoteCredentialWire.maxCommit else { throw RemoteCredentialStationError.tooLarge }
             let pending = try draft.pending(body: body, grants: grants.map(\.issued))
             var next = loaded.keystore
             next.usedKids = draft.usedKids
             next.pending = pending
             try save(next)
-            do {
-                let answer = try await station.commit(genesis: genesis, body: body)
-                guard answer.counter == pending.directory.counter, answer.hash == pending.directory.hash else {
-                    throw RemoteCredentialStationError.invalidResponse
-                }
-                next.applyPending()
-                try save(next)
+            switch try await send(pending, of: &next) {
+            case .landed:
                 return
-            } catch RemoteCredentialStationError.conflict {
-                // The Station weighed these bytes and refused them: never resent.
-                next.pending = nil
-                try save(next)
-                continue
-            } catch let error as RemoteCredentialStationError {
-                if case .rejected = error { next.pending = nil; try save(next) }
-                if case .refused(400, _) = error { next.pending = nil; try save(next) }
+            case .refused(let error):
                 throw error
+            case .conflict(let state, let detail):
+                // Nothing moved, so building again would sign other bytes at the same counters: the caller's to decide.
+                guard state.directory?.hash != draft.base else {
+                    throw RemoteCredentialError.refused("The Station refused this change\(detail.isEmpty ? "" : " (\(detail))"). "
+                        + "Its credentials are as they were; nothing was saved.")
+                }
             }
         }
         throw RemoteCredentialError.stationKeptChanging
+    }
+
+    private enum Sent {
+        case landed
+        /// A 409, and the Station's state read again doesn't hold the commit.
+        case conflict(RemoteCredentialState, String)
+        /// Bytes the Station can never take.
+        case refused(RemoteCredentialStationError)
+    }
+
+    /// Sends the pending commit's exact bytes and settles it in `keystore`: applied once the Station
+    /// holds it, dropped only when those bytes can never land. Any other failure throws and keeps it.
+    private func send(_ pending: RemoteCredentialPendingCommit, of keystore: inout RemoteCredentialKeystore) async throws -> Sent {
+        let sent: Sent
+        do {
+            let answer = try await station.commit(genesis: genesis, body: pending.body)
+            guard answer.counter == pending.directory.counter, answer.hash == pending.directory.hash else {
+                throw RemoteCredentialStationError.invalidResponse
+            }
+            sent = .landed
+        } catch RemoteCredentialStationError.conflict(let detail) {
+            // A 409 also answers bytes that landed before (a lost answer, sent again): read before deciding.
+            let state = try await station.state(genesis: genesis)
+            sent = state.directory?.hash == pending.directory.hash ? .landed : .conflict(state, detail)
+        } catch let error as RemoteCredentialStationError {
+            switch error {
+            case .rejected, .refused(400, _), .tooLarge: sent = .refused(error)
+            default: throw error
+            }
+        }
+        if case .landed = sent { keystore.applyPending() } else { keystore.pending = nil }
+        try save(keystore)
+        return sent
     }
 
     /// Seals and uploads every grant the device list calls for that a host with a certificate
     /// lacks: the index key, and the key of each scope the list gives that host.
     @discardableResult
     public func grant() async throws -> Int {
+        await enter()
+        defer { leave() }
+        return try await sendGrants()
+    }
+
+    private func sendGrants() async throws -> Int {
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return 0 }
         let keystore = loaded.keystore
@@ -433,6 +492,8 @@ public actor RemoteCredentialCustodian {
     /// `indexKey` in the answer asks for a new index key, which this core doesn't build yet.
     @discardableResult
     public func listChanged(before: CredListView, after: CredListView) async throws -> CredKeyChanges {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         guard case .mine = loaded.base else { return CredKeyChanges(indexKey: false, newKeys: [], deleted: []) }
         let calls = try Self.core {
@@ -444,8 +505,8 @@ public actor RemoteCredentialCustodian {
             let without = Self.removing(calls.deleted, from: list)
             if without != list { changes.append(.names(without)) }
         }
-        if !changes.isEmpty { try await apply(changes) }
-        try await grant()
+        if !changes.isEmpty { try await write(changes) }
+        _ = try await sendGrants()
         return calls
     }
 
@@ -505,27 +566,17 @@ public actor RemoteCredentialCustodian {
             let hash = state.directory?.hash
             if hash == pending.directory.hash {
                 keystore.applyPending()
+                try save(keystore)
             } else if hash == pending.base {
                 // The answer to our last commit was lost before the Station applied it: the same bytes again.
-                do {
-                    let answer = try await station.commit(genesis: genesis, body: pending.body)
-                    guard answer.counter == pending.directory.counter, answer.hash == pending.directory.hash else {
-                        throw RemoteCredentialStationError.invalidResponse
-                    }
-                    keystore.applyPending()
-                } catch RemoteCredentialStationError.conflict {
-                    keystore.pending = nil
-                } catch RemoteCredentialStationError.rejected {
-                    keystore.pending = nil
-                }
-                try save(keystore)
+                _ = try await send(pending, of: &keystore)
                 state = try await station.state(genesis: genesis)
-            } else {
-                keystore.pending = nil
             }
-            try save(keystore)
         }
         let base = try classify(state, log: log, keystore: &keystore)
+        // Still pending: the state is neither its directory nor its base. A refused state (thrown above)
+        // keeps it; a verified directory means its base is gone, so it can never land.
+        if keystore.pending != nil, let hash = state.directory?.hash, keystore.directory?.hash == hash { keystore.pending = nil }
         try save(keystore)
         return Loaded(log: log, keystore: keystore, state: state, base: base)
     }

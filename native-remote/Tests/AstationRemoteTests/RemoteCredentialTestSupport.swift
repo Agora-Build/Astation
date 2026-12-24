@@ -203,7 +203,8 @@ struct CredHostReadError: Error, Equatable {
 /// (manager.rs `check_commit`): a compare-and-swap on the directory, rising counters,
 /// each manifest its pin, each row its entry, grants only to certified devices.
 final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
-    enum Fault { case conflict, applyThenLose, loseBeforeApply }
+    /// `conflict` and `tooLarge` refuse a commit with nothing applied; `slow` holds one before it is weighed.
+    enum Fault { case conflict, applyThenLose, loseBeforeApply, applyThenConflict, tooLarge, slow }
 
     struct Grant {
         let grant: CredGrant
@@ -222,6 +223,8 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
     var fetchLog: [RemoteCredentialFetch] = []
     var faults: [Fault] = []
     var commitBodies: [Data] = []
+    /// Runs inside the lock as a commit arrives, before it is weighed (another write landing first, say).
+    var beforeCommit: (() -> Void)?
     /// Every request the Station applied, in order, as the relay fixture replays them.
     var journal: [[String: Any]] = []
 
@@ -238,14 +241,20 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
     }
 
     func commit(genesis: String, body: Data) async throws -> (counter: UInt64, hash: String) {
-        try locked {
+        let fault = locked { () -> Fault? in
             commitBodies.append(body)
-            let fault = faults.isEmpty ? nil : faults.removeFirst()
-            if fault == .conflict { throw RemoteCredentialStationError.conflict("the directory moved on; read it again") }
+            return faults.isEmpty ? nil : faults.removeFirst()
+        }
+        if fault == .slow { try await Task.sleep(nanoseconds: 100_000_000) }
+        return try locked {
+            beforeCommit?()
+            if fault == .conflict { throw RemoteCredentialStationError.conflict("refused by a test") }
             if fault == .loseBeforeApply { throw RemoteCredentialStationError.unavailable }
+            if fault == .tooLarge { throw RemoteCredentialStationError.tooLarge }
             let answer = try apply(body)
             journal.append(["commit": try JSONSerialization.jsonObject(with: body)])
             if fault == .applyThenLose { throw RemoteCredentialStationError.unavailable }
+            if fault == .applyThenConflict { throw RemoteCredentialStationError.conflict("the directory moved on; read it again") }
             return answer
         }
     }
