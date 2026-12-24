@@ -167,6 +167,29 @@ final class ActivityListTests: XCTestCase {
         XCTAssertTrue(entry(status: .completed, n: 4).replaces(cancelled), "The target's later receipt is the item's status")
     }
 
+    func testAHostsLaterEntryReplacesItsOwnAtTheSameNumberAndStatus() {
+        let offline = entry(kind: .message, status: .relayed, reason: "genie is offline", seq: 4)
+        let online = entry(kind: .message, status: .relayed, seq: 6)
+        XCTAssertFalse(online.replaces(offline), "The number and the status alone don't say which is newer")
+        XCTAssertTrue(online.replaces(offline, itsHostsLater: true))
+        XCTAssertFalse(entry(status: .consumed, n: 2).replaces(entry(status: .working, n: 3), itsHostsLater: true),
+            "A higher number still wins")
+
+        var list = ActivityList()
+        list.take(offline, from: "truck")
+        list.take(online, from: "truck")
+        XCTAssertEqual(list.entries.map(\.line), ["Relayed"], "Each change takes the host's next seq, so the later one is its newest")
+        list.take(offline, from: "truck")
+        XCTAssertEqual(list.entries.map(\.line), ["Relayed"], "An earlier one read again changes nothing")
+        list.take(entry(kind: .message, status: .relayed, reason: "wraith is offline", seq: 40), from: "genie")
+        XCTAssertEqual(list.entries.map(\.line), ["Relayed"], "Another host's seq doesn't order them")
+
+        list.restart("truck")
+        list.take(entry(kind: .message, status: .relayed, reason: "genie is offline", seq: 1), from: "truck")
+        XCTAssertEqual(list.entries.map(\.line), ["Relayed · genie is offline"],
+            "A host read from 0 again counts from the start, so what it lists now is its newest")
+    }
+
     func testAnotherItemTargetOrKindIsAnotherRow() {
         let listed = entry(status: .delivered, n: 1)
         XCTAssertFalse(entry("5a0c7e12", status: .consumed, n: 2).replaces(listed))
@@ -180,29 +203,32 @@ final class ActivityListTests: XCTestCase {
 
     func testTheListIsNewestFirstWithOneRowForEachTarget() {
         var list = ActivityList()
-        [entry("a", minutes: 1), entry("c", minutes: 3), entry("b", minutes: 3), entry("a", to: "wraith", minutes: 1)].forEach { list.take($0) }
+        [entry("a", minutes: 1), entry("c", minutes: 3), entry("b", minutes: 3), entry("a", to: "wraith", minutes: 1)]
+            .forEach { list.take($0, from: "truck") }
         XCTAssertEqual(list.entries.map(\.row), ["b genie", "c genie", "a genie", "a wraith"])
 
-        list.take(entry("a", status: .delivered, n: 1, minutes: 1))
+        list.take(entry("a", status: .delivered, n: 1, minutes: 1), from: "truck")
         XCTAssertEqual(list.entries.map(\.status), [.sent, .sent, .delivered, .sent], "Only that target's row changes")
-        list.take(entry("d", kind: .message, to: nil, minutes: 2))
+        list.take(entry("d", kind: .message, to: nil, minutes: 2), from: "truck")
         XCTAssertEqual(list.entries.map(\.row), ["b genie", "c genie", "d astation", "a genie", "a wraith"])
     }
 
     func testTwoHostsViewsOfAnItemGiveTheSameRowInEitherOrder() {
         let senders = entry(status: .consumed, n: 2, seq: 40), targets = entry(status: .paused, reason: "needs a decision", n: 4, seq: 7)
         var first = ActivityList(), second = ActivityList()
-        [senders, targets].forEach { first.take($0) }
-        [targets, senders].forEach { second.take($0) }
+        first.take(senders, from: "truck")
+        first.take(targets, from: "genie")
+        second.take(targets, from: "genie")
+        second.take(senders, from: "truck")
         XCTAssertEqual(first.entries.map(\.line), ["Paused · needs a decision"])
         XCTAssertEqual(second.entries.map(\.line), ["Paused · needs a decision"], "The listing host's seq doesn't order them")
 
         let cancelled = entry(status: .cancelled, reason: "sender removed", n: 4, seq: 41)
-        first.take(cancelled)
+        first.take(cancelled, from: "truck")
         XCTAssertEqual(first.entries.map(\.line), ["Cancelled · sender removed"])
-        first.take(targets)
+        first.take(targets, from: "genie")
         XCTAssertEqual(first.entries.map(\.line), ["Cancelled · sender removed"])
-        first.take(entry(status: .completed, n: 5, seq: 8))
+        first.take(entry(status: .completed, n: 5, seq: 8), from: "genie")
         XCTAssertEqual(first.entries.map(\.line), ["Completed"])
     }
 
@@ -225,11 +251,14 @@ final class ActivityListTests: XCTestCase {
         var reads: [String] = []
         var sent: [(request: WorkRequest, row: String)] = []
         var refuses = false
+        /// A read waits until it is cancelled.
+        var hangs = false
 
         func model(_ hosts: [String] = ["truck", "genie"]) -> ActivityModel {
             ActivityModel(project: "p1", hosts: hosts, reading: ActivityReading(
                 list: { host, project, after in
                     self.reads.append("\(host) \(project) \(after)")
+                    if self.hangs { try await Task.sleep(nanoseconds: 60_000_000_000) }
                     return try (self.answers["\(host) \(after)"] ?? .success(ActivityAnswer(entries: [], next: after, more: false))).get()
                 },
                 send: { request, entry in
@@ -269,6 +298,54 @@ final class ActivityListTests: XCTestCase {
         await model.load()
         XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 6"], "And moves the cursor")
         XCTAssertEqual(model.list.entries.map(\.status), [.delivered])
+    }
+
+    @MainActor
+    func testAPushedEntryMovesTheCursorOnlyOnceItsHostWasReadToTheEnd() async {
+        let hosts = Hosts()
+        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1, minutes: 1)], next: 1, more: true))
+        hosts.answers["truck 1"] = .failure(Refused())
+        let model = hosts.model(["truck"])
+        model.take(entry("c", seq: 9, minutes: 3), from: "truck")
+        await model.load()
+        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 1"], "An entry pushed before the first read doesn't skip it")
+
+        model.take(entry("c", status: .relayed, seq: 10, minutes: 3), from: "truck")
+        XCTAssertEqual(model.list.entries.map(\.line), ["Relayed", "Sent"], "The row shows what was pushed")
+        hosts.answers["truck 1"] = .success(ActivityAnswer(
+            entries: [entry("b", seq: 2, minutes: 2), entry("c", status: .relayed, seq: 10, minutes: 3)], next: 10, more: false))
+        await model.load()
+        XCTAssertEqual(hosts.reads.last, "truck p1 1", "The read goes on from its last page, so what lay between isn't skipped")
+        XCTAssertEqual(model.list.entries.map(\.id), ["c", "b", "a"])
+
+        model.take(entry("c", status: .delivered, n: 1, seq: 11, minutes: 3), from: "truck")
+        await model.load()
+        XCTAssertEqual(hosts.reads.last, "truck p1 11", "Once the host was read to its end, a pushed entry moves the cursor")
+    }
+
+    @MainActor
+    func testACancelledReadLeavesTheNextOneToRun() async {
+        let hosts = Hosts()
+        hosts.hangs = true
+        let model = hosts.model(["truck"])
+        let first = Task { await model.load() }
+        while hosts.reads.isEmpty { await Task.yield() }
+        // Asked for while the first is still reading, as when the page shows again.
+        let second = Task { await model.load() }
+        await Task.yield()
+
+        hosts.hangs = false
+        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1)], next: 1, more: false))
+        first.cancel()
+        await first.value
+        XCTAssertFalse(model.unread, "A cancelled read says nothing")
+        await second.value
+        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 0"], "The second read runs once the first is out of the way")
+        XCTAssertEqual(model.list.entries.map(\.id), ["a"])
+        XCTAssertTrue(model.read)
+
+        await model.load()
+        XCTAssertEqual(hosts.reads.last, "truck p1 1", "And the model reads on as usual")
     }
 
     @MainActor
