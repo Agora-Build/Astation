@@ -33,6 +33,9 @@ protocol ManagerRequestSource: AnyObject {
     /// False when this Mac isn't a manager, and nothing was sent.
     func reportManagerPresence(active: Bool, current: () -> Bool) async throws -> Bool
     func managerRequestPoll(current: () -> Bool) async throws -> ManagerRequestPoll
+    /// Hands the account keys to each other manager not handed to yet at this Mac's list, unless an operation is
+    /// running or waiting. Nothing to send is not a failure.
+    func sendManagerKeys(current: () -> Bool) async throws
 }
 
 @MainActor
@@ -45,7 +48,8 @@ protocol ManagerRequestNotifying: AnyObject {
 /// The desktop side of manager request routing (designs/protocol/mobile-device-enrollment.md, "Routing manager
 /// request notices"). While this Mac is a signed-in manager and its user session is unlocked and awake, it reports
 /// presence and polls the inbox every 10 s, shows each due request once and closes the notice once the request
-/// leaves the inbox. A notice only opens the reviewer: nothing here can decide a request.
+/// leaves the inbox. A notice only opens the reviewer: nothing here can decide a request. After each inbox read it
+/// also hands the account keys to a manager that lacks them (`sendManagerKeys`).
 @MainActor
 final class ManagerRequestWatcher {
     struct Context {
@@ -101,6 +105,9 @@ final class ManagerRequestWatcher {
     private(set) var away: Task<Void, Never>?
     private var presenceBackoff = Backoff("Manager presence reports")
     private var inboxBackoff = Backoff("Manager request checks")
+    private var keysBackoff = Backoff("Manager key handoffs")
+    /// Inbox rounds a failed key round still waits.
+    private var keysWait = 0
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     /// The open requests, for the line Devices and Security shows; empty once this Mac can't review them.
     var openRequestsChanged: (([ManagerRequestNotice]) -> Void)?
@@ -225,11 +232,25 @@ final class ManagerRequestWatcher {
             case .notManager: if current() { closeAll() }
             case .inbox(let due, let listed, let open):
                 if current() { update(due: due, listed: listed); publish(open) }
+                await sendKeys(context, current: current)
             }
             return current() ? inboxBackoff.succeeded() : Self.interval
         } catch where current() {
             return inboxBackoff.failed(error)
         } catch { return Self.interval }
+    }
+
+    /// The key round, after an inbox read that found this Mac managing. A failure is retried 20 s, 40 s, then every
+    /// 80 s later, counted in inbox rounds, and leaves the inbox's own pace alone.
+    private func sendKeys(_ context: Context, current: () -> Bool) async {
+        guard current() else { return }
+        guard keysWait == 0 else { keysWait -= 1; return }
+        do {
+            try await context.source.sendManagerKeys(current: current)
+            if current() { _ = keysBackoff.succeeded() }
+        } catch where current() {
+            keysWait = Int(keysBackoff.failed(error) / Self.interval) - 1
+        } catch {}
     }
 
     /// The context for one round and its live check. A lock, sign-out or account change can stop a round
@@ -260,9 +281,10 @@ final class ManagerRequestWatcher {
         }
     }
 
-    /// After a wake, unlock or account change, both loops try at once.
+    /// After a wake, unlock or account change, both loops try at once, and so does the key round.
     private func restart() {
         stopLoops()
+        keysWait = 0
         guard started, pauses.isEmpty else { return }
         loops = [repeating(.presence), repeating(.inbox)]
     }
@@ -314,6 +336,8 @@ final class ManagerRequestWatcher {
         scope = next
         presenceBackoff.reset()
         inboxBackoff.reset()
+        keysBackoff.reset()
+        keysWait = 0
     }
 
     private func update(due: [ManagerRequestNotice], listed: Set<String>) {

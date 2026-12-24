@@ -436,8 +436,8 @@ Settings > Devices and Security has four tabs:
   **Change Access…** sets a device to View only or Can control agents, and asks
   for Touch ID. Choosing either for a manager takes its manager access away,
   and the account key changes by itself. A device that asks to be a manager
-  shows a line at the top with **Review…**. Opening Devices also sends the
-  account keys again to a manager that lacks them.
+  shows a line at the top with **Review…**. While Astation runs, a manager Mac
+  sends the account keys by itself to another manager that lacks them.
 - **Encryption** shows the account key's status. The first key is On from the
   account's first backup. After a device or host is removed, Astation changes
   the key in the background and each connected host moves to it. This does not

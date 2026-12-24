@@ -165,9 +165,16 @@ carries this Mac's copy of each host and the key it opened (the bridge), so
 the new manager can unlock a host that stays locked until then. Each copy is
 read from the Station at that moment and checked for the new manager; one
 that can't be read or doesn't pass is left out and logged, and is tried again
-the next time Devices or the manager window opens. If this Mac's key store can't open a
-copy, the whole handoff waits and is tried again. The new manager answers
-from a bridged copy until the host seals it its own.
+the next time the manager window opens or the device list changes. If this
+Mac's key store can't open a copy, the whole handoff waits and is tried again.
+The new manager answers from a bridged copy until the host seals it its own.
+
+While Astation runs, a manager Mac sends the account keys by itself, with no
+window open: after it starts, and again each time its device list changes,
+every other manager gets the current keys and this Mac's copies. It sends only
+while it holds every key the list names, and waits while another account
+change is running or unfinished. A copy that doesn't open is logged then, not
+shown.
 
 The v1 storage-key escrow (`storageKey*` messages, `unlockRequest` without an
 `unlock_id`) is retired: hosts paired before custody pair again. Device pins

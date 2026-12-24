@@ -300,8 +300,9 @@ final class AstationRecoveryCoordinator {
     var onControlCommit: (() -> Void)?
     var onLocalVerifierSlotChange: (() -> Void)?
     /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
-    /// It throws only when nothing could be decided (a locked key store), and the handoff then waits.
-    var custodyHandover: ((MembershipLog) async throws -> RemoteCustodyHanding?)?
+    /// It throws only when nothing could be decided (a locked key store), and the handoff then waits. `quiet` is
+    /// the watcher's round, which nobody asked for: a copy that doesn't open is logged there, not shown.
+    var custodyHandover: ((MembershipLog, _ quiet: Bool) async throws -> RemoteCustodyHanding?)?
     /// Drops a stale verification pin of this account (see `sweepHostPins`), given the host's entry in the
     /// committed list or nil, throwing while it can't.
     var dropHostPin: ((_ host: String, _ listed: HostInfo?) throws -> Void)? { didSet { sweepHostPins() } }
@@ -1414,7 +1415,8 @@ final class AstationRecoveryCoordinator {
             log = try await refreshedLog(genesis: kit.genesisHash)
             guard promoted(log) else { throw RemoteRecoveryError.requiresReview }
         }
-        try await handOff(to: promotion.target, log: log, marker: handoffMarker(log), handover: custodyHandover?(log) ?? nil)
+        try await handOff(to: promotion.target, log: log, marker: handoffMarker(log),
+            handover: custodyHandover?(log, false) ?? nil)
         try persist { $0.publication = nil; $0.managerPromotion = nil }
         publication = nil
     }
@@ -1427,23 +1429,65 @@ final class AstationRecoveryCoordinator {
         let marker = handoffMarker(log)
         var handover: RemoteCustodyHanding?
         var handoverRead = false
-        for member in log.members() where member.deviceId != managerID && member.kind == "native" &&
-            member.status == .active && member.roles.contains("manage") && member.authKey.alg == .p256 {
+        for target in otherManagers(log) {
             guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-            if let sent = sentManagerHandoffs[member.deviceId], sent.marker == marker, sent.complete { continue }
+            if let sent = sentManagerHandoffs[target], sent.marker == marker, sent.complete { continue }
             if !handoverRead {
+                try requireListedKeys(log)
                 // Read once for every target at this head.
-                handover = try await custodyHandover?(log) ?? nil
+                handover = try await custodyHandover?(log, false) ?? nil
                 handoverRead = true
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
             }
             do {
-                try await handOff(to: member.deviceId, log: log, marker: marker, handover: handover)
+                try await handOff(to: target, log: log, marker: marker, handover: handover)
             } catch RemoteDeviceEnrollmentTransportError.conflict {
                 // Another manager handed off at a newer head.
-                sentManagerHandoffs[member.deviceId] = .init(marker: marker, custody: "", complete: true)
+                sentManagerHandoffs[target] = .init(marker: marker, custody: "", complete: true)
             }
         }
+    }
+
+    /// The watcher's key round: hands the keys to each other manager not handed to yet at the committed head, so a
+    /// manager that lacks them gets them while Astation runs. It reads no list and never takes `busy`, so an
+    /// operation the owner starts never waits for it or fails as busy; a round skips while one runs or waits. A
+    /// handoff that left custody copies out isn't read again here: the manager window does that.
+    func sendManagerKeys(current: () -> Bool) async throws {
+        guard http is RemoteRecoveryHTTP, let log = try committedManagerLog() else { return }
+        let marker = handoffMarker(log)
+        let owed = otherManagers(log).filter { sentManagerHandoffs[$0]?.marker != marker }
+        guard !owed.isEmpty, idle else { return }
+        try requireListedKeys(log)
+        let handover = try await custodyHandover?(log, true) ?? nil
+        for target in owed {
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            // Synchronous from here to the handoff's PUT, so the keys sealed are the ones this list commits.
+            guard idle, membershipLog?.head().hash == marker else { return }
+            do {
+                try await handOff(to: target, log: log, marker: marker, handover: handover)
+            } catch RemoteDeviceEnrollmentTransportError.conflict {
+                sentManagerHandoffs[target] = .init(marker: marker, custody: "", complete: true)
+            }
+        }
+    }
+
+    /// No operation runs, and no list change or key waits to be signed, sent or reviewed.
+    private var idle: Bool {
+        !busy && !uncertain && saved.publication == nil && saved.backup == nil && saved.pendingDataKey == nil &&
+            saved.pendingPairingKey == nil && saved.deviceReview == nil && saved.hostSenderReview == nil
+    }
+
+    /// The other native managers a handoff can be sealed to.
+    private func otherManagers(_ log: MembershipLog) -> [String] {
+        log.members().filter { $0.deviceId != managerID && $0.kind == "native" && $0.status == .active &&
+            $0.roles.contains("manage") && $0.authKey.alg == .p256 }.map(\.deviceId)
+    }
+
+    /// A handoff replaces the one the Station holds for its target, whoever sealed it, so this Mac refreshes one
+    /// only while it holds every key the newest `k_backup` lists.
+    private func requireListedKeys(_ log: MembershipLog) throws {
+        let held = Set(try dataKeys.recoveryKeys(dataAccount: accountID).map(\.kid))
+        guard (log.kBackup()?.kids ?? []).allSatisfy(held.contains) else { throw AstationKeyRotationError.keysMissing }
     }
 
     /// A new key is a new k_backup, so the head alone says when a handoff is out of date.
