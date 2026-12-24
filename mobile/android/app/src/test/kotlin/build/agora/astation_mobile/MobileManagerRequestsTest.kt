@@ -710,9 +710,9 @@ class MobileManagerRequestsTest {
         val review = blocked(MobileManagerReviewFlow.Owed.PUBLISH)
         review.run()
         assertEquals(listOf("enter tablet", "owed Ana's Phone (phone-a)", "publish phone-a"), review.events.take(3))
-        assertEquals("Manager added: On Ana's Phone, open Account > Devices and Security and tap Finish Manager Setup.", review.events[3])
+        assertEquals("Manager added: Ana's Phone takes the account keys by itself while Astation is open on it.", review.events[3])
         assertEquals(listOf("enter tablet / Enter the code again to approve Hai's Tablet.", "decided tablet"), review.events.subList(4, 6))
-        assertEquals("Manager added: On Hai's Tablet, open Account > Devices and Security and tap Finish Manager Setup.", review.events[6])
+        assertEquals("Manager added: Hai's Tablet takes the account keys by itself while Astation is open on it.", review.events[6])
         assertEquals(listOf("phone-a", "tablet"), review.handedOff)
         assertEquals(2, review.decisions)
         assertFalse("the tablet is never reported approved before its own decision",
@@ -770,7 +770,7 @@ class MobileManagerRequestsTest {
         sent.run()
         assertEquals(1, sent.fills)
         assertEquals(listOf("enter tablet", "decided tablet",
-            "Manager added: On Hai's Tablet, open Account > Devices and Security and tap Finish Manager Setup.", "ask No pending requests"), sent.events)
+            "Manager added: Hai's Tablet takes the account keys by itself while Astation is open on it.", "ask No pending requests"), sent.events)
         val missing = Review(MobileManagerReviewFlow.Owed.BACK).apply { handing = { MobileHandoffOutcome.NO_KEYS } }
         missing.run()
         assertEquals("Manager added: Hai's Tablet is now a manager, but this phone doesn't hold the current account keys. " +

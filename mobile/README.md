@@ -175,6 +175,14 @@ until it says **Manager added**. Until the offer ends, the device's row says it'
 waiting to be accepted and this phone makes no other device-list change;
 **Withdraw offer** ends it. Turning the switch off
 removes manager access after you confirm.
+
+A phone that becomes a manager takes the account keys by itself: on the manager
+access screen right after it asked or accepted, and otherwise when Astation is
+opened and every ten seconds while it is in front. Until the keys arrive,
+**Devices and Security** says the phone is waiting for them. Another manager
+sends them when it approves, and again when its **Review Manager Requests**
+opens. The first time, outside that screen, the phone asks for Face ID, a
+fingerprint or the passcode by itself, once each time the app is opened.
 To revoke the device's access entirely, tap the device, choose **Remove device**
 and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
@@ -271,7 +279,7 @@ one on the replacement and review the requested roles. Choose **Approve** or
 **Decline** and confirm with the device credential. If the connection drops,
 retry the same decision. On the replacement, use **Continue setup** to check
 for approval or the SDK's 24-hour recovery decision. After activation, open **Agents** to reach hosts on
-that list. Once **Finish Manager Setup** in **Devices and Security** opens the current keys with the kit, a
+that list. The phone opens the current keys with the kit by itself, and then a
 recovered phone can pair hosts as any manager does.
 
 If a manager requests consent to bind or transfer a device list, its current
@@ -511,7 +519,7 @@ never opens over another screen or sheet. An unknown target is ignored.
 | `trusted-devices` | **Account → Devices and Security**, on **Devices** |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
 | `device-compatibility` | **Account → Devices and Security → This Phone**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
-| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager** or **Finish Manager Setup** |
+| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager**, or to the card that says the phone is waiting for the account keys |
 | `custody` | **Chats**, scrolled to the unlock requests |
 
 On Android the device list loads after sign-in, so a section waits for it, for

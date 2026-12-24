@@ -1021,7 +1021,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                       WorkspaceSnapshot(
                         managerSetup: 'waitingForHandoff' || 'staleHandoff',
                       ) =>
-                        'This phone has manager access. Open Devices and Security in Account and tap Finish Manager Setup to pair an Atem.',
+                        'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
                       WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Devices and Security in Account and tap Manager Request Approved to finish setup.',
                       WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',

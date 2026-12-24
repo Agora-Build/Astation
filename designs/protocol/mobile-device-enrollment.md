@@ -542,21 +542,27 @@ copies out is read again each time the manager window opens and resealed
 when it would carry different copies. The target checks each entry again
 with `check_bridge` against its own floor, raises any release alarm as a read
 would, and keeps the entry, with its key, as that host's floor until the host
-seals it a copy of its own. A phone takes the copies after **Finish Manager
-Setup** and when its custodian starts, then drops them from the saved handoff.
+seals it a copy of its own. A phone takes the copies after it takes the
+account keys and when its custodian starts, then drops them from the saved handoff.
 Android keeps each key in its protected home checkpoint, not in its custody
 record, while that copy is the floor.
 
-On the target (a promoted phone, or one restored from the Recovery Kit),
-**Account → Devices and Security → Finish Manager Setup** refreshes the list, reads
+The target (a promoted phone, or one restored from the Recovery Kit) takes
+the account keys by itself, with no button: when Astation is opened, and every
+ten seconds while it is in front and still waits. It refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Its
 signer must be a current manager. Before it first accepts manager authority,
-the device asks for Face ID. It saves the opened keys in device-only storage. A
-newer handoff from a current manager replaces the saved one.
+the device asks for Face ID, a fingerprint or the passcode. The confirmation it
+gave on the manager access screen, to ask for or to accept manager access,
+covers the keys that arrive while that screen is open. Otherwise the system
+prompt appears by itself, once each time the app is opened. It saves the opened
+keys in device-only storage. A newer handoff from a current manager replaces
+the saved one without asking. While it waits, **Account → Devices and
+Security** says so.
 
 A phone restored from the Recovery Kit may be the account's only manager, so
-nobody can hand it off. Its Kit already opens the current keys: **Finish
-Manager Setup** opens the `k_backup` with the Kit and saves the keys in
+nobody can hand it off. Its Kit already opens the current keys: the same
+automatic step opens the `k_backup` with the Kit and saves the keys in
 device-only storage. Its key custodian then reads the v2 states Station keeps
 for every other current manager, below, and keeps those that check at its own
 head. A handoff still works as for a promoted phone.

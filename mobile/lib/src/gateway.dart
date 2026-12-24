@@ -339,6 +339,10 @@ abstract class AstationGateway {
   );
   Future<void> requestManagerAccess(String context, String account);
 
+  /// A manager phone without the account keys reads what another manager
+  /// sent it and takes the keys. Nothing opens; the next snapshot shows it.
+  Future<void> takeManagerKeys(String context, String account);
+
   /// Opens the native reviewer, where the owner checks the requesting device,
   /// enters its code and approves or denies. [request] selects one first.
   Future<void> reviewManagerRequests(
@@ -1151,6 +1155,11 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'account': account,
       });
+  @override
+  Future<void> takeManagerKeys(String context, String account) => _invoke<void>(
+    'takeManagerKeys',
+    {'context': context, 'account': account},
+  );
 
   @override
   Future<void> reviewManagerRequests(

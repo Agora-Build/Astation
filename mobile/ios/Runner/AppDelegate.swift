@@ -89,6 +89,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// A manager's open offer to this phone, seen at the last refresh for this account and context.
   private var managerOfferSeen: (owner: String, context: String)?
   private var managerPrompt: LAContext?
+  /// Taking the account keys by itself: the applicant in use while it runs, and whether this opening of the app
+  /// already asked the owner, so a declined prompt doesn't come back until the app is opened again.
+  private var managerKeys: (owner: String, applicant: RemotePhoneEnrollment)?
+  private var managerKeysAsked = false
   private var agents: PhoneAgentWorkspace?
   private var recentChatStore: PhoneRecentChats?
   private var agentApplicant: RemotePhoneEnrollment?
@@ -114,6 +118,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     super.init()
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
     let station = savedStation(for: environment)
@@ -1469,6 +1474,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       // The screen shows the offer itself; the next refresh brings the notice back if it's still open.
       managerOfferSeen = nil
       presentEnrollment(reply, destination: .managerAccess)
+    case "takeManagerKeys":
+      guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID else { reply(nil); return }
+      takeManagerKeys(login: login, owner: owner, reply: reply)
     case "reviewManagerRequests":
       let request = args["request"]
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
@@ -1726,6 +1735,48 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
       ?? (homeOwner == owner ? homeApplicant : nil)
       ?? (agents?.owner == owner ? agentApplicant : nil)
+      ?? managerKeys.flatMap { $0.owner == owner ? $0.applicant : nil }
+  }
+
+  @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
+
+  /// A manager phone without the account keys reads what another manager sent it and takes them, with no screen.
+  /// Before it first accepts a handoff the owner confirms, as on the manager access screen: asked once each time
+  /// the app is opened.
+  private func takeManagerKeys(login: MobileAccountLogin, owner: String, reply: @escaping FlutterResult) {
+    guard enrollmentAvailable, enrollment == nil, managerKeys == nil, !pairingVisible, !changingServer, !login.authorizing,
+          UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+          let applicant = try? activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true),
+          let waiting = try? applicant.managerActivation(in: applicant.localMembership()),
+          waiting == .waitingForHandoff || waiting == .staleHandoff else { reply(nil); return }
+    let epoch = contextID
+    let current = { [weak self, weak login] () -> Bool in
+      guard let self, let login else { return false }
+      return self.contextID == epoch && self.accountLogin === login && login.subject == owner && self.enrollment == nil
+        && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+    }
+    managerKeys = (owner, applicant)
+    Task { [weak self] in
+      let activation = try? await applicant.activateManager(current: current) { _ in
+        guard let self, !self.managerKeysAsked else { return false }
+        let answer = await self.askOwner("Accept manager access for this device.", current: current)
+        // A prompt that couldn't show is asked again; the owner's own answer stands until the app is reopened.
+        if answer != .unavailable { self.managerKeysAsked = true }
+        return answer == .allowed
+      }
+      guard let self else { reply(nil); return }
+      if current(), let activation, activation != waiting {
+        if activation == .ready, (try? applicant.hasManagerSetup()) == true {
+          self.homeApplicant = applicant
+          self.homeOwner = owner
+        }
+        // Still the active applicant while the snapshot reads, so no second one is opened beside it.
+        self.publish()
+        if activation == .ready { self.custody?.receiveBridge() }
+      }
+      self.managerKeys = nil
+      reply(nil)
+    }
   }
 
   private func disconnectAgents() {

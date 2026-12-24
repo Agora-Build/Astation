@@ -133,7 +133,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     final manager = state.managesDeviceList;
     final offer = manager ? state.managerOffer : null;
     final others = manager ? state.trustedDevices : const <TrustedDevice>[];
-    final asks = state.managerRequestAvailable || state.managerSetupPending;
+    final asks = state.managerRequestAvailable;
     return [
       if (manager && state.managerRequests.isNotEmpty)
         ManagerRequestNotices(controller: controller),
@@ -141,7 +141,9 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         OpenTargetAnchor(
           key: const ValueKey('open-manager-access'),
           controller: controller,
-          target: asks ? OpenTarget.managerSetup : null,
+          target: asks || state.managerSetupPending
+              ? OpenTarget.managerSetup
+              : null,
           child: _managerCard(state, asks),
         ),
         const SizedBox(height: 12),
@@ -216,14 +218,16 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         children: [
           Text(
             pending
-                ? 'Manager setup isn’t finished'
+                ? 'Waiting for the account keys'
                 : 'This phone isn’t a manager',
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 9),
           Text(
             pending
-                ? 'This phone doesn’t hold the current account keys yet.'
+                ? state.managerSetup == 'staleHandoff'
+                      ? managerKeysChangedHelp
+                      : managerKeysWaitingHelp
                 : offered
                 ? 'A manager offered this phone manager access.'
                 : '$managerOnlyHelp $lostManagersHelp',
@@ -242,9 +246,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
                   ? () => controller.requestManagerAccess(state)
                   : null,
               child: Text(
-                pending
-                    ? 'Finish Manager Setup'
-                    : state.managerRequestApproved
+                state.managerRequestApproved
                     ? 'Manager Request Approved'
                     : offered
                     ? 'Accept manager access'

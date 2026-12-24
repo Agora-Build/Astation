@@ -48,6 +48,9 @@ class _Gateway extends ManagerGateway {
   Future<void> requestManagerAccess(String context, String account) async =>
       calls.add('ask');
   @override
+  Future<void> takeManagerKeys(String context, String account) async =>
+      calls.add('keys');
+  @override
   Future<void> removeTrustedDevice(
     String context,
     String account,
@@ -174,22 +177,38 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('a manager without the account keys can finish setup', (
+  testWidgets('a manager without the account keys takes them by itself', (
     tester,
   ) async {
     final gateway = _Gateway()..setup = 'waitingForHandoff';
     await launch(tester, gateway, 'account');
     await openSecurity(tester);
-    expect(find.text('Manager setup isn’t finished'), findsOneWidget);
-    await tester.tap(find.text('Finish Manager Setup'));
+    expect(find.text('Waiting for the account keys'), findsOneWidget);
+    expect(find.text(managerKeysWaitingHelp), findsOneWidget);
+    expect(find.byKey(const ValueKey('manager-access')), findsNothing);
+    expect(find.text('Finish Manager Setup'), findsNothing);
+
+    // Once when it opens, then every ten seconds while it still waits.
+    await tester.pump(const Duration(seconds: 1));
+    expect(gateway.calls, ['keys']);
+    await tester.pump(const Duration(seconds: 9));
+    expect(gateway.calls, ['keys']);
+    await tester.pump(const Duration(seconds: 2));
+    expect(gateway.calls, ['keys', 'keys']);
+
+    gateway
+      ..setup = 'staleHandoff'
+      ..emit();
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['ask']);
+    expect(find.text(managerKeysChangedHelp), findsOneWidget);
 
     gateway
       ..setup = 'ready'
       ..emit();
     await tester.pumpAndSettle();
-    expect(find.text('Finish Manager Setup'), findsNothing);
+    expect(find.text('Waiting for the account keys'), findsNothing);
+    await tester.pump(const Duration(seconds: 30));
+    expect(gateway.calls, ['keys', 'keys']);
     await gateway.dispose();
   });
 }

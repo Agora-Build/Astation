@@ -79,7 +79,7 @@ open, so it makes no other list change for those five minutes. Any such change w
 end the offer anyway. **Withdraw Offer** ends it at once.
 
 After a verified acceptance the manager saves `accepted` and appends the saved entry,
-then seals the handoff as in flow (a). The target then uses **Finish Manager Setup**.
+then seals the handoff as in flow (a). The target then takes the account keys by itself.
 
 A manager phone works the same way. One Face ID, fingerprint or passcode with the
 reason "Offer manager access to {device}." signs both the offer and the entry. Its

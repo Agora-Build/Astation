@@ -48,6 +48,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var nextLoginRequest = 3200
     private var notice: String? = null
     private var managerJob: Job? = null
+    /** Taking the account keys by itself, and whether this opening of the app already asked the owner. */
+    private var managerKeysJob: Job? = null
+    private var managerKeysAsked = false
     private var managerDialog: AlertDialog? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
@@ -650,6 +653,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "reviewManagerRequests" -> reviewManagerRequests(call, result)
             "requestManagerAccess" -> requestManagerAccess(call, result)
+            "takeManagerKeys" -> takeManagerKeys(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
             "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
                 val id = call.argument<String>("id")
@@ -1498,16 +1502,21 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val name = managerRequestName()
         // The screen shows the offer itself; the next refresh brings the notice back if it's still open.
         managerOfferReceived = false
+        // The owner confirmed asking for, or accepting, manager access on these screens, so taking the keys that
+        // follow doesn't ask again.
+        var confirmed = false
         val access = object : MobileManagerAccessScreen.Access {
             override suspend fun update(action: MobileManagerAccessAction) = withDevice { device ->
                 device.managerAccess(action, name, ::current) {
-                    current() && foreground && confirmOwner("Request manager access", "Request manager access for this device.")
+                    (current() && foreground && confirmOwner("Request manager access", "Request manager access for this device."))
+                        .also { if (it) confirmed = true }
                 }
             }
 
             override suspend fun activate() = withDevice { device ->
                 device.activateManager(::current) {
-                    current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
+                    current() && foreground &&
+                        (confirmed || confirmOwner("Accept manager access", "Accept manager access for this device."))
                 }
             }.also {
                 custody.receiveBridge()
@@ -1524,7 +1533,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
             override suspend fun answer(review: MobileManagerOfferReview, accept: Boolean, now: Long) = withDevice { device ->
                 device.answerManagerOffer(review, accept, now, ::current) {
-                    current() && foreground && confirmOwner("Accept manager access", "Accept manager access offered by ${review.name}.")
+                    (current() && foreground && confirmOwner("Accept manager access", "Accept manager access offered by ${review.name}."))
+                        .also { if (it) confirmed = true }
                 }
             }
         }
@@ -1555,6 +1565,57 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 managerJob = null
                 publish()
                 refreshHosts()
+            }
+        }
+    }
+
+    /**
+     * A manager phone without the account keys reads what another manager sent it and takes them, with no screen.
+     * Before it first accepts a handoff the owner confirms, as on the manager access screen: asked once each time
+     * the app is opened.
+     */
+    private fun takeManagerKeys(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val waiting = managerSetup
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null ||
+            managerKeysJob != null ||
+            (waiting != MobileManagerActivation.WAITING_FOR_HANDOFF && waiting != MobileManagerActivation.STALE_HANDOFF)) {
+            result.success(null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner && managerJob == null &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerKeysJob = accountScope.launch {
+            var activation: MobileManagerActivation? = null
+            try {
+                activation = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).activateManager(::current) {
+                            // A prompt that couldn't show is asked again; the owner's own answer stands until
+                            // the app is reopened.
+                            if (managerKeysAsked || !current() || !foreground || credential != null) false
+                            else {
+                                managerKeysAsked = true
+                                confirmOwner("Accept manager access", "Accept manager access for this device.")
+                            }
+                        }
+                    }
+                }
+                if (activation == MobileManagerActivation.READY && current()) {
+                    custody.receiveBridge()
+                    custody.keyController.resync()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // The next try is its own.
+            } finally {
+                managerKeysJob = null
+                if (activation != null && activation != waiting && current()) refreshHosts()
+                result.success(null)
             }
         }
     }
@@ -2374,7 +2435,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
-        if (credential == null) integrationReview = null
+        if (credential == null) { integrationReview = null; managerKeysAsked = false }
         stationServerReview = null
         processReview = null
         retireVerifierCheck()

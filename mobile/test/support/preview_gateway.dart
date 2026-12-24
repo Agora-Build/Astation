@@ -649,6 +649,8 @@ class PreviewGateway implements AstationGateway {
         'preview',
         'Manager requests need an enrolled device.',
       );
+  @override
+  Future<void> takeManagerKeys(String context, String account) async {}
 
   @override
   Future<void> reviewManagerRequests(
