@@ -24,11 +24,12 @@ Station keeps the newest statement of each host id of a list, as the bytes it wa
 **Store.** `PUT /logs/{genesis_hash}/hosts/{host_id}/lock`, body exactly
 `{"statement":"…","signature":"…"}`, a credential statement's form on the wire.
 
-Station checks it with the core, at its head of the list:
+Station checks it with the core's `verify_host_lock`, at its head of the list:
 
 - It is an `atem-host-lock-v1` statement of this list's account, and its `host_id` is the path's.
 - `host_id` is a current host.
-- The signer is a current manager with a P-256 `auth_key`, and the signature verifies.
+- The signer is a current manager with a P-256 `auth_key`, and the signature verifies. The core says
+  whether the signer is `current` or `former`, and Station takes only `current`.
 - `counter` is one above the stored statement's, or 1 when there is none.
 
 `200 {"counter":<n>}`. The stored bytes sent again are `200` too, so a retry is safe.
@@ -54,7 +55,7 @@ apps read it to show a host's automatic-unlock switch.
 
 **A removed host.** Station keeps the statement when the host is removed, and takes no new one
 until the host id is a current host again. A host id's counter never goes back, so a host that is
-paired again continues from it, and a host that was locked by hand stays so.
+paired again continues from it. A lock left on the host id is cleared at pairing (section 4).
 
 ## 2. The network check
 
@@ -129,6 +130,19 @@ the login and no manager device can't point the check at another network.
 A report that fails changes nothing: the next automatic unlock finds `unknown` or `changed` and
 asks a person.
 
+## 4. At pairing
+
+Decided by the owner, 2026-12-24, on Atem's suggestion (Agora-Build/Atem #320). The manager that
+approves a pairing does two more things under that approval:
+
+- **It reports the unlock** (section 3) once the host's link is up. The host is unlocked then, on
+  the network where the owner just paired it, so its first restart can be unlocked by itself.
+  Without the report, `network` would be `unknown` and that restart would always ask a person.
+- **It clears a lock left on the host id.** When the stored statement of that host id has `locked`
+  set, the manager signs `locked` clear with `auto` unchanged and the next counter, and stores it.
+  The pairing is the owner's fresh confirmation, which is what clearing a lock asks for. A mark of
+  a second copy ends with it (section 2).
+
 ## What Station learns
 
 The lock statements, each host's keyed network hash and the time of its last reported unlock, and
@@ -136,13 +150,19 @@ the mark. It can't make a lock statement, and it can't unlock a host. A Station 
 network or the mark can let condition 3 pass. Conditions 1, 2, 4 and 5 don't rest on its word,
 except that it can hold back a newer lock statement from a custodian that hasn't seen it.
 
-## Open for Atem
+## Agreed with Atem
 
-1. **The core's check of a lock statement** that Station calls for the store: its name, and that it
-   gives back the host id and the counter.
-2. **A statement whose signer was later removed** no longer verifies at a newer head. Proposal: it
-   reads as "can't be checked", so automatic unlock asks a person, and that person's approval signs
-   a new statement with the same flags and the next counter, under the same confirmation. A host
-   keeps a lock it already applied.
-3. **The label `astation-host-unlocked-v1`** is Astation's. Please keep it out of the core's own
-   labels, as `astation-custody-read-v1` is.
+Atem's answers of 2026-12-24 (Agora-Build/Atem #320):
+
+1. **The core's check** is `verify_host_lock(log, statement)`. It gives back `host_id`, `counter`,
+   `locked`, `auto`, `time` and the signer with its standing, `current` or `former`. Station
+   compares `host_id` with the path and the counter with the stored one itself.
+2. **A statement whose signer was later removed** reads as "can't be checked" to a custodian.
+   Automatic unlock asks a person, and that person's approval signs a new statement with the same
+   flags and the next counter, under the same confirmation.
+3. **A host still applies a lock from such a signer.** A statement with `locked` set or `auto` clear
+   takes effect on the host when its signer is a current manager, or was one at an earlier entry of
+   the host's committed list. It only takes access away. A statement that gives access back needs
+   a current manager. This is the host's rule: nothing changes for Station or the apps.
+4. **The label `astation-host-unlocked-v1`** is Astation's. The core reserves the string and never
+   signs or reads it, as with `astation-custody-read-v1`.
