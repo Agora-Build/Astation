@@ -100,6 +100,8 @@ final class PhoneAgentWorkspace {
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
+  /// The host's messages and tasks, from its welcome until the channel closes.
+  private var items: RemoteHostItems?
   private var taskHistory: RemoteRecoveryStore?
   private var taskHistoryFailed = false
   private var sentTasks: [PhoneTask] = []
@@ -217,6 +219,8 @@ final class PhoneAgentWorkspace {
     hostWork?.onChange = nil
     hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
     hostWork = nil
+    items?.disconnected()
+    items = nil
     earlierPage = nil
   }
 
@@ -244,10 +248,15 @@ final class PhoneAgentWorkspace {
         return
       }
       welcome = info
+      items = RemoteHostItems(host: host) { [weak self] operation in
+        guard let self, isCurrent, let relay else { throw RemoteChannelError.staleLink }
+        return try relay.perform(operation)
+      }
       notice = "Loading agents..."
       do { try startSessionClientIfReady() }
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
+    case .update(let update) where items?.receive(update) == true: break
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
       guard let sessionClient, let route else { return }
@@ -325,7 +334,25 @@ final class PhoneAgentWorkspace {
         sessionClient?.tick()
         finishControlRequest()
         hostWork?.tick()
+        items?.tick()
       }
+    }
+  }
+
+  /// `activity_list {project_id, after}`: one page of the project's messages and tasks as this host lists them.
+  func projectActivity(project: String, after: UInt64, completion: @escaping RemoteHostItems.Answer<ActivityPage>) {
+    guard isCurrent, let items else { completion(.failure(.unavailable)); return }
+    items.list(project: project, after: after, completion: completion)
+  }
+
+  /// The owner's Cancel, Resume (Try Again) or Mark Done on an item, by the request's name.
+  func sendWorkRequest(_ request: String, id: String, completion: @escaping RemoteHostItems.Answer<ItemInfo>) {
+    guard isCurrent, let items else { completion(.failure(.unavailable)); return }
+    switch request {
+    case "cancel": items.cancel(id: id, completion: completion)
+    case "resume": items.resume(taskID: id, requestID: UUID().uuidString.lowercased(), completion: completion)
+    case "done": items.done(taskID: id, requestID: UUID().uuidString.lowercased(), completion: completion)
+    default: completion(.failure(.unavailable))
     }
   }
 
