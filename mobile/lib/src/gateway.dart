@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'account_project.dart';
 import 'models.dart';
 
 class GatewayFailure implements Exception {
@@ -262,6 +263,26 @@ abstract class AstationGateway {
     required bool markTasks,
   });
   Future<MessagingProjects> messagingProjects(String context, String account);
+
+  /// The account's projects, from the signed device list.
+  Future<AccountProjects> accountProjects(String context, String account);
+
+  /// `project_set`: a new project, or the live one with the same ID replaced.
+  /// One signed change, made once the device's check showing [reason] passes.
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+  );
+
+  /// `project_remove`, confirmed the same way.
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+  );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
     String integration,
@@ -643,6 +664,54 @@ class NativeGateway implements AstationGateway {
             ),
     );
   }
+
+  @override
+  Future<AccountProjects> accountProjects(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('accountProjects', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open Projects again.');
+    }
+    return (
+      projects: [
+        for (final row in (data['projects'] as List).cast<Map>())
+          AccountProject.fromJson(Map<String, Object?>.from(row)),
+      ],
+      keys: (data['keys'] as List).cast<String>().toSet(),
+      repos: (data['repos'] as List).cast<String>(),
+    );
+  }
+
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+  ) => _invoke<void>('setAccountProject', {
+    'context': context,
+    'account': account,
+    'project': project.toJson(),
+    'reason': reason,
+  });
+
+  @override
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+  ) => _invoke<void>('removeAccountProject', {
+    'context': context,
+    'account': account,
+    'id': project,
+    'reason': reason,
+  });
 
   @override
   Future<void> changeMessagingProject(

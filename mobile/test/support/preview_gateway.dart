@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 
@@ -80,6 +81,60 @@ class PreviewGateway implements AstationGateway {
     'preview',
     'Open messaging projects on an enrolled manager.',
   );
+
+  /// The account's projects, the hosts with a messaging key on the list, and
+  /// the repos the hosts report.
+  List<AccountProject> projects = [];
+  Set<String> projectKeys = {};
+  List<String> seenRepos = [];
+
+  /// The device check's reason for each project change, in order.
+  final projectReasons = <String>[];
+
+  /// What the next project change fails with, as a declined check does.
+  String? projectFailure;
+
+  void _projectChange(String reason) {
+    final failure = projectFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    projectReasons.add(reason);
+  }
+
+  @override
+  Future<AccountProjects> accountProjects(
+    String context,
+    String account,
+  ) async =>
+      (projects: [...projects], keys: {...projectKeys}, repos: [...seenRepos]);
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+  ) async {
+    _projectChange(reason);
+    final index = projects.indexWhere((row) => row.id == project.id);
+    projects = [
+      for (final (at, row) in projects.indexed) at == index ? project : row,
+      if (index < 0) project,
+    ];
+  }
+
+  @override
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+  ) async {
+    _projectChange(reason);
+    projects = [
+      for (final row in projects)
+        if (row.id != project) row,
+    ];
+  }
+
   @override
   Future<HostSendingAccess> hostSenders(String context, String account) async =>
       throw const GatewayFailure(

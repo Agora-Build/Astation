@@ -204,6 +204,7 @@ class HostSummary {
     this.lastLaunch,
     this.attachment,
     this.hostName,
+    this.pairedOn,
   });
   final String id;
   final String name;
@@ -222,6 +223,17 @@ class HostSummary {
 
   /// What a person calls the host (checked by the SDK), never its identity.
   final String? hostName;
+
+  /// The device that paired the host, as "Paired on …" names it: a device's
+  /// name, or "this phone".
+  final String? pairedOn;
+
+  /// The host as a sentence names it: its own name, else the one it paired
+  /// under.
+  String get shortName {
+    final named = hostName;
+    return named == null ? name : '\u2068$named\u2069';
+  }
 
   /// The machine this Atem runs on, read from its ID. Atem names a host
   /// `<host part>-<8 hex>`; a hostname under 12 characters is padded with a
@@ -266,6 +278,7 @@ class HostSummary {
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
     hostName: json['hostName'] as String?,
+    pairedOn: json['pairedOn'] as String?,
   );
 }
 
