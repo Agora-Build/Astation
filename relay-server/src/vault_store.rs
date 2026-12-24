@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::encryption::{classify_envelope, valid_envelope, EncryptionCounts};
+use crate::encryption::{classify_envelope, classify_hash, valid_envelope, valid_hash, EncryptionCounts};
+use crate::scopes::{sent_sql, Reach, Scope};
 
 /// One row in a vault. Field names/types must match the atem client
 /// (`Atem/src/vault_client.rs::VaultEntry`) exactly.
@@ -27,6 +28,9 @@ pub struct VaultEntry {
 pub struct VaultListItem {
     pub vault_id: String,
     pub summary: String,
+    /// The four scope fields, flat in the item.
+    #[serde(flatten)]
+    pub scope: Scope,
 }
 
 /// Append/override write result.
@@ -42,6 +46,8 @@ pub struct WriteResult {
 pub struct VaultMeta {
     pub work_session_id: String,
     pub writer_list: Vec<String>,
+    /// Covers all the vault's entries.
+    pub scope: Scope,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,14 +99,24 @@ pub trait VaultStore: Send + Sync {
         &self,
         work_session_id: &str,
         created_by: &str,
+        scope: &Scope,
         summary: &str,
     ) -> Result<String, VaultError>;
 
-    /// Vaults in this account (work session).
+    /// Vaults in this account (work session) that `reach` is sent.
     async fn list_readable(
         &self,
         work_session_id: &str,
+        reach: &Reach,
     ) -> Result<Vec<VaultListItem>, VaultError>;
+
+    /// Moves the vault to another scope. It keeps its id, entries and history.
+    async fn set_scope(
+        &self,
+        account: &str,
+        vault_id: &str,
+        scope: &Scope,
+    ) -> Result<(), VaultError>;
 
     async fn read(
         &self,
@@ -158,14 +174,31 @@ pub trait VaultStore: Send + Sync {
     ) -> Result<EncryptionCounts, VaultError>;
 
     /// Re-seals exactly the listed entry versions in one transaction, and the summary when given (`None` keeps
-    /// it), so a migration may send a vault's history in several calls.
+    /// it), so a migration may send a vault's history in several calls. `repo` is the new keyed hash of a
+    /// vault whose scope is `repo`.
     async fn rewrite_encrypted_fields(
         &self,
         account: &str,
         vault_id: &str,
         summary: Option<&str>,
+        repo: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError>;
+
+    /// A project's sealed repos document (Atem's projects.md, section 3): one copy
+    /// per account and digest. Stores it, or replaces the one stored.
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError>;
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError>;
 }
 
 // ─────────────────────────── In-memory implementation ───────────────────────────
@@ -173,6 +206,7 @@ pub trait VaultStore: Send + Sync {
 #[derive(Default)]
 struct VaultRow {
     summary: String,
+    scope: Scope,
     work_session_id: String,
     #[allow(dead_code)]
     created_by: String,
@@ -186,6 +220,8 @@ struct VaultRow {
 #[derive(Clone)]
 pub struct InMemoryVaultStore {
     vaults: Arc<RwLock<HashMap<String, VaultRow>>>,
+    /// Sealed repos documents by (account, digest).
+    project_repos: Arc<RwLock<HashMap<(String, String), String>>>,
     seq: Arc<AtomicI64>,
 }
 
@@ -193,6 +229,7 @@ impl InMemoryVaultStore {
     pub fn new() -> Self {
         Self {
             vaults: Arc::new(RwLock::new(HashMap::new())),
+            project_repos: Arc::new(RwLock::new(HashMap::new())),
             seq: Arc::new(AtomicI64::new(0)),
         }
     }
@@ -222,6 +259,7 @@ impl VaultStore for InMemoryVaultStore {
         &self,
         work_session_id: &str,
         created_by: &str,
+        scope: &Scope,
         summary: &str,
     ) -> Result<String, VaultError> {
         let vault_id = generate_vault_id();
@@ -230,6 +268,7 @@ impl VaultStore for InMemoryVaultStore {
             vault_id.clone(),
             VaultRow {
                 summary: summary.to_string(),
+                scope: scope.clone(),
                 work_session_id: work_session_id.to_string(),
                 created_by: created_by.to_string(),
                 writer_list: Vec::new(),
@@ -243,11 +282,12 @@ impl VaultStore for InMemoryVaultStore {
     async fn list_readable(
         &self,
         work_session_id: &str,
+        reach: &Reach,
     ) -> Result<Vec<VaultListItem>, VaultError> {
         let vaults = self.vaults.read().await;
         let mut out: Vec<(i64, VaultListItem)> = vaults
             .iter()
-            .filter(|(_, v)| v.work_session_id == work_session_id)
+            .filter(|(_, v)| v.work_session_id == work_session_id && reach.sent(&v.scope))
             .map(|(id, v)| {
                 let first_seq = v.entries.first().map(|e| e.seq).unwrap_or(i64::MAX);
                 (
@@ -255,12 +295,28 @@ impl VaultStore for InMemoryVaultStore {
                     VaultListItem {
                         vault_id: id.clone(),
                         summary: v.summary.clone(),
+                        scope: v.scope.clone(),
                     },
                 )
             })
             .collect();
         out.sort_by_key(|(s, _)| *s);
         Ok(out.into_iter().map(|(_, item)| item).collect())
+    }
+
+    async fn set_scope(
+        &self,
+        account: &str,
+        vault_id: &str,
+        scope: &Scope,
+    ) -> Result<(), VaultError> {
+        let mut vaults = self.vaults.write().await;
+        let row = vaults
+            .get_mut(vault_id)
+            .filter(|row| row.work_session_id == account)
+            .ok_or(VaultError::NotFound)?;
+        row.scope = scope.clone();
+        Ok(())
     }
 
     async fn read(
@@ -391,6 +447,7 @@ impl VaultStore for InMemoryVaultStore {
         Ok(vaults.get(vault_id).map(|v| VaultMeta {
             work_session_id: v.work_session_id.clone(),
             writer_list: v.writer_list.clone(),
+            scope: v.scope.clone(),
         }))
     }
 
@@ -416,6 +473,14 @@ impl VaultStore for InMemoryVaultStore {
                 vault.work_session_id = target.to_string();
             }
         }
+        let mut repos = self.project_repos.write().await;
+        let moved: Vec<(String, String)> =
+            repos.keys().filter(|(account, _)| source_set.contains(account.as_str())).cloned().collect();
+        for key in moved {
+            if let Some(sealed) = repos.remove(&key) {
+                repos.entry((target.to_string(), key.1)).or_insert(sealed);
+            }
+        }
         Ok(())
     }
 
@@ -428,6 +493,7 @@ impl VaultStore for InMemoryVaultStore {
         let mut counts = EncryptionCounts::default();
         for vault in vaults.values().filter(|vault| vault.work_session_id == account) {
             counts.add(classify_envelope(&vault.summary, kid));
+            counts.add(classify_hash(&vault.scope.repo, kid));
             for entry in &vault.entries {
                 counts.add(classify_envelope(&entry.content, kid));
             }
@@ -440,6 +506,7 @@ impl VaultStore for InMemoryVaultStore {
         account: &str,
         vault_id: &str,
         summary: Option<&str>,
+        repo: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError> {
         let mut vaults = self.vaults.write().await;
@@ -460,6 +527,9 @@ impl VaultStore for InMemoryVaultStore {
         if let Some(summary) = summary {
             vault.summary = summary.to_string();
         }
+        if let Some(repo) = repo {
+            vault.scope.repo = repo.to_string();
+        }
         for (index, rewrite) in found.into_iter().zip(entries) {
             let entry = &mut vault.entries[index];
             entry.content = rewrite.content.clone();
@@ -467,6 +537,33 @@ impl VaultStore for InMemoryVaultStore {
         }
         Ok(())
     }
+
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError> {
+        self.project_repos
+            .write()
+            .await
+            .insert((account.to_string(), repos_hash.to_string()), sealed.to_string());
+        Ok(())
+    }
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError> {
+        Ok(self
+            .project_repos
+            .read()
+            .await
+            .get(&(account.to_string(), repos_hash.to_string()))
+            .cloned())
+    }
+
 }
 
 // ─────────────────────────── Postgres implementation ───────────────────────────
@@ -503,10 +600,12 @@ async fn lock_account(
     Ok(())
 }
 
+/// `values` are sealed fields; `repo` is a vault's keyed hash (`""` when it has none).
 async fn validate_encryption_content<'a>(
     conn: &mut sqlx::PgConnection,
     account: &str,
     values: impl IntoIterator<Item = &'a str>,
+    repo: &str,
     migration: bool,
 ) -> Result<(), VaultError> {
     lock_account(conn, account).await?;
@@ -541,7 +640,15 @@ async fn validate_encryption_content<'a>(
             }
         }
     });
-    if allowed {
+    let hashed = repo.is_empty() || {
+        let valid = kid.as_deref().is_some_and(|current| valid_hash(repo, current));
+        match (mode.as_str(), migration) {
+            ("enabling", _) | ("on", false) => valid,
+            ("off", false) => !repo.starts_with("h1."),
+            _ => false,
+        }
+    };
+    if allowed && hashed {
         Ok(())
     } else {
         Err(VaultError::EncryptionConflict)
@@ -553,8 +660,8 @@ pub(crate) async fn postgres_encryption_counts(
     account: &str,
     kid: Option<&str>,
 ) -> Result<EncryptionCounts, VaultError> {
-    let summaries: Vec<String> = sqlx::query_scalar(
-        "SELECT summary FROM vaults WHERE work_session_id = $1",
+    let summaries: Vec<(String, String)> = sqlx::query_as(
+        "SELECT summary, repo FROM vaults WHERE work_session_id = $1",
     )
     .bind(account)
     .fetch_all(&mut *conn)
@@ -570,8 +677,9 @@ pub(crate) async fn postgres_encryption_counts(
     .map_err(db_err)?;
 
     let mut counts = EncryptionCounts::default();
-    for summary in summaries {
+    for (summary, repo) in summaries {
         counts.add(classify_envelope(&summary, kid));
+        counts.add(classify_hash(&repo, kid));
     }
     for content in entries {
         counts.add(classify_envelope(&content, kid));
@@ -597,19 +705,24 @@ impl VaultStore for PgVaultStore {
         &self,
         work_session_id: &str,
         created_by: &str,
+        scope: &Scope,
         summary: &str,
     ) -> Result<String, VaultError> {
         let vault_id = generate_vault_id();
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        validate_encryption_content(&mut tx, work_session_id, [summary], false).await?;
+        validate_encryption_content(&mut tx, work_session_id, [summary], &scope.repo, false).await?;
         sqlx::query(
-            "INSERT INTO vaults (vault_id, summary, work_session_id, created_by) \
-             VALUES ($1, $2, $3, $4)",
+            "INSERT INTO vaults (vault_id, summary, work_session_id, created_by, scope, host, project, repo) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&vault_id)
         .bind(summary)
         .bind(work_session_id)
         .bind(created_by)
+        .bind(&scope.scope)
+        .bind(&scope.host)
+        .bind(&scope.project)
+        .bind(&scope.repo)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -620,20 +733,55 @@ impl VaultStore for PgVaultStore {
     async fn list_readable(
         &self,
         work_session_id: &str,
+        reach: &Reach,
     ) -> Result<Vec<VaultListItem>, VaultError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT vault_id, summary FROM vaults \
-             WHERE work_session_id = $1 \
+        let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(&format!(
+            "SELECT vault_id, summary, scope, host, project, repo FROM vaults \
+             WHERE work_session_id = $1 AND {} \
              ORDER BY created_at ASC",
-        )
+            sent_sql("$2")
+        ))
         .bind(work_session_id)
+        .bind(reach.host())
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
         Ok(rows
             .into_iter()
-            .map(|(vault_id, summary)| VaultListItem { vault_id, summary })
+            .map(|(vault_id, summary, scope, host, project, repo)| VaultListItem {
+                vault_id,
+                summary,
+                scope: Scope { scope, host, project, repo },
+            })
             .collect())
+    }
+
+    async fn set_scope(
+        &self,
+        account: &str,
+        vault_id: &str,
+        scope: &Scope,
+    ) -> Result<(), VaultError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        validate_encryption_content(&mut tx, account, std::iter::empty(), &scope.repo, false).await?;
+        let updated = sqlx::query(
+            "UPDATE vaults SET scope = $3, host = $4, project = $5, repo = $6 \
+             WHERE vault_id = $1 AND work_session_id = $2",
+        )
+        .bind(vault_id)
+        .bind(account)
+        .bind(&scope.scope)
+        .bind(&scope.host)
+        .bind(&scope.project)
+        .bind(&scope.repo)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if updated.rows_affected() == 0 {
+            return Err(VaultError::NotFound);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
     }
 
     async fn read(
@@ -668,7 +816,7 @@ impl VaultStore for PgVaultStore {
         text: &str,
     ) -> Result<WriteResult, VaultError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        validate_encryption_content(&mut tx, account, [text], false).await?;
+        validate_encryption_content(&mut tx, account, [text], "", false).await?;
         // Allocate entry_no atomically.
         let entry_no: i32 = sqlx::query_scalar(
             "UPDATE vaults SET next_entry_no = next_entry_no + 1 \
@@ -710,7 +858,7 @@ impl VaultStore for PgVaultStore {
         text: &str,
     ) -> Result<WriteResult, VaultError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        validate_encryption_content(&mut tx, account, [text], false).await?;
+        validate_encryption_content(&mut tx, account, [text], "", false).await?;
         let owns_vault: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM vaults WHERE vault_id = $1 AND work_session_id = $2)",
         )
@@ -760,7 +908,7 @@ impl VaultStore for PgVaultStore {
         text: &str,
     ) -> Result<(), VaultError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        validate_encryption_content(&mut tx, account, [text], false).await?;
+        validate_encryption_content(&mut tx, account, [text], "", false).await?;
         let res = sqlx::query(
             "UPDATE vaults SET summary = $1 WHERE vault_id = $2 AND work_session_id = $3",
         )
@@ -778,16 +926,17 @@ impl VaultStore for PgVaultStore {
     }
 
     async fn get_meta(&self, vault_id: &str) -> Result<Option<VaultMeta>, VaultError> {
-        let row: Option<(String, Vec<String>)> = sqlx::query_as(
-            "SELECT work_session_id, writer_list FROM vaults WHERE vault_id = $1",
+        let row: Option<(String, Vec<String>, String, String, String, String)> = sqlx::query_as(
+            "SELECT work_session_id, writer_list, scope, host, project, repo FROM vaults WHERE vault_id = $1",
         )
         .bind(vault_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        Ok(row.map(|(work_session_id, writer_list)| VaultMeta {
+        Ok(row.map(|(work_session_id, writer_list, scope, host, project, repo)| VaultMeta {
             work_session_id,
             writer_list,
+            scope: Scope { scope, host, project, repo },
         }))
     }
 
@@ -819,6 +968,7 @@ impl VaultStore for PgVaultStore {
         account: &str,
         vault_id: &str,
         summary: Option<&str>,
+        repo: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
@@ -826,16 +976,18 @@ impl VaultStore for PgVaultStore {
             &mut tx,
             account,
             summary.into_iter().chain(entries.iter().map(|entry| entry.content.as_str())),
+            repo.unwrap_or_default(),
             true,
         )
         .await?;
         let updated = sqlx::query(
-            "UPDATE vaults SET summary = COALESCE($3, summary) \
+            "UPDATE vaults SET summary = COALESCE($3, summary), repo = COALESCE($4, repo) \
              WHERE vault_id = $1 AND work_session_id = $2",
         )
         .bind(vault_id)
         .bind(account)
         .bind(summary)
+        .bind(repo)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -863,6 +1015,38 @@ impl VaultStore for PgVaultStore {
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError> {
+        sqlx::query(
+            "INSERT INTO project_repos (account_id, repos_hash, sealed) VALUES ($1, $2, $3) \
+             ON CONFLICT (account_id, repos_hash) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()",
+        )
+        .bind(account)
+        .bind(repos_hash)
+        .bind(sealed)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError> {
+        sqlx::query_scalar("SELECT sealed FROM project_repos WHERE account_id = $1 AND repos_hash = $2")
+            .bind(account)
+            .bind(repos_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
 }
 
 /// Row shape for sqlx FromRow mapping of vault_entries.
@@ -898,7 +1082,7 @@ mod tests {
     #[tokio::test]
     async fn append_then_read_current_and_history() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "client-a", "auth refactor").await.unwrap();
+        let id = store.create_vault("ws-1", "client-a", &Scope::global(), "auth refactor").await.unwrap();
 
         let w1 = store.append("ws-1", &id, "client-a", "decided: JWT in cookie").await.unwrap();
         assert_eq!(w1.entry_no, 1);
@@ -925,7 +1109,7 @@ mod tests {
     #[tokio::test]
     async fn since_filters_by_seq() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
         let w1 = store.append("ws-1", &id, "a", "first").await.unwrap();
         let _w2 = store.append("ws-1", &id, "a", "second").await.unwrap();
 
@@ -937,7 +1121,7 @@ mod tests {
     #[tokio::test]
     async fn writer_list_dedups() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
         store.add_writer(&id, "client-x").await.unwrap();
         store.add_writer(&id, "client-x").await.unwrap();
         let meta = store.get_meta(&id).await.unwrap().unwrap();
@@ -948,18 +1132,18 @@ mod tests {
     #[tokio::test]
     async fn list_readable_is_this_account_only() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "vault one").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "vault one").await.unwrap();
         store.add_writer(&id, "past-writer").await.unwrap();
 
-        assert_eq!(store.list_readable("ws-1").await.unwrap().len(), 1);
+        assert_eq!(store.list_readable("ws-1", &Reach::Manager).await.unwrap().len(), 1);
         // Having written to it doesn't list it in another account.
-        assert_eq!(store.list_readable("ws-other").await.unwrap().len(), 0);
+        assert_eq!(store.list_readable("ws-other", &Reach::Manager).await.unwrap().len(), 0);
     }
 
     #[tokio::test]
     async fn multiple_appends_increment_entry_no_and_seq() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
         let w1 = store.append("ws-1", &id, "a", "one").await.unwrap();
         let w2 = store.append("ws-1", &id, "a", "two").await.unwrap();
         let w3 = store.append("ws-1", &id, "a", "three").await.unwrap();
@@ -975,7 +1159,7 @@ mod tests {
     #[tokio::test]
     async fn overrides_are_isolated_per_entry_no() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
         store.append("ws-1", &id, "a", "e1v1").await.unwrap(); // entry 1
         store.append("ws-1", &id, "a", "e2v1").await.unwrap(); // entry 2
         let o1 = store.override_entry("ws-1", &id, 1, "a", "e1v2").await.unwrap();
@@ -996,7 +1180,7 @@ mod tests {
     #[tokio::test]
     async fn override_unknown_entry_starts_at_version_1() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
         // Override an entry_no that was never appended.
         let w = store.override_entry("ws-1", &id, 7, "a", "ghost").await.unwrap();
         assert_eq!(w.entry_no, 7);
@@ -1017,8 +1201,8 @@ mod tests {
     #[tokio::test]
     async fn vaults_are_isolated_from_each_other() {
         let store = InMemoryVaultStore::new();
-        let a = store.create_vault("ws-1", "x", "A").await.unwrap();
-        let b = store.create_vault("ws-1", "x", "B").await.unwrap();
+        let a = store.create_vault("ws-1", "x", &Scope::global(), "A").await.unwrap();
+        let b = store.create_vault("ws-1", "x", &Scope::global(), "B").await.unwrap();
         assert_ne!(a, b);
         store.append("ws-1", &a, "x", "in-a").await.unwrap();
 
@@ -1031,9 +1215,9 @@ mod tests {
     #[tokio::test]
     async fn set_summary_updates_list_view() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", "old").await.unwrap();
+        let id = store.create_vault("ws-1", "a", &Scope::global(), "old").await.unwrap();
         store.set_summary("ws-1", &id, "new").await.unwrap();
-        let items = store.list_readable("ws-1").await.unwrap();
+        let items = store.list_readable("ws-1", &Reach::Manager).await.unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].summary, "new");
     }
@@ -1045,5 +1229,51 @@ mod tests {
         assert!(a.starts_with("v-"));
         assert_eq!(a.len(), 10, "v- + 8 chars");
         assert_ne!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    /// A vault is listed to the callers its scope reaches, and a scope move
+    /// keeps its id, entries and history.
+    #[tokio::test]
+    async fn a_vault_is_listed_by_its_scope_and_keeps_its_entries_when_moved() {
+        let store = InMemoryVaultStore::new();
+        let global = store.create_vault("acct", "host-1", &Scope::global(), "g").await.unwrap();
+        let own = store.create_vault("acct", "host-1", &Scope::host("host-1"), "h").await.unwrap();
+        store.append("acct", &own, "host-1", "first").await.unwrap();
+        store.override_entry("acct", &own, 1, "host-1", "second").await.unwrap();
+
+        let listed = |reach: Reach| {
+            let store = store.clone();
+            async move {
+                let mut ids: Vec<String> =
+                    store.list_readable("acct", &reach).await.unwrap().into_iter().map(|v| v.vault_id).collect();
+                ids.sort();
+                ids
+            }
+        };
+        let mut both = vec![global.clone(), own.clone()];
+        both.sort();
+        assert_eq!(listed(Reach::Manager).await, both);
+        assert_eq!(listed(Reach::Host("host-1".into())).await, both);
+        assert_eq!(listed(Reach::Host("host-2".into())).await, vec![global.clone()]);
+        let item = store.list_readable("acct", &Reach::Manager).await.unwrap().into_iter().find(|v| v.vault_id == own).unwrap();
+        assert_eq!(
+            serde_json::to_value(&item).unwrap(),
+            serde_json::json!({"vault_id": own, "summary": "h", "scope": "host", "host": "host-1", "project": "", "repo": ""})
+        );
+
+        store.set_scope("acct", &own, &Scope::host("host-2")).await.unwrap();
+        assert_eq!(store.get_meta(&own).await.unwrap().unwrap().scope, Scope::host("host-2"));
+        assert_eq!(listed(Reach::Host("host-1".into())).await, vec![global.clone()]);
+        let history = store.read(&own, None, true).await.unwrap();
+        assert_eq!(history.iter().map(|e| (e.entry_no, e.version, e.content.as_str())).collect::<Vec<_>>(), [(1, 1, "first"), (1, 2, "second")]);
+
+        // Another account's vault, or one that doesn't exist, isn't moved.
+        assert!(matches!(store.set_scope("other", &own, &Scope::global()).await, Err(VaultError::NotFound)));
+        assert!(matches!(store.set_scope("acct", "v-none", &Scope::global()).await, Err(VaultError::NotFound)));
     }
 }

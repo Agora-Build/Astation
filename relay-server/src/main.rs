@@ -25,6 +25,8 @@ mod service_keys;
 mod service_signing_ceilings;
 mod push_tokens;
 mod push_delivery;
+mod project_repos;
+mod scopes;
 mod vault_store;
 mod vault_routes;
 mod web;
@@ -38,7 +40,7 @@ mod test_database;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_LIMIT_PER_MINUTE, GRANT_LIMIT_PER_MINUTE};
 use relay::RelayHub;
@@ -559,9 +561,20 @@ fn router(state: AppState) -> Router {
             post(vault_routes::set_summary_handler),
         )
         .route(
+            "/api/vault/:id/scope",
+            post(vault_routes::set_scope_handler),
+        )
+        .route(
             "/api/vault/:id/encryption",
             post(vault_routes::rewrite_encryption_handler)
                 .layer(DefaultBodyLimit::max(vault_routes::VAULT_REWRITE_BODY_LIMIT)),
+        )
+        // A project's sealed repos document (Atem v0.20.0, projects.md section 3)
+        .route(
+            "/api/project-repos/:repos_hash",
+            put(project_repos::put_handler)
+                .get(project_repos::get_handler)
+                .layer(DefaultBodyLimit::max(project_repos::MAX_SEALED)),
         )
         // Atem Credentials, a host's reads (Atem #236)
         .route("/api/cred/v1/device", get(credentials::host::device))

@@ -118,6 +118,12 @@ fn valkey_addr() -> SocketAddr {
 }
 
 /// The durable stores both replicas share (Postgres in production).
+/// `host-1`, the bound sessions' host, is current in the list of account `account`.
+fn list_host_1(state: &AppState, account: &str) {
+    let list = crate::scopes::Directory { account: account.into(), hosts: ["host-1".to_string()].into(), ..Default::default() };
+    state.recovery.set_directory(&crate::identity_store::tests::host("host-1").genesis, "owner", list);
+}
+
 #[derive(Clone)]
 struct Shared {
     identity: Arc<dyn IdentityStore>,
@@ -835,6 +841,7 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
     let (shared, one, two) = two_replicas().await;
     let now = chrono::Utc::now().timestamp();
     shared.identity.bind("sess-down", "astation-down", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
+    list_host_1(&one.state, "astation-down");
 
     one.proxy.cut();
 
@@ -862,13 +869,14 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
 
     // Vault and Atem Memory only need Postgres.
     let auth = [("authorization", "session sess-down")];
-    let (status, _) = http(&one.state, "POST", "/api/vault?id=atem-a", r#"{"summary":"x"}"#, &auth).await;
+    let (status, _) = http(&one.state, "POST", "/api/vault?id=host-1", r#"{"summary":"x","scope":"global"}"#, &auth).await;
     assert_eq!(status, StatusCode::OK);
     let memory = serde_json::json!({
         "id": "mem-down",
         "scope": "global",
+        "host": "",
         "project": "",
-        "machine": "",
+        "repo": "",
         "content": "written while Redis was down",
         "content_hash": "h:down",
         "confidence": "high",
@@ -879,10 +887,10 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
         "seq": 0,
     });
     let batch = serde_json::json!({"ops": [{"op": "add", "memory": memory}]}).to_string();
-    let (status, added) = http(&one.state, "POST", "/api/memory/batch?id=atem-a", &batch, &auth).await;
+    let (status, added) = http(&one.state, "POST", "/api/memory/batch?id=host-1", &batch, &auth).await;
     assert_eq!(status, StatusCode::OK, "{added}");
     assert_eq!(added["results"][0]["ok"], true, "{added}");
-    let (status, pulled) = http(&one.state, "GET", "/api/memory?id=atem-a", "", &auth).await;
+    let (status, pulled) = http(&one.state, "GET", "/api/memory?id=host-1", "", &auth).await;
     assert_eq!(status, StatusCode::OK);
     let memories = pulled["memories"].as_array().unwrap();
     assert_eq!(memories.len(), 1, "{pulled}");
@@ -935,9 +943,10 @@ async fn redis_outage_closes_with_1013_and_the_replica_recovers_when_redis_retur
     let key = TestKey::generate();
     let now = chrono::Utc::now().timestamp();
     shared.identity.bind("sess-outage", code, &crate::identity_store::tests::host("host-1"), now).await.unwrap();
+    list_host_1(&one.state, code);
     let auth = [("authorization", "session sess-outage")];
     let (status, created) =
-        http(&one.state, "POST", "/api/vault?id=atem-a", r#"{"summary":"before"}"#, &auth).await;
+        http(&one.state, "POST", "/api/vault?id=host-1", r#"{"summary":"before","scope":"global"}"#, &auth).await;
     assert_eq!(status, StatusCode::OK);
     let vault_id = created["vault_id"].as_str().unwrap().to_string();
     let mut owner = verified_astation(&one.ws, code, &key, "registered").await;
@@ -992,7 +1001,7 @@ async fn redis_outage_closes_with_1013_and_the_replica_recovers_when_redis_retur
     assert_eq!(next_client_json(&mut atem).await["probe"], "to-atem");
 
     // Nothing durable was lost.
-    let (status, vaults) = http(&one.state, "GET", "/api/vault?id=atem-a", "", &auth).await;
+    let (status, vaults) = http(&one.state, "GET", "/api/vault?id=host-1", "", &auth).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         vaults.as_array().unwrap().iter().any(|v| v["vault_id"] == vault_id.as_str()),

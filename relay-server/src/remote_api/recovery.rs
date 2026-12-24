@@ -229,6 +229,8 @@ pub struct RecoveryStore {
     verifier_replicas: OnceLock<verifier_replicas::ReplicaRegistry>,
     pub(crate) signing_ceilings: OnceLock<crate::service_signing_ceilings::SigningCeilings>,
     delegated_changes: tokio::sync::watch::Sender<u64>,
+    #[cfg(test)]
+    directories: std::sync::Mutex<HashMap<String, (String, crate::scopes::Directory)>>,
 }
 
 impl RecoveryStore {
@@ -486,6 +488,31 @@ impl RecoveryStore {
         let account = reply.1.0["account"].as_str()?;
         Membership::from_stored(account, &Hash32::from_hex(genesis).ok()?, &reply.1.0["membership"]).ok()
     }
+    /// The device list at the Station's head and the login that owns it, as the scope
+    /// routes read it. A plain read: the list's lock isn't taken.
+    pub(crate) async fn directory(&self, genesis: &str) -> Result<Option<(String, crate::scopes::Directory)>, sqlx::Error> {
+        #[cfg(test)]
+        if let Some(listed) = self.directories.lock().unwrap().get(genesis) {
+            return Ok(Some(listed.clone()));
+        }
+        let Ok(hash) = Hash32::from_hex(genesis) else { return Ok(None) };
+        let stored: Option<(String, String, Value)> = if let Some(memory) = &self.memory {
+            memory.lock().await.get(genesis).map(|(owner, root)| (owner.clone(), root.account.clone(), root.membership.clone()))
+        } else if let Some(pool) = &self.pool {
+            sqlx::query_as("SELECT account_subject, state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
+                .bind(genesis).fetch_optional(pool).await?
+        } else {
+            None
+        };
+        stored.map(|(owner, account, membership)| Ok((owner, head_directory(&account, &hash, &membership)?))).transpose()
+    }
+
+    /// The test seam: a list as the scope routes read it, without signed entries.
+    #[cfg(test)]
+    pub(crate) fn set_directory(&self, genesis: &str, owner: &str, directory: crate::scopes::Directory) {
+        self.directories.lock().unwrap().insert(genesis.to_owned(), (owner.to_owned(), directory));
+    }
+
     pub(crate) async fn admit_host(
         &self,
         text: &str,
@@ -824,6 +851,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
     pub fn postgres(pool: PgPool) -> Arc<Self> {
@@ -845,6 +874,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
     pub fn is_durable(&self) -> bool {
@@ -904,6 +935,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
 
@@ -1110,6 +1143,7 @@ impl RecoveryStore {
             let before = list(&before)?;
             manager_handoffs::sync(connection, &before, &log).await?;
             manager_states::sync(connection, &before, &log).await?;
+            crate::scopes::erase(connection, &crate::scopes::Directory::of(&before), &crate::scopes::Directory::of(&log)).await?;
             // Only the delegated store writes slots, and its reads filter by `keeps` too.
             if self.delegated_enabled() {
                 custody::sync(connection, genesis, &log).await?;
@@ -1198,6 +1232,13 @@ pub(super) enum Operation {
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
     Delegated { origin: String, binding: Option<HostBinding>, command: delegated::Command },
+}
+
+fn head_directory(account: &str, genesis: &Hash32, membership: &Value) -> Result<crate::scopes::Directory, sqlx::Error> {
+    let mut log = Membership::from_stored(account, genesis, membership)
+        .map_err(|e| sqlx::Error::Protocol(format!("stored device list doesn't load: {e:?}")))?;
+    log.advance(&now());
+    Ok(crate::scopes::Directory::of(&log))
 }
 
 pub(crate) fn now() -> HostNow {

@@ -1,12 +1,13 @@
 //! Routes for `/api/memory` and `/api/skills` (Atem Memory knowledge sync).
 //!
-//! Mirrors `vault_routes.rs`: session auth via `resolve_caller`, the account is
-//! `Caller.work_session_id` (the paired astation_id). Batch ops are validated
-//! (reserved tokens, credential scanning, NUL bytes) here — the store never
+//! Mirrors `vault_routes.rs`: the caller is a current host or a manager's app
+//! (`scopes::rows_caller`), the account its data account, and each row is sent
+//! by its scope (Atem's scopes.md). Batch ops are validated (scope fields,
+//! reserved tokens, credential scanning, NUL bytes) here — the store never
 //! inspects memory content or skill file bytes.
 //!
 //! Batch handling, in order:
-//! 1. Authenticate (`resolve_caller`) from the headers + query. The body is
+//! 1. Authenticate (`rows_caller`) from the headers + query. The body is
 //!    not read until the caller is known, so an unauthenticated client can't
 //!    make the relay buffer a large body.
 //! 2. Read the body with a hard byte cap (413 over it), then deserialize into
@@ -37,7 +38,8 @@ use serde_json::{json, Value};
 use crate::encryption::{valid_envelope, valid_hash, EncryptionState};
 use crate::knowledge_secrets::{check_bytes, contains_reserved, find_secrets};
 use crate::knowledge_store::{KnowledgeError, MemoryRow, SkillRow};
-use crate::vault_routes::{err, resolve_caller};
+use crate::scopes::{rows_caller, RowsCaller, Scope};
+use crate::vault_routes::err;
 use crate::AppState;
 
 type ErrResp = (StatusCode, Json<Value>);
@@ -55,13 +57,16 @@ pub(crate) const SKILLS_BATCH_MAX_OPS: usize = 16;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AuthQuery {
-    /// atem instance_id — the authorization principal (`?id=`).
+    /// A host's `atem_id`, or a manager app's device id.
     id: Option<String>,
+    /// A manager app's device list.
+    genesis: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PullQuery {
     id: Option<String>,
+    genesis: Option<String>,
     since: Option<i64>,
     limit: Option<i64>,
 }
@@ -113,7 +118,7 @@ pub(crate) fn is_length_limit(e: &axum::Error) -> bool {
     false
 }
 
-/// Read and parse a batch body (only ever called after `resolve_caller`).
+/// Read and parse a batch body (only ever called after `rows_caller`).
 /// Over `limit` bytes → 413; malformed JSON or an unknown op → 400; more
 /// than `max_ops` ops → 413 `too many ops`.
 async fn read_batch<T: DeserializeOwned>(body: Body, limit: usize, max_ops: usize) -> Result<Vec<T>, ErrResp> {
@@ -141,9 +146,6 @@ fn has_nul(fields: &[&str]) -> bool {
 fn memory_has_nul(m: &MemoryRow) -> bool {
     has_nul(&[
         &m.id,
-        &m.scope,
-        &m.project,
-        &m.machine,
         &m.content,
         &m.content_hash,
         &m.confidence,
@@ -154,8 +156,6 @@ fn memory_has_nul(m: &MemoryRow) -> bool {
 
 fn skill_has_nul(s: &SkillRow) -> bool {
     has_nul(&[
-        &s.scope,
-        &s.project,
         &s.name,
         &s.content_hash,
         &s.source_agent,
@@ -237,22 +237,6 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
-// ─────────────────────────── scope validation ───────────────────────────
-
-/// atem's `Memory.scope` deserializes into an enum accepting only these
-/// three values; anything else fails client-side and (worse) permanently
-/// blocks pull sync for the account once such a row lands in the page. So
-/// the relay refuses it up front instead of ever writing it.
-fn is_valid_memory_scope(s: &str) -> bool {
-    matches!(s, "global" | "project" | "machine")
-}
-
-/// atem's `Skill.scope` enum accepts only these two values (skills have no
-/// per-machine scope).
-fn is_valid_skill_scope(s: &str) -> bool {
-    matches!(s, "global" | "project")
-}
-
 // ─────────────────────────── memory batch ───────────────────────────
 
 /// One `/api/memory/batch` op. Unknown `op` values fail deserialization (400).
@@ -268,10 +252,11 @@ pub(crate) enum MemoryOp {
         #[serde(default)]
         superseded_by: Option<String>,
     },
+    /// `repo` is the row's new keyed hash, when its scope is `repo`.
     Rewrite {
         id: String,
         #[serde(default)]
-        project: String,
+        repo: String,
         content: String,
         content_hash: String,
     },
@@ -324,21 +309,25 @@ async fn encryption_state(state: &AppState, account: &str) -> Result<EncryptionS
 /// in the batch (as `id` or `superseded_by`) names a row that exists.
 async fn apply_memory_op(
     state: &AppState,
-    account: &str,
+    caller: &RowsCaller,
     encryption: &EncryptionState,
     op: MemoryOp,
     canon: &mut HashMap<String, String>,
 ) -> Result<Value, ErrResp> {
+    let account = caller.account.as_str();
     let mapped = |canon: &HashMap<String, String>, id: &str| canon.get(id).cloned().unwrap_or_else(|| id.to_string());
     match op {
         MemoryOp::Add { memory } => {
-            if !is_valid_memory_scope(&memory.scope)
+            if !memory.scope.well_formed()
                 || memory_has_nul(&memory)
                 || memory.valid_at.is_some_and(|v| v <= 0)
             {
                 return Ok(op_err("invalid memory"));
             }
-            if !allowed_field(&memory.project, encryption, true)
+            if !caller.may_write(&memory.scope) {
+                return Ok(op_err("out of scope"));
+            }
+            if !allowed_field(&memory.scope.repo, encryption, true)
                 || !allowed_field(&memory.content, encryption, false)
                 || !allowed_field(&memory.content_hash, encryption, true)
             {
@@ -375,7 +364,7 @@ async fn apply_memory_op(
                 return Ok(op_err("invalid memory"));
             }
             let target = mapped(canon, &id);
-            store_result(state.knowledge.delete_memory(account, &target).await, |seq| {
+            store_result(state.knowledge.delete_memory(account, &caller.reach, &target).await, |seq| {
                 json!({ "ok": true, "id": id, "seq": seq })
             })
         }
@@ -392,14 +381,14 @@ async fn apply_memory_op(
             store_result(
                 state
                     .knowledge
-                    .invalidate_memory(account, &target, invalid_at, successor.as_deref())
+                    .invalidate_memory(account, &caller.reach, &target, invalid_at, successor.as_deref())
                     .await,
                 |seq| json!({ "ok": true, "id": id, "seq": seq }),
             )
         }
-        MemoryOp::Rewrite { id, project, content, content_hash } => {
-            if has_nul(&[&id, &project, &content, &content_hash])
-                || !migration_field(&project, encryption, true)
+        MemoryOp::Rewrite { id, repo, content, content_hash } => {
+            if has_nul(&[&id, &repo, &content, &content_hash])
+                || !migration_field(&repo, encryption, true)
                 || !migration_field(&content, encryption, false)
                 || !migration_field(&content_hash, encryption, true)
             {
@@ -420,7 +409,7 @@ async fn apply_memory_op(
             store_result(
                 state
                     .knowledge
-                    .rewrite_memory_fields(account, &id, &project, &content, &content_hash)
+                    .rewrite_memory_fields(account, &caller.reach, &id, &repo, &content, &content_hash)
                     .await,
                 |seq| json!({ "ok": seq != 0, "id": id, "seq": seq }),
             )
@@ -435,15 +424,13 @@ pub async fn memory_batch_handler(
     Query(query): Query<AuthQuery>,
     body: Body,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
     let ops: Vec<MemoryOp> = read_batch(body, MEMORY_BATCH_BODY_LIMIT, MEMORY_BATCH_MAX_OPS).await?;
-    let encryption = encryption_state(&state, &caller.work_session_id).await?;
+    let encryption = encryption_state(&state, &caller.account).await?;
     let mut results = Vec::with_capacity(ops.len());
     let mut canon = HashMap::new();
     for op in ops {
-        results.push(
-            apply_memory_op(&state, &caller.work_session_id, &encryption, op, &mut canon).await?,
-        );
+        results.push(apply_memory_op(&state, &caller, &encryption, op, &mut canon).await?);
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -454,12 +441,12 @@ pub async fn memory_pull_handler(
     headers: HeaderMap,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
     let since = query.since.unwrap_or(0);
     let limit = query.limit.unwrap_or(200);
     let rows = state
         .knowledge
-        .pull_memories(&caller.work_session_id, since, limit)
+        .pull_memories(&caller.account, &caller.reach, since, limit)
         .await
         .map_err(unavailable)?;
     Ok(Json(json!({ "memories": rows })))
@@ -510,27 +497,26 @@ pub(crate) enum SkillOp {
         base_version: i64,
     },
     Delete {
-        scope: String,
-        #[serde(default)]
-        project: String,
+        #[serde(flatten)]
+        scope: Scope,
         name: String,
     },
     Purge {
-        scope: String,
-        #[serde(default)]
-        project: String,
+        #[serde(flatten)]
+        scope: Scope,
         name: String,
         #[serde(default)]
         versions: Option<Vec<i64>>,
     },
+    /// The scope fields name the skill, with `old_repo` the stored hash and
+    /// `repo` the new one.
     Rewrite {
-        scope: String,
+        #[serde(flatten)]
+        scope: Scope,
         #[serde(default)]
-        old_project: String,
+        old_repo: String,
         name: String,
         version: i64,
-        #[serde(default)]
-        project: String,
         files: Value,
         content_hash: String,
     },
@@ -596,19 +582,23 @@ fn skill_files_are_encrypted(files: &Value, kid: &str) -> bool {
 
 async fn apply_skill_op(
     state: &AppState,
-    account: &str,
+    caller: &RowsCaller,
     encryption: &EncryptionState,
     op: SkillOp,
 ) -> Result<Value, ErrResp> {
+    let account = caller.account.as_str();
     match op {
         SkillOp::Push { skill, base_version } => {
-            if !is_valid_skill_scope(&skill.scope) || skill_has_nul(&skill) {
+            if !skill.scope.well_formed() || skill_has_nul(&skill) {
                 return Ok(op_err("invalid skill"));
+            }
+            if !caller.may_write(&skill.scope) {
+                return Ok(op_err("out of scope"));
             }
             if !skill_files_have_valid_base64(&skill.files) {
                 return Ok(op_err("invalid base64"));
             }
-            if !allowed_field(&skill.project, encryption, true)
+            if !allowed_field(&skill.scope.repo, encryption, true)
                 || !allowed_field(&skill.content_hash, encryption, true)
                 || !skill_files_match_mode(&skill.files, encryption, false)
             {
@@ -631,43 +621,55 @@ async fn apply_skill_op(
                 })
             })
         }
-        SkillOp::Delete { scope, project, name } => {
-            if !is_valid_skill_scope(&scope) || has_nul(&[&project, &name]) {
+        // A skill the caller isn't sent is answered as one that doesn't exist.
+        SkillOp::Delete { scope, name } => {
+            if !scope.well_formed() || has_nul(&[&name]) {
                 return Ok(op_err("invalid skill"));
             }
+            if !caller.sent(&scope) {
+                return Ok(json!({ "ok": true, "version": 0, "seq": 0 }));
+            }
             store_result(
-                state.knowledge.delete_skill(account, &scope, &project, &name).await,
+                state.knowledge.delete_skill(account, &scope, &name).await,
                 |o| json!({ "ok": true, "version": o.version, "seq": o.seq }),
             )
         }
-        SkillOp::Purge { scope, project, name, versions } => {
-            if !is_valid_skill_scope(&scope) || has_nul(&[&project, &name]) {
+        SkillOp::Purge { scope, name, versions } => {
+            if !scope.well_formed() || has_nul(&[&name]) {
                 return Ok(op_err("invalid skill"));
+            }
+            if !caller.sent(&scope) {
+                return Ok(json!({ "ok": true }));
             }
             store_result(
                 state
                     .knowledge
-                    .purge_skill(account, &scope, &project, &name, versions)
+                    .purge_skill(account, &scope, &name, versions)
                     .await,
                 |_| json!({ "ok": true }),
             )
         }
         SkillOp::Rewrite {
             scope,
-            old_project,
+            old_repo,
             name,
             version,
-            project,
             files,
             content_hash,
         } => {
-            if !is_valid_skill_scope(&scope)
-                || has_nul(&[&old_project, &name, &project, &content_hash])
-                || !migration_field(&project, encryption, true)
+            let repo = scope.repo.clone();
+            let stored = Scope { repo: old_repo, ..scope };
+            if !stored.well_formed()
+                || (stored.scope == "repo") == repo.is_empty()
+                || has_nul(&[&name, &repo, &content_hash])
+                || !migration_field(&repo, encryption, true)
                 || !migration_field(&content_hash, encryption, true)
                 || !skill_files_match_mode(&files, encryption, true)
             {
                 return Ok(op_err("invalid encryption migration"));
+            }
+            if !caller.sent(&stored) {
+                return Ok(json!({ "ok": false, "version": version, "seq": 0 }));
             }
             let files_encrypted = encryption
                 .kid
@@ -681,16 +683,7 @@ async fn apply_skill_op(
             store_result(
                 state
                     .knowledge
-                    .rewrite_skill_fields(
-                        account,
-                        &scope,
-                        &old_project,
-                        &name,
-                        version,
-                        &project,
-                        files,
-                        &content_hash,
-                    )
+                    .rewrite_skill_fields(account, &stored, &name, version, &repo, files, &content_hash)
                     .await,
                 |seq| json!({ "ok": seq != 0, "version": version, "seq": seq }),
             )
@@ -704,12 +697,12 @@ pub async fn skills_pull_handler(
     headers: HeaderMap,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
     let since = query.since.unwrap_or(0);
     let limit = query.limit.unwrap_or(200);
     let rows = state
         .knowledge
-        .pull_skills(&caller.work_session_id, since, limit)
+        .pull_skills(&caller.account, &caller.reach, since, limit)
         .await
         .map_err(unavailable)?;
     Ok(Json(json!({ "skills": rows })))
@@ -720,53 +713,69 @@ pub async fn skills_pull_handler(
 #[derive(Debug, Deserialize)]
 pub(crate) struct SkillKeyQuery {
     id: Option<String>,
+    genesis: Option<String>,
     scope: Option<String>,
     #[serde(default)]
+    host: String,
+    #[serde(default)]
     project: String,
+    #[serde(default)]
+    repo: String,
     name: Option<String>,
     version: Option<i64>,
 }
 
-/// `(scope, project, name)` from the query, or 400 `invalid skill`.
-fn skill_key(q: &SkillKeyQuery) -> Result<(String, String, String), ErrResp> {
-    let scope = q.scope.clone().unwrap_or_default();
+/// The scope fields and name from the query, or 400 `invalid skill`.
+fn skill_key(q: &SkillKeyQuery) -> Result<(Scope, String), ErrResp> {
+    let scope = Scope {
+        scope: q.scope.clone().unwrap_or_default(),
+        host: q.host.clone(),
+        project: q.project.clone(),
+        repo: q.repo.clone(),
+    };
     let name = q.name.clone().unwrap_or_default();
-    if !is_valid_skill_scope(&scope) || name.is_empty() || has_nul(&[&q.project, &name]) {
+    if !scope.well_formed() || name.is_empty() || has_nul(&[&name]) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid skill"));
     }
-    Ok((scope, q.project.clone(), name))
+    Ok((scope, name))
 }
 
-/// GET /api/skills/versions ?scope&project&name -> {versions:[…]} (newest first, no files)
+/// GET /api/skills/versions ?scope&host&project&repo&name -> {versions:[…]} (newest first, no files)
 pub async fn skill_versions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<SkillKeyQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
-    let (scope, project, name) = skill_key(&query)?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let (scope, name) = skill_key(&query)?;
+    if !caller.sent(&scope) {
+        return Ok(Json(json!({ "versions": [] })));
+    }
     let versions = state
         .knowledge
-        .skill_versions(&caller.work_session_id, &scope, &project, &name)
+        .skill_versions(&caller.account, &scope, &name)
         .await
         .map_err(unavailable)?;
     Ok(Json(json!({ "versions": versions })))
 }
 
-/// GET /api/skills/version ?scope&project&name&version -> {skill} | 404 | 410 (purged)
+/// GET /api/skills/version ?scope&host&project&repo&name&version -> {skill} | 404 | 410 (purged)
 pub async fn skill_version_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<SkillKeyQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
-    let (scope, project, name) = skill_key(&query)?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let (scope, name) = skill_key(&query)?;
     let version = query
         .version
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing version"))?;
+    if !caller.sent(&scope) {
+        return Err(err(StatusCode::NOT_FOUND, "no such skill version"));
+    }
     match state
         .knowledge
-        .skill_version(&caller.work_session_id, &scope, &project, &name, version)
+        .skill_version(&caller.account, &scope, &name, version)
         .await
         .map_err(unavailable)?
     {
@@ -788,6 +797,7 @@ mod tests {
     };
     use crate::relay::RelayHub;
     use crate::rtc_session::RtcSessionStore;
+    use crate::scopes::Reach;
     use crate::session_store::SessionStore;
     use crate::vault_store::{InMemoryVaultStore, VaultStore};
     use axum::body::Body;
@@ -800,7 +810,7 @@ mod tests {
     /// Build an AppState with in-memory stores and a session bound to
     /// `astation_id`. Returns (state, session_id).
     pub(super) async fn test_state(astation_id: &str) -> (AppState, String) {
-        let state = AppState {
+        let mut state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
             sessions: SessionStore::new(),
             relay: RelayHub::new(),
@@ -810,6 +820,7 @@ mod tests {
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: Arc::new(crate::account_store::InMemoryAccountStore::default()),
         };
+        state.accounts = crate::vault_routes::tests::accounts(&state);
         let session_id = bind_session(&state, astation_id).await;
         (state, session_id)
     }
@@ -853,8 +864,9 @@ mod tests {
         json!({
             "id": id,
             "scope": "global",
+            "host": "",
             "project": "",
-            "machine": "",
+            "repo": "",
             "content": content,
             "content_hash": format!("h:{}", content),
             "confidence": "high",
@@ -869,7 +881,9 @@ mod tests {
     pub(super) fn sample_skill(name: &str, files: Value) -> Value {
         json!({
             "scope": "global",
+            "host": "",
             "project": "",
+            "repo": "",
             "name": name,
             "version": 1,
             "files_encoding": "base64",
@@ -948,7 +962,7 @@ mod tests {
         let resp = app
             .oneshot(req_no_auth(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 r#"{"ops":[]}"#,
             ))
             .await
@@ -977,7 +991,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -990,7 +1004,7 @@ mod tests {
 
         let resp = app
             .clone()
-            .oneshot(req("GET", "/api/memory?id=a", &sess, ""))
+            .oneshot(req("GET", "/api/memory?id=host-1", &sess, ""))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1020,7 +1034,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -1035,7 +1049,7 @@ mod tests {
         assert_eq!(r[2]["ok"], true);
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/memory?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/memory?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -1055,7 +1069,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -1077,7 +1091,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -1102,7 +1116,7 @@ mod tests {
         app.clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &add.to_string(),
             ))
@@ -1117,7 +1131,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &del.to_string(),
             ))
@@ -1145,7 +1159,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -1154,7 +1168,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         // Nothing from the batch was applied.
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/memory?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/memory?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -1167,11 +1181,11 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         for (uri, body) in [
-            ("/api/skills/batch?id=a", json!({"ops": [{"op": "frobnicate"}]}).to_string()),
-            ("/api/skills/batch?id=a", "not json".to_string()),
-            ("/api/memory/batch?id=a", "{\"ops\": 5}".to_string()),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "frobnicate"}]}).to_string()),
+            ("/api/skills/batch?id=host-1", "not json".to_string()),
+            ("/api/memory/batch?id=host-1", "{\"ops\": 5}".to_string()),
             // A memory missing required fields is a malformed body too.
-            ("/api/memory/batch?id=a", json!({"ops": [{"op": "add", "memory": {"id": "x"}}]}).to_string()),
+            ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "add", "memory": {"id": "x"}}]}).to_string()),
         ] {
             let resp = app.clone().oneshot(req("POST", uri, &sess, &body)).await.unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{} {}", uri, body);
@@ -1190,12 +1204,12 @@ mod tests {
         };
         let at_cap = app
             .clone()
-            .oneshot(req("POST", "/api/memory/batch?id=a", &sess, &ops(MEMORY_BATCH_MAX_OPS)))
+            .oneshot(req("POST", "/api/memory/batch?id=host-1", &sess, &ops(MEMORY_BATCH_MAX_OPS)))
             .await
             .unwrap();
         assert_eq!(at_cap.status(), StatusCode::OK);
         let over = app
-            .oneshot(req("POST", "/api/memory/batch?id=a", &sess, &ops(MEMORY_BATCH_MAX_OPS + 1)))
+            .oneshot(req("POST", "/api/memory/batch?id=host-1", &sess, &ops(MEMORY_BATCH_MAX_OPS + 1)))
             .await
             .unwrap();
         assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -1212,12 +1226,12 @@ mod tests {
         };
         let at_cap = app
             .clone()
-            .oneshot(req("POST", "/api/skills/batch?id=a", &sess, &ops(SKILLS_BATCH_MAX_OPS)))
+            .oneshot(req("POST", "/api/skills/batch?id=host-1", &sess, &ops(SKILLS_BATCH_MAX_OPS)))
             .await
             .unwrap();
         assert_eq!(at_cap.status(), StatusCode::OK);
         let over = app
-            .oneshot(req("POST", "/api/skills/batch?id=a", &sess, &ops(SKILLS_BATCH_MAX_OPS + 1)))
+            .oneshot(req("POST", "/api/skills/batch?id=host-1", &sess, &ops(SKILLS_BATCH_MAX_OPS + 1)))
             .await
             .unwrap();
         assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -1240,15 +1254,18 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let mut ops = vec![json!({"op": "add", "memory": sample_memory("mem_ok", "fine")})];
-        for field in ["id", "content", "project", "machine", "source_agent", "source_machine", "confidence", "content_hash"] {
+        for field in ["id", "content", "host", "project", "repo", "source_agent", "source_machine", "confidence", "content_hash"] {
             let mut m = sample_memory(&format!("mem_{}", field), &format!("c {}", field));
+            if ["host", "project", "repo"].contains(&field) {
+                m["scope"] = json!(field);
+            }
             m[field] = json!(format!("bad\u{0}{}", field));
             ops.push(json!({"op": "add", "memory": m}));
         }
         ops.push(json!({"op": "delete", "id": "mem\u{0}x"}));
         let resp = app
             .clone()
-            .oneshot(req("POST", "/api/memory/batch?id=a", &sess, &json!({"ops": ops}).to_string()))
+            .oneshot(req("POST", "/api/memory/batch?id=host-1", &sess, &json!({"ops": ops}).to_string()))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1259,7 +1276,7 @@ mod tests {
             assert_eq!(x["ok"], false, "{}", x);
             assert_eq!(x["error"], "invalid memory", "{}", x);
         }
-        let pulled = body_json(app.oneshot(req("GET", "/api/memory?id=a", &sess, "")).await.unwrap()).await;
+        let pulled = body_json(app.oneshot(req("GET", "/api/memory?id=host-1", &sess, "")).await.unwrap()).await;
         assert_eq!(pulled["memories"].as_array().unwrap().len(), 1);
     }
 
@@ -1269,18 +1286,21 @@ mod tests {
         let app = app(state);
         let good = sample_skill("ok", json!({"SKILL.md": b64("# hi")}));
         let mut ops = vec![json!({"op": "push", "skill": good, "base_version": 0})];
-        for field in ["name", "project", "source_agent", "source_machine", "content_hash"] {
+        for field in ["name", "host", "project", "repo", "source_agent", "source_machine", "content_hash"] {
             let mut sk = sample_skill("x", json!({"SKILL.md": b64("# hi")}));
+            if ["host", "project", "repo"].contains(&field) {
+                sk["scope"] = json!(field);
+            }
             sk[field] = json!("bad\u{0}");
             ops.push(json!({"op": "push", "skill": sk, "base_version": 0}));
         }
         let bad_path = sample_skill("y", json!({"a\u{0}.md": b64("# hi")}));
         ops.push(json!({"op": "push", "skill": bad_path, "base_version": 0}));
         ops.push(json!({"op": "delete", "scope": "global", "project": "", "name": "n\u{0}"}));
-        ops.push(json!({"op": "purge", "scope": "global", "project": "p\u{0}", "name": "n", "versions": null}));
+        ops.push(json!({"op": "purge", "scope": "repo", "repo": "p\u{0}", "name": "n", "versions": null}));
         let resp = app
             .clone()
-            .oneshot(req("POST", "/api/skills/batch?id=a", &sess, &json!({"ops": ops}).to_string()))
+            .oneshot(req("POST", "/api/skills/batch?id=host-1", &sess, &json!({"ops": ops}).to_string()))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1291,7 +1311,7 @@ mod tests {
             assert_eq!(x["ok"], false, "{}", x);
             assert_eq!(x["error"], "invalid skill", "{}", x);
         }
-        let pulled = body_json(app.oneshot(req("GET", "/api/skills?id=a", &sess, "")).await.unwrap()).await;
+        let pulled = body_json(app.oneshot(req("GET", "/api/skills?id=host-1", &sess, "")).await.unwrap()).await;
         assert_eq!(pulled["skills"].as_array().unwrap().len(), 1);
     }
 
@@ -1311,31 +1331,31 @@ mod tests {
         async fn add_memory(&self, _: &str, _: MemoryRow) -> Result<MemoryAddOutcome, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn invalidate_memory(&self, _: &str, _: &str, _: i64, _: Option<&str>) -> Result<i64, KnowledgeError> {
+        async fn invalidate_memory(&self, _: &str, _: &Reach, _: &str, _: i64, _: Option<&str>) -> Result<i64, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn delete_memory(&self, _: &str, _: &str) -> Result<i64, KnowledgeError> {
+        async fn delete_memory(&self, _: &str, _: &Reach, _: &str) -> Result<i64, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn pull_memories(&self, _: &str, _: i64, _: i64) -> Result<Vec<MemoryRow>, KnowledgeError> {
+        async fn pull_memories(&self, _: &str, _: &Reach, _: i64, _: i64) -> Result<Vec<MemoryRow>, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
         async fn push_skill(&self, _: &str, _: SkillRow, _: i64) -> Result<SkillPushOutcome, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn delete_skill(&self, _: &str, _: &str, _: &str, _: &str) -> Result<SkillPushOutcome, KnowledgeError> {
+        async fn delete_skill(&self, _: &str, _: &Scope, _: &str) -> Result<SkillPushOutcome, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn purge_skill(&self, _: &str, _: &str, _: &str, _: &str, _: Option<Vec<i64>>) -> Result<u64, KnowledgeError> {
+        async fn purge_skill(&self, _: &str, _: &Scope, _: &str, _: Option<Vec<i64>>) -> Result<u64, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn pull_skills(&self, _: &str, _: i64, _: i64) -> Result<Vec<SkillRow>, KnowledgeError> {
+        async fn pull_skills(&self, _: &str, _: &Reach, _: i64, _: i64) -> Result<Vec<SkillRow>, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn skill_versions(&self, _: &str, _: &str, _: &str, _: &str) -> Result<Vec<SkillVersionInfo>, KnowledgeError> {
+        async fn skill_versions(&self, _: &str, _: &Scope, _: &str) -> Result<Vec<SkillVersionInfo>, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
-        async fn skill_version(&self, _: &str, _: &str, _: &str, _: &str, _: i64) -> Result<Option<SkillRow>, KnowledgeError> {
+        async fn skill_version(&self, _: &str, _: &Scope, _: &str, _: i64) -> Result<Option<SkillRow>, KnowledgeError> {
             Err(KnowledgeError::Db("connection reset".into()))
         }
         async fn encryption_counts(&self, _: &str, _: Option<&str>) -> Result<crate::encryption::EncryptionCounts, KnowledgeError> {
@@ -1344,6 +1364,7 @@ mod tests {
         async fn rewrite_memory_fields(
             &self,
             _: &str,
+            _: &Reach,
             _: &str,
             _: &str,
             _: &str,
@@ -1354,8 +1375,7 @@ mod tests {
         async fn rewrite_skill_fields(
             &self,
             _: &str,
-            _: &str,
-            _: &str,
+            _: &Scope,
             _: &str,
             _: i64,
             _: &str,
@@ -1372,12 +1392,12 @@ mod tests {
         state.knowledge = Arc::new(FailingStore);
         let app = app(state);
         let cases = [
-            ("/api/memory/batch?id=a", json!({"ops": [{"op": "add", "memory": sample_memory("mem_1", "x")}]})),
-            ("/api/memory/batch?id=a", json!({"ops": [{"op": "delete", "id": "mem_1"}]})),
-            ("/api/memory/batch?id=a", json!({"ops": [{"op": "invalidate", "id": "mem_1", "invalid_at": 5}]})),
-            ("/api/skills/batch?id=a", json!({"ops": [{"op": "push", "skill": sample_skill("x", json!({"SKILL.md": b64("# hi")})), "base_version": 0}]})),
-            ("/api/skills/batch?id=a", json!({"ops": [{"op": "delete", "scope": "global", "project": "", "name": "x"}]})),
-            ("/api/skills/batch?id=a", json!({"ops": [{"op": "purge", "scope": "global", "project": "", "name": "x", "versions": null}]})),
+            ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "add", "memory": sample_memory("mem_1", "x")}]})),
+            ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "delete", "id": "mem_1"}]})),
+            ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "invalidate", "id": "mem_1", "invalid_at": 5}]})),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "push", "skill": sample_skill("x", json!({"SKILL.md": b64("# hi")})), "base_version": 0}]})),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "delete", "scope": "global", "project": "", "name": "x"}]})),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "purge", "scope": "global", "project": "", "name": "x", "versions": null}]})),
         ];
         for (uri, body) in cases {
             let resp = app.clone().oneshot(req("POST", uri, &sess, &body.to_string())).await.unwrap();
@@ -1387,10 +1407,10 @@ mod tests {
             assert!(!v.to_string().contains("connection reset"));
         }
         for uri in [
-            "/api/memory?id=a",
-            "/api/skills?id=a",
-            "/api/skills/versions?id=a&scope=global&name=x",
-            "/api/skills/version?id=a&scope=global&name=x&version=1",
+            "/api/memory?id=host-1",
+            "/api/skills?id=host-1",
+            "/api/skills/versions?id=host-1&scope=global&name=x",
+            "/api/skills/version?id=host-1&scope=global&name=x&version=1",
         ] {
             let resp = app.clone().oneshot(req("GET", uri, &sess, "")).await.unwrap();
             assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", uri);
@@ -1432,7 +1452,7 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_oversized_body_is_401_without_reading_it() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        for uri in ["/api/skills/batch?id=a", "/api/memory/batch?id=a"] {
+        for uri in ["/api/skills/batch?id=host-1", "/api/memory/batch?id=host-1"] {
             let (state, _sess) = test_state("ws-1").await;
             let app = crate::router(state);
             let polled = Arc::new(AtomicBool::new(false));
@@ -1461,7 +1481,7 @@ mod tests {
         let body = json!({ "ops": [{"op": "push", "skill": sample_skill("big", files), "base_version": 0}] }).to_string();
         assert!(body.len() > 2 * 1024 * 1024 && body.len() < 16 * 1024 * 1024, "{}", body.len());
         let resp = app
-            .oneshot(prod_req("/api/skills/batch?id=a", Some(&sess), Body::from(body)))
+            .oneshot(prod_req("/api/skills/batch?id=host-1", Some(&sess), Body::from(body)))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1472,9 +1492,9 @@ mod tests {
     #[tokio::test]
     async fn over_limit_bodies_are_413_through_production_router() {
         for (uri, limit) in [
-            ("/api/memory/batch?id=a", MEMORY_BATCH_BODY_LIMIT),
-            ("/api/skills/batch?id=a", SKILLS_BATCH_BODY_LIMIT),
-            ("/api/vault/v-missing/encryption?id=a", crate::vault_routes::VAULT_REWRITE_BODY_LIMIT),
+            ("/api/memory/batch?id=host-1", MEMORY_BATCH_BODY_LIMIT),
+            ("/api/skills/batch?id=host-1", SKILLS_BATCH_BODY_LIMIT),
+            ("/api/vault/v-missing/encryption?id=host-1", crate::vault_routes::VAULT_REWRITE_BODY_LIMIT),
         ] {
             let (state, sess) = test_state("ws-1").await;
             let app = crate::router(state);
@@ -1498,7 +1518,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess,
                 &batch.to_string(),
             ))
@@ -1509,7 +1529,7 @@ mod tests {
         assert_eq!(results["results"][0]["error"], "invalid memory");
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/memory?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/memory?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -1546,7 +1566,7 @@ mod tests {
             app.clone()
                 .oneshot(req(
                     "POST",
-                    "/api/memory/batch?id=a",
+                    "/api/memory/batch?id=host-1",
                     &session,
                     &json!({"ops": [{"op": "add", "memory": valid}]}).to_string(),
                 ))
@@ -1567,7 +1587,7 @@ mod tests {
                 app.clone()
                     .oneshot(req(
                         "POST",
-                        "/api/memory/batch?id=a",
+                        "/api/memory/batch?id=host-1",
                         &session,
                         &json!({"ops": [{"op": "add", "memory": memory}]}).to_string(),
                     ))
@@ -1593,13 +1613,13 @@ mod tests {
         let knowledge = state.knowledge.clone();
         let app = crate::router(state);
         let (_, response) = prod_post_json(
-            &app, "/api/skills/batch?id=atem-binary", &session,
+            &app, "/api/skills/batch?id=host-1", &session,
             json!({"ops": [{"op": "push", "skill": sample_skill("binary", plain_files.clone()), "base_version": 0}]}),
         ).await;
         assert_eq!(response["results"][0]["ok"], true, "{response}");
 
         let (_, response) = prod_post_json(
-            &app, "/api/skills/batch?id=atem-binary", &session,
+            &app, "/api/skills/batch?id=host-1", &session,
             json!({"ops": [{"op": "push", "skill": sample_skill(
                 "binary-refused", json!({"SKILL.md": b64("# Binary skill"), "asset.bin": binary})
             ), "base_version": 0}]}),
@@ -1610,13 +1630,13 @@ mod tests {
         for path in [&current_path, &obsolete_path] {
             let files = json!({"SKILL.md": b64("# Binary skill"), path: binary});
             let (_, response) = prod_post_json(
-                &app, "/api/skills/batch?id=atem-binary", &session,
+                &app, "/api/skills/batch?id=host-1", &session,
                 json!({"ops": [{"op": "push", "skill": sample_skill("refused", files), "base_version": 0}]}),
             ).await;
             assert_eq!(response["results"][0]["ok"], false, "{response}");
             assert_eq!(response["results"][0]["error"], "skill does not match the account encryption mode");
         }
-        let rows = knowledge.pull_skills("ws-binary", 0, 100).await.unwrap();
+        let rows = knowledge.pull_skills("ws-binary", &Reach::Manager, 0, 100).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].files, plain_files);
     }
@@ -1674,19 +1694,19 @@ mod tests {
         let envelope = |kid: &str, text: &str| format!("e1.{kid}.{}", b64(&format!("{text:>40}")));
         accounts.set_key_state("ws-1", KeyMode::Enabling, old, 2, 1).await.unwrap().unwrap();
         accounts.set_key_state("ws-1", KeyMode::On, old, 2, 2).await.unwrap().unwrap();
-        let (_, created) = post("/api/vault?id=atem-a".into(), json!({"summary": envelope(old, "summary")})).await;
+        let (_, created) = post("/api/vault?id=host-1".into(), json!({"summary": envelope(old, "summary"), "scope": "global"})).await;
         let vault_id = created["vault_id"].as_str().unwrap().to_string();
         // About 800 KiB sealed each: written one per call under nginx's default 1 MiB.
         let big = |n: char| n.to_string().repeat(600 * 1024);
         for (body, entry) in [(big('1'), None), (big('2'), Some(1)), (big('3'), Some(1)), (big('4'), Some(1))] {
             let mut request = json!({"text": envelope(old, &body)});
             if let Some(entry) = entry { request["entry_id"] = json!(entry); }
-            let (status, response) = post(format!("/api/vault/{vault_id}?id=atem-a"), request).await;
+            let (status, response) = post(format!("/api/vault/{vault_id}?id=host-1"), request).await;
             assert_eq!(status, StatusCode::OK, "{response}");
         }
         accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 3).await.unwrap().unwrap();
         let rewrite = |version: i32, n: char| json!({"entry_no": 1, "version": version, "content": envelope(kid, &big(n))});
-        let path = format!("/api/vault/{vault_id}/encryption?id=atem-a");
+        let path = format!("/api/vault/{vault_id}/encryption?id=host-1");
 
         // Three versions in one call, past axum's 2 MiB default; the summary rides along.
         let first = json!({"summary": envelope(kid, "summary"),
@@ -1701,7 +1721,7 @@ mod tests {
         // The rest without a summary keeps the one already sealed.
         let (status, response) = post(path.clone(), json!({"entries": [rewrite(4, '4')]})).await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(vault.list_readable("ws-1").await.unwrap()[0].summary, envelope(kid, "summary"));
+        assert_eq!(vault.list_readable("ws-1", &Reach::Manager).await.unwrap()[0].summary, envelope(kid, "summary"));
         let history = vault.read(&vault_id, None, true).await.unwrap();
         assert_eq!(history.len(), 4);
         assert!(history.iter().all(|entry| entry.content.starts_with("e1.4567cdef.")));
@@ -1732,30 +1752,31 @@ mod tests {
         };
 
         // Written while off, from before encryption. One memory is never migrated.
-        for (id, content, project) in [("mem-migrate", "plain memory", "project-x"), ("mem-legacy", "left behind", "")] {
+        for (id, content, repo) in [("mem-migrate", "plain memory", "repo-x"), ("mem-legacy", "left behind", "")] {
             let mut memory = sample_memory(id, content);
-            if !project.is_empty() {
-                memory["scope"] = json!("project");
-                memory["project"] = json!(project);
+            if !repo.is_empty() {
+                memory["scope"] = json!("repo");
+                memory["repo"] = json!(repo);
             }
-            let (status, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": memory}]})).await;
+            let (status, response) = post("/api/memory/batch?id=host-1".into(), json!({"ops": [{"op": "add", "memory": memory}]})).await;
             assert_eq!((status, &response["results"][0]["ok"]), (StatusCode::OK, &json!(true)), "{response}");
         }
         for (base_version, body) in [(0, "skill v1"), (1, "skill v2")] {
             let mut skill = sample_skill("migrate", json!({"SKILL.md": b64(body)}));
             skill["version"] = json!(base_version + 1);
-            skill["scope"] = json!("project");
-            skill["project"] = json!("project-x");
+            skill["scope"] = json!("repo");
+            skill["repo"] = json!("repo-x");
             skill["content_hash"] = json!(format!("hash-{body}"));
-            let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+            let (_, response) = post("/api/skills/batch?id=host-1".into(),
                 json!({"ops": [{"op": "push", "skill": skill, "base_version": base_version}]})).await;
             assert_eq!(response["results"][0]["version"], base_version + 1, "{response}");
         }
-        let (status, created) = post("/api/vault?id=atem-a".into(), json!({"summary": "plain summary"})).await;
+        let (status, created) =
+            post("/api/vault?id=host-1".into(), json!({"summary": "plain summary", "scope": "repo", "repo": "repo-x"})).await;
         assert_eq!(status, StatusCode::OK);
         let vault_id = created["vault_id"].as_str().unwrap().to_string();
         for body in [json!({"text": "vault v1"}), json!({"text": "vault v2", "entry_id": 1})] {
-            let (status, response) = post(format!("/api/vault/{vault_id}?id=atem-a"), body).await;
+            let (status, response) = post(format!("/api/vault/{vault_id}?id=host-1"), body).await;
             assert_eq!(status, StatusCode::OK, "{response}");
         }
 
@@ -1765,24 +1786,25 @@ mod tests {
             Value::Object([(envelope(kid, 'p'), Value::String(b64(&envelope(kid, marker))))].into_iter().collect())
         };
         // One migration pass: every row this account's hosts can read, sealed under `kid`.
-        let migrate = |old_project: String, kid: &'static str| {
+        let migrate = |old_repo: String, kid: &'static str| {
             let (post, vault_id) = (&post, &vault_id);
             async move {
-                let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{
-                    "op": "rewrite", "id": "mem-migrate", "project": hash(kid, 'a'),
+                let (_, response) = post("/api/memory/batch?id=host-1".into(), json!({"ops": [{
+                    "op": "rewrite", "id": "mem-migrate", "repo": hash(kid, 'a'),
                     "content": envelope(kid, 'm'), "content_hash": hash(kid, 'b')
                 }]})).await;
                 assert_eq!(response["results"][0]["ok"], true, "{response}");
                 let rewrite = |version: i64, marker: char, content_hash: char| json!({
-                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": old_project,
-                    "name": "migrate", "version": version, "project": hash(kid, 'a'),
+                    "op": "rewrite", "files_encoding": "base64", "scope": "repo", "old_repo": old_repo,
+                    "name": "migrate", "version": version, "repo": hash(kid, 'a'),
                     "files": files(kid, marker), "content_hash": hash(kid, content_hash)
                 });
-                let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+                let (_, response) = post("/api/skills/batch?id=host-1".into(),
                     json!({"ops": [rewrite(1, '1', 'c'), rewrite(2, '2', 'd')]})).await;
                 assert!(response["results"].as_array().unwrap().iter().all(|item| item["ok"] == true), "{response}");
-                let (status, response) = post(format!("/api/vault/{vault_id}/encryption?id=atem-a"), json!({
+                let (status, response) = post(format!("/api/vault/{vault_id}/encryption?id=host-1"), json!({
                     "summary": envelope(kid, 's'),
+                    "repo": hash(kid, 'a'),
                     "entries": [
                         {"entry_no": 1, "version": 1, "content": envelope(kid, 'v')},
                         {"entry_no": 1, "version": 2, "content": envelope(kid, 'w')}
@@ -1795,31 +1817,32 @@ mod tests {
 
         let kid = "0123abcd";
         accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 1).await.unwrap().unwrap();
-        migrate("project-x".into(), kid).await;
+        migrate("repo-x".into(), kid).await;
         let enabled = accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 3).await.unwrap().unwrap();
         // The plain memory left behind doesn't hold the on.
-        assert_eq!(counts(enabled), (2, 14, 0));
-        let memories = knowledge.pull_memories("ws-1", 0, 10).await.unwrap();
+        assert_eq!(counts(enabled), (2, 15, 0));
+        let memories = knowledge.pull_memories("ws-1", &Reach::Manager, 0, 10).await.unwrap();
         assert_eq!(memories.iter().find(|m| m.id == "mem-migrate").unwrap().content, envelope(kid, 'm'));
         for version in 1..=2 {
-            let skill = knowledge.skill_version("ws-1", "project", &hash(kid, 'a'), "migrate", version).await.unwrap().unwrap();
+            let skill = knowledge.skill_version("ws-1", &Scope::repo(&hash(kid, 'a')), "migrate", version).await.unwrap().unwrap();
             assert_eq!(skill.files, files(kid, char::from_digit(version as u32, 10).unwrap()));
         }
-        assert_eq!(vault.list_readable("ws-1").await.unwrap()[0].summary, envelope(kid, 's'));
+        let listed = vault.list_readable("ws-1", &Reach::Manager).await.unwrap();
+        assert_eq!((&listed[0].summary, &listed[0].scope), (&envelope(kid, 's'), &Scope::repo(&hash(kid, 'a'))));
         let history = vault.read(&vault_id, None, true).await.unwrap();
         assert_eq!(history.len(), 2);
         assert!(history.iter().all(|entry| entry.content.starts_with("e1.0123abcd.")));
 
         let mut plain = sample_memory("plain-rejected", "plaintext after enable");
-        plain["scope"] = json!("project");
-        plain["project"] = json!("project-x");
-        let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": plain}]})).await;
+        plain["scope"] = json!("repo");
+        plain["repo"] = json!("repo-x");
+        let (_, response) = post("/api/memory/batch?id=host-1".into(), json!({"ops": [{"op": "add", "memory": plain}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (_, response) = post("/api/skills/batch?id=atem-a".into(), json!({"ops": [{"op": "push", "skill": sample_skill(
+        let (_, response) = post("/api/skills/batch?id=host-1".into(), json!({"ops": [{"op": "push", "skill": sample_skill(
             "plain-rejected", json!({"SKILL.md": b64("plaintext after enable")})
         ), "base_version": 0}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (status, _) = post(format!("/api/vault/{vault_id}?id=atem-a"), json!({"text": "plaintext after enable"})).await;
+        let (status, _) = post(format!("/api/vault/{vault_id}?id=host-1"), json!({"text": "plaintext after enable"})).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
         // A rotation's on waits for every field sealed under the old kid.
@@ -1827,24 +1850,24 @@ mod tests {
         accounts.set_key_state("ws-1", KeyMode::Enabling, kid2, 2, 4).await.unwrap().unwrap();
         assert_eq!(
             accounts.set_key_state("ws-1", KeyMode::On, kid2, 2, 5).await.unwrap(),
-            Err(crate::encryption::Refused::MigrationIncomplete { obsolete: 14 })
+            Err(crate::encryption::Refused::MigrationIncomplete { obsolete: 15 })
         );
         migrate(hash(kid, 'a'), kid2).await;
         let rotated = accounts.set_key_state("ws-1", KeyMode::On, kid2, 2, 6).await.unwrap().unwrap();
         assert_eq!(rotated.kid.as_deref(), Some(kid2));
-        assert_eq!(counts(rotated), (2, 14, 0));
+        assert_eq!(counts(rotated), (2, 15, 0));
 
         // Once the new kid is on, a field under the old one is refused.
         let mut stale_memory = sample_memory("stale-ciphertext", &envelope(kid, 'z'));
         stale_memory["content_hash"] = json!(hash(kid, 'z'));
-        let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": stale_memory}]})).await;
+        let (_, response) = post("/api/memory/batch?id=host-1".into(), json!({"ops": [{"op": "add", "memory": stale_memory}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
         let mut stale_skill = sample_skill("stale-ciphertext", files(kid, 'z'));
         stale_skill["content_hash"] = json!(hash(kid, 'z'));
-        let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+        let (_, response) = post("/api/skills/batch?id=host-1".into(),
             json!({"ops": [{"op": "push", "skill": stale_skill, "base_version": 0}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (status, _) = post(format!("/api/vault/{vault_id}?id=atem-a"), json!({"text": envelope(kid, 'z')})).await;
+        let (status, _) = post(format!("/api/vault/{vault_id}?id=host-1"), json!({"text": envelope(kid, 'z')})).await;
         assert_eq!(status, StatusCode::CONFLICT);
     }
 
@@ -1858,7 +1881,7 @@ mod tests {
         app.clone()
             .oneshot(req(
                 "POST",
-                "/api/memory/batch?id=a",
+                "/api/memory/batch?id=host-1",
                 &sess1,
                 &add_mem.to_string(),
             ))
@@ -1868,7 +1891,7 @@ mod tests {
         app.clone()
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess1,
                 &push_skill.to_string(),
             ))
@@ -1877,7 +1900,7 @@ mod tests {
 
         let mem2 = body_json(
             app.clone()
-                .oneshot(req("GET", "/api/memory?id=a", &sess2, ""))
+                .oneshot(req("GET", "/api/memory?id=host-1", &sess2, ""))
                 .await
                 .unwrap(),
         )
@@ -1885,7 +1908,7 @@ mod tests {
         assert_eq!(mem2["memories"].as_array().unwrap().len(), 0);
         let sk2 = body_json(
             app.clone()
-                .oneshot(req("GET", "/api/skills?id=a", &sess2, ""))
+                .oneshot(req("GET", "/api/skills?id=host-1", &sess2, ""))
                 .await
                 .unwrap(),
         )
@@ -1893,7 +1916,7 @@ mod tests {
         assert_eq!(sk2["skills"].as_array().unwrap().len(), 0);
 
         let mem1 = body_json(
-            app.oneshot(req("GET", "/api/memory?id=a", &sess1, ""))
+            app.oneshot(req("GET", "/api/memory?id=host-1", &sess1, ""))
                 .await
                 .unwrap(),
         )
@@ -1913,7 +1936,7 @@ mod tests {
             app.clone()
                 .oneshot(req(
                     "POST",
-                    "/api/skills/batch?id=a",
+                    "/api/skills/batch?id=host-1",
                     &sess,
                     &push1.to_string(),
                 ))
@@ -1931,7 +1954,7 @@ mod tests {
             app.clone()
                 .oneshot(req(
                     "POST",
-                    "/api/skills/batch?id=a",
+                    "/api/skills/batch?id=host-1",
                     &sess,
                     &push2.to_string(),
                 ))
@@ -1942,7 +1965,7 @@ mod tests {
         assert_eq!(r2["results"][0], json!({"ok": false, "error": "version_conflict", "current_version": 1}));
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/skills?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/skills?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -1962,7 +1985,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &push.to_string(),
             ))
@@ -1974,7 +1997,7 @@ mod tests {
         assert!(e.starts_with("possible credential: creds.txt:"), "{}", e);
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/skills?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/skills?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -1991,7 +2014,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &push.to_string(),
             ))
@@ -2007,13 +2030,13 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let mut skill = sample_skill("x", json!({"SKILL.md": b64("# hi")}));
-        skill["scope"] = json!("machine"); // valid for memories, not skills
+        skill["scope"] = json!("machine");
         let push = json!({ "ops": [{"op": "push", "skill": skill, "base_version": 0}] });
         let resp = app
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &push.to_string(),
             ))
@@ -2024,7 +2047,7 @@ mod tests {
         assert_eq!(results["results"][0]["error"], "invalid skill");
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/skills?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/skills?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -2042,7 +2065,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &del.to_string(),
             ))
@@ -2063,7 +2086,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &purge.to_string(),
             ))
@@ -2083,7 +2106,7 @@ mod tests {
         app.clone()
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &push.to_string(),
             ))
@@ -2097,7 +2120,7 @@ mod tests {
         let resp = app
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &del.to_string(),
             ))
@@ -2123,7 +2146,7 @@ mod tests {
             app.clone()
                 .oneshot(req(
                     "POST",
-                    "/api/skills/batch?id=a",
+                    "/api/skills/batch?id=host-1",
                     &sess,
                     &push.to_string(),
                 ))
@@ -2138,7 +2161,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "POST",
-                "/api/skills/batch?id=a",
+                "/api/skills/batch?id=host-1",
                 &sess,
                 &purge.to_string(),
             ))
@@ -2148,7 +2171,7 @@ mod tests {
         assert_eq!(results["results"][0], json!({"ok": true}));
 
         let pulled = body_json(
-            app.oneshot(req("GET", "/api/skills?id=a", &sess, ""))
+            app.oneshot(req("GET", "/api/skills?id=host-1", &sess, ""))
                 .await
                 .unwrap(),
         )
@@ -2172,11 +2195,11 @@ mod tests {
     }
 
     async fn pull_row(app: &Router, sess: &str, id: &str) -> Value {
-        let (_, v) = call(app, "GET", "/api/memory?id=a", sess, None).await;
+        let (_, v) = call(app, "GET", "/api/memory?id=host-1", sess, None).await;
         v["memories"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or(Value::Null)
     }
 
-    const MEM_BATCH: &str = "/api/memory/batch?id=a";
+    const MEM_BATCH: &str = "/api/memory/batch?id=host-1";
 
     #[tokio::test]
     async fn invalidate_marks_fact_invalid_and_keeps_content() {
@@ -2284,7 +2307,7 @@ mod tests {
     // ─────────────────────────── skill history ───────────────────────────
 
     async fn skill_op(app: &Router, sess: &str, op: Value) {
-        let (st, v) = call(app, "POST", "/api/skills/batch?id=a", sess, Some(json!({"ops": [op]}))).await;
+        let (st, v) = call(app, "POST", "/api/skills/batch?id=host-1", sess, Some(json!({"ops": [op]}))).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["results"][0]["ok"], true, "{v}");
     }
@@ -2306,7 +2329,7 @@ mod tests {
         skill_op(&app, &sess, push_op("x", "v2", 1)).await;
         skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "project": "", "name": "x"})).await;
         skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "project": "", "name": "x", "versions": [1]})).await;
-        let (st, v) = call(&app, "GET", &format!("/api/skills/versions?id=a&{X_KEY}"), &sess, None).await;
+        let (st, v) = call(&app, "GET", &format!("/api/skills/versions?id=host-1&{X_KEY}"), &sess, None).await;
         assert_eq!(st, StatusCode::OK);
         let vs = v["versions"].as_array().unwrap();
         let got: Vec<(i64, bool, bool, i64)> = vs.iter().map(|r| (
@@ -2319,7 +2342,7 @@ mod tests {
         assert_eq!(vs[1]["source_machine"], "m1");
         assert_eq!(vs[1]["created_at"], 1_700_000_000);
         // Another account sees an empty history.
-        let (st2, v2) = call(&app, "GET", &format!("/api/skills/versions?id=a&{X_KEY}"), &sess2, None).await;
+        let (st2, v2) = call(&app, "GET", &format!("/api/skills/versions?id=host-1&{X_KEY}"), &sess2, None).await;
         assert_eq!((st2, v2), (StatusCode::OK, json!({"versions": []})));
     }
 
@@ -2332,7 +2355,7 @@ mod tests {
         skill_op(&app, &sess, push_op("x", "v2", 1)).await;
         skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "project": "", "name": "x"})).await;
         skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "project": "", "name": "x", "versions": [1]})).await;
-        let get = |v: i64| format!("/api/skills/version?id=a&{X_KEY}&version={v}");
+        let get = |v: i64| format!("/api/skills/version?id=host-1&{X_KEY}&version={v}");
         let (st, v) = call(&app, "GET", &get(2), &sess, None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["skill"]["version"], 2);
@@ -2354,17 +2377,17 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         for uri in [
-            "/api/skills/versions?id=a&scope=machine&name=x",
-            "/api/skills/versions?id=a&scope=global",
-            "/api/skills/versions?id=a&scope=global&name=x%00y",
-            "/api/skills/version?id=a&scope=global&name=x",
-            "/api/skills/version?id=a&scope=global&name=x&version=abc",
+            "/api/skills/versions?id=host-1&scope=machine&name=x",
+            "/api/skills/versions?id=host-1&scope=global",
+            "/api/skills/versions?id=host-1&scope=global&name=x%00y",
+            "/api/skills/version?id=host-1&scope=global&name=x",
+            "/api/skills/version?id=host-1&scope=global&name=x&version=abc",
         ] {
             let (st, _) = call(&app, "GET", uri, &sess, None).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "{uri}");
         }
         let resp = app
-            .oneshot(req_no_auth("GET", "/api/skills/versions?id=a&scope=global&name=x", ""))
+            .oneshot(req_no_auth("GET", "/api/skills/versions?id=host-1&scope=global&name=x", ""))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -2383,10 +2406,287 @@ mod tests {
                 .body(Body::empty())
                 .unwrap()
         };
-        let resp = app.clone().oneshot(get("/api/skills/versions?id=a&scope=global&name=x")).await.unwrap();
+        let resp = app.clone().oneshot(get("/api/skills/versions?id=host-1&scope=global&name=x")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let resp = app.oneshot(get("/api/skills/version?id=a&scope=global&name=x&version=1")).await.unwrap();
+        let resp = app.oneshot(get("/api/skills/version?id=host-1&scope=global&name=x&version=1")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(body_json(resp).await, json!({"error": "no such skill version"}));
+    }
+
+    // ─────────────────────────── scopes ───────────────────────────
+
+    use crate::vault_routes::tests::{bind_host, manager};
+
+    /// Account ws-1 with hosts host-1 and host-2 and its manager's app.
+    struct Scoped {
+        app: Router,
+        state: AppState,
+        h1: String,
+        h2: String,
+    }
+
+    async fn scoped() -> Scoped {
+        let (state, h1) = test_state("ws-1").await;
+        scoped_in(state, h1).await
+    }
+
+    async fn scoped_in(state: AppState, h1: String) -> Scoped {
+        let h2 = bind_host(&state, "ws-1", "host-2").await;
+        Scoped { app: app(state.clone()), state, h1: format!("session {h1}"), h2: format!("session {h2}") }
+    }
+
+    impl Scoped {
+        /// `who` is `h1`, `h2` or the manager's app. `query` follows the caller's own.
+        async fn call(&self, who: &str, method: &str, path: &str, query: &str, body: Value) -> (StatusCode, Value) {
+            let (caller, authorization) = match who {
+                "h1" => ("id=host-1".to_string(), self.h1.as_str()),
+                "h2" => ("id=host-2".to_string(), self.h2.as_str()),
+                _ => (manager("ws-1"), "Bearer ws-1"),
+            };
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("{path}?{caller}{query}"))
+                .header("authorization", authorization)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = self.app.clone().oneshot(request).await.unwrap();
+            (resp.status(), body_json(resp).await)
+        }
+
+        /// One op's result.
+        async fn op(&self, who: &str, kind: &str, op: Value) -> Value {
+            let (status, body) = self.call(who, "POST", &format!("/api/{kind}/batch"), "", json!({"ops": [op]})).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["results"][0].clone()
+        }
+
+        /// The ids (memory) or names (skills) a pull sends, in order.
+        async fn pulled(&self, who: &str, kind: &str, query: &str) -> Vec<String> {
+            let (status, body) = self.call(who, "GET", &format!("/api/{kind}"), query, json!(null)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (list, key) = if kind == "memory" { ("memories", "id") } else { ("skills", "name") };
+            body[list].as_array().unwrap().iter().map(|row| row[key].as_str().unwrap().to_string()).collect()
+        }
+    }
+
+    fn scoped_memory(id: &str, scope: &str, of: &str) -> Value {
+        let mut memory = sample_memory(id, &format!("fact {id}"));
+        memory["scope"] = json!(scope);
+        if scope != "global" {
+            memory[scope] = json!(of);
+        }
+        json!({"op": "add", "memory": memory})
+    }
+
+    fn scoped_skill(name: &str, scope: &str, of: &str) -> Value {
+        let mut skill = sample_skill(name, json!({"SKILL.md": b64(name)}));
+        skill["scope"] = json!(scope);
+        if scope != "global" {
+            skill[scope] = json!(of);
+        }
+        json!({"op": "push", "skill": skill, "base_version": 0})
+    }
+
+    #[tokio::test]
+    async fn only_a_current_host_or_a_managers_app_reads_and_writes_memory_and_skills() {
+        let s = scoped().await;
+        assert_eq!(s.op("manager", "memory", scoped_memory("m-app", "global", "")).await["ok"], true);
+        assert_eq!(s.pulled("h1", "memory", "").await, ["m-app"]);
+
+        // `?id=` is the bound host, and an app names a list that names its device as a manager.
+        let list = crate::vault_routes::tests::genesis("ws-1");
+        let (owner, mut directory) = s.state.recovery.directory(&list).await.unwrap().unwrap();
+        directory.members.insert("tablet".into());
+        s.state.recovery.set_directory(&list, &owner, directory.clone());
+        for (authorization, query) in [
+            (s.h1.as_str(), "id=host-2".to_string()),
+            ("Bearer mallory", manager("ws-1")),
+            ("Bearer ws-1", format!("id=tablet&genesis={list}")),
+            ("Bearer ws-1", format!("id=host-1&genesis={list}")),
+        ] {
+            for (method, path, body) in [
+                ("GET", "/api/memory", String::new()),
+                ("POST", "/api/memory/batch", json!({"ops": [scoped_memory("m-x", "global", "")]}).to_string()),
+                ("GET", "/api/skills", String::new()),
+                ("POST", "/api/skills/batch", json!({"ops": [scoped_skill("s-x", "global", "")]}).to_string()),
+                ("GET", "/api/skills/versions", String::new()),
+                ("GET", "/api/skills/version", String::new()),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("{path}?{query}&scope=global&name=s-x&version=1"))
+                    .header("authorization", authorization)
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = s.app.clone().oneshot(request).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {path}?{query}");
+            }
+        }
+
+        // A host the list no longer holds: 403, and nothing is read or written.
+        directory.hosts.remove("host-2");
+        s.state.recovery.set_directory(&list, &owner, directory);
+        for (method, kind, body) in [
+            ("GET", "memory", json!(null)),
+            ("POST", "memory/batch", json!({"ops": [scoped_memory("m-late", "global", "")]})),
+            ("POST", "skills/batch", json!({"ops": [scoped_skill("s-late", "global", "")]})),
+        ] {
+            let (status, body) = s.call("h2", method, &format!("/api/{kind}"), "", body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{kind}");
+            assert_eq!(body["error"], "this session's host isn't current in its device list");
+        }
+        assert_eq!(s.pulled("manager", "memory", "").await, ["m-app"]);
+        assert!(s.pulled("manager", "skills", "").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pull_sends_each_caller_its_scopes_and_filters_before_the_limit() {
+        let s = scoped().await;
+        // Interleaved, so a page of host-1's rows skips host-2's.
+        for (who, id, scope, of) in [
+            ("h1", "g-1", "global", ""),
+            ("h2", "two-1", "host", "host-2"),
+            ("h1", "one-1", "host", "host-1"),
+            ("h2", "two-2", "host", "host-2"),
+            ("h2", "r-1", "repo", "repo-a"),
+            ("h2", "two-3", "host", "host-2"),
+            ("h1", "one-2", "host", "host-1"),
+        ] {
+            assert_eq!(s.op(who, "memory", scoped_memory(id, scope, of)).await["ok"], true, "{id}");
+            assert_eq!(s.op(who, "skills", scoped_skill(id, scope, of)).await["ok"], true, "{id}");
+        }
+        for kind in ["memory", "skills"] {
+            assert_eq!(s.pulled("h1", kind, "").await, ["g-1", "one-1", "r-1", "one-2"], "{kind}");
+            assert_eq!(s.pulled("h2", kind, "").await, ["g-1", "two-1", "two-2", "r-1", "two-3"], "{kind}");
+            assert_eq!(s.pulled("manager", kind, "").await.len(), 7, "{kind}");
+            // The rows left out don't count against the limit.
+            assert_eq!(s.pulled("h1", kind, "&limit=3").await, ["g-1", "one-1", "r-1"], "{kind}");
+            assert_eq!(s.pulled("h2", kind, "&limit=2").await, ["g-1", "two-1"], "{kind}");
+        }
+        // Each pulled row carries the four scope fields.
+        let (_, body) = s.call("h1", "GET", "/api/memory", "", json!(null)).await;
+        let row = &body["memories"][1];
+        assert_eq!((&row["scope"], &row["host"], &row["project"], &row["repo"]), (&json!("host"), &json!("host-1"), &json!(""), &json!("")));
+        let (_, body) = s.call("h1", "GET", "/api/skills", "", json!(null)).await;
+        let row = &body["skills"][2];
+        assert_eq!((&row["scope"], &row["host"], &row["project"], &row["repo"]), (&json!("repo"), &json!(""), &json!(""), &json!("repo-a")));
+    }
+
+    #[tokio::test]
+    async fn a_write_outside_the_callers_scopes_is_out_of_scope() {
+        let s = scoped().await;
+        let refused = json!({"ok": false, "error": "out of scope"});
+        // Another host's scope, and a host the list doesn't hold.
+        for (who, of) in [("h1", "host-2"), ("manager", "host-9")] {
+            assert_eq!(s.op(who, "memory", scoped_memory("m-out", "host", of)).await, refused, "{who}");
+            assert_eq!(s.op(who, "skills", scoped_skill("s-out", "host", of)).await, refused, "{who}");
+        }
+        // Fields that don't fit the scope are malformed, before any scope check.
+        let mut both = scoped_memory("m-bad", "host", "host-1");
+        both["memory"]["repo"] = json!("repo-a");
+        assert_eq!(s.op("h1", "memory", both).await["error"], "invalid memory");
+        let mut unnamed = scoped_skill("s-bad", "host", "host-1");
+        unnamed["skill"]["host"] = json!("");
+        assert_eq!(s.op("h1", "skills", unnamed).await["error"], "invalid skill");
+        assert!(s.pulled("manager", "memory", "").await.is_empty());
+        assert!(s.pulled("manager", "skills", "").await.is_empty());
+        // A manager is sent every scope.
+        assert_eq!(s.op("manager", "memory", scoped_memory("m-two", "host", "host-2")).await["ok"], true);
+        assert_eq!(s.pulled("h2", "memory", "").await, ["m-two"]);
+    }
+
+    #[tokio::test]
+    async fn a_row_the_caller_is_not_sent_is_one_that_does_not_exist() {
+        let s = scoped().await;
+        assert_eq!(s.op("h2", "memory", scoped_memory("m-two", "host", "host-2")).await["ok"], true);
+        assert_eq!(s.op("h2", "skills", scoped_skill("s-two", "host", "host-2")).await["ok"], true);
+        let before = |s: &Scoped| {
+            let state = s.state.clone();
+            async move {
+                let memories = state.knowledge.pull_memories("ws-1", &Reach::Manager, 0, 100).await.unwrap();
+                let skills = state.knowledge.pull_skills("ws-1", &Reach::Manager, 0, 100).await.unwrap();
+                (serde_json::to_value(memories).unwrap(), serde_json::to_value(skills).unwrap())
+            }
+        };
+        let stored = before(&s).await;
+
+        // Memory: the same answers as for an id nobody stored.
+        for op in [
+            json!({"op": "delete", "id": "ID"}),
+            json!({"op": "invalidate", "id": "ID", "invalid_at": 1_700_000_100}),
+        ] {
+            let named = |id: &str| serde_json::from_str::<Value>(&op.to_string().replace("ID", id)).unwrap();
+            let not_sent = s.op("h1", "memory", named("m-two")).await;
+            let missing = s.op("h1", "memory", named("m-none")).await;
+            assert_eq!(not_sent.to_string().replace("m-two", "m-none"), missing.to_string(), "{op}");
+        }
+
+        // Skills: named by host-2's scope fields, which host-1 isn't sent.
+        let key = json!({"scope": "host", "host": "host-2", "project": "", "repo": ""});
+        let with = |op: &str, name: &str, more: Value| {
+            let mut op = json!({"op": op, "name": name});
+            for (k, v) in key.as_object().unwrap().iter().chain(more.as_object().unwrap()) {
+                op[k] = v.clone();
+            }
+            op
+        };
+        for (op, more) in [("delete", json!({})), ("purge", json!({"versions": null}))] {
+            let not_sent = s.op("h1", "skills", with(op, "s-two", more.clone())).await;
+            // What host-2 is answered for a name nobody stored in its scope.
+            let missing = s.op("h2", "skills", with(op, "s-none", more)).await;
+            assert_eq!(not_sent, missing, "{op}");
+        }
+        let query = "&scope=host&host=host-2&name=s-two";
+        assert_eq!(s.call("h1", "GET", "/api/skills/versions", query, json!(null)).await, (StatusCode::OK, json!({"versions": []})));
+        let (status, body) = s.call("h1", "GET", "/api/skills/version", &format!("{query}&version=1"), json!(null)).await;
+        assert_eq!((status, body), (StatusCode::NOT_FOUND, json!({"error": "no such skill version"})));
+        // Host-2 and a manager are sent it.
+        for who in ["h2", "manager"] {
+            let (status, body) = s.call(who, "GET", "/api/skills/versions", query, json!(null)).await;
+            assert_eq!((status, body["versions"].as_array().unwrap().len()), (StatusCode::OK, 1), "{who}");
+            assert_eq!(s.call(who, "GET", "/api/skills/version", &format!("{query}&version=1"), json!(null)).await.0, StatusCode::OK);
+        }
+        // A query whose fields don't fit its scope is malformed.
+        for query in ["&scope=host&name=s-two", "&scope=global&host=host-2&name=s-two", "&scope=machine&host=host-2&name=s-two"] {
+            assert_eq!(s.call("h2", "GET", "/api/skills/versions", query, json!(null)).await.0, StatusCode::BAD_REQUEST, "{query}");
+        }
+
+        // Nothing changed.
+        assert_eq!(before(&s).await, stored);
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_reaches_only_the_rows_the_caller_is_sent() {
+        let (mut state, _) = test_state("ws-1").await;
+        let accounts = Arc::new(InMemoryAccountStore::with_verifier(
+            state.knowledge.clone(),
+            state.vault.clone(),
+            Arc::new(crate::remote_api::recovery::tests::TestAccountVerifier),
+        ));
+        state.accounts = accounts.clone();
+        let h1 = bind_session(&state, "ws-1").await;
+        let s = scoped_in(state, h1).await;
+        assert_eq!(s.op("h2", "memory", scoped_memory("m-two", "host", "host-2")).await["ok"], true);
+        assert_eq!(s.op("h2", "skills", scoped_skill("s-two", "host", "host-2")).await["ok"], true);
+        let kid = "0123abcd";
+        accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 1).await.unwrap().unwrap();
+        let envelope = format!("e1.{kid}.{}", b64(&"m".repeat(40)));
+        let hash = format!("h1.{kid}.{}", "b".repeat(64));
+        let memory = json!({"op": "rewrite", "id": "m-two", "content": envelope, "content_hash": hash});
+        let skill = json!({
+            "op": "rewrite", "files_encoding": "base64", "scope": "host", "host": "host-2", "old_repo": "",
+            "name": "s-two", "version": 1, "repo": "", "content_hash": hash,
+            "files": Value::Object([(envelope.clone(), json!(b64(&envelope)))].into_iter().collect()),
+        });
+
+        // Host-1 isn't sent host-2's rows: answered as rows that aren't there, and nothing is sealed.
+        assert_eq!(s.op("h1", "memory", memory.clone()).await, json!({"ok": false, "id": "m-two", "seq": 0}));
+        assert_eq!(s.op("h1", "skills", skill.clone()).await, json!({"ok": false, "version": 1, "seq": 0}));
+        assert_eq!(s.state.accounts.encryption_state("ws-1").await.unwrap().ciphertext_fields, 0);
+        // The manager seals them itself before it signs `on`.
+        assert_eq!(s.op("manager", "memory", memory).await["ok"], true);
+        assert_eq!(s.op("manager", "skills", skill).await["ok"], true);
+        accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 2).await.unwrap().unwrap();
     }
 }
