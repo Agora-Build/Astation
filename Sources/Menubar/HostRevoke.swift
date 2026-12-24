@@ -7,9 +7,9 @@ enum HostRevoke: Equatable {
     case ready(generation: UInt64)
     case refused(String)
 
-    static let listUnavailable = "The device list isn't available on this Mac right now. Try again in a moment, or check Settings > Security."
+    static let listUnavailable = "The device list isn't available on this Mac right now. Try again in a moment, or check Settings > Devices and Security."
     static let notListed = "This host is no longer on your account."
-    static let notManager = "Only a manager can revoke a host. Make this Mac a manager in Settings > Security, or revoke the host from a device that is one."
+    static let notManager = "Only a manager can revoke a host. Make this Mac a manager in Settings > Devices and Security, or revoke the host from a device that is one."
 
     static func title(_ name: String) -> String { "Revoke \(name) from your account?" }
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
