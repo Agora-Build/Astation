@@ -8,6 +8,7 @@ import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
+import 'package:astation_mobile/src/session_access.dart';
 
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
@@ -433,6 +434,19 @@ class PreviewGateway implements AstationGateway {
     _requestCall();
     requestAnswers.add((id: request.id, answer: answer, reason: reason));
     _requestClosed(request);
+    // An approval for this session gives the asking agent its row.
+    if (answer == AgentAnswer.session &&
+        requestOutcome == AgentAnswerOutcome.recorded) {
+      forOneSession = [
+        ...forOneSession,
+        SessionAccess(
+          id: request.id,
+          name: request.ref,
+          host: request.host,
+          agent: request.agent,
+        ),
+      ];
+    }
     return requestOutcome;
   }
 
@@ -446,6 +460,43 @@ class PreviewGateway implements AstationGateway {
     _requestCall();
     requestReplies.add((id: request.id, text: text));
     _requestClosed(request);
+  }
+
+  /// What agents have for one session, oldest first.
+  List<SessionAccess> forOneSession = [];
+
+  /// Each one removed, in order.
+  final sessionRemovals = <String>[];
+
+  /// What the next removal fails with.
+  String? sessionFailure;
+
+  /// What a read of them fails with.
+  String? sessionReadFailure;
+
+  @override
+  Future<List<SessionAccess>> sessionAccesses(
+    String context,
+    String account,
+  ) async {
+    final failure = sessionReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return [...forOneSession];
+  }
+
+  @override
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
+  ) async {
+    final failure = sessionFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    sessionRemovals.add(access.id);
+    forOneSession = [
+      for (final row in forOneSession)
+        if (row.id != access.id) row,
+    ];
   }
 
   /// Each host's lock, by its ID. A host with none has reported nothing.
