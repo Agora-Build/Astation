@@ -13,6 +13,7 @@ import 'note.dart';
 import 'reveal.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
+import 'theme.dart';
 import 'workspace.dart' show HostListWatch, HostStatusDot;
 
 enum _Tab {
@@ -60,15 +61,21 @@ class _ProjectsPageState extends State<ProjectsPage> {
   /// The project whose page shows; null for the list.
   String? _open;
   _Tab _tab = _Tab.overview;
+
+  /// Why the newest read failed. It shows over the rows of the read before,
+  /// and nothing is changed until a read succeeds.
   String? _problem;
   bool _busy = false;
+
+  /// The reads begun, so an older one's answer never replaces a newer one's.
+  int _reads = 0;
 
   WorkspaceController get controller => widget.controller;
 
   /// Still the manager and account the page opened on.
   bool get _current => mounted && managesAccount(controller, widget.reviewed);
 
-  bool get _idle => _current && !_busy;
+  bool get _idle => _current && !_busy && _problem == null;
 
   @override
   void initState() {
@@ -78,19 +85,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   Future<void> _load() async {
     if (!_current) return;
-    final reviewed = widget.reviewed;
+    final reviewed = widget.reviewed, read = ++_reads;
     try {
       final loaded = await controller.gateway.accountProjects(
         reviewed.context,
         reviewed.account!.id,
       );
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(() {
         _loaded = loaded;
         _problem = null;
       });
     } catch (error) {
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(
         () => _problem = error is GatewayFailure
             ? error.message
@@ -99,33 +106,42 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
   }
 
-  /// One signed change, then the projects read again. Null once saved, else
-  /// why not.
+  /// One signed change based on the last read, then the projects read again.
+  /// Null once saved, else why not.
   Future<String?> _save(
-    Future<void> Function(String context, String account) change,
+    Future<void> Function(String context, String account, String revision)
+    change,
   ) async {
     if (!_idle) return 'Go back and open Projects again.';
     final reviewed = widget.reviewed;
     setState(() => _busy = true);
     try {
-      await change(reviewed.context, reviewed.account!.id);
+      await change(reviewed.context, reviewed.account!.id, _loaded!.revision);
+      await _load();
+      return null;
     } catch (error) {
+      if (error is GatewayFailure && error.code == GatewayFailure.stale) {
+        await _load();
+        if (mounted) {
+          showNote(context, changedElsewhere, problem: true, below: _title);
+        }
+        return changedElsewhere;
+      }
       return error is GatewayFailure
           ? error.message
           : 'The change wasn’t saved. Try again.';
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    await _load();
-    return null;
   }
 
   Future<String?> _set(ProjectEdit edit) => _save(
-    (context, account) => controller.gateway.setAccountProject(
+    (context, account, revision) => controller.gateway.setAccountProject(
       context,
       account,
       edit.project!,
       edit.text,
+      revision,
     ),
   );
 
@@ -166,7 +182,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   Future<void> _turnOff(AccountProject project) async {
     final failure = await _set(ProjectRules.turnOff(project));
-    if (!mounted) return;
+    if (!mounted || failure == changedElsewhere) return;
     showNote(
       context,
       failure ?? 'Messaging is off.',
@@ -214,19 +230,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
     } else if (picked == 'delete') {
       var deleted = false;
       await _sheet(
-        _ConfirmSheet(
-          title: 'Delete ${project.name}?',
-          text: ProjectRules.deleteText,
-          button: 'Delete with $deviceCheck',
-          destructive: true,
-          onSave: () async {
+        _DeleteSheet(
+          project: project,
+          onSave: (moveToGlobal) async {
             final failure = await _save(
-              (context, account) => controller.gateway.removeAccountProject(
-                context,
-                account,
-                project.id,
-                ProjectRules.deleteReason(project),
-              ),
+              (context, account, revision) =>
+                  controller.gateway.removeAccountProject(
+                    context,
+                    account,
+                    project.id,
+                    ProjectRules.deleteReason(project),
+                    revision,
+                    moveToGlobal: moveToGlobal,
+                  ),
             );
             deleted = failure == null;
             return failure;
@@ -236,6 +252,57 @@ class _ProjectsPageState extends State<ProjectsPage> {
       );
       if (deleted && mounted) setState(() => _open = null);
     }
+  }
+
+  /// The Hosts sheet names what a host that leaves could read, so the
+  /// project's credentials are read first.
+  Future<void> _changeHosts(
+    AccountProject project,
+    AccountProjects loaded,
+    List<HostSummary> hosts,
+  ) async {
+    final reviewed = widget.reviewed, account = reviewed.account!.id;
+    final List<String> credentials;
+    setState(() => _busy = true);
+    try {
+      credentials = ScopedList.ofProject(
+        project,
+        await controller.gateway.scopedItems(
+          reviewed.context,
+          account,
+          ScopedKind.credential,
+        ),
+        (await controller.gateway.accountConnections(
+          reviewed.context,
+          account,
+        )).connections,
+      );
+    } catch (error) {
+      if (mounted) {
+        showNote(
+          context,
+          error is GatewayFailure
+              ? error.message
+              : 'The project’s credentials didn’t load. Try again.',
+          problem: true,
+          below: _title,
+        );
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!_idle) return;
+    await _sheet(
+      _HostsSheet(
+        project: project,
+        hosts: hosts,
+        keys: loaded.keys,
+        credentials: credentials,
+        onSave: _set,
+      ),
+      'Hosts saved.',
+    );
   }
 
   @override
@@ -296,7 +363,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     'Go back and open Projects again.',
                     style: mutedText,
                   )
-                else if (loaded == null) ...[
+                else ...[
                   if (_problem case final problem?) ...[
                     Text(problem, style: mutedText),
                     Align(
@@ -306,12 +373,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
                         child: const Text('Try again'),
                       ),
                     ),
-                  ] else
-                    const LinearProgressIndicator(),
-                ] else if (project == null)
-                  ..._list(loaded, hosts)
-                else
-                  ..._project(project, loaded, hosts),
+                  ],
+                  if (loaded == null) ...[
+                    if (_problem == null) const LinearProgressIndicator(),
+                  ] else if (project == null)
+                    ..._list(loaded, hosts)
+                  else
+                    ..._project(project, loaded, hosts),
+                ],
               ],
             ),
           ),
@@ -444,17 +513,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       AccountSection(
         'Atem hosts',
         button: const ValueKey('change-hosts'),
-        onChange: !_idle
-            ? null
-            : () => _sheet(
-                _HostsSheet(
-                  project: project,
-                  hosts: hosts,
-                  keys: loaded.keys,
-                  onSave: _set,
-                ),
-                'Hosts saved.',
-              ),
+        onChange: _idle ? () => _changeHosts(project, loaded, hosts) : null,
       ),
       AccountCard(
         empty: 'No hosts yet.',
@@ -480,7 +539,12 @@ class _ProjectsPageState extends State<ProjectsPage> {
         onChange: !_idle
             ? null
             : () => _sheet(
-                _ReposSheet(project: project, seen: loaded.repos, onSave: _set),
+                _ReposSheet(
+                  project: project,
+                  seen: loaded.repos,
+                  repoKey: controller.gateway.repoKey,
+                  onSave: _set,
+                ),
                 'Repos saved.',
               ),
       ),
@@ -638,11 +702,15 @@ class _HostsSheet extends StatefulWidget {
     required this.project,
     required this.hosts,
     required this.keys,
+    required this.credentials,
     required this.onSave,
   });
   final AccountProject project;
   final List<HostSummary> hosts;
   final Set<String> keys;
+
+  /// The project's credentials, which its hosts can read.
+  final List<String> credentials;
   final Future<String?> Function(ProjectEdit) onSave;
 
   @override
@@ -660,6 +728,14 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
     final unlisted = [
       for (final id in widget.project.hosts)
         if (!widget.hosts.any((host) => host.id == id)) id,
+    ];
+    final leaving = [
+      for (final id in widget.project.hosts)
+        if (!ticked.contains(id))
+          switch (widget.hosts.where((host) => host.id == id).firstOrNull) {
+            final host? => hostTitle(host, widget.hosts),
+            null => id,
+          },
     ];
     return AccountSheet(
       title: 'Hosts in ${widget.project.name}',
@@ -681,6 +757,14 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
             value: ticked.contains(id),
             onChanged: (on) => tick(id, on),
           ),
+        if (leaving.isNotEmpty && widget.credentials.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            ProjectRules.leaving(leaving, widget.credentials),
+            key: const ValueKey('hosts-leaving'),
+            style: const TextStyle(color: AppColors.amber, fontSize: 13),
+          ),
+        ],
       ],
     );
   }
@@ -690,12 +774,16 @@ class _ReposSheet extends StatefulWidget {
   const _ReposSheet({
     required this.project,
     required this.seen,
+    required this.repoKey,
     required this.onSave,
   });
   final AccountProject project;
 
   /// Repos the hosts report.
   final List<String> seen;
+
+  /// The repo key the shared core makes of a remote, or null.
+  final Future<String?> Function(String remote) repoKey;
   final Future<String?> Function(ProjectEdit) onSave;
 
   @override
@@ -706,6 +794,22 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
   late final ticked = [...widget.project.repos];
   String added = '';
 
+  /// Saves the ticked repos and the typed one, under its repo key.
+  Future<String?> _save() async {
+    final typed = added.trim();
+    String? key;
+    if (typed.isNotEmpty) {
+      try {
+        key = await widget.repoKey(typed);
+      } on GatewayFailure catch (error) {
+        return error.message;
+      }
+      if (key == null) return ProjectRules.noRepoKey;
+    }
+    final edit = ProjectRules.repos(widget.project, ticked, key);
+    return edit.project == null ? edit.text : widget.onSave(edit);
+  }
+
   @override
   Widget build(BuildContext context) {
     final repos = {...widget.seen, ...widget.project.repos}.toList()..sort();
@@ -714,12 +818,7 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
       text: ProjectRules.reposText,
       problem: problem,
       button: 'Save with $deviceCheck',
-      onSave: saving
-          ? null
-          : () => save(
-              ProjectRules.repos(widget.project, ticked, added),
-              widget.onSave,
-            ),
+      onSave: saving ? null : () => run(_save),
       children: [
         const SizedBox(height: 6),
         for (final repo in repos)
@@ -788,6 +887,52 @@ class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
   );
 }
 
+/// Delete project: where its memory and vaults go, then the device's check.
+class _DeleteSheet extends StatefulWidget {
+  const _DeleteSheet({required this.project, required this.onSave});
+  final AccountProject project;
+  final Future<String?> Function(bool moveToGlobal) onSave;
+
+  @override
+  State<_DeleteSheet> createState() => _DeleteSheetState();
+}
+
+class _DeleteSheetState extends State<_DeleteSheet> with SheetSaving {
+  bool move = true;
+
+  @override
+  Widget build(BuildContext context) => AccountSheet(
+    title: 'Delete ${widget.project.name}?',
+    text: ProjectRules.deleteText,
+    problem: problem,
+    button: 'Delete with $deviceCheck',
+    destructive: true,
+    onSave: saving ? null : () => run(() => widget.onSave(move)),
+    children: [
+      const SizedBox(height: 6),
+      RadioGroup<bool>(
+        groupValue: move,
+        onChanged: (picked) => setState(() => move = picked ?? move),
+        child: Column(
+          children: [
+            for (final (value, title) in const [
+              (true, ProjectRules.moveToGlobal),
+              (false, ProjectRules.deleteToo),
+            ])
+              RadioListTile<bool>(
+                key: ValueKey(value ? 'delete-move' : 'delete-all'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: value,
+                title: Text(title, style: const TextStyle(fontSize: 14)),
+              ),
+          ],
+        ),
+      ),
+    ],
+  );
+}
+
 /// A sheet with nothing to fill in: what the change does, and its button.
 class _ConfirmSheet extends StatefulWidget {
   const _ConfirmSheet({
@@ -795,10 +940,8 @@ class _ConfirmSheet extends StatefulWidget {
     required this.text,
     required this.button,
     required this.onSave,
-    this.destructive = false,
   });
   final String title, text, button;
-  final bool destructive;
   final Future<String?> Function() onSave;
 
   @override
@@ -812,7 +955,6 @@ class _ConfirmSheetState extends State<_ConfirmSheet> with SheetSaving {
     text: widget.text,
     problem: problem,
     button: widget.button,
-    destructive: widget.destructive,
     onSave: saving ? null : () => run(widget.onSave),
   );
 }

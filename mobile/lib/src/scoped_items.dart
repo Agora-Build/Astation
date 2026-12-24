@@ -212,7 +212,7 @@ class _ScopedItemsState extends State<ScopedItems> {
     try {
       final items = await gateway.scopedItems(context, account, kind);
       final connections = kind == ScopedKind.credential
-          ? await gateway.accountConnections(context, account)
+          ? (await gateway.accountConnections(context, account)).connections
           : const <AccountConnection>[];
       if (!_current) return;
       setState(() {

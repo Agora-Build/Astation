@@ -434,6 +434,25 @@ abstract final class ScopedList {
           ),
   ];
 
+  /// The credentials a project's hosts read because they are in it: its own
+  /// and its repos', both what connections bring and the named ones.
+  static List<String> ofProject(
+    AccountProject project,
+    List<ScopedItem> items,
+    List<AccountConnection> connections,
+  ) {
+    bool own(ConnectionPlace place) =>
+        place == ConnectionPlace.project(project.id) ||
+        place.scope == 'repo' && project.repos.contains(place.id);
+    return [
+      for (final connection in connections)
+        for (final item in connection.shown)
+          if (item.places.any(own)) connection.fullName(item),
+      for (final item in items)
+        if (item.kind == ScopedKind.credential && own(item.scope)) item.name,
+    ];
+  }
+
   /// An item's own sheet: "Project: truck-genie. Claude Code in this project
   /// · version 2".
   static String about(

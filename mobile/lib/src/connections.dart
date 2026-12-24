@@ -17,6 +17,7 @@ import 'theme.dart';
 typedef _Loaded = ({
   List<AccountConnection> connections,
   List<AccountProject> projects,
+  String revision,
 });
 
 /// Account › Connections: each connection with what Atem sees of it, and one
@@ -70,7 +71,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     if (!_current) return;
     final reviewed = widget.reviewed, account = reviewed.account!.id;
     try {
-      final connections = await controller.gateway.accountConnections(
+      final read = await controller.gateway.accountConnections(
         reviewed.context,
         account,
       );
@@ -80,7 +81,11 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       );
       if (!_current) return;
       setState(() {
-        _loaded = (connections: connections, projects: projects.projects);
+        _loaded = (
+          connections: read.connections,
+          projects: projects.projects,
+          revision: read.revision,
+        );
         _problem = null;
       });
     } catch (error) {
@@ -116,6 +121,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         next,
         ConnectionNames(next),
         reason,
+        _loaded!.revision,
       );
     } catch (error) {
       return error is GatewayFailure
@@ -449,7 +455,8 @@ class _PickSheetState extends State<_PickSheet> with SheetSaving {
 
   @override
   Widget build(BuildContext context) {
-    final (:connections, :projects) = widget.loaded;
+    final connections = widget.loaded.connections;
+    final projects = widget.loaded.projects;
     final note = pick.note(connections, projects, widget.hosts);
     return AccountSheet(
       title: ConnectionPick.title,

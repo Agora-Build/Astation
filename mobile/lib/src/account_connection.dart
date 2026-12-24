@@ -345,6 +345,13 @@ class AccountConnection {
   String toString() => 'AccountConnection(${toJson()})';
 }
 
+/// What a read of the connections gives. `revision` names the read; a save
+/// passes it back, and is refused when the connections changed since.
+typedef AccountConnections = ({
+  List<AccountConnection> connections,
+  String revision,
+});
+
 String _asciiLowercase(String text) =>
     text.replaceAllMapped(RegExp('[A-Z]'), (match) => match[0]!.toLowerCase());
 

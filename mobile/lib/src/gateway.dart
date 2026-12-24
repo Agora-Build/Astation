@@ -11,6 +11,10 @@ import 'scoped_item.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
+
+  /// The code of a save whose `revision` isn't the newest: what it was based
+  /// on changed meanwhile, and nothing was written.
+  static const stale = 'stale';
   final String code;
   final String message;
   @override
@@ -268,42 +272,57 @@ abstract class AstationGateway {
   });
   Future<MessagingProjects> messagingProjects(String context, String account);
 
-  /// The account's projects, from the signed device list.
+  /// The account's projects, from the signed device list, with the
+  /// `revision` they were read at.
   Future<AccountProjects> accountProjects(String context, String account);
+
+  /// What the shared core makes of a Git remote as the owner typed it: the
+  /// repo key, `<host>/<path>`. Null when it has none, or the key isn't a
+  /// project repo's.
+  Future<String?> repoKey(String remote);
 
   /// `project_set`: a new project, or the live one with the same ID replaced.
   /// One signed change, made once the device's check showing [reason] passes.
+  /// [revision] is the read the change is based on; when the projects changed
+  /// since, the save fails as [GatewayFailure.stale].
   Future<void> setAccountProject(
     String context,
     String account,
     AccountProject project,
     String reason,
+    String revision,
   );
 
-  /// `project_remove`, confirmed the same way.
+  /// `project_remove`, confirmed and based the same way. Its credentials go
+  /// with it. Its memory and vaults move to Global first when [moveToGlobal],
+  /// else they go too.
   Future<void> removeAccountProject(
     String context,
     String account,
     String project,
     String reason,
-  );
+    String revision, {
+    required bool moveToGlobal,
+  });
 
   /// The account's connections, each with what it brings and what was chosen
-  /// for it.
-  Future<List<AccountConnection>> accountConnections(
-    String context,
-    String account,
-  );
+  /// for it, with the `revision` they were read at.
+  Future<AccountConnections> accountConnections(String context, String account);
 
   /// Every key row and the list of names in one write, made once the device's
   /// check showing [reason] passes. [connections] are the choices to keep,
-  /// each item's ID finding its key; [names] is what hosts read of them.
+  /// each item's ID finding its key; [names] is what hosts read of them, with
+  /// one row of a key for each of its scopes. A default in [names] takes the
+  /// place of a named value's for the same service. [revision] is the read
+  /// the save is based on; when the connections changed since, the save fails
+  /// as [GatewayFailure.stale].
   Future<void> saveAccountConnections(
     String context,
     String account,
     List<AccountConnection> connections,
     ConnectionNames names,
     String reason,
+    String revision,
   );
 
   /// Every credential, fact or vault on the account, in every scope.
@@ -771,8 +790,13 @@ class NativeGateway implements AstationGateway {
       ],
       keys: (data['keys'] as List).cast<String>().toSet(),
       repos: (data['repos'] as List).cast<String>(),
+      revision: data['revision'] as String,
     );
   }
+
+  @override
+  Future<String?> repoKey(String remote) =>
+      _invoke<String>('repoKey', {'remote': remote});
 
   @override
   Future<void> setAccountProject(
@@ -780,11 +804,13 @@ class NativeGateway implements AstationGateway {
     String account,
     AccountProject project,
     String reason,
+    String revision,
   ) => _invoke<void>('setAccountProject', {
     'context': context,
     'account': account,
     'project': project.toJson(),
     'reason': reason,
+    'revision': revision,
   });
 
   @override
@@ -793,15 +819,19 @@ class NativeGateway implements AstationGateway {
     String account,
     String project,
     String reason,
-  ) => _invoke<void>('removeAccountProject', {
+    String revision, {
+    required bool moveToGlobal,
+  }) => _invoke<void>('removeAccountProject', {
     'context': context,
     'account': account,
     'id': project,
     'reason': reason,
+    'revision': revision,
+    'moveToGlobal': moveToGlobal,
   });
 
   @override
-  Future<List<AccountConnection>> accountConnections(
+  Future<AccountConnections> accountConnections(
     String context,
     String account,
   ) async {
@@ -812,10 +842,13 @@ class NativeGateway implements AstationGateway {
     if (data == null) {
       throw const GatewayFailure('context_changed', 'Open Connections again.');
     }
-    return [
-      for (final row in (data['connections'] as List).cast<Map>())
-        AccountConnection.fromJson(Map<String, Object?>.from(row)),
-    ];
+    return (
+      connections: [
+        for (final row in (data['connections'] as List).cast<Map>())
+          AccountConnection.fromJson(Map<String, Object?>.from(row)),
+      ],
+      revision: data['revision'] as String,
+    );
   }
 
   @override
@@ -825,12 +858,14 @@ class NativeGateway implements AstationGateway {
     List<AccountConnection> connections,
     ConnectionNames names,
     String reason,
+    String revision,
   ) => _invoke<void>('saveAccountConnections', {
     'context': context,
     'account': account,
     'connections': [for (final connection in connections) connection.toJson()],
     'names': names.toJson(),
     'reason': reason,
+    'revision': revision,
   });
 
   @override

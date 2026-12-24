@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_widgets.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/projects.dart';
+import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,19 +85,51 @@ class _PageState extends State<_Page> {
   );
 }
 
-ManagerGateway _gateway({List<AccountProject> projects = const []}) =>
-    ManagerGateway()
-      ..extraHosts = const [
-        HostSummary(
-          id: _truck,
-          name: 'Truck',
-          platform: 'macOS',
-          status: HostStatus.available,
-          pairedOn: 'this phone',
-        ),
-      ]
-      ..projects = projects
-      ..seenRepos = [_astation, _atem];
+/// A manager's gateway whose project change and reads wait for the test.
+class _HeldGateway extends ManagerGateway {
+  /// The next project change waits for this.
+  Completer<void>? hold;
+
+  /// When set, each read of the projects waits here, in the order begun.
+  List<Completer<AccountProjects>>? reads;
+
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+    String revision,
+  ) async {
+    await hold?.future;
+    return super.setAccountProject(context, account, project, reason, revision);
+  }
+
+  @override
+  Future<AccountProjects> accountProjects(String context, String account) {
+    final reads = this.reads;
+    if (reads == null) return super.accountProjects(context, account);
+    final read = Completer<AccountProjects>();
+    reads.add(read);
+    return read.future;
+  }
+}
+
+ManagerGateway _gateway({
+  List<AccountProject> projects = const [],
+  ManagerGateway? gateway,
+}) => (gateway ?? ManagerGateway())
+  ..extraHosts = const [
+    HostSummary(
+      id: _truck,
+      name: 'Truck',
+      platform: 'macOS',
+      status: HostStatus.available,
+      pairedOn: 'this phone',
+    ),
+  ]
+  ..projects = projects
+  ..seenRepos = [_astation, _atem];
 
 Future<List<String>> _open(WidgetTester tester, ManagerGateway gateway) async {
   tester.view.physicalSize = const Size(390, 844);
@@ -145,14 +180,44 @@ void main() {
       expect(long, 'a' * 31);
     });
 
-    test('keeps a remote without its scheme or .git, in lowercase', () {
-      expect(
-        AccountProject.repo(' https://GitHub.com/Agora-Build/Astation.git '),
-        _astation,
-      );
-      expect(AccountProject.repo('   '), isNull);
+    test('shows a GitHub repo without its host, and any other in full', () {
       expect(AccountProject.shortName(_astation), 'agora-build/astation');
       expect(AccountProject.shortName('gitlab.com/a/b'), 'gitlab.com/a/b');
+    });
+
+    test('a repo key is what the gateway makes of a remote', () async {
+      final gateway = ManagerGateway();
+      const key = 'github.com/agora-build/atem';
+      for (final remote in const [
+        // The contract's example.
+        'git@github.com:Agora-Build/Atem.git',
+        'https://GitHub.com/Agora-Build/Atem.git',
+        'https://owner:hunter2@github.com/Agora-Build/Atem.git',
+        'ssh://git@github.com:22/Agora-Build/Atem.git',
+        'https://github.com:443/agora-build/atem',
+        'github.com/agora-build/atem/',
+        'github.com/agora-build/atem.git/',
+        'github.com/agora-build/atem.git/.git//',
+      ]) {
+        expect(await gateway.repoKey(remote), key, reason: remote);
+      }
+      for (final remote in const [
+        '',
+        'atem',
+        'github.com',
+        'github.com/',
+        'not a repo',
+        'github.com/agora build/atem',
+        'github.com/agora-build/atem\n',
+        'github.com/agora-build/\u200Batem',
+        'local:0f3a',
+        'Local:0f3a/atem',
+        'https://',
+        'https://github.com:atem/agora-build',
+      ]) {
+        expect(await gateway.repoKey(remote), isNull, reason: remote);
+      }
+      await gateway.dispose();
     });
 
     test('gets a random lowercase UUID', () {
@@ -279,19 +344,79 @@ void main() {
       );
     });
 
-    test('repos take the ticked ones and a typed one, once and sorted', () {
-      final edit = ProjectRules.repos(_project(), const [
-        _astation,
-      ], 'https://github.com/Agora-Build/Atem.git');
-      expect(edit.project!.repos, [_astation, _atem]);
-      expect(edit.text, 'Change the repos in truck-genie');
-      expect(
-        ProjectRules.repos(_project(), const [
-          _astation,
-        ], _astation).project!.repos,
-        [_astation],
+    test(
+      'repos take the ticked ones and a typed one’s key, once and sorted',
+      () {
+        final edit = ProjectRules.repos(_project(), const [_astation], _atem);
+        expect(edit.project!.repos, [_astation, _atem]);
+        expect(edit.text, 'Change the repos in truck-genie');
+        expect(
+          ProjectRules.repos(_project(), const [
+            _astation,
+          ], _astation).project!.repos,
+          [_astation],
+        );
+        expect(ProjectRules.repos(_project(), const []).project!.repos, []);
+      },
+    );
+
+    test('a change past the device list’s bounds is refused in a sentence', () {
+      ProjectEdit create({
+        String name = 'Portal',
+        int hosts = 0,
+        int repos = 0,
+        int projects = 1,
+      }) => ProjectRules.create(
+        name: name,
+        hosts: [for (var i = 0; i < hosts; i++) 'host-$i'],
+        repos: [for (var i = 0; i < repos; i++) 'github.com/o/r$i'],
+        messaging: false,
+        existing: [
+          for (var i = 0; i < projects; i++)
+            _project(id: 'p$i', name: 'project $i'),
+        ],
       );
-      expect(ProjectRules.repos(_project(), const [], ' ').project!.repos, []);
+      expect(create(hosts: 64, repos: 256, projects: 63).project, isNotNull);
+      expect(create(projects: 64).text, ProjectRules.tooManyProjects);
+      expect(create(hosts: 65).text, ProjectRules.tooManyHosts);
+      expect(create(repos: 257).text, ProjectRules.tooManyRepos);
+      final many = [for (var i = 0; i < 65; i++) 'host-$i'];
+      expect(
+        ProjectRules.hosts(_project(), many).text,
+        ProjectRules.tooManyHosts,
+      );
+      expect(ProjectRules.hosts(_project(), many).project, isNull);
+      final repos = [for (var i = 0; i < 256; i++) 'github.com/o/r$i'];
+      expect(ProjectRules.repos(_project(), repos).project, isNotNull);
+      expect(
+        ProjectRules.repos(_project(), repos, _atem).text,
+        ProjectRules.tooManyRepos,
+      );
+
+      // A name: 1 to 64 characters, 256 bytes, no control character.
+      expect(create(name: 'a' * 64).project, isNotNull);
+      expect(create(name: 'a' * 65).text, ProjectRules.nameTooLong);
+      expect(
+        create(name: 'a${'👨‍👩‍👧‍👦' * 11}').text,
+        ProjectRules.nameTooLong,
+      );
+      expect(create(name: 'Portal\nrelease').text, ProjectRules.badName);
+      expect(create(name: 'Por\u0085tal').text, ProjectRules.badName);
+      expect(
+        ProjectRules.rename(_project(), 'a' * 65, const []).text,
+        ProjectRules.nameTooLong,
+      );
+    });
+
+    test('hosts that leave are told what they could read', () {
+      expect(
+        ProjectRules.leaving(const ['Truck'], const ['FISH_AUDIO_API_KEY']),
+        'Truck could read FISH_AUDIO_API_KEY. You can change it at its provider.',
+      );
+      expect(
+        ProjectRules.leaving(const ['Truck', 'Genie'], const ['A', 'B', 'C']),
+        'Truck and Genie could read A, B and C. You can change them at their provider.',
+      );
     });
 
     test('the Messaging row says who can message, or what is missing', () {
@@ -559,9 +684,19 @@ void main() {
     expect(find.text('Repos in truck-genie'), findsOneWidget);
     await _tap(tester, _key('tick-repo-$_astation'));
     await _tap(tester, _key('tick-repo-$_atem'));
+    // What isn't a remote is refused, and nothing is signed.
+    await tester.enterText(_key('project-repo'), 'the portal repo');
+    await _tap(tester, _saveButton);
+    expect(
+      tester.widget<Text>(_key('sheet-problem')).data,
+      ProjectRules.noRepoKey,
+    );
+    expect(gateway.projectReasons, isEmpty);
+
+    // The key has no credentials, and neither has anything the page says.
     await tester.enterText(
       _key('project-repo'),
-      'https://github.com/Agora-Build/Portal.git',
+      'https://owner:hunter2@github.com/Agora-Build/Portal.git',
     );
     await _tap(tester, _saveButton);
     expect(gateway.projects.single.repos, [
@@ -569,6 +704,8 @@ void main() {
       'github.com/agora-build/portal',
     ]);
     expect(gateway.projectReasons, ['Change the repos in truck-genie']);
+    expect(find.textContaining('hunter2'), findsNothing);
+    expect(find.textContaining('owner'), findsNothing);
     expect(_key('project-repo-$_astation'), findsNothing);
     expect(
       _in(
@@ -577,6 +714,20 @@ void main() {
       ),
       findsOneWidget,
     );
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+
+    // A repo typed again in another spelling is still listed once.
+    await tester.tap(_key('change-repos'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      _key('project-repo'),
+      'git@github.com:Agora-Build/Atem.git',
+    );
+    await _tap(tester, _saveButton);
+    expect(gateway.projects.single.repos, [
+      _atem,
+      'github.com/agora-build/portal',
+    ]);
     await gateway.dispose();
   });
 
@@ -610,13 +761,43 @@ void main() {
     await tester.tap(_key('project-delete'));
     await tester.pumpAndSettle();
     expect(find.text('Delete Night shift?'), findsOneWidget);
-    expect(find.text(ProjectRules.deleteText), findsOneWidget);
+    expect(
+      find.text(
+        'Its hosts stay paired and its repos aren’t touched. Its credentials are deleted.',
+      ),
+      findsOneWidget,
+    );
+    // Its memory and vaults move to Global unless the owner picks otherwise.
+    RadioGroup<bool> choice() => tester.widget(find.byType(RadioGroup<bool>));
+    expect(
+      _in(_key('delete-move'), 'Move its memory and vaults to Global'),
+      findsOneWidget,
+    );
+    expect(
+      _in(_key('delete-all'), 'Delete its memory and vaults too'),
+      findsOneWidget,
+    );
+    expect(choice().groupValue, isTrue);
+    expect(find.text('Delete with $deviceCheck'), findsOneWidget);
     await _tap(tester, _saveButton);
     expect(gateway.projects.map((row) => row.id), ['p2']);
     expect(gateway.projectReasons.last, 'Delete Night shift');
+    expect(gateway.projectRemovals, [true]);
     // Back on the list, without the deleted project.
     expect(_key('project-p1'), findsNothing);
     expect(_key('project-p2'), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+
+    await _tap(tester, _key('project-p2'));
+    await tester.tap(_key('project-more'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('project-delete'));
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('delete-all'));
+    expect(choice().groupValue, isFalse);
+    await _tap(tester, _saveButton);
+    expect(gateway.projects, isEmpty);
+    expect(gateway.projectRemovals, [true, false]);
     await gateway.dispose();
   });
 
@@ -642,6 +823,282 @@ void main() {
     await _tap(tester, _saveButton);
     expect(gateway.projects.single.hosts, [_genie]);
     expect(_saveButton, findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets(
+    'a read that fails after a save shows, and changes wait for one',
+    (tester) async {
+      final gateway = _gateway(projects: [_project()]);
+      await _open(tester, gateway);
+      await _tap(tester, _key('project-p1'));
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('tick-host-$_truck'));
+      gateway.projectReadFailure = 'Station didn’t answer.';
+      await _tap(tester, _saveButton);
+
+      // The change was saved, but the page still shows the read before it.
+      expect(gateway.projects.single.hosts, [_genie]);
+      expect(_saveButton, findsNothing);
+      expect(find.text('Station didn’t answer.'), findsOneWidget);
+      expect(_key('project-host-$_truck'), findsOneWidget);
+      TextButton button(String key) => tester.widget(_key(key));
+      expect(button('change-hosts').onPressed, isNull);
+      expect(button('change-repos').onPressed, isNull);
+      expect(button('messaging-off').onPressed, isNull);
+      expect(tester.widget<IconButton>(_key('project-more')).onPressed, isNull);
+
+      gateway.projectReadFailure = null;
+      await _tap(tester, find.text('Try again'));
+      expect(find.text('Station didn’t answer.'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      expect(_key('project-host-$_truck'), findsNothing);
+      expect(button('change-hosts').onPressed, isNotNull);
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets('an older read’s answer never replaces a newer one’s', (
+    tester,
+  ) async {
+    final gateway = _HeldGateway()
+      ..projectReadFailure = 'Station didn’t answer.';
+    await _open(tester, _gateway(gateway: gateway));
+    final reads = gateway.reads = [];
+    await tester.tap(find.text('Try again'));
+    await tester.tap(find.text('Try again'));
+    expect(reads, hasLength(2));
+    AccountProjects answer(String name) => (
+      projects: [_project(name: name)],
+      keys: const {},
+      repos: const [],
+      revision: name,
+    );
+    reads[1].complete(answer('newer'));
+    await tester.pumpAndSettle();
+    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
+    reads[0].complete(answer('older'));
+    await tester.pumpAndSettle();
+    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
+    expect(find.text('older'), findsNothing);
+
+    // Nor does an older read's failure hide what the newer one gave.
+    await tester.pumpWidget(const SizedBox.shrink());
+    final failing = _HeldGateway()
+      ..projectReadFailure = 'Station didn’t answer.';
+    await _open(tester, _gateway(gateway: failing));
+    final next = failing.reads = [];
+    await tester.tap(find.text('Try again'));
+    await tester.tap(find.text('Try again'));
+    next[1].complete(answer('newer'));
+    next[0].completeError(const FormatException('late'));
+    await tester.pumpAndSettle();
+    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    await gateway.dispose();
+    await failing.dispose();
+  });
+
+  testWidgets(
+    'a change based on an old read isn’t saved: the page reads again and says so',
+    (tester) async {
+      final gateway = _gateway(projects: [_project()]);
+      await _open(tester, gateway);
+      await _tap(tester, _key('project-p1'));
+
+      // Another device adds a repo; then this one turns messaging off.
+      var theirs = _project(repos: const [_astation, _atem]);
+      gateway
+        ..projects = [theirs]
+        ..projectRevision += 1;
+      await tester.tap(_key('messaging-off'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(gateway.projects.single, theirs);
+      expect(gateway.projectReasons, isEmpty);
+      expect(_in(_key('note'), changedElsewhere), findsOneWidget);
+      expect(
+        changedElsewhere,
+        'This changed on another device. Check it and try again.',
+      );
+      expect(_key('project-repo-$_atem'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+
+      // The same from a sheet, which held the old state: it closes.
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('tick-host-$_truck'));
+      theirs = _project(repos: const [_atem]);
+      gateway
+        ..projects = [theirs]
+        ..projectRevision += 1;
+      await tester.tap(_saveButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(gateway.projects.single, theirs);
+      expect(gateway.projectReasons, isEmpty);
+      expect(_in(_key('note'), changedElsewhere), findsOneWidget);
+      expect(_saveButton, findsNothing);
+      expect(_key('project-repo-$_astation'), findsNothing);
+      expect(_key('project-host-$_truck'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+
+      // Made again on what the page now shows, the change is saved.
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('tick-host-$_truck'));
+      await _tap(tester, _saveButton);
+      expect(gateway.projects.single.hosts, [_genie]);
+      expect(gateway.projects.single.repos, [_atem]);
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets('nothing closes a sheet while its save runs', (tester) async {
+    final gateway = _HeldGateway();
+    await _open(tester, _gateway(projects: [_project()], gateway: gateway));
+    await _tap(tester, _key('project-p1'));
+    await tester.tap(_key('change-hosts'));
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('tick-host-$_truck'));
+    final hold = gateway.hold = Completer();
+    await tester.tap(_saveButton);
+    await tester.pump();
+
+    final cancel = _key('sheet-cancel');
+    expect(tester.widget<TextButton>(cancel).onPressed, isNull);
+    await tester.tap(cancel, warnIfMissed: false);
+    // The scrim, the back button and a drag down.
+    await tester.tapAt(const Offset(195, 40));
+    await tester.binding.handlePopRoute();
+    await tester.dragFrom(
+      tester.getTopLeft(find.text('Hosts in truck-genie')),
+      const Offset(0, 600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Hosts in truck-genie'), findsOneWidget);
+    expect(gateway.projects.single.hosts, [_genie, _truck]);
+
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Hosts in truck-genie'), findsNothing);
+    expect(gateway.projects.single.hosts, [_genie]);
+    expect(_key('project-host-$_truck'), findsNothing);
+
+    // With no save running, each of them closes it.
+    for (final close in <Future<void> Function()>[
+      () => tester.tap(cancel),
+      () => tester.tapAt(const Offset(195, 40)),
+      () => tester.binding.handlePopRoute(),
+      () => tester.dragFrom(
+        tester.getTopLeft(find.text('Hosts in truck-genie')),
+        const Offset(0, 600),
+      ),
+    ]) {
+      await tester.pumpAndSettle(const Duration(seconds: 2));
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hosts in truck-genie'), findsOneWidget);
+      await close();
+      await tester.pumpAndSettle();
+      expect(find.text('Hosts in truck-genie'), findsNothing);
+    }
+    await gateway.dispose();
+  });
+
+  testWidgets(
+    'unticking a host names the project’s credentials it could read',
+    (tester) async {
+      const key = ConnectionItem(
+        id: 'k1',
+        name: 'Demo',
+        ref: 'Agora:Demo',
+        places: [ConnectionPlace.project('p1')],
+      );
+      final gateway = _gateway(projects: [_project()])
+        ..connections = const [
+          AccountConnection(
+            id: 'agora',
+            source: 'Agora Console',
+            service: 'Agora',
+            only: null,
+            items: [key],
+          ),
+        ]
+        ..scoped = const [
+          ScopedItem(
+            id: 's1',
+            kind: ScopedKind.credential,
+            name: 'FISH_AUDIO_API_KEY',
+            scope: ConnectionPlace.project('p1'),
+          ),
+          ScopedItem(
+            id: 's2',
+            kind: ScopedKind.credential,
+            name: 'NOTARY_KEY',
+            scope: ConnectionPlace.repo(_astation),
+          ),
+          // Not the project's: the host keeps these.
+          ScopedItem(
+            id: 's3',
+            kind: ScopedKind.credential,
+            name: 'OTHER_PROJECT',
+            scope: ConnectionPlace.project('p2'),
+          ),
+          ScopedItem(
+            id: 's4',
+            kind: ScopedKind.credential,
+            name: 'EVERYWHERE',
+            scope: ConnectionPlace.global,
+          ),
+          ScopedItem(
+            id: 's5',
+            kind: ScopedKind.fact,
+            name: 'A fact',
+            scope: ConnectionPlace.project('p1'),
+          ),
+        ];
+      await _open(tester, gateway);
+      await _tap(tester, _key('project-p1'));
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      expect(_key('hosts-leaving'), findsNothing);
+      await _tap(tester, _key('tick-host-$_truck'));
+      expect(
+        tester.widget<Text>(_key('hosts-leaving')).data,
+        'Truck could read Agora: Demo, FISH_AUDIO_API_KEY and NOTARY_KEY. You can change them at their provider.',
+      );
+      await _tap(tester, _key('tick-host-$_truck'));
+      expect(_key('hosts-leaving'), findsNothing);
+      await tester.tap(_key('sheet-cancel'));
+      await tester.pumpAndSettle();
+
+      // With no credentials of its own, the sheet adds nothing.
+      gateway
+        ..connections = const []
+        ..scoped = const [];
+      await tester.tap(_key('change-hosts'));
+      await tester.pumpAndSettle();
+      await _tap(tester, _key('tick-host-$_truck'));
+      expect(_key('hosts-leaving'), findsNothing);
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets('the Hosts sheet waits for the project’s credentials', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()])
+      ..connectionReadFailure = 'Station didn’t answer.';
+    await _open(tester, gateway);
+    await _tap(tester, _key('project-p1'));
+    await tester.tap(_key('change-hosts'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Hosts in truck-genie'), findsNothing);
+    expect(_in(_key('note'), 'Station didn’t answer.'), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
     await gateway.dispose();
   });
 }

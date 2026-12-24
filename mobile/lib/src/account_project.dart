@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show StringCharacters;
 
 /// A project on the account: one signed `project_set` entry in the device
 /// list. Its repos come from the project's sealed repo document, so Station
@@ -32,8 +34,7 @@ class AccountProject {
   final List<String> hosts;
   final bool messaging;
 
-  /// Up to 256 remotes in their lowercase form (`github.com/org/repo`),
-  /// sorted.
+  /// Up to 256 repo keys (`github.com/org/repo`), sorted.
   final List<String> repos;
 
   /// "2 hosts · Messaging on"
@@ -58,17 +59,6 @@ class AccountProject {
     return address.isEmpty || address.toLowerCase() == reservedAddress
         ? null
         : address;
-  }
-
-  /// A remote as the repo list keeps it: no scheme, no `.git`, lowercase.
-  /// Null when nothing is left.
-  static String? repo(String input) {
-    var repo = input.trim().toLowerCase();
-    for (final scheme in const ['https://', 'http://']) {
-      if (repo.startsWith(scheme)) repo = repo.substring(scheme.length);
-    }
-    if (repo.endsWith('.git')) repo = repo.substring(0, repo.length - 4);
-    return repo.isEmpty ? null : repo;
   }
 
   /// "agora-build/astation" for a GitHub remote; any other remote in full.
@@ -173,11 +163,14 @@ class AccountProject {
 }
 
 /// What the Projects page reads: the device list's projects, the hosts whose
-/// messaging key is on the list, and the repos the hosts report.
+/// messaging key is on the list, and the repos the hosts report. `revision`
+/// names this read; a save passes it back, and is refused when the projects
+/// changed since.
 typedef AccountProjects = ({
   List<AccountProject> projects,
   Set<String> keys,
   List<String> repos,
+  String revision,
 });
 
 /// What a sheet's fields give: a project to save, with the sentence the
@@ -212,7 +205,26 @@ abstract final class ProjectRules {
   static const renameText =
       'Senders use this name in --to. Nothing else changes.';
   static const deleteText =
-      'Its hosts stay paired and its repos aren’t touched.';
+      'Its hosts stay paired and its repos aren’t touched. Its credentials are deleted.';
+  static const moveToGlobal = 'Move its memory and vaults to Global';
+  static const deleteToo = 'Delete its memory and vaults too';
+
+  /// The device list's bounds.
+  static const maxProjects = 64, maxHosts = 64, maxRepos = 256;
+  static const tooManyProjects =
+      'An account can have up to 64 projects. Delete one first.';
+  static const tooManyHosts = 'A project can have up to 64 hosts.';
+  static const tooManyRepos = 'A project can have up to 256 repos.';
+  static const nameTooLong = 'Use a name of up to 64 characters.';
+  static const badName = 'Use a name on one line, with no control characters.';
+  static const noRepoKey = 'Type a Git remote like github.com/owner/repo.';
+
+  /// What the Hosts sheet says of the [hosts] that leave: [credentials] are
+  /// the project's, which they could read.
+  static String leaving(List<String> hosts, List<String> credentials) {
+    final one = credentials.length == 1;
+    return '${names(hosts)} could read ${names(credentials)}. You can change ${one ? 'it' : 'them'} at ${one ? 'its' : 'their'} provider.';
+  }
 
   /// "Truck", "Truck and Genie", "Truck, Genie and Mac mini"
   static String names(List<String> names) => names.length <= 2
@@ -241,6 +253,11 @@ abstract final class ProjectRules {
   }) {
     final named = _named(name, existing);
     if (named.refusal case final refusal?) return ProjectEdit.refused(refusal);
+    if (existing.length >= maxProjects) {
+      return const ProjectEdit.refused(tooManyProjects);
+    }
+    if (hosts.length > maxHosts) return const ProjectEdit.refused(tooManyHosts);
+    if (repos.length > maxRepos) return const ProjectEdit.refused(tooManyRepos);
     if (messaging && hosts.length < 2) {
       return const ProjectEdit.refused(needsTwoHosts);
     }
@@ -276,25 +293,30 @@ abstract final class ProjectRules {
 
   /// Hosts in the project: messaging needs two, so fewer turns it off.
   static ProjectEdit hosts(AccountProject project, List<String> hosts) =>
-      ProjectEdit.save(
-        project.copyWith(
-          hosts: hosts,
-          messaging: project.messaging && hosts.length >= 2,
-        ),
-        'Change the hosts in ${project.name}',
-      );
+      hosts.length > maxHosts
+      ? const ProjectEdit.refused(tooManyHosts)
+      : ProjectEdit.save(
+          project.copyWith(
+            hosts: hosts,
+            messaging: project.messaging && hosts.length >= 2,
+          ),
+          'Change the hosts in ${project.name}',
+        );
 
-  /// Repos in the project: the ticked ones and another typed in [added].
+  /// Repos in the project: the ticked ones and [added], the repo key the
+  /// shared core made of another the owner typed. A key is listed once.
   static ProjectEdit repos(
     AccountProject project,
-    List<String> ticked,
-    String added,
-  ) {
-    final typed = AccountProject.repo(added);
-    return ProjectEdit.save(
-      project.copyWith(repos: {...ticked, ?typed}.toList()..sort()),
-      'Change the repos in ${project.name}',
-    );
+    List<String> ticked, [
+    String? added,
+  ]) {
+    final repos = {...ticked, ?added}.toList()..sort();
+    return repos.length > maxRepos
+        ? const ProjectEdit.refused(tooManyRepos)
+        : ProjectEdit.save(
+            project.copyWith(repos: repos),
+            'Change the repos in ${project.name}',
+          );
   }
 
   /// [names] are the project's hosts.
@@ -320,6 +342,14 @@ abstract final class ProjectRules {
     ({String name, String address, String? refusal}) refused(String text) =>
         (name: name, address: '', refusal: text);
     if (name.isEmpty) return refused(noName);
+    // The list takes 1 to 256 bytes with no control character; a display
+    // name is 1 to 64 characters.
+    if (name.contains(RegExp(r'[\u0000-\u001F\u007F-\u009F]'))) {
+      return refused(badName);
+    }
+    if (name.characters.length > 64 || utf8.encode(name).length > 256) {
+      return refused(nameTooLong);
+    }
     final address = AccountProject.addressFrom(name);
     if (address == null) return refused(noAddress);
     // The device list compares addresses ignoring ASCII case.
