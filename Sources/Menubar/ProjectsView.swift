@@ -343,7 +343,6 @@ struct ProjectsView: View {
         .opacity(host.canJoin ? 1 : 0.55)
     }
 
-    /// The saved project's messaging is what changes, so its hosts decide what is offered.
     private func messagingBox(_ project: AccountProject, _ ticked: [String]) -> some View {
         GroupBox {
             HStack(spacing: 10) {
@@ -357,7 +356,7 @@ struct ProjectsView: View {
                 } else {
                     Button("Enable Messaging…") { sheet = .save(signing(project, .enable)) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || project.hosts.count < 2)
+                        .disabled(busy || ticked.count < 2)
                 }
             }
             .padding(4)
@@ -493,7 +492,7 @@ struct ProjectsView: View {
         change(project) { $0.tick(host.id, on, in: project) }
     }
 
-    /// What a sheet signs: the draft for Save Changes…, or the saved project's messaging alone.
+    /// What a sheet signs: the draft, its host edits with messaging on, or the saved project with messaging off.
     private func signing(_ project: AccountProject, _ mode: ProjectSave.Mode) -> ProjectSave {
         ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project) ?? [])
     }
@@ -530,8 +529,9 @@ struct ProjectsView: View {
             ProjectSaveSheet(save: save) {
                 run {
                     try await saving.set(save.project, save.reason)
-                    // Enable and Turn Off sign no host or repo edit, so those stay unsaved.
-                    if save.mode == .changes { drafts[save.project.id] = nil }
+                    // Only what the sheet signed leaves the draft.
+                    let left = drafts[save.project.id]?.left(after: save.mode)
+                    drafts[save.project.id] = left?.isEmpty == false ? left : nil
                 }
             }
         case .rename(let project):

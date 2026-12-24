@@ -199,10 +199,7 @@ final class ProjectsPageTests: XCTestCase {
         let off = project(hosts: ["Truck-1a2b"], messaging: false)
         XCTAssertEqual(ProjectPage.messaging(off, ticked: off.hosts, hosts: hosts), "Tick at least two hosts above, then enable messaging.")
         XCTAssertEqual(ProjectPage.messaging(off, ticked: ["Truck-1a2b", "Genie-3c4d"], hosts: hosts),
-            "Save the hosts you ticked, then enable messaging.", "messaging turns on between the hosts the project has saved")
-        let ready = project(messaging: false)
-        XCTAssertEqual(ProjectPage.messaging(ready, ticked: ready.hosts + ["Mini-5e6f"], hosts: hosts),
-            "Let Truck and Genie send each other messages and tasks.", "an unsaved tick isn't part of it")
+            "Let Truck and Genie send each other messages and tasks.", "Enable Messaging… turns it on between the ticked hosts")
     }
 
     func testARepoSaysWhereItIsCheckedOutOnceHostsReport() {
@@ -267,27 +264,58 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A project can have 64 hosts at most.")
     }
 
-    func testEnableMessagingTurnsItOnForTheHostsTheProjectHasSaved() {
-        var project = project(messaging: false)
+    func testEnableMessagingSavesTheTickedHostsWithMessagingOn() {
+        var project = project(hosts: ["Truck-1a2b", "Mini-5e6f"], messaging: false)
         project.revision = "r7"
         var draft = ProjectDraft()
-        draft.tick("Mini-5e6f", true, in: project)
-        draft.tick("Truck-1a2b", false, in: project)
-        draft.keep(repo: atem, true, in: project)
-        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts)
+        draft.tick("Genie-3c4d", true, in: project)
+        draft.tick("Mini-5e6f", false, in: project)
+        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts, credentials: ["NPM_TOKEN"])
         XCTAssertEqual(save.title, "Enable messaging in truck-genie")
         XCTAssertEqual(save.text, "Truck and Genie will be able to send each other messages and tasks. Each host gets the others’ "
             + "public keys from your signed device list.")
         XCTAssertEqual(save.lines, [
             .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
-            .init(mark: .kept, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link", status: .available),
-        ], "the sheet lists what is signed: the saved hosts, and no unsaved tick")
+            .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link", status: .available),
+            .init(mark: .removed, title: "Mac mini (Mini-5e6f)", note: "Leaves the project. It stays paired. It could read "
+                + "NPM_TOKEN: change it at the provider if you don’t trust this host."),
+        ], "the sheet lists every host the change signs: the ticked ones, and the one unticked")
         XCTAssertEqual(save.button, "Continue with Touch ID")
         XCTAssertEqual(save.reason, "turn on messaging in truck-genie")
         XCTAssertEqual(save.project, AccountProject(id: project.id, name: "truck-genie", address: "truck-genie",
             hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation], revision: "r7"),
-            "unsaved host and repo edits stay in the draft, unsigned; the revision read goes back with the change")
+            "the ticked hosts with messaging on; the revision read goes back with the change")
+        XCTAssertNil(save.refusal)
         XCTAssertEqual(ProjectSave.note, "One Touch ID signs everything as one change.")
+    }
+
+    func testUnsavedRepoEditsSurviveEnableMessagingUnsigned() {
+        let project = project(hosts: ["Truck-1a2b"], messaging: false)
+        var draft = ProjectDraft()
+        draft.tick("Genie-3c4d", true, in: project)
+        draft.keep(repo: atem, true, in: project)
+        draft.keep(repo: astation, false, in: project)
+
+        // The Enable sheet lists hosts only, so the repo edits are no part of what it signs.
+        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts)
+        XCTAssertEqual(save.project.hosts, ["Truck-1a2b", "Genie-3c4d"])
+        XCTAssertTrue(save.project.messaging)
+        XCTAssertEqual(save.project.repos, [astation], "the repos stay as they are saved")
+        XCTAssertEqual(save.lines.map(\.title), ["Truck (Truck-1a2b)", "Genie (Genie-3c4d)"], "and the sheet lists all it signs")
+
+        let left = draft.left(after: .enable)
+        XCTAssertEqual(left.addedHosts + left.removedHosts, [])
+        XCTAssertEqual([left.addedRepos, left.removedRepos], [[atem], [astation]])
+        XCTAssertEqual(ProjectPage.unsaved(left.current(for: save.project, paired: hosts.map(\.id)), hosts: hosts),
+            "Unsaved: Adding 1 repo, removing 1 repo.", "they wait for Save Changes…")
+        let later = ProjectSave(save.project, draft: left, mode: .changes, hosts: hosts)
+        XCTAssertEqual(later.project.repos, [atem])
+        XCTAssertEqual(later.lines.suffix(2), [.init(mark: .added, title: atem), .init(mark: .removed, title: astation)])
+
+        XCTAssertEqual(draft.signed(by: .changes), draft)
+        XCTAssertTrue(draft.left(after: .changes).isEmpty)
+        XCTAssertTrue(draft.signed(by: .turnOff).isEmpty)
+        XCTAssertEqual(draft.left(after: .turnOff), draft, "Turn Off… signs none of it")
     }
 
     func testTurnOffKeepsTheProjectAndItsHosts() {

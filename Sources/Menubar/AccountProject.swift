@@ -148,6 +148,23 @@ struct ProjectDraft: Equatable {
         Set(project.repos).subtracting(removedRepos).union(addedRepos).sorted()
     }
 
+    /// What a sheet signs of the draft: all of it for Save Changes…, the host edits its sheet lists for Enable
+    /// Messaging…, and none for Turn Off….
+    func signed(by mode: ProjectSave.Mode) -> ProjectDraft {
+        var draft = self
+        if mode == .turnOff { (draft.addedHosts, draft.removedHosts) = ([], []) }
+        if mode != .changes { (draft.addedRepos, draft.removedRepos) = ([], []) }
+        return draft
+    }
+
+    /// What is still unsaved once that sheet's change is signed.
+    func left(after mode: ProjectSave.Mode) -> ProjectDraft {
+        var draft = self
+        if mode != .turnOff { (draft.addedHosts, draft.removedHosts) = ([], []) }
+        if mode == .changes { (draft.addedRepos, draft.removedRepos) = ([], []) }
+        return draft
+    }
+
     /// Ticking a host back to what the project has leaves nothing to save.
     mutating func tick(_ host: String, _ on: Bool, in project: AccountProject) {
         addedHosts.removeAll { $0 == host }
@@ -177,8 +194,6 @@ enum ProjectPage {
     static let nameTaken = "A project with that name already exists."
     static let noAddress = "Senders type the name in --to, so it needs letters or digits from A to Z and 0 to 9, and it can’t be “astation”."
     static let needsTwoHosts = "Pick at least two hosts to turn on messaging, or untick it."
-    static let tickTwoHosts = "Tick at least two hosts above, then enable messaging."
-    static let saveHostsFirst = "Save the hosts you ticked, then enable messaging."
     static let renameText = "Senders use this name in --to. Nothing else changes."
     static let badRepo = "Enter a Git remote such as github.com/owner/repo."
     static let tooManyProjects = "An account can have 64 projects. Delete one before you add another."
@@ -232,15 +247,14 @@ enum ProjectPage {
         return text.isEmpty ? nil : "Unsaved: " + text.prefix(1).uppercased() + text.dropFirst() + "."
     }
 
-    /// The Messaging section's sentence. Messaging turns on between the hosts the project has saved, so `ticked`,
-    /// the hosts with the draft's, only says whether there is something to save first.
+    /// The Messaging section's sentence. Enable Messaging… turns it on between the ticked hosts.
     static func messaging(_ project: AccountProject, ticked: [String], hosts: [ProjectHost]) -> String {
         if project.messaging {
             return names(project.hosts, in: hosts) + " can send each other messages and tasks. Controlled here, with nothing "
                 + "to set on the hosts. Encrypted to the receiving host; Station only relays it."
         }
-        if project.hosts.count < 2 { return ticked.count < 2 ? tickTwoHosts : saveHostsFirst }
-        return "Let \(names(project.hosts, in: hosts)) send each other messages and tasks."
+        return ticked.count < 2 ? "Tick at least two hosts above, then enable messaging."
+            : "Let \(names(ticked, in: hosts)) send each other messages and tasks."
     }
 
     /// "github.com/agora-build/astation · checked out on Truck, Genie". The hosts are left out until any repo report exists.
@@ -337,11 +351,12 @@ struct ProjectSave: Equatable, Identifiable {
     let refusal: String?
     var id: String { title }
 
-    /// Save Changes… signs the draft. Enable and Turn Off change messaging on the project as it is saved, and
-    /// leave the draft alone. `credentials` are the names of the project's own.
+    /// Save Changes… signs the draft, and Enable Messaging… its host edits with messaging on. Turn Off… changes
+    /// messaging on the project as it is saved. Each sheet lists all it signs, and the rest of the draft stays
+    /// unsaved. `credentials` are the names of the project's own.
     init(_ project: AccountProject, draft: ProjectDraft = ProjectDraft(), mode: Mode, hosts: [ProjectHost],
         credentials: [String] = []) {
-        let draft = mode == .changes ? draft.current(for: project, paired: hosts.map(\.id)) : ProjectDraft()
+        let draft = draft.current(for: project, paired: hosts.map(\.id)).signed(by: mode)
         let members = draft.hosts(in: project)
         // Messaging needs two hosts, so fewer turns it off.
         let messaging = (mode == .enable || (mode == .changes && project.messaging)) && members.count >= 2
