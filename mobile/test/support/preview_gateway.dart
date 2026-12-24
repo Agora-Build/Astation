@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
@@ -267,6 +268,68 @@ class PreviewGateway implements AstationGateway {
     final failure = workFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
     workRequests.add((host, id, request));
+  }
+
+  /// What agents wait for, oldest first.
+  List<AgentRequest> openRequests = [];
+
+  /// Each answer, in order, with the device check's reason: null for a
+  /// denial.
+  final requestAnswers = <({String id, AgentAnswer answer, String? reason})>[];
+
+  /// Each reply, in order.
+  final requestReplies = <({String id, String text})>[];
+
+  /// What the host says of the next answer.
+  AgentAnswerOutcome requestOutcome = AgentAnswerOutcome.recorded;
+
+  /// What the next read, answer or reply fails with, as a declined check
+  /// does.
+  String? requestFailure;
+
+  void _requestCall() {
+    final failure = requestFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+  }
+
+  void _requestClosed(AgentRequest request) => openRequests = [
+    for (final row in openRequests)
+      if (row.id != request.id) row,
+  ];
+
+  @override
+  Future<List<AgentRequest>> agentRequests(
+    String context,
+    String account,
+  ) async {
+    _requestCall();
+    return [...openRequests];
+  }
+
+  @override
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  ) async {
+    _requestCall();
+    requestAnswers.add((id: request.id, answer: answer, reason: reason));
+    _requestClosed(request);
+    return requestOutcome;
+  }
+
+  @override
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
+  ) async {
+    _requestCall();
+    requestReplies.add((id: request.id, text: text));
+    _requestClosed(request);
   }
 
   @override

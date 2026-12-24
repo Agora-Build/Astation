@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
 import 'account_project.dart';
+import 'agent_request.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'scoped_item.dart';
@@ -341,6 +342,29 @@ abstract class AstationGateway {
     String host,
     String id,
     WorkRequest request,
+  );
+
+  /// What agents on the account's hosts wait for, oldest first: access to a
+  /// credential or a connection by name, or something new.
+  Future<List<AgentRequest>> agentRequests(String context, String account);
+
+  /// The owner's answer to a request by name. An approval writes the
+  /// credential where [answer] says, once the device's check showing [reason]
+  /// passes, and then tells the host. A denial has no reason and no check.
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  );
+
+  /// A message to the chat of the agent that said what it needs.
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
   );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -883,6 +907,62 @@ class NativeGateway implements AstationGateway {
     'host': host,
     'id': id,
     'request': request.name,
+  });
+
+  @override
+  Future<List<AgentRequest>> agentRequests(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('agentRequests', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', AgentRequestReview.stale);
+    }
+    return [
+      for (final row in (data['requests'] as List).cast<Map>())
+        AgentRequest.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  ) async {
+    final outcome = await _invoke<String>('answerAgentRequest', {
+      'context': context,
+      'account': account,
+      'request': request.toJson(),
+      'answer': answer.name,
+      'reason': ?reason,
+    });
+    return switch (outcome) {
+      'recorded' => AgentAnswerOutcome.recorded,
+      'ended' => AgentAnswerOutcome.ended,
+      _ => throw const GatewayFailure(
+        'context_changed',
+        AgentRequestReview.stale,
+      ),
+    };
+  }
+
+  @override
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
+  ) => _invoke<void>('replyToAgentRequest', {
+    'context': context,
+    'account': account,
+    'request': request.toJson(),
+    'text': text,
   });
 
   @override

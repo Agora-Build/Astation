@@ -217,11 +217,20 @@ class AccountSheet extends StatelessWidget {
     required this.button,
     required this.onSave,
     this.destructive = false,
+    this.outlined = false,
+    this.second,
   });
   final String title, button;
   final String? text, problem;
   final List<Widget> children;
   final bool destructive;
+
+  /// The saving button is outlined: the sheet's first step is among
+  /// [children].
+  final bool outlined;
+
+  /// A second button, between the saving one and Cancel.
+  final Widget? second;
 
   /// Null while a save runs.
   final VoidCallback? onSave;
@@ -254,16 +263,24 @@ class AccountSheet extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 14),
-          FilledButton(
-            key: const ValueKey('sheet-save'),
-            style: destructive
-                ? FilledButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.error,
-                  )
-                : null,
-            onPressed: onSave,
-            child: Text(button),
-          ),
+          if (outlined)
+            OutlinedButton(
+              key: const ValueKey('sheet-save'),
+              onPressed: onSave,
+              child: Text(button),
+            )
+          else
+            FilledButton(
+              key: const ValueKey('sheet-save'),
+              style: destructive
+                  ? FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                    )
+                  : null,
+              onPressed: onSave,
+              child: Text(button),
+            ),
+          if (second != null) ...[const SizedBox(height: 10), second!],
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancel'),
