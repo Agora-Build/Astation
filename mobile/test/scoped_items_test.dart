@@ -603,20 +603,26 @@ void main() {
       const notUsed = 'Not used here: truck-genie has its own';
       const exceptRepo = 'Except in agora-build/astation: the repo has its own';
       expect(hidden(everywhere, [everywhere, project]), notUsed);
-      expect(hidden(onGenie, [onGenie, project, repo]), notUsed);
+      expect(
+        hidden(onGenie, [onGenie, project, repo]),
+        'Not used here: agora-build/astation and truck-genie have their own',
+      );
       // The project's wins over the host's and Global.
       expect(hidden(project, [everywhere, project, onGenie]), isNull);
       expect(hidden(project, [project, repo]), exceptRepo);
       // Every closer scope with its own is named, the repo first.
       expect(
         hidden(everywhere, [everywhere, onGenie, repo]),
-        '$exceptRepo. Except on Genie: the host has its own',
+        'Except in agora-build/astation and on Genie: each has its own',
       );
       expect(
         hidden(everywhere, [everywhere, onTruck, repo, onGenie]),
-        '$exceptRepo. Except on Truck and Genie: the host has its own',
+        'Except in agora-build/astation and on Truck and Genie: each has its own',
       );
-      expect(hidden(everywhere, [everywhere, onGenie, repo, project]), notUsed);
+      expect(
+        hidden(everywhere, [everywhere, onGenie, repo, project]),
+        'Not used here: agora-build/astation, truck-genie and Genie have their own',
+      );
       expect(hidden(onGenie, [onGenie, repo]), exceptRepo);
       expect(
         hidden(everywhere, [everywhere, onGenie]),

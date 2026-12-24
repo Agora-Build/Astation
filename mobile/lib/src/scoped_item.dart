@@ -386,10 +386,6 @@ abstract final class ScopedList {
           other.scope,
     ];
     final scope = item.scope.scope;
-    if ((scope == 'host' || scope == 'global') &&
-        closer.any((place) => place.scope == 'project')) {
-      return 'Not used here: ${project.name} has its own';
-    }
     final repos = [
       if (scope != 'repo')
         for (final place in closer)
@@ -400,13 +396,19 @@ abstract final class ScopedList {
         for (final place in closer)
           if (place.scope == 'host') hosts[place.id] ?? place.id!,
     ];
-    final except = [
-      if (repos.isNotEmpty)
-        'Except in ${repos.join(' and ')}: the repo has its own',
-      if (own.isNotEmpty)
-        'Except on ${ProjectRules.names(own)}: the host has its own',
-    ];
-    return except.isEmpty ? null : except.join('. ');
+    // The project's own goes to every agent in the project, so this one is
+    // never used here.
+    if ((scope == 'host' || scope == 'global') &&
+        closer.any((place) => place.scope == 'project')) {
+      final names = [...repos, project.name, ...own];
+      return 'Not used here: ${ProjectRules.names(names)} ${names.length == 1 ? 'has its' : 'have their'} own';
+    }
+    if (repos.isEmpty && own.isEmpty) return null;
+    final inRepos = 'in ${repos.join(' and ')}';
+    final onHosts = 'on ${ProjectRules.names(own)}';
+    if (own.isEmpty) return 'Except $inRepos: the repo has its own';
+    if (repos.isEmpty) return 'Except $onHosts: the host has its own';
+    return 'Except $inRepos and $onHosts: each has its own';
   }
 
   /// Atem compares credential names ignoring ASCII case, and a name has only
