@@ -3,8 +3,10 @@ package build.agora.astation_mobile
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.displayNameCheck
 
 internal object MobileManagerStation {
     // Host notifications can arrive while Station is registering this phone.
@@ -19,13 +21,23 @@ internal object MobileManagerStation {
         return JSONObject(canonicalJson(text))
     }
 
+    /** Station's names for the account's devices, by device ID. Labels to show only: nothing may key on a name or check one. */
+    internal fun deviceNames(devices: JSONArray, check: (String) -> String? = { displayNameCheck(it).displayName }): Map<String, String> =
+        (0 until minOf(devices.length(), 256)).mapNotNull { index ->
+            val device = devices.optJSONObject(index) ?: return@mapNotNull null
+            val id = device.opt("astation_id") as? String ?: return@mapNotNull null
+            val name = (device.opt("label") as? String)?.let { check(it.trim()) } ?: return@mapNotNull null
+            id to name
+        }.toMap()
+
     suspend fun register(station: String, identity: MobileDeviceIdentity, label: String, current: () -> Boolean,
         token: suspend () -> String, requireInitialEncryptionOff: Boolean): String = MobileStationRoom(station, identity.deviceId).use { room ->
         authenticate(room, identity, label, current, token, requireInitialEncryptionOff)
     }
 
     suspend fun authenticate(room: MobileStationRoom, identity: MobileDeviceIdentity, label: String,
-        current: () -> Boolean, token: suspend () -> String, requireInitialEncryptionOff: Boolean = false): String = withTimeout(30_000) {
+        current: () -> Boolean, token: suspend () -> String, requireInitialEncryptionOff: Boolean = false,
+        names: (Map<String, String>) -> Unit = {}): String = withTimeout(30_000) {
         suspend fun check() {
             currentCoroutineContext().ensureActive()
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -65,6 +77,7 @@ internal object MobileManagerStation {
             require(encryption.get("data_account") == account && encryption.get("mode") == "off" &&
                 encryption.get("kid") == JSONObject.NULL)
         }
+        names(deviceNames(devices))
         account
     }
 }

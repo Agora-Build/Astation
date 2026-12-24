@@ -264,7 +264,9 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     TrustedDevice device,
     SentManagerOffer? offer,
   ) {
-    if (offer?.device == device.device) return [_offerRow(state, offer!)];
+    if (offer?.device == device.device) {
+      return [_offerRow(state, offer!, device.name)];
+    }
     final open = _open == device.device;
     // One offer at a time: nothing else changes while it waits.
     final enabled = _idle && offer == null;
@@ -273,10 +275,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         key: ValueKey('device-${device.device}'),
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.devices_other_rounded),
-        title: Text(
-          device.device,
-          style: const TextStyle(fontFamily: 'PlexMono', fontSize: 12),
-        ),
+        title: _deviceTitle(device.device, device.name),
         subtitle: Text(
           device.roles.contains('manage')
               ? 'Manager'
@@ -315,14 +314,33 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     ];
   }
 
-  Widget _offerRow(WorkspaceSnapshot state, SentManagerOffer offer) => ListTile(
+  static const _deviceId = TextStyle(fontFamily: 'PlexMono', fontSize: 12);
+
+  /// Station's name for the device when it gave one, else the device ID. One
+  /// line of the title's height either way, so a name that arrives later
+  /// doesn't resize the row.
+  Widget _deviceTitle(String id, String name) => Builder(
+    builder: (context) => Text(
+      name.isEmpty ? id : name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: name.isEmpty ? _deviceId : null,
+      strutStyle: StrutStyle.fromTextStyle(
+        DefaultTextStyle.of(context).style,
+        forceStrutHeight: true,
+      ),
+    ),
+  );
+
+  Widget _offerRow(
+    WorkspaceSnapshot state,
+    SentManagerOffer offer, [
+    String name = '',
+  ]) => ListTile(
     key: const ValueKey('open-manager-offer'),
     contentPadding: EdgeInsets.zero,
     leading: const Icon(Icons.devices_other_rounded),
-    title: Text(
-      offer.device,
-      style: const TextStyle(fontFamily: 'PlexMono', fontSize: 12),
-    ),
+    title: _deviceTitle(offer.device, name),
     subtitle: Text(
       offer.accepted
           ? 'Accepted. Open to finish.'

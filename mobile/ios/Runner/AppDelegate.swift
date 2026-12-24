@@ -80,6 +80,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeLink = UUID()
   /// Hosts the running home link has authenticated (`homeSettled`).
   private var homeHosts: Set<String> = []
+  /// Station's names for the account's devices, by device ID, from the last home link. Shown only.
+  private var deviceNames: [String: String] = [:]
   private var custody: RemotePhoneCustody?
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
   /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
@@ -223,7 +225,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           canPair = try device.canPairHost()
           canInvite = try device.canInviteDevice()
           trustedDevices = try device.trustedDevices()?.map {
-            ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
+            var row: [String: Any] = ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
+            row["name"] = deviceNames[$0.device]
+            return row
           }
           recoveries = try device.recoveryRequests().map {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
@@ -398,6 +402,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       suspendHome()
       homeApplicant = nil
       homeOwner = nil
+      deviceNames = [:]
       custodySigner = nil
       custody?.reset()
       contextID = UUID().uuidString
@@ -488,7 +493,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // A new home link challenges every host again.
           self?.homeHosts = []
           do {
-            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, hostAuthenticated: { [weak self] host in
+            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, deviceNames: { names in
+              guard current(), self?.deviceNames != names else { return }
+              self?.deviceNames = names
+              self?.publish()
+            }, hostAuthenticated: { [weak self] host in
               if current() { self?.homeHosts.insert(host) }
             })
           } catch {

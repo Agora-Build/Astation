@@ -50,7 +50,9 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
 
     override val purpose = SigningPurpose.ROLES
 
-    fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles)
+    /** `name` is Station's label for the device, to show only. */
+    fun presentation(name: String? = null): Map<String, Any> =
+        mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles) + listOfNotNull(name?.let { "name" to it })
 
     private fun changedRoles(allow: Boolean) = if (allow) (roles + changing.wire).sorted() else roles - changing.wire
 
