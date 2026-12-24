@@ -2589,6 +2589,18 @@ class AstationHubManager: ObservableObject {
         return hostWorkClients[clientID]
     }
 
+    /// How a project's Activity list reads and decides: over each host's ready r9 channel on this account.
+    @MainActor var activityReading: ActivityReading {
+        .hosts { [weak self] host in
+            guard let self else { return nil }
+            return self.r9Connections.values.first {
+                $0.isCurrent && $0.context.device == host && $0.context.account == self.e2eDataAccount && $0.items != nil
+            }?.items
+        }
+    }
+    /// `activity_changed` from a host, for the `ActivityModel` that reads it.
+    @MainActor var activityChanged: ((ActivityEntry, _ host: String) -> Void)?
+
     @MainActor func canReviewHostOutcomes(for clientID: String) -> Bool {
         guard let client = nativeSessionClients[clientID] else { return false }
         return client.hasRegistrySnapshot && client.canReviewApprovals && client.features.contains("host.alerts")
@@ -2682,7 +2694,10 @@ class AstationHubManager: ObservableObject {
             sessionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let self else { return }
                 for client in Array(self.nativeSessionClients.values) { client.tick() }
-                MainActor.assumeIsolated { for client in Array(self.hostWorkClients.values) { client.tick() } }
+                MainActor.assumeIsolated {
+                    for client in Array(self.hostWorkClients.values) { client.tick() }
+                    for link in Array(self.r9Connections.values) { link.tick() }
+                }
             }
         }
         return client
@@ -2864,6 +2879,9 @@ class AstationHubManager: ObservableObject {
                     case .reply(let reply): self.atemKeys.channelReply(host: context.device, reply)
                     case let .refused(re, code): self.atemKeys.channelRefused(host: context.device, re: re, code: code)
                     }
+                }, activityChanged: { [weak self] entry in
+                    guard let self, context.account == self.e2eDataAccount else { return }
+                    self.activityChanged?(ActivityEntry(entry), context.device)
                 }, signedHostControls: { [weak self] log in
                     guard let self, self.sessionContext(for: context.route.clientId) == context,
                           let coordinator = self.accountRecovery, coordinator.accountID == context.account,
