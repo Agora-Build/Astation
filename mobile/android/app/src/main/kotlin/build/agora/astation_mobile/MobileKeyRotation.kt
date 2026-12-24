@@ -331,6 +331,16 @@ internal class MobileKeyRotationRunner(private val now: () -> Long) {
 
         /** A commit or a busy runner lets the next poll try at once; anything else waits its minute. */
         val retryAtOnce: Boolean get() = this is Rotated || this == Busy
+
+        /** What the owner reads when their own key change didn't rotate; [stopped] is what its `stopped` got. */
+        fun ownersNotice(stopped: Throwable?): String? = when {
+            this is Rotated -> null
+            (stopped as? MobileDeviceIdentityFailure)?.reason == "confirmation_required" -> "Key change cancelled."
+            this is Failed -> reason
+            this == KeysMissing || this == Skipped -> MobileKeyRotationError.KeysMissing().message
+            this == Busy -> "Another account change is in progress. Try again."
+            else -> "The key didn't change. Try again."
+        }
     }
 
     private var running = false

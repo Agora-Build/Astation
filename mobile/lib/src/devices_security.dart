@@ -368,6 +368,25 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         title: const Text('Account data encryption'),
         subtitle: Text(key.text),
       ),
+      if (state.managesDeviceList)
+        ListTile(
+          key: const ValueKey('change-account-key'),
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.autorenew_rounded),
+          title: const Text('Change the key'),
+          subtitle: const Text(
+            'This happens by itself when you remove a device or host.',
+          ),
+          // Only a settled key: a change in progress finishes first.
+          trailing: key.state == KeyStatusState.on
+              ? TextButton(
+                  onPressed: _idle
+                      ? () => controller.changeAccountKey(state)
+                      : null,
+                  child: const Text('Change'),
+                )
+              : null,
+        ),
       if (state.managesDeviceList && key.canLeaveRows)
         ListTile(
           key: const ValueKey('leave-key-rows'),

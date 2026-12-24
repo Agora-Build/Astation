@@ -790,6 +790,31 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  /// Changes the account key the owner reviewed, while it is the settled one;
+  /// native asks for the device's check.
+  Future<void> changeAccountKey(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    final kid = reviewed.keyStatus?.kid;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        owner == null ||
+        kid == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.keyStatus?.state != KeyStatusState.on ||
+        state.keyStatus?.kid != kid) {
+      return;
+    }
+    await _perform(() async {
+      await gateway.changeAccountKey(state.context, owner);
+      _accept(await gateway.readState());
+    });
+  }
+
   /// Leaves the rows no host could move behind for the key the owner
   /// reviewed, once they confirmed; the status then reads again.
   Future<void> leaveKeyRowsBehind(WorkspaceSnapshot reviewed) async {

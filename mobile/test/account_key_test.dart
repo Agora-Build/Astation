@@ -49,6 +49,20 @@ class _KeyGateway extends ManagerGateway {
     String kid,
   ) async => shown.add((context, account, genesis, kid));
 
+  final changed = <(String, String)>[];
+
+  @override
+  Future<void> changeAccountKey(String context, String account) async {
+    changed.add((context, account));
+    keyStatus = const KeyStatus(
+      KeyStatusState.rotating,
+      kid: _rotated,
+      hostsOn: 0,
+      hosts: 1,
+    );
+    revision++;
+  }
+
   final left = <(String, String)>[];
 
   @override
@@ -81,6 +95,11 @@ final _statusTile = find.byKey(const ValueKey('account-key-status'));
 final _showTile = find.byKey(const ValueKey('show-encryption-recovery-key'));
 final _staleNote = find.byKey(const ValueKey('recovery-key-stale'));
 final _leaveTile = find.byKey(const ValueKey('leave-key-rows'));
+final _changeTile = find.byKey(const ValueKey('change-account-key'));
+final _changeButton = find.descendant(
+  of: _changeTile,
+  matching: find.widgetWithText(TextButton, 'Change'),
+);
 
 Future<void> _show(
   WidgetTester tester,
@@ -139,6 +158,52 @@ void main() {
     await _show(tester, gateway);
     expect(find.text('Account data encryption'), findsNothing);
     expect(_showTile, findsNothing);
+  });
+
+  testWidgets('a manager changes a settled key, and only a settled one', (
+    tester,
+  ) async {
+    final gateway = _KeyGateway();
+    await launch(tester, gateway, null);
+    await openSecurity(tester, SecurityTab.encryption);
+    for (final status in statuses) {
+      await _show(tester, gateway, status: status);
+      expect(_changeTile, findsOneWidget, reason: status.text);
+      expect(
+        _changeButton,
+        status.state == KeyStatusState.on ? findsOneWidget : findsNothing,
+        reason: status.text,
+      );
+    }
+    gateway.managesList = false;
+    await _show(tester, gateway, status: statuses[1]);
+    expect(_changeTile, findsNothing);
+
+    gateway.managesList = true;
+    await _show(tester, gateway, status: statuses[1]);
+    expect(
+      find.descendant(
+        of: _changeTile,
+        matching: find.text(
+          'This happens by itself when you remove a device or host.',
+        ),
+      ),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(_changeButton);
+    await tester.tap(_changeButton);
+    await tester.pumpAndSettle();
+    expect(gateway.changed, [('preview-0', 'preview-account')]);
+    // The change is in progress: the status says so and the button is gone.
+    expect(
+      find.descendant(
+        of: _statusTile,
+        matching: find.text('Rotating to key $_rotated. 0 of 1 host is on it.'),
+      ),
+      findsOneWidget,
+    );
+    expect(_changeTile, findsOneWidget);
+    expect(_changeButton, findsNothing);
   });
 
   testWidgets('the recovery key opens only with a key, by its kid', (
@@ -353,6 +418,54 @@ void main() {
       expect(gateway.left, [('preview-0', _rotated)]);
       expect(controller.snapshot!.keyStatus!.leavingRows, isTrue);
     });
+  });
+
+  group('changeAccountKey', () {
+    late _KeyGateway gateway;
+    late WorkspaceController controller;
+    setUp(() async {
+      gateway = _KeyGateway();
+      controller = WorkspaceController(gateway);
+      await controller.start();
+    });
+    tearDown(() async {
+      controller.dispose();
+      await gateway.dispose();
+    });
+
+    test(
+      'refuses when the key changed since review, or isn’t settled',
+      () async {
+        final reviewed = controller.snapshot!;
+        for (final status in const [
+          KeyStatus(KeyStatusState.on, kid: _rotated),
+          KeyStatus(KeyStatusState.rotationDue, kid: _kid),
+          KeyStatus(KeyStatusState.rotating, kid: _kid, hostsOn: 0, hosts: 1),
+        ]) {
+          gateway
+            ..keyStatus = status
+            ..emit();
+          await pumpEventQueue();
+          await controller.changeAccountKey(reviewed);
+        }
+        gateway
+          ..keyStatus = const KeyStatus(KeyStatusState.on, kid: _kid)
+          ..managesList = false
+          ..emit();
+        await pumpEventQueue();
+        await controller.changeAccountKey(reviewed);
+        expect(gateway.changed, isEmpty);
+
+        gateway
+          ..managesList = true
+          ..emit();
+        await pumpEventQueue();
+        await controller.changeAccountKey(reviewed);
+        expect(gateway.changed, [('preview-0', 'preview-account')]);
+        expect(controller.snapshot!.keyStatus!.state, KeyStatusState.rotating);
+        expect(controller.error, isNull);
+      },
+    );
   });
 
   group('showEncryptionRecoveryKey', () {

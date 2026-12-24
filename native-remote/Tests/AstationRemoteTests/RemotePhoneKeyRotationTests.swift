@@ -60,6 +60,8 @@ private final class ListStation: @unchecked Sendable {
     /// Runs once, before the next append is judged: another manager's entry landing first.
     var beforeAppend: (() throws -> Void)?
     var appended: [String] = []
+    /// The targets handed the account keys, in order.
+    var handoffs: [String] = []
     let account: String, genesis: String, now: HostClock
 
     init(account: String, genesis: String, now: HostClock) { self.account = account; self.genesis = genesis; self.now = now }
@@ -110,6 +112,9 @@ private final class ListStation: @unchecked Sendable {
             return (200, Data(text.utf8))
         case ("GET", "manager-handoffs", _):
             return (404, Data(#"{"error":{"code":"manager_handoff_not_found"}}"#.utf8))
+        case ("PUT", "manager-handoffs", let target):
+            handoffs.append(target)
+            return (200, Data("{}".utf8))
         default:
             XCTFail("Unexpected \(request.httpMethod ?? "") \(url.path)")
             return (500, Data())
@@ -221,6 +226,48 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
 
         let again = try await phone.rotateKey(on: [], current: { true })
         XCTAssertNil(again, "nothing is due after it")
+        XCTAssertEqual(f.station.appended.count, 1)
+    }
+
+    /// With nothing due, the rule changes nothing, and the owner's own change still makes a new key once they confirm.
+    @MainActor
+    func testTheOwnersChangeMakesANewKeyWhenNothingIsDue() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let first = try await phone.rotateKey(on: [], current: { true })
+        let listed = try XCTUnwrap(first)
+        XCTAssertFalse(RemoteKeyRotation.due(try phone.localMembership(), now: f.list.now))
+
+        var asked = 0
+        try await phone.changeKey(current: { true }) { asked += 1; return true }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(f.station.appended.count, 2)
+        let kids = try XCTUnwrap(f.station.log().kBackup()?.kids)
+        XCTAssertEqual(Array(kids.dropFirst()), [listed, f.key.kid])
+        XCTAssertNotEqual(kids.first, listed)
+        XCTAssertEqual(try f.book(phone)?.committed, kids.first)
+        XCTAssertEqual(phone.currentKeyID(), kids.first)
+        XCTAssertEqual(f.station.handoffs, ["manager-a"], "the other manager gets the new keys")
+    }
+
+    /// The owner says no: no key is made or saved, and nothing is signed.
+    @MainActor
+    func testTheOwnersChangeDoesNothingWithoutTheirConfirmation() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let listed = try await phone.rotateKey(on: [], current: { true })
+        do {
+            try await phone.changeKey(current: { true }) { false }
+            XCTFail("the owner declined")
+        } catch RemoteRecoveryError.confirmationRequired {}
+        XCTAssertEqual(f.station.appended.count, 1)
+        XCTAssertEqual(phone.currentKeyID(), listed)
+        let rule = try await f.phone().rotateKey(on: [], current: { true })
+        XCTAssertNil(rule, "no key was left for a later poll to finish")
         XCTAssertEqual(f.station.appended.count, 1)
     }
 

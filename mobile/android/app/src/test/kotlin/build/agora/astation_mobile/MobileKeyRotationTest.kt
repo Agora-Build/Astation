@@ -262,6 +262,22 @@ class MobileKeyRotationTest {
         assertEquals(MobileKeyRotationRunner.Outcome.Rotated("k2"), first.await())
     }
 
+    @Test fun theOwnersOwnChangeSaysWhyItDidNotRotate() = kotlinx.coroutines.runBlocking {
+        val runner = MobileKeyRotationRunner { 1_000L }
+        var stop: Throwable? = null
+        suspend fun change(rotate: suspend () -> String?): String? {
+            stop = null
+            return runner.run({ true }, { emptySet() }, { rotate() }, {}, { stop = it }).ownersNotice(stop)
+        }
+        assertNull("it rotated", change { "k" })
+        assertEquals("Key change cancelled.", change { throw MobileDeviceIdentityFailure("confirmation_required") })
+        assertEquals("This phone couldn't reach the Station.", change { throw java.io.IOException("down") })
+        assertEquals("Another account change is in progress. Try again.", change { throw MobileDeviceIdentityFailure("busy") })
+        assertEquals("The key didn't change. Try again.", change { throw MobileKeyRotationError.Superseded() })
+        assertEquals("This phone doesn't have every account key.", change { throw MobileKeyRotationError.KeysMissing() })
+        assertEquals("and while it waits out the missing key", "This phone doesn't have every account key.", change { "k" })
+    }
+
     @Test fun theStationsStatesReadOnlyTheSpecsWire() {
         val statement = byteArrayOf(1, 2, 3)
         val signature = ByteArray(64) { 7 }

@@ -680,6 +680,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
+            "changeAccountKey" -> changeAccountKey(call, result)
             // The owner confirmed in the app; no biometric prompt.
             "leaveKeyRowsBehind" -> {
                 val kid = call.argument<String>("kid")
@@ -1073,11 +1074,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
      * first). A phone with its own Recovery Kit first opens a key it lacks with it. After a commit the new keys go to
      * the other managers. True when the next poll may try again at once.
      */
-    private suspend fun rotateKeysByRule(refresh: Boolean): Boolean {
-        val active = account ?: return false
-        val owner = active.subject ?: return false
-        val scope = custodyScope() ?: return false
-        if (!managesList) return false
+    private suspend fun rotateKeysByRule(refresh: Boolean): Boolean =
+        rotateKeys(refresh, stopped = { custody.keyController.rotationStopped(it) }).retryAtOnce
+
+    /** With [confirm] it is the owner's own change: wanted whether or not a rule asks, once they confirm. */
+    private suspend fun rotateKeys(refresh: Boolean, stopped: suspend (Throwable) -> Unit,
+        confirm: (suspend () -> Boolean)? = null): MobileKeyRotationRunner.Outcome {
+        val skipped = MobileKeyRotationRunner.Outcome.Skipped
+        val active = account ?: return skipped
+        val owner = active.subject ?: return skipped
+        val scope = custodyScope() ?: return skipped
+        if (!managesList) return skipped
         fun current() = account === active && active.subject == owner && custodyScope() == scope &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
         suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
@@ -1092,12 +1099,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             wanted = {
                 val work = withManager { it.keyWork(::current, refresh) }
                 if (work.lacking) withManager { it.openKeysWithKit(::current) }
-                work.lacking || work.rotation
+                confirm != null || work.lacking || work.rotation
             },
             onKids = { keys.onKids() },
             rotate = { on ->
                 withManager { manager ->
-                    manager.rotateKey(on, ::current) { genesis, kid ->
+                    manager.rotateKey(on, ::current, confirm) { genesis, kid ->
                         if (genesis != scope.genesis) throw MobileDeviceIdentityFailure("context_changed")
                         keys.markCommitted(kid, scope)
                     }
@@ -1109,14 +1116,33 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 deviceListHead = null
                 keys.committed(kid)
             },
-            stopped = { keys.rotationStopped(it) })
+            stopped = stopped)
         if (outcome is MobileKeyRotationRunner.Outcome.Rotated && current()) {
             try { withManager { it.fillManagerHandoffs(::current, custody::handover) } }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
             publish()
             refreshHosts()
         }
-        return outcome.retryAtOnce
+        return outcome
+    }
+
+    /** Devices and Security's Change: the rotation a removal starts, after the owner confirms. */
+    private fun changeAccountKey(call: MethodCall, result: MethodChannel.Result) {
+        val context = call.argument<String>("context")
+        val owner = account?.subject
+        if (context != contextId || owner == null || call.argument<String>("account") != owner || custodyScope() == null ||
+            !managesList || !foreground || managerJob != null) {
+            result.error("context_changed", "Open Devices and Security again and retry.", null); return
+        }
+        accountScope.launch {
+            var stop: Throwable? = null
+            val outcome = rotateKeys(refresh = true, stopped = { stop = it }) {
+                context == contextId && foreground && managerJob == null &&
+                    confirmOwner("Change the account key", "Your hosts and other managers move to the new key.")
+            }
+            val notice = outcome.ownersNotice(stop)
+            if (notice == null) result.success(null) else result.error("key_change", notice, null)
+        }
     }
 
     private fun disconnectAgents() {

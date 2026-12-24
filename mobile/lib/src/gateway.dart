@@ -417,6 +417,10 @@ abstract class AstationGateway {
   Future<void> dismissHostRemoval(String context, String host);
   Future<void> dismissCustodyNotice(String context, String id);
 
+  /// The owner's own key change: the rotation a removal starts, once they
+  /// pass the device's check.
+  Future<void> changeAccountKey(String context, String account);
+
   /// The owner confirmed leaving the rows no host could move behind for
   /// [kid], the current key, so the key switch finishes. False when [kid] is
   /// no longer current.
@@ -1318,6 +1322,12 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> cancelHostRemoval(String context, String host) =>
       _invoke<void>('cancelHostRemoval', {'context': context, 'host': host});
+  @override
+  Future<void> changeAccountKey(String context, String account) =>
+      _invoke<void>('changeAccountKey', {
+        'context': context,
+        'account': account,
+      });
   @override
   Future<bool> leaveKeyRowsBehind(String context, String kid) async =>
       await _invoke<bool>('leaveKeyRowsBehind', {

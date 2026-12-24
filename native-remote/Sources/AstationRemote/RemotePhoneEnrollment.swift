@@ -519,11 +519,19 @@ public final class RemotePhoneEnrollment {
         return false
     }
 
+    /// The owner's own key change from Devices and Security: the rotation a removal starts, due or not, once they
+    /// `confirm`. The new keys then go to the other managers.
+    public func changeKey(current: () -> Bool, confirm: @escaping () async -> Bool) async throws {
+        let on = await custody?.keys.onKids() ?? []
+        guard try await rotateKey(on: on, current: current, confirm: confirm) != nil else { throw RemoteRecoveryError.notCommitted }
+        _ = try? await handOffMissing(to: nil, current: current)
+    }
+
     /// Changes the account key by rule, with no prompt, when a removal, a host's removal or a demotion follows the
-    /// newest `k_backup`. The next `k_backup` lists the new key, then the listed kids up to the newest one in `on`
-    /// (kids with a verified `on`), at most 8. A saved rotation is finished whatever the rule says. The new kid, or
-    /// nil when nothing was wanted.
-    func rotateKey(on: Set<String>, current: () -> Bool) async throws -> String? {
+    /// newest `k_backup`; or whenever the owner asks, once they `confirm`. The next `k_backup` lists the new key, then
+    /// the listed kids up to the newest one in `on` (kids with a verified `on`), at most 8. A saved rotation is
+    /// finished whatever the rule says. The new kid, or nil when nothing was wanted.
+    func rotateKey(on: Set<String>, current: () -> Bool, confirm: (() async -> Bool)? = nil) async throws -> String? {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -537,10 +545,14 @@ public final class RemotePhoneEnrollment {
         let genesis = log.genesisHash()
         var ring = try keyRing(genesis: genesis)
         if ring.pending == nil {
-            guard rotationWanted(log), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
+            guard confirm != nil || rotationWanted(log), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
             guard backup.recoveryKey == log.recoveryKey(),
                   case .ready = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) else {
                 throw RemoteKeyRotationError.keysMissing
+            }
+            if let confirm {
+                guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+                try check()
             }
             let key = try RemotePhoneHostAuthority.nonce()
             let kid = RemoteManagerAuthority.kid(of: key)
