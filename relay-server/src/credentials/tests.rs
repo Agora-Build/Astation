@@ -1,7 +1,8 @@
 //! Golden answers: Atem's credentials vectors (`fixtures/`, copied from Atem's
-//! designs/protocol/fixtures/credentials at b8af9826; unchanged at 6703746d), the
-//! agreed wire's examples, and the refusals of Atem's `FileStation`. The host's own
-//! read checks (`check_read`) and grant opening run over what the Station serves.
+//! designs/protocol/fixtures/credentials at e88daa84; the device list unchanged
+//! since b8af9826), the agreed wire's examples, and the refusals of Atem's
+//! `FileStation`. The host's own read checks (`check_read`) and grant opening run
+//! over what the Station serves.
 use super::host::{self, Form};
 use super::manager::{check_certificate, check_commit, check_grant, CertificateUpload, Commit, Held};
 use super::store::{self, Certificate};
@@ -10,9 +11,11 @@ use atem_client::credentials::grant::{seal_grant, GrantFor};
 use atem_client::credentials::statements::{
     Directory, DirectoryPin, Grant, GrantType, Manifest, ManifestEntry, Row, StatementKind,
 };
-use atem_client::credentials::value::{seal, CredText, TextBinding};
+use atem_client::credentials::value::TextBinding;
 use atem_client::credentials::verify::Device;
-use atem_client::credentials::{cred_statement_request, sign_cred_statement};
+use atem_client::credentials::{
+    cred_statement_request, seal_name, seal_value, sign_cred_statement, Content, Reference, Scope, Secret,
+};
 use atem_client::encoding::{enc, Hash32};
 use atem_client::membership::{Entry, HostNow, Membership};
 use atem_client::{KeyId, SoftwareKeys};
@@ -58,6 +61,11 @@ pub(super) fn device_list() -> Membership {
     Membership::verify_chain(s(&f["account_id"]), &genesis, &entries, &now).unwrap().membership
 }
 
+/// The vectors' repo scope: where their two rows outside `global` are.
+pub(super) fn repo_scope(v: &Value) -> Scope {
+    Scope::repo(s(&v["inputs"]["repo_key"])).unwrap()
+}
+
 fn signed_hex(v: &Value) -> Value {
     json!({"statement": b64(&unhex(s(&v["statement"]))), "signature": b64(&unhex(s(&v["signature"])))})
 }
@@ -75,7 +83,7 @@ fn row_hex(r: &Value) -> Value {
 }
 
 /// The vectors' whole state as one commit: directory 7, both manifests, the
-/// four rows and the four grants to dev-1 (one at the project's next kid).
+/// four rows and the four grants to dev-1 (one at the repo's next kid).
 pub(super) fn vectors_commit(v: &Value) -> Value {
     json!({
         "v": 1,
@@ -224,18 +232,21 @@ impl Writer {
         self.sign(StatementKind::Manifest, statement)
     }
 
-    /// A row of `plain` under the scope key `key`, and its manifest entry.
-    pub fn row(&self, scope: Hash32, kid: &str, key: &[u8; 32], name: &str, version: u64, plain: &str) -> (Value, ManifestEntry) {
+    /// A named value's row of `plain` under the scope key `key`, and its manifest entry.
+    pub fn row(&self, scope: &Scope, kid: &str, key: &[u8; 32], name: &str, version: u64, plain: &str) -> (Value, ManifestEntry) {
         let index = atem_client::credentials::IndexKeys::derive(&unhex32(s(&self.v["inputs"]["index_key"])));
-        let name_hmac = index.name_hmac(&scope, name).unwrap();
-        let binding = TextBinding { account: "acct-1".into(), scope_hmac: scope, kid: kid.into(), name_hmac, version };
-        let value = seal(CredText::Value, key, &binding, plain).unwrap();
-        let display = seal(CredText::DisplayName, key, &binding, name).unwrap();
+        let reference = Reference::parse(name).unwrap();
+        let scope_hmac = index.scope_hmac(scope);
+        let name_hmac = index.name_hmac(&scope_hmac, name).unwrap();
+        let binding = TextBinding { account: "acct-1".into(), scope_hmac, kid: kid.into(), name_hmac, version };
+        let content = Content::value(Secret::copy_of(plain)).unwrap();
+        let value = seal_value(key, &binding, &reference, scope, &content).unwrap();
+        let display = seal_name(key, &binding, &reference).unwrap();
         let ct_hash = atem_client::credentials::ct_hash(&value);
         let statement = Row::new(Row {
             account: "acct-1".into(),
             signer: "mgr-1".into(),
-            scope_hmac: scope,
+            scope_hmac,
             kid: kid.into(),
             name_hmac,
             version,
@@ -289,12 +300,12 @@ fn refused(body: &str) -> (StatusCode, &'static str, String) {
 fn read_requests_are_read_as_the_agreed_wire_and_atems_stand_in() {
     // The design's own examples (e2e-encryption.md, "The Station's credentials read API").
     let examples = [
-        r#"{"v": 1, "form": "manifests", "scopes": ["11a3783879a293b1b1287c2a8df06c1cd3a01fb53021b37381b66104c1a2f858", "b361db0b77ffb7687f3a9bc64a04d0a590aae47e33ccdc83b2479db7ec25ec34"]}"#,
-        r#"{"v": 1, "form": "names", "scope": "11a3783879a293b1b1287c2a8df06c1cd3a01fb53021b37381b66104c1a2f858", "names": ["2b8bcbb42b990e4b06d462e744d77727d7d7ac381177cc58cf5d9180bf97f1ae", "380340ae16555357c64a8439e84a93a07297eb2b71d3dd682a2fbe7fbd53e8ea"]}"#,
-        r#"{"v": 1, "form": "value", "scope": "11a3783879a293b1b1287c2a8df06c1cd3a01fb53021b37381b66104c1a2f858", "name": "2b8bcbb42b990e4b06d462e744d77727d7d7ac381177cc58cf5d9180bf97f1ae"}"#,
+        r#"{"v": 1, "form": "manifests", "scopes": ["0742bd68d9c1d7178efa480b1b7f180aafd09f03b101ecfd1e75ace92f8a75ad", "b361db0b77ffb7687f3a9bc64a04d0a590aae47e33ccdc83b2479db7ec25ec34"]}"#,
+        r#"{"v": 1, "form": "names", "scope": "0742bd68d9c1d7178efa480b1b7f180aafd09f03b101ecfd1e75ace92f8a75ad", "names": ["05257062f9b33f709e6a9d5c331507478b11a34d50dea4da084a7dbd460955df", "d57ab744d868130372b2509032e493ebc40f6a6fb2c99c5c23431d82c85a1046"]}"#,
+        r#"{"v": 1, "form": "value", "scope": "0742bd68d9c1d7178efa480b1b7f180aafd09f03b101ecfd1e75ace92f8a75ad", "name": "05257062f9b33f709e6a9d5c331507478b11a34d50dea4da084a7dbd460955df"}"#,
     ];
-    let scope = unhex32("11a3783879a293b1b1287c2a8df06c1cd3a01fb53021b37381b66104c1a2f858");
-    let name = unhex32("2b8bcbb42b990e4b06d462e744d77727d7d7ac381177cc58cf5d9180bf97f1ae");
+    let scope = unhex32("0742bd68d9c1d7178efa480b1b7f180aafd09f03b101ecfd1e75ace92f8a75ad");
+    let name = unhex32("05257062f9b33f709e6a9d5c331507478b11a34d50dea4da084a7dbd460955df");
     assert!(matches!(host::parse(examples[0].as_bytes()).unwrap(), Form::Manifests(s) if s.len() == 2));
     assert!(matches!(host::parse(examples[1].as_bytes()).unwrap(), Form::Names(s, n) if s == scope && n.len() == 2));
     assert_eq!(host::parse(examples[2].as_bytes()).unwrap(), Form::Value(scope, name));
@@ -354,7 +365,7 @@ fn get_device_serves_grants_only_at_the_kids_the_directory_pins() {
     let directory = Directory::parse(&unhex(s(&v["directory"]["statement"]))).unwrap();
     let grants: Vec<Grant> =
         v["grants"].as_array().unwrap().iter().map(|g| Grant::parse(&unhex(s(&g["statement"]))).unwrap()).collect();
-    // Index at 1d2e3f40, global at 2a3b4c5d, project at 3c4d5e6f; the project's next kid isn't pinned yet.
+    // Index at 1d2e3f40, global at 2a3b4c5d, the repo at 3c4d5e6f; the repo's next kid isn't pinned yet.
     assert_eq!(grants.iter().map(|g| store::current(&directory, g)).collect::<Vec<_>>(), [true, true, true, false]);
     let mut newer = grants[0].clone();
     newer.dir_counter = directory.counter + 1;
@@ -488,12 +499,12 @@ fn a_commit_is_a_compare_and_swap_with_rising_counters_and_exact_pins() {
     }
     // A manifest counter at or below one the Station holds, pinned or not.
     let mut held = empty(&list);
-    let project = &v["manifests"][1];
-    let statement = unhex(s(&project["statement"]));
+    let repo = &v["manifests"][1];
+    let statement = unhex(s(&repo["statement"]));
     let manifest = Manifest::parse(&statement).unwrap();
     held.manifests.insert(
         manifest.scope_hmac.0,
-        store::StoredManifest { manifest, signed: store::Signed { statement, signature: unhex(s(&project["signature"])) } },
+        store::StoredManifest { manifest, signed: store::Signed { statement, signature: unhex(s(&repo["signature"])) } },
     );
     let (status, _, detail) = rejected(&list, &held, whole.clone());
     assert_eq!(status, StatusCode::CONFLICT);
