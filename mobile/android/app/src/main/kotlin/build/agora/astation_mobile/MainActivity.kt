@@ -758,6 +758,30 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
                 }
             }
+            "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
+            "projectActivity", "sendWorkRequest" -> accountScope.launch {
+                val workspace = agentWorkspace
+                fun current() = workspace != null && agentWorkspace === workspace && foreground && workspace.online &&
+                    call.argument<String>("context") == contextId && account?.subject == workspace.owner &&
+                    workspace.owner == call.argument<String>("account") && workspace.host == call.argument<String>("host") &&
+                    hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead
+                try {
+                    require(current())
+                    val answer = if (call.method == "projectActivity") {
+                        requireNotNull(workspace).activity(requireNotNull(call.argument<String>("project")),
+                            requireNotNull(call.argument<Number>("after")).toLong()).also { require(current()) }
+                    } else {
+                        // Once the host answers, the decision is made.
+                        requireNotNull(workspace).decide(requireNotNull(call.argument<String>("id")),
+                            requireNotNull(call.argument<String>("request")))
+                        null
+                    }
+                    result.success(answer)
+                } catch (error: Exception) {
+                    val (code, message) = MobileHostItems.failure(error)
+                    result.error(code, message, null)
+                }
+            }
             "launchAgent", "queryLaunch" -> {
                 val workspace = agentWorkspace
                 val trust = call.argument<Any>("trustGeneration")
