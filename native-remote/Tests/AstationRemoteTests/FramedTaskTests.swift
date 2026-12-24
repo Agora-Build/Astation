@@ -2,7 +2,7 @@ import XCTest
 @testable import AstationRemote
 
 /// Atem's published host-work prompt framing v1 vector (SDK release asset
-/// host-work-prompt-framing-v1.json, sha256 fc6ed81a…).
+/// host-work-prompt-framing-v1.json, sha256 69858f60…).
 final class FramedTaskTests: XCTestCase {
     private func vector() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "host-work-prompt-framing-v1", withExtension: "json", subdirectory: "Fixtures"))
