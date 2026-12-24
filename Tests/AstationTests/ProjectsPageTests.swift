@@ -85,6 +85,13 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(save.project.repos, [astation, "github.com/org/repo"])
     }
 
+    func testAKeyTheCoreCouldNotPlaceIsRefused() {
+        XCTAssertNil(AccountProject.repo("https://github.com/org/repo.git?x=1#frag"))
+        XCTAssertNil(AccountProject.repo("file:///Users/someone/repo"))
+        XCTAssertNil(AccountProject.repo("user:secret@github.com/org/repo.git"))
+        XCTAssertEqual(AccountProject.repo("https://github.com:443/org/repo/"), "github.com/org/repo")
+    }
+
     func testOnlyReposAProjectCanHoldAreSuggested() {
         XCTAssertEqual(ProjectPage.repos(seen: [atem: ["Truck-1a2b"], "local:scratch": ["Genie-3c4d"], astation: []]), [astation, atem],
             "a folder with no remote isn't offered")

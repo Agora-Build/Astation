@@ -48,8 +48,9 @@ struct AccountProject: Equatable, Identifiable {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.lowercased().hasPrefix("local:"),
               let key = projectKeyOfRemote(url: text) ?? projectKeyOfRemote(url: "https://" + text),
-              // `user:token@host/path` with no scheme reads as an scp remote, whose key would hold the token.
-              !key.contains("@") else { return nil }
+              // The core keeps what it can't place: `user:token@host/path` with no scheme reads as an scp remote
+              // and keeps the token, a query or fragment stays, and `file:` reads as a host.
+              !key.contains(where: { "@:?#".contains($0) }) else { return nil }
         return key
     }
 
