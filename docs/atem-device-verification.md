@@ -165,7 +165,7 @@ carries this Mac's copy of each host and the key it opened (the bridge), so
 the new manager can unlock a host that stays locked until then. Each copy is
 read from the Station at that moment and checked for the new manager; one
 that can't be read or doesn't pass is left out and logged, and is tried again
-the next time the manager window opens. If this Mac's key store can't open a
+the next time Devices or the manager window opens. If this Mac's key store can't open a
 copy, the whole handoff waits and is tried again. The new manager answers
 from a bridged copy until the host seals it its own.
 

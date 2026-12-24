@@ -433,7 +433,8 @@ Settings > Devices and Security has four tabs:
   role and when it was last seen. **Add Phone or Tablet…** adds one. A device's
   ⋯ menu holds what you can do to it: **Make Manager…**, **Merge…**,
   **Remove Device…** and, on this Mac's row, **Rename This Mac…**. A device
-  that asks to be a manager shows a line at the top with **Review…**.
+  that asks to be a manager shows a line at the top with **Review…**. Opening
+  Devices also sends the account keys again to a manager that lacks them.
 - **Encryption** shows the account key's status. The first key is On from the
   account's first backup. After a device or host is removed, Astation changes
   the key in the background and each connected host moves to it. This does not

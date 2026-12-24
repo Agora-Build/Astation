@@ -62,6 +62,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// The last device action's progress or result, in place of Station's own message.
     private var deviceMessage: (text: String, isError: Bool)?
     private var finishingDeviceRemoval = false
+    private var sendingManagerKeys = false
     private var finishHostRemovalButton: NSButton?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
@@ -606,7 +607,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         guard shownSecurityTab == .devices else { return }
         hubManager.requestRelayAccountState()
         renderDevices()
-        MainActor.assumeIsolated { finishDeviceRemoval() }
+        MainActor.assumeIsolated { finishDeviceRemoval(); sendManagerKeysAgain() }
         guard devicesTimer == nil else { return }
         // The default run loop mode: rows aren't rebuilt under an open menu or alert.
         devicesTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] timer in
@@ -1348,6 +1349,25 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     setDevicesStatus(Self.removalResult(name: name, removed: false), isError: true)
                 } else { setDevicesStatus("Removing \(name) didn’t finish. \(error.localizedDescription)", isError: true) }
             }
+        }
+    }
+
+    /// Another manager that lacks the current account keys gets them again each time Devices shows, as it did when
+    /// Review Manager Requests opened. Nothing to do, or a list change in progress, leaves it for the next time.
+    @MainActor private func sendManagerKeysAgain() {
+        guard !sendingManagerKeys, !finishingDeviceRemoval,
+              AccountDeviceRow.sendsKeys(thisMac: AstationIdentity.shared.id, members: hubManager.accountDeviceMembers()),
+              let coordinator = try? hubManager.recoveryCoordinator() else { return }
+        sendingManagerKeys = true
+        Task { @MainActor in
+            defer { sendingManagerKeys = false }
+            do {
+                try await hubManager.prepareAccountSecurityAccess(allowSignIn: false)
+                let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
+                try await coordinator.refreshManagerHandoffs { [weak self] in
+                    self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
+                }
+            } catch { Log.warn("[Manager] Couldn't send the account keys to the other managers: \(error.localizedDescription)") }
         }
     }
 

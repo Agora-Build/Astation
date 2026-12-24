@@ -48,6 +48,15 @@ final class AccountDevicesTests: XCTestCase {
         XCTAssertEqual(rows.first?.role, .control)
     }
 
+    func testAManagerSendsTheAccountKeysAgainOnlyWhenAnotherDeviceManagesToo() {
+        let manager = AccountDeviceRow.Member(id: "mac", roles: ["view", "control", "manage"])
+        let phone = AccountDeviceRow.Member(id: "phone", roles: ["view", "control", "manage"])
+        XCTAssertTrue(AccountDeviceRow.sendsKeys(thisMac: "mac", members: [manager, phone]))
+        XCTAssertFalse(AccountDeviceRow.sendsKeys(thisMac: "mac", members: [manager, .init(id: "phone", roles: ["view"])]))
+        XCTAssertFalse(AccountDeviceRow.sendsKeys(thisMac: "mac", members: [.init(id: "mac", roles: ["view"]), phone]))
+        XCTAssertFalse(AccountDeviceRow.sendsKeys(thisMac: "mac", members: []))
+    }
+
     func testARowSaysWhatItWaitsOn() {
         let members: [AccountDeviceRow.Member] = [.init(id: "mac", roles: ["view", "manage"]), .init(id: "phone", roles: ["view"]),
             .init(id: "tablet", roles: ["view"])]

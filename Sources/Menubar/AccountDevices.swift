@@ -57,6 +57,12 @@ struct AccountDeviceRow: Equatable, Identifiable {
     let note: String?
     let actions: [Action]
 
+    /// Whether this Mac has account keys to send again: it manages the list, and so does another device.
+    static func sendsKeys(thisMac: String, members: [Member]) -> Bool {
+        let managers = members.filter { Role(roles: $0.roles) == .manager }.map(\.id)
+        return managers.contains(thisMac) && managers.count > 1
+    }
+
     /// This Mac first, then by name.
     static func rows(thisMac: String, macName: String?, registered: [RelayAccountDevice], members: [Member],
                      pending: Pending = Pending(), lastSeen: (Int64) -> String) -> [AccountDeviceRow] {
