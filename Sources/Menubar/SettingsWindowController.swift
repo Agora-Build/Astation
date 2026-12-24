@@ -1020,7 +1020,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         relayAccountStatusLabel?.stringValue = hubManager.relayAccountStatusMessage ?? ""
     }
 
-    private func accountDeviceRow(_ device: RelayAccountDevice, current: Bool) -> NSView {
+    func accountDeviceRow(_ device: RelayAccountDevice, current: Bool) -> NSView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -1035,7 +1035,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         text.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(text)
 
-        if !current {
+        if current {
+            let rename = NSButton(title: "Rename…", target: self, action: #selector(renameThisMac))
+            rename.bezelStyle = .rounded
+            rename.setAccessibilityLabel("Rename This Mac")
+            row.addArrangedSubview(rename)
+        } else {
             let mine = hubManager.relayAccountDevices.first { $0.astationId == AstationIdentity.shared.id }
             if mine?.dataAccount != device.dataAccount {
                 let merge = SettingsActionButton(title: "Merge…", target: self, action: #selector(mergeRelayAstation(_:)))
@@ -1051,6 +1056,37 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             }
         }
         return row
+    }
+
+    /// No Touch ID: a name grants nothing.
+    @objc private func renameThisMac() {
+        var input = hubManager.thisMacName ?? ""
+        var refused = false
+        while true {
+            let alert = Self.renameAlert(name: input, computerName: MacDeviceName.system, refused: refused)
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  let field = alert.accessoryView as? NSTextField else { return }
+            input = field.stringValue
+            if hubManager.renameThisMac(input) { return }
+            refused = true
+        }
+    }
+
+    static func renameAlert(name: String, computerName: String?, refused: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Rename This Mac"
+        alert.informativeText = (refused ? MacDeviceName.refusal + "\n\n" : "")
+            + "Your phones and other Macs show this name, also on the hosts paired from this Mac. "
+            + "Leave it empty to use the computer’s own name."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = name
+        field.placeholderString = computerName
+        field.setAccessibilityLabel("Name")
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        return alert
     }
 
     private func mergeRequestRow(_ request: RelayMergeRequest) -> NSView {

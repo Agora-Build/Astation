@@ -149,8 +149,13 @@ shows the host's status instead, and none while it's unknown.
 
 On the Mac, each listed host also reads "Paired on" and the name Station's device
 list gives the Astation that last paired it (the signer of its newest `add_host`).
-This Mac falls back to its own computer name. A device Station doesn't list reads
+This Mac falls back to its own name. A device Station doesn't list reads
 "another device".
+
+This Mac's name is the computer's own until you choose another: in Settings >
+Security, click **Rename…** beside This Mac. Your phones and other Macs then show
+the new name. It takes up to 64 characters and no Touch ID; an empty name goes
+back to the computer's own.
 
 When Astation alone reconnects, it requests a fresh endpoint proof from the
 relay's restored connections. Atem must handle that challenge on its existing

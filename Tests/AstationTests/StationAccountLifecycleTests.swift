@@ -786,6 +786,67 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertTrue(fixture.hub.stationAccountSignInRequired)
     }
 
+    /// The name the newest registration carries.
+    private func label(_ socket: StationTestSocket) -> String? {
+        socket.registrations.last.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }?["label"] as? String
+    }
+
+    func testRenamingThisMacRegistersTheNewNameOnStation() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture)
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+        try await fixture.hub.prepareAccountSecurityAccess()
+        XCTAssertTrue(fixture.hub.renameThisMac("  Truck "))
+        try await waitUntil { socket.registrations.count == 2 }
+        XCTAssertEqual(label(socket), "Truck")
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+        try await fixture.hub.prepareAccountSecurityAccess()
+
+        XCTAssertTrue(fixture.hub.renameThisMac("Truck"), "the same name again")
+        XCTAssertFalse(fixture.hub.renameThisMac("a\tb"))
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(socket.registrations.count, 2, "nothing is sent when the name didn't change")
+        XCTAssertEqual(MacDeviceName.custom(fixture.defaults), "Truck")
+
+        XCTAssertTrue(fixture.hub.renameThisMac(""))
+        try await waitUntil { socket.registrations.count == 3 }
+        XCTAssertNotEqual(label(socket), "Truck", "an empty name goes back to the computer's")
+    }
+
+    func testOnlyThisMacsRowOffersRename() throws {
+        _ = NSApplication.shared
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let settings = SettingsWindowController(hubManager: fixture.hub,
+            hotkeyManager: HotkeyManager(defaults: fixture.defaults),
+            recordingManager: AudioRecordingManager(defaults: fixture.defaults, applicationCatalog: { [] }))
+        func buttons(current: Bool, online: Bool) -> [String] {
+            let device = RelayAccountDevice(astationId: current ? AstationIdentity.shared.id : "other-mac", label: "Truck",
+                dataAccount: "other-data", registeredAt: 1, lastSeenAt: 1, online: online)
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            return descendants(settings.accountDeviceRow(device, current: current)).compactMap { ($0 as? NSButton)?.title }
+        }
+        XCTAssertEqual(buttons(current: true, online: true), ["Rename…"])
+        XCTAssertEqual(buttons(current: false, online: true), ["Merge…"], "each device renames only itself")
+        XCTAssertEqual(buttons(current: false, online: false), ["Merge…", "Remove…"])
+    }
+
+    func testARenameWhileRegisteringSendsTheNewNameAfterTheAck() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let socket = try await connected(fixture)
+        var completed = false
+        let access = Task { try await fixture.hub.prepareAccountSecurityAccess(); completed = true }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertTrue(fixture.hub.renameThisMac("Truck"))
+        XCTAssertEqual(socket.registrations.count, 1)
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+        try await waitUntil { socket.registrations.count == 2 }
+        XCTAssertEqual(label(socket), "Truck")
+        XCTAssertFalse(completed, "Station still holds the earlier name")
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+        try await access.value
+        XCTAssertEqual(socket.registrations.count, 2)
+    }
+
     func testSignOutFencesPendingRegistrationAndRetainsPairing() async throws {
         let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
         let old = try await connected(fixture)
