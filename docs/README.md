@@ -10,6 +10,7 @@ work. Completed implementation checklists are available in Git history.
 | [Atem device verification](atem-device-verification.md) | Safety codes, unlock custody, Touch ID unlock, personal-team signing, and cross-machine tests |
 | [Credentials on this Mac](credentials.md) | Keychain editor, remote Atem pairing/unlock, project suggestions and capitalization, account key status, and local signing |
 | [Credential project discovery](../designs/credential-project-discovery.md) | Editable picker, encrypted Atem project reports, account isolation, and metadata lifecycle |
+| [Projects, messages and tasks](../designs/projects/README.md) | The simplified design for v0.20.0: statuses, projects, scopes, Devices and Security, the Agents window, and Atem's [credentials](../designs/projects/atem-connections.md) and [commands](../designs/projects/atem-commands.md) |
 | [Account encryption on the Mac](../designs/e2e-encryption.md) | K rotation v2: hint answering, pairing grants, rotation and the Station's account states |
 | [Relay identity](astation-relay-identity-handoff.md) | Signing-key contract, durable pairing protocol, reconnect behavior, and recovery runbooks |
 | [Android device sharing](android-device-sharing.md) | Connection model, setup, lifecycle, and pending phone/IDE validation |
