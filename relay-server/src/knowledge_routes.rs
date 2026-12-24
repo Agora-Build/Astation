@@ -7,13 +7,15 @@
 //! inspects memory content or skill file bytes.
 //!
 //! Batch handling, in order:
-//! 1. Authenticate (`rows_caller`) from the headers + query. The body is
-//!    not read until the caller is known, so an unauthenticated client can't
+//! 1. Authenticate the session or login (`authenticate`) from the headers. The
+//!    body is not read until it passes, so an unauthenticated client can't
 //!    make the relay buffer a large body.
-//! 2. Read the body with a hard byte cap (413 over it), then deserialize into
-//!    typed ops. A malformed body or an unknown `op` fails the whole batch with
-//!    400 — the atem client never sends an unknown op, so one means a broken
-//!    client, not something to refuse per op (atem acks per-op refusals).
+//! 2. Read the body with a hard byte cap (413 over it), judge the caller at
+//!    the device list (`rows_caller`; an app's device signs the body as
+//!    received), then deserialize into typed ops. A malformed body or an
+//!    unknown `op` fails the whole batch with 400 — the atem client never
+//!    sends an unknown op, so one means a broken client, not something to
+//!    refuse per op (atem acks per-op refusals).
 //! 3. Cap the op count (413 `{"error":"too many ops"}` over it).
 //! 4. Apply each op. Input problems are per-op `{ok:false,error}` refusals
 //!    (permanent: atem acks them). A backing-store failure stops the batch and
@@ -28,7 +30,7 @@ use std::collections::HashMap;
 use axum::{
     body::Body,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{request::Parts, StatusCode},
     Json,
 };
 use serde::de::DeserializeOwned;
@@ -37,8 +39,8 @@ use serde_json::{json, Value};
 
 use crate::encryption::{valid_envelope, valid_hash, EncryptionState};
 use crate::knowledge_secrets::{check_bytes, contains_reserved, find_secrets};
-use crate::knowledge_store::{KnowledgeError, MemoryRow, SkillRow};
-use crate::scopes::{rows_caller, RowsCaller, Scope};
+use crate::knowledge_store::{KnowledgeError, KnowledgeStore, MemoryRow, SkillRow};
+use crate::scopes::{authenticate, rows_caller, RowsCaller, Scope};
 use crate::vault_routes::err;
 use crate::AppState;
 
@@ -84,15 +86,21 @@ fn unavailable(e: KnowledgeError) -> ErrResp {
 
 /// A store call's result for one op: success → `ok(t)`; a domain refusal
 /// (`IdConflict`) → a per-op refusal; a `Db` error → abort the batch (503).
+/// So does a caller the device list stopped naming (403): the ops before it
+/// were stored while it was still named.
 fn store_result<T>(r: Result<T, KnowledgeError>, ok: impl FnOnce(T) -> Value) -> Result<Value, ErrResp> {
     match r {
         Ok(t) => Ok(ok(t)),
         Err(KnowledgeError::VersionConflict { current_version }) => {
             Ok(json!({"ok": false, "error": "version_conflict", "current_version": current_version}))
         }
-        Err(e @ (KnowledgeError::IdConflict | KnowledgeError::EncryptionConflict | KnowledgeError::InvalidSkillVersion)) => {
-            Ok(op_err(e.to_string()))
-        }
+        Err(
+            e @ (KnowledgeError::IdConflict
+            | KnowledgeError::EncryptionConflict
+            | KnowledgeError::InvalidSkillVersion
+            | KnowledgeError::OutOfScope),
+        ) => Ok(op_err(e.to_string())),
+        Err(e @ KnowledgeError::NotCurrent) => Err(err(StatusCode::FORBIDDEN, &e.to_string())),
         Err(e @ KnowledgeError::Db(_)) => Err(unavailable(e)),
     }
 }
@@ -118,18 +126,21 @@ pub(crate) fn is_length_limit(e: &axum::Error) -> bool {
     false
 }
 
-/// Read and parse a batch body (only ever called after `rows_caller`).
-/// Over `limit` bytes → 413; malformed JSON or an unknown op → 400; more
-/// than `max_ops` ops → 413 `too many ops`.
-async fn read_batch<T: DeserializeOwned>(body: Body, limit: usize, max_ops: usize) -> Result<Vec<T>, ErrResp> {
-    let bytes = axum::body::to_bytes(body, limit).await.map_err(|e| {
+/// A batch body as received: over `limit` bytes → 413.
+async fn read_body(body: Body, limit: usize) -> Result<axum::body::Bytes, ErrResp> {
+    axum::body::to_bytes(body, limit).await.map_err(|e| {
         if is_length_limit(&e) {
             err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
         } else {
             err(StatusCode::BAD_REQUEST, "could not read request body")
         }
-    })?;
-    let batch: Batch<T> = serde_json::from_slice(&bytes)
+    })
+}
+
+/// Parse a batch body (only ever called after `rows_caller`). Malformed JSON
+/// or an unknown op → 400; more than `max_ops` ops → 413 `too many ops`.
+fn parse_batch<T: DeserializeOwned>(bytes: &[u8], max_ops: usize) -> Result<Vec<T>, ErrResp> {
+    let batch: Batch<T> = serde_json::from_slice(bytes)
         .map_err(|_| err(StatusCode::BAD_REQUEST, "invalid batch"))?;
     if batch.ops.len() > max_ops {
         return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "too many ops"));
@@ -308,7 +319,7 @@ async fn encryption_state(state: &AppState, account: &str) -> Result<EncryptionS
 /// in the same batch was deduplicated onto, so a later `delete`/`invalidate`
 /// in the batch (as `id` or `superseded_by`) names a row that exists.
 async fn apply_memory_op(
-    state: &AppState,
+    store: &dyn KnowledgeStore,
     caller: &RowsCaller,
     encryption: &EncryptionState,
     op: MemoryOp,
@@ -345,7 +356,12 @@ async fn apply_memory_op(
                     return Ok(op_err(format!("possible credential: {}", f.kind)));
                 }
             }
-            let r = state.knowledge.add_memory(account, memory).await;
+            let r = store.add_memory(account, memory).await;
+            // The id is a row's the caller isn't sent: nothing was stored under
+            // it. Answered as an id another account holds.
+            if r.as_ref().is_ok_and(|o| !caller.sent(&o.scope)) {
+                return Ok(op_err(KnowledgeError::IdConflict.to_string()));
+            }
             if let Ok(o) = &r {
                 if let Some(cid) = &o.canonical_id {
                     canon.insert(o.id.clone(), cid.clone());
@@ -364,7 +380,7 @@ async fn apply_memory_op(
                 return Ok(op_err("invalid memory"));
             }
             let target = mapped(canon, &id);
-            store_result(state.knowledge.delete_memory(account, &caller.reach, &target).await, |seq| {
+            store_result(store.delete_memory(account, &caller.reach, &target).await, |seq| {
                 json!({ "ok": true, "id": id, "seq": seq })
             })
         }
@@ -379,10 +395,7 @@ async fn apply_memory_op(
             // `superseded_by` is a hint: not checked for existence or ownership.
             let successor = superseded_by.map(|s| mapped(canon, &s));
             store_result(
-                state
-                    .knowledge
-                    .invalidate_memory(account, &caller.reach, &target, invalid_at, successor.as_deref())
-                    .await,
+                store.invalidate_memory(account, &caller.reach, &target, invalid_at, successor.as_deref()).await,
                 |seq| json!({ "ok": true, "id": id, "seq": seq }),
             )
         }
@@ -407,10 +420,7 @@ async fn apply_memory_op(
                 }
             }
             store_result(
-                state
-                    .knowledge
-                    .rewrite_memory_fields(account, &caller.reach, &id, &repo, &content, &content_hash)
-                    .await,
+                store.rewrite_memory_fields(account, &caller.reach, &id, &repo, &content, &content_hash).await,
                 |seq| json!({ "ok": seq != 0, "id": id, "seq": seq }),
             )
         }
@@ -420,17 +430,20 @@ async fn apply_memory_op(
 /// POST /api/memory/batch {ops:[…]} -> {results:[…]}
 pub async fn memory_batch_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<AuthQuery>,
     body: Body,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
-    let ops: Vec<MemoryOp> = read_batch(body, MEMORY_BATCH_BODY_LIMIT, MEMORY_BATCH_MAX_OPS).await?;
+    let who = authenticate(&state, &parts).await?;
+    let bytes = read_body(body, MEMORY_BATCH_BODY_LIMIT).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let ops: Vec<MemoryOp> = parse_batch(&bytes, MEMORY_BATCH_MAX_OPS)?;
     let encryption = encryption_state(&state, &caller.account).await?;
+    let store = caller.knowledge(&state);
     let mut results = Vec::with_capacity(ops.len());
     let mut canon = HashMap::new();
     for op in ops {
-        results.push(apply_memory_op(&state, &caller, &encryption, op, &mut canon).await?);
+        results.push(apply_memory_op(store.as_ref(), &caller, &encryption, op, &mut canon).await?);
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -438,10 +451,11 @@ pub async fn memory_batch_handler(
 /// GET /api/memory [?since&limit] -> {memories:[…]}
 pub async fn memory_pull_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     let since = query.since.unwrap_or(0);
     let limit = query.limit.unwrap_or(200);
     let rows = state
@@ -581,7 +595,7 @@ fn skill_files_are_encrypted(files: &Value, kid: &str) -> bool {
 }
 
 async fn apply_skill_op(
-    state: &AppState,
+    store: &dyn KnowledgeStore,
     caller: &RowsCaller,
     encryption: &EncryptionState,
     op: SkillOp,
@@ -612,7 +626,7 @@ async fn apply_skill_op(
                     return Ok(bad);
                 }
             }
-            store_result(state.knowledge.push_skill(account, skill, base_version).await, |o| {
+            store_result(store.push_skill(account, skill, base_version).await, |o| {
                 json!({
                     "ok": true,
                     "version": o.version,
@@ -630,7 +644,7 @@ async fn apply_skill_op(
                 return Ok(json!({ "ok": true, "version": 0, "seq": 0 }));
             }
             store_result(
-                state.knowledge.delete_skill(account, &scope, &name).await,
+                store.delete_skill(account, &scope, &name).await,
                 |o| json!({ "ok": true, "version": o.version, "seq": o.seq }),
             )
         }
@@ -642,10 +656,7 @@ async fn apply_skill_op(
                 return Ok(json!({ "ok": true }));
             }
             store_result(
-                state
-                    .knowledge
-                    .purge_skill(account, &scope, &name, versions)
-                    .await,
+                store.purge_skill(account, &scope, &name, versions).await,
                 |_| json!({ "ok": true }),
             )
         }
@@ -681,10 +692,7 @@ async fn apply_skill_op(
                 }
             }
             store_result(
-                state
-                    .knowledge
-                    .rewrite_skill_fields(account, &stored, &name, version, &repo, files, &content_hash)
-                    .await,
+                store.rewrite_skill_fields(account, &stored, &name, version, &repo, files, &content_hash).await,
                 |seq| json!({ "ok": seq != 0, "version": version, "seq": seq }),
             )
         }
@@ -694,10 +702,11 @@ async fn apply_skill_op(
 /// GET /api/skills [?since&limit] -> {skills:[…]}
 pub async fn skills_pull_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     let since = query.since.unwrap_or(0);
     let limit = query.limit.unwrap_or(200);
     let rows = state
@@ -743,10 +752,11 @@ fn skill_key(q: &SkillKeyQuery) -> Result<(Scope, String), ErrResp> {
 /// GET /api/skills/versions ?scope&host&project&repo&name -> {versions:[…]} (newest first, no files)
 pub async fn skill_versions_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<SkillKeyQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     let (scope, name) = skill_key(&query)?;
     if !caller.sent(&scope) {
         return Ok(Json(json!({ "versions": [] })));
@@ -762,10 +772,11 @@ pub async fn skill_versions_handler(
 /// GET /api/skills/version ?scope&host&project&repo&name&version -> {skill} | 404 | 410 (purged)
 pub async fn skill_version_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<SkillKeyQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     let (scope, name) = skill_key(&query)?;
     let version = query
         .version
@@ -2447,9 +2458,8 @@ mod tests {
                 .method(method)
                 .uri(format!("{path}?{caller}{query}"))
                 .header("authorization", authorization)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap();
+                .header("content-type", "application/json");
+            let request = crate::scopes::signing::request(request, body.to_string());
             let resp = self.app.clone().oneshot(request).await.unwrap();
             (resp.status(), body_json(resp).await)
         }
@@ -2498,6 +2508,7 @@ mod tests {
         let list = crate::vault_routes::tests::genesis("ws-1");
         let (owner, mut directory) = s.state.recovery.directory(&list).await.unwrap().unwrap();
         directory.members.insert("tablet".into());
+        directory.keys.insert("tablet".into(), crate::scopes::signing::key("tablet"));
         s.state.recovery.set_directory(&list, &owner, directory.clone());
         for (authorization, query) in [
             (s.h1.as_str(), "id=host-2".to_string()),
@@ -2516,11 +2527,22 @@ mod tests {
                 let request = Request::builder()
                     .method(method)
                     .uri(format!("{path}?{query}&scope=global&name=s-x&version=1"))
-                    .header("authorization", authorization)
+                    .header("authorization", authorization);
+                let resp = s.app.clone().oneshot(crate::scopes::signing::request(request, body.clone())).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {path}?{query}");
+                // The manager's app itself, without its device's signature.
+                let unsigned = Request::builder()
+                    .method(method)
+                    .uri(format!("{path}?{}&scope=global&name=s-x&version=1", manager("ws-1")))
+                    .header("authorization", "Bearer ws-1")
                     .body(Body::from(body))
                     .unwrap();
-                let resp = s.app.clone().oneshot(request).await.unwrap();
-                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {path}?{query}");
+                let resp = s.app.clone().oneshot(unsigned).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "unsigned {method} {path}");
+                assert_eq!(
+                    body_json(resp).await["error"],
+                    "this request isn't signed by a device of this login's device list"
+                );
             }
         }
 
@@ -2596,6 +2618,29 @@ mod tests {
         assert_eq!(s.pulled("h2", "memory", "").await, ["m-two"]);
     }
 
+    /// A project's hosts aren't read yet: a manager's row in a project's scope
+    /// is stored, and only managers are sent it.
+    #[tokio::test]
+    async fn a_project_row_is_stored_for_a_manager_and_sent_only_to_managers() {
+        let s = scoped().await;
+        let refused = json!({"ok": false, "error": "out of scope"});
+        for who in ["h1", "h2"] {
+            assert_eq!(s.op(who, "memory", scoped_memory("in-p", "project", "p-1")).await, refused, "{who}");
+            assert_eq!(s.op(who, "skills", scoped_skill("in-p", "project", "p-1")).await, refused, "{who}");
+        }
+        assert_eq!(s.op("manager", "memory", scoped_memory("in-p", "project", "p-1")).await["ok"], true);
+        assert_eq!(s.op("manager", "skills", scoped_skill("in-p", "project", "p-1")).await["ok"], true);
+        for (kind, list) in [("memory", "memories"), ("skills", "skills")] {
+            assert_eq!(s.pulled("manager", kind, "").await, ["in-p"], "{kind}");
+            for who in ["h1", "h2"] {
+                assert!(s.pulled(who, kind, "").await.is_empty(), "{kind} {who}");
+            }
+            let (_, body) = s.call("manager", "GET", &format!("/api/{kind}"), "", json!(null)).await;
+            let row = &body[list][0];
+            assert_eq!((&row["scope"], &row["project"]), (&json!("project"), &json!("p-1")), "{kind}");
+        }
+    }
+
     #[tokio::test]
     async fn a_row_the_caller_is_not_sent_is_one_that_does_not_exist() {
         let s = scoped().await;
@@ -2620,6 +2665,17 @@ mod tests {
             let not_sent = s.op("h1", "memory", named("m-two")).await;
             let missing = s.op("h1", "memory", named("m-none")).await;
             assert_eq!(not_sent.to_string().replace("m-two", "m-none"), missing.to_string(), "{op}");
+        }
+
+        // An `add` under its id can't be stored and isn't answered `ok`: the
+        // refusal is the one for an id another account holds.
+        let conflict = json!({"ok": false, "error": "id conflict"});
+        for (scope, of) in [("host", "host-1"), ("global", "")] {
+            assert_eq!(s.op("h1", "memory", scoped_memory("m-two", scope, of)).await, conflict, "{scope}");
+        }
+        // Host-2 and a manager are sent the row: for them the `add` is the one already stored.
+        for who in ["h2", "manager"] {
+            assert_eq!(s.op(who, "memory", scoped_memory("m-two", "host", "host-2")).await["ok"], true, "{who}");
         }
 
         // Skills: named by host-2's scope fields, which host-1 isn't sent.

@@ -223,12 +223,42 @@ the memory, skill and vault tables empty.
 - A host: `Authorization: session <session_id>` and `?id=<atem_id>`. The id
   must be the host the session is bound to, and that host must be current in
   the session's device list.
-- A manager's app: `Authorization: Bearer <access token>` and
-  `?id=<device id>&genesis=<its device list>`. The login must own that list, and
-  the list must name the device as a manager in effect.
-- `401` without a bound session or a login, `400` without `?id=` (or an app's
-  `genesis`), `403` otherwise. Nothing is read or written before this passes.
-  The id is recorded as a vault's `created_by` and an entry's `writer_id`.
+- A manager's app: `Authorization: Bearer <access token>`,
+  `?id=<device id>&genesis=<its device list>` and its device's signature
+  (below). The login must own that list, and the list must name the device as
+  a manager in effect.
+- `401` without a bound session or a login (the body isn't read), `400`
+  without `?id=` (or an app's `genesis`), `403` otherwise. Nothing is read or
+  written before this passes. The id is recorded as a vault's `created_by` and
+  an entry's `writer_id`.
+
+**Calls from an app** carry its device's signature: every memory, skill and
+vault call, reads and writes alike, and `PUT /api/project-repos/:repos_hash`.
+
+- `Astation-Device-Time: <milliseconds since the Unix epoch>`, in decimal digits.
+- `Astation-Device-Signature: <signature>`: its 64 bytes in base64url without
+  padding, as the custody read's `Astation-Custody-Signature` (P-256: `r || s`,
+  low S).
+
+The device signs with the `auth_key` the device list holds for it at the
+Station's head, over
+`enc(["astation-rows-request-v1", jcs({"body_sha256", "device_id", "genesis_hash", "method", "path", "time"})])`,
+with the shared core's `enc` and `jcs`, as the custody read:
+
+| Field | Value |
+|---|---|
+| `body_sha256` | Lowercase hex of the SHA-256 of the body as sent; of the empty string for a `GET` |
+| `device_id` | `?id=` |
+| `genesis_hash` | `?genesis=` |
+| `method` | Upper case: `GET`, `POST` or `PUT` |
+| `path` | The request's path with its query string, exactly as sent: `/api/memory?id=…&genesis=…&since=0` |
+| `time` | The header's number |
+
+One answer, `403` `this request isn't signed by a device of this login's device list`,
+covers a missing or malformed header, a time more than 120 seconds from the
+Station's clock, a list that isn't the login's, a device the list doesn't name
+and a signature that doesn't verify. A device that signs and that the list
+names without `manage` is `403` as before.
 
 **The scope fields** are on a memory row, a skill row and a vault: `scope`
 (`global`, `host`, `project` or `repo`) with `host`, `project` and `repo`, each
@@ -248,6 +278,14 @@ project that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
 `POST /api/vault/:id/scope`. A `delete`, `invalidate`, `purge`, `rewrite` or
 vault write naming a row the caller isn't sent changes nothing.
 
+**Each write judges again**, in its own transaction and under the device
+list's lock (the one a list change and its erase hold): the caller is still
+the current host or manager it was, and a new row's host is still live.
+A caller the list stopped naming is `403`
+`the device list no longer names this caller` and that write stores nothing;
+in a batch, the ops before it were stored while the list still named it. So
+is a `PUT /api/project-repos/:repos_hash`. Reads take no lock.
+
 **Erase.** When the Station stores a `remove_host`, it deletes every row in
 that host's scope, history included, and leaves no deletion rows.
 
@@ -258,6 +296,8 @@ fields that must be under the new key before `on`.
 
 `project` rows are stored, and sent only to managers for now: the Station reads a
 project's hosts once the shared core that verifies the new project entry is pinned.
+Until then only a manager writes one (a host's is `out of scope`), under any
+project id, and the Station erases no project's rows.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
@@ -269,7 +309,10 @@ Station can't read or check the text, and doesn't delete copies yet.
 A host calls with `Authorization: session <session_id>` and `?id=<atem_id>`, an
 app with `Authorization: Bearer <access token>` and
 `?id=<device id>&genesis=<its device list>`. Both are judged against the device
-list at the Station's head: `403` when it doesn't name the caller.
+list at the Station's head: `403` when it doesn't name the caller. A `PUT`
+also carries the device's signature
+([Calls from an app](#scopes-on-memory-skills-and-vaults-atem-v0200)); a `GET`
+asks for none.
 
 ### Host lock (Atem v0.20.0)
 [`host-lock-station.md`](../designs/projects/host-lock-station.md) is the contract
@@ -360,7 +403,8 @@ acks them), so they are only ever input problems:
   name/scope fields/source/hash or a file relpath → `invalid skill`;
 - a scope the caller isn't sent, or whose host or project isn't live → `out of scope`;
 - skill file bytes that aren't canonical standard base64 → `invalid base64`;
-- a memory id owned by another account → `id conflict`.
+- a memory id owned by another account, or held by a row the caller isn't
+  sent → `id conflict`. Nothing is stored under it.
 
 Skill files are sent base64-encoded in the request body and decoded
 server-side (no `base64` crate — a small hand-rolled RFC 4648 decoder in

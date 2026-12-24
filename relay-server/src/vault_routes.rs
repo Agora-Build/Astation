@@ -1,14 +1,15 @@
 use axum::{
-    body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    body::{Body, Bytes},
+    extract::{FromRequest, Path, Query, State},
+    http::{request::Parts, Request, StatusCode},
     Json,
 };
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::encryption::{valid_envelope, valid_hash, EncryptionState};
-use crate::scopes::{rows_caller, RowsCaller, Scope};
+use crate::scopes::{authenticate, rows_caller, RowsCaller, Scope, NOT_CURRENT};
 use crate::vault_store::{VaultError, VaultMeta, VaultRewriteEntry};
 use crate::AppState;
 
@@ -25,6 +26,8 @@ fn vault_write_error(error: VaultError) -> ErrResp {
             StatusCode::CONFLICT,
             "vault content does not match the account encryption mode",
         ),
+        VaultError::NotCurrent => err(StatusCode::FORBIDDEN, NOT_CURRENT),
+        VaultError::OutOfScope => err(StatusCode::FORBIDDEN, "out of scope"),
         VaultError::Db(message) => {
             tracing::error!("vault store error: {}", message);
             err(StatusCode::INTERNAL_SERVER_ERROR, "temporarily unavailable")
@@ -107,6 +110,15 @@ fn migration_content(value: &str, encryption: &EncryptionState) -> bool {
     }
 }
 
+/// A JSON body, answered as axum's `Json` extractor answers one. The handlers
+/// take the bytes instead, because the caller is judged over them first.
+async fn json_body<T: DeserializeOwned>(parts: Parts, bytes: Bytes) -> Result<T, ErrResp> {
+    match Json::<T>::from_request(Request::from_parts(parts, Body::from(bytes)), &()).await {
+        Ok(Json(body)) => Ok(body),
+        Err(rejection) => Err(err(rejection.status(), &rejection.body_text())),
+    }
+}
+
 // ─────────────────────────── Handlers ───────────────────────────
 
 /// A request's four scope fields. A set that doesn't fit a scope is 400.
@@ -151,11 +163,13 @@ pub struct CreateVaultRequest {
 /// POST /api/vault  {summary, scope, host, project, repo} -> {vault_id}
 pub async fn create_vault_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<VaultQuery>,
-    Json(body): Json<CreateVaultRequest>,
+    bytes: Bytes,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let body: CreateVaultRequest = json_body(parts, bytes).await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     let scope = body.scope.writable(&caller, &encryption)?;
     if !allowed_content(&body.summary, &encryption) {
@@ -164,8 +178,8 @@ pub async fn create_vault_handler(
             "vault summary does not match the account encryption mode",
         ));
     }
-    let vault_id = state
-        .vault
+    let vault_id = caller
+        .vault(&state)
         .create_vault(&caller.account, &caller.id, &scope, &body.summary)
         .await
         .map_err(vault_write_error)?;
@@ -176,26 +190,29 @@ pub async fn create_vault_handler(
 /// The caller must be sent both the old scope and the new one.
 pub async fn set_scope_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
-    Json(body): Json<ScopeFields>,
+    bytes: Bytes,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let body: ScopeFields = json_body(parts, bytes).await?;
     load_meta(&state, &caller, &vault_id, "not authorized to write this vault").await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     let scope = body.writable(&caller, &encryption)?;
-    state.vault.set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_write_error)?;
+    caller.vault(&state).set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_write_error)?;
     Ok(Json(json!({})))
 }
 
 /// GET /api/vault -> [{vault_id, summary, scope, host, project, repo}]
 pub async fn list_vaults_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<VaultQuery>,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     let items = state
         .vault
         .list_readable(&caller.account, &caller.reach)
@@ -207,11 +224,12 @@ pub async fn list_vaults_handler(
 /// GET /api/vault/:id [?since&history] -> [VaultEntry]
 pub async fn read_vault_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
     load_meta(&state, &caller, &vault_id, "not authorized to read this vault").await?;
     let entries = state
         .vault
@@ -231,12 +249,14 @@ pub struct WriteVaultRequest {
 /// POST /api/vault/:id  {text, entry_id?} -> {entry_no, version, seq}
 pub async fn write_vault_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
-    Json(body): Json<WriteVaultRequest>,
+    bytes: Bytes,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let body: WriteVaultRequest = json_body(parts, bytes).await?;
     load_meta(&state, &caller, &vault_id, "not authorized to write this vault").await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     if !allowed_content(&body.text, &encryption) {
@@ -246,16 +266,11 @@ pub async fn write_vault_handler(
         ));
     }
 
+    let store = caller.vault(&state);
     let result = if let Some(entry_no) = body.entry_id {
-        state
-            .vault
-            .override_entry(&caller.account, &vault_id, entry_no, &caller.id, &body.text)
-            .await
+        store.override_entry(&caller.account, &vault_id, entry_no, &caller.id, &body.text).await
     } else {
-        state
-            .vault
-            .append(&caller.account, &vault_id, &caller.id, &body.text)
-            .await
+        store.append(&caller.account, &vault_id, &caller.id, &body.text).await
     }
     .map_err(vault_write_error)?;
 
@@ -281,12 +296,14 @@ pub struct SetSummaryRequest {
 /// POST /api/vault/:id/summary  {text} -> {}
 pub async fn set_summary_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
-    Json(body): Json<SetSummaryRequest>,
+    bytes: Bytes,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let body: SetSummaryRequest = json_body(parts, bytes).await?;
     load_meta(&state, &caller, &vault_id, "not authorized for this vault").await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     if !allowed_content(&body.text, &encryption) {
@@ -295,8 +312,8 @@ pub async fn set_summary_handler(
             "vault summary does not match the account encryption mode",
         ));
     }
-    state
-        .vault
+    caller
+        .vault(&state)
         .set_summary(&caller.account, &vault_id, &body.text)
         .await
         .map_err(vault_write_error)?;
@@ -323,13 +340,13 @@ pub struct RewriteVaultRequest {
 /// transaction; unlisted rows keep their content. An unknown row is 404 and nothing changes.
 pub async fn rewrite_encryption_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
     body: Body,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
-    // Read only after the caller is authenticated, as the knowledge batches do.
+    // Read only once the session or login passes, as the knowledge batches do.
+    let who = authenticate(&state, &parts).await?;
     let bytes = axum::body::to_bytes(body, VAULT_REWRITE_BODY_LIMIT).await.map_err(|e| {
         if crate::knowledge_routes::is_length_limit(&e) {
             err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
@@ -337,6 +354,7 @@ pub async fn rewrite_encryption_handler(
             err(StatusCode::BAD_REQUEST, "could not read request body")
         }
     })?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
     let body: RewriteVaultRequest = serde_json::from_slice(&bytes)
         .map_err(|_| err(StatusCode::BAD_REQUEST, "invalid vault rewrite"))?;
     let meta = load_meta(&state, &caller, &vault_id, "not authorized to rewrite this vault").await?;
@@ -352,8 +370,8 @@ pub async fn rewrite_encryption_handler(
     {
         return Err(err(StatusCode::CONFLICT, "invalid encryption migration"));
     }
-    state
-        .vault
+    caller
+        .vault(&state)
         .rewrite_encrypted_fields(
             &caller.account,
             &vault_id,
@@ -403,6 +421,7 @@ pub(crate) mod tests {
         list.account = state.accounts.resolve_data_account(astation_id).await.unwrap();
         list.hosts.insert(host.to_string());
         list.managers.insert(astation_id.to_string());
+        list.keys.insert(astation_id.to_string(), crate::scopes::signing::key(astation_id));
         state.recovery.set_directory(&genesis, astation_id, list);
         let session_id = uuid::Uuid::new_v4().to_string();
         let host = crate::identity_store::SessionHost { host: host.into(), genesis };
@@ -452,14 +471,14 @@ pub(crate) mod tests {
         authed(method, uri, &format!("session {session}"), body)
     }
 
+    /// An app's request is signed by the device its `?id=` names.
     fn authed(method: &str, uri: &str, authorization: &str, body: &str) -> Request<Body> {
-        Request::builder()
+        let request = Request::builder()
             .method(method)
             .uri(uri)
             .header("authorization", authorization)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap()
+            .header("content-type", "application/json");
+        crate::scopes::signing::request(request, body)
     }
 
     #[tokio::test]
@@ -819,6 +838,7 @@ pub(crate) mod tests {
 
         // Another login, a device the list doesn't name, a host's id, another list.
         let list = genesis("ws-1");
+        let unsigned = "this request isn't signed by a device of this login's device list";
         for (authorization, query) in [
             ("Bearer mallory", manager("ws-1")),
             (MGR, format!("id=phone-9&genesis={list}")),
@@ -826,13 +846,14 @@ pub(crate) mod tests {
             (MGR, format!("id=ws-1&genesis={}", genesis("ws-2"))),
         ] {
             let refused = post(query.clone(), authorization).await;
-            assert_eq!(refused, (StatusCode::FORBIDDEN, "this login's device list doesn't name this device".into()), "{query}");
+            assert_eq!(refused, (StatusCode::FORBIDDEN, unsigned.into()), "{query}");
         }
         assert_eq!(post("id=ws-1".into(), MGR).await.0, StatusCode::BAD_REQUEST);
 
-        // A device the list names without `manage`.
+        // A device the list names without `manage`, signing as itself.
         let (owner, mut directory) = s.state.recovery.directory(&list).await.unwrap().unwrap();
         directory.members.insert("tablet".into());
+        directory.keys.insert("tablet".into(), crate::scopes::signing::key("tablet"));
         s.state.recovery.set_directory(&list, &owner, directory.clone());
         assert_eq!(
             post(format!("id=tablet&genesis={list}"), MGR).await,
@@ -849,6 +870,105 @@ pub(crate) mod tests {
             assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some(refusal)), "{path}");
         }
         assert_eq!(s.listed("manager").await.len(), 1);
+    }
+
+    /// An app's device signs each call (README, "Calls from an app").
+    #[tokio::test]
+    async fn an_app_call_is_signed_by_the_device_it_names() {
+        use crate::scopes::signing::{headers, key, now, secret};
+        let s = scoped().await;
+        let list = genesis("ws-1");
+        // The list also names a second manager and a device without `manage`.
+        let (owner, mut directory) = s.state.recovery.directory(&list).await.unwrap().unwrap();
+        directory.managers.insert("mac-2".into());
+        directory.members.insert("tablet".into());
+        for device in ["mac-2", "tablet"] {
+            directory.keys.insert(device.into(), key(device));
+        }
+        s.state.recovery.set_directory(&list, &owner, directory.clone());
+
+        let body = json!({"scope": "global"}).to_string();
+        let send = |method: &'static str, uri: &str, sent: Vec<(&'static str, String)>| {
+            let mut request =
+                Request::builder().method(method).uri(uri).header("authorization", MGR).header("content-type", "application/json");
+            for (name, value) in sent {
+                request = request.header(name, value);
+            }
+            let (app, request) = (s.app.clone(), request.body(Body::from(body.clone())).unwrap());
+            async move {
+                let resp = app.oneshot(request).await.unwrap();
+                (resp.status(), body_json(resp).await["error"].as_str().unwrap_or("").to_string())
+            }
+        };
+        let sign = |signer: &str, device: &str, method: &str, path: &str, body: &str, time: u64| {
+            headers(&secret(signer), device, &list, method, path, body.as_bytes(), time).to_vec()
+        };
+        let refused =
+            (StatusCode::FORBIDDEN, "this request isn't signed by a device of this login's device list".to_string());
+        let path = format!("/api/vault?id=ws-1&genesis={list}");
+
+        // A manager's own device, within two minutes of the Station's clock.
+        for time in [now(), now() - 100_000, now() + 100_000] {
+            assert_eq!(send("POST", &path, sign("ws-1", "ws-1", "POST", &path, &body, time)).await.0, StatusCode::OK);
+        }
+        let second = format!("/api/vault?id=mac-2&genesis={list}");
+        assert_eq!(send("POST", &second, sign("mac-2", "mac-2", "POST", &second, &body, now())).await.0, StatusCode::OK);
+
+        // The same login naming a manager's id, signed with another listed device's key.
+        for other in ["tablet", "mac-2"] {
+            assert_eq!(send("POST", &path, sign(other, "ws-1", "POST", &path, &body, now())).await, refused, "{other}");
+        }
+        // A device without `manage` that signs as itself is refused as one.
+        let tablet = format!("/api/vault?id=tablet&genesis={list}");
+        assert_eq!(
+            send("POST", &tablet, sign("tablet", "tablet", "POST", &tablet, &body, now())).await,
+            (StatusCode::FORBIDDEN, "only a host or a manager's app reads and writes these rows".into())
+        );
+
+        // Another body, path, method or list, and a time more than two minutes off.
+        let reordered = format!("/api/vault?genesis={list}&id=ws-1");
+        for sent in [
+            sign("ws-1", "ws-1", "POST", &path, "{}", now()),
+            sign("ws-1", "ws-1", "POST", &reordered, &body, now()),
+            sign("ws-1", "ws-1", "POST", "/api/vault", &body, now()),
+            sign("ws-1", "ws-1", "GET", &path, &body, now()),
+            headers(&secret("ws-1"), "ws-1", &genesis("ws-2"), "POST", &path, body.as_bytes(), now()).to_vec(),
+            sign("ws-1", "ws-1", "POST", &path, &body, now() - 125_000),
+            sign("ws-1", "ws-1", "POST", &path, &body, now() + 125_000),
+        ] {
+            assert_eq!(send("POST", &path, sent.clone()).await, refused, "{sent:?}");
+        }
+        // The path is signed as sent: the same query in another order is another path.
+        let sent = sign("ws-1", "ws-1", "POST", &reordered, &body, now());
+        assert_eq!(send("POST", &reordered, sent).await.0, StatusCode::OK);
+
+        // A missing or malformed header.
+        let good = sign("ws-1", "ws-1", "POST", &path, &body, now());
+        let (time, signature) = (good[0].clone(), good[1].clone());
+        for sent in [
+            vec![],
+            vec![time.clone()],
+            vec![signature.clone()],
+            vec![(time.0, format!("+{}", time.1)), signature.clone()],
+            vec![(time.0, format!("{}.0", time.1)), signature.clone()],
+            vec![time.clone(), (signature.0, format!("{}=", signature.1))],
+            vec![time.clone(), (signature.0, signature.1[..80].to_string())],
+        ] {
+            assert_eq!(send("POST", &path, sent.clone()).await, refused, "{sent:?}");
+        }
+        // A read is signed too, over an empty body.
+        assert_eq!(send("GET", &path, vec![]).await, refused);
+        assert_eq!(send("GET", &path, sign("ws-1", "ws-1", "GET", &path, &body, now())).await, refused);
+        assert_eq!(send("GET", &path, sign("ws-1", "ws-1", "GET", &path, "", now())).await.0, StatusCode::OK);
+
+        // A device the list no longer names is refused, whatever it signs.
+        directory.managers.remove("mac-2");
+        directory.keys.remove("mac-2");
+        s.state.recovery.set_directory(&list, &owner, directory);
+        assert_eq!(send("POST", &second, sign("mac-2", "mac-2", "POST", &second, &body, now())).await, refused);
+
+        // Only the five calls that passed stored a vault.
+        assert_eq!(s.listed("manager").await.len(), 5);
     }
 
     #[tokio::test]
@@ -912,6 +1032,30 @@ pub(crate) mod tests {
         // A manager is sent every scope.
         s.create("manager", json!({"summary": "for host-2", "scope": "host", "host": "host-2"})).await;
         assert_eq!(s.listed("h2").await, ["for host-2"]);
+    }
+
+    /// A project's hosts aren't read yet: a manager's vault in a project's
+    /// scope is stored, and only managers are sent it.
+    #[tokio::test]
+    async fn a_project_vault_is_stored_for_a_manager_and_sent_only_to_managers() {
+        let s = scoped().await;
+        let project = json!({"summary": "plan", "scope": "project", "project": "p-1"});
+        let (status, body) = s.call("h1", "POST", "/api/vault", project.clone()).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
+        let vault_id = s.create("manager", project).await;
+        assert_eq!(s.listed("manager").await, ["plan"]);
+        assert!(s.listed("h1").await.is_empty());
+        assert_eq!(s.call("h1", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
+
+        // A manager moves a vault into a project, and a host can't.
+        let own = s.create("h1", json!({"summary": "notes", "scope": "host", "host": "host-1"})).await;
+        let scope = format!("/api/vault/{own}/scope");
+        let moved = json!({"scope": "project", "project": "p-1"});
+        let (status, body) = s.call("h1", "POST", &scope, moved.clone()).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
+        assert_eq!(s.call("manager", "POST", &scope, moved).await.0, StatusCode::OK);
+        assert_eq!(s.listed("manager").await, ["notes", "plan"]);
+        assert!(s.listed("h1").await.is_empty());
     }
 
     #[tokio::test]

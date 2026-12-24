@@ -5863,14 +5863,19 @@ pub(crate) mod tests {
 
         // The memory, skill and vault calls admit exactly the bound sessions.
         list_host_1(&state, code);
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("authorization", "session s-cap-0".parse().unwrap());
-        let caller = crate::scopes::rows_caller(&state, &headers, Some("Host-1"), None)
+        let asked = |session: &str| {
+            let request = axum::http::Request::builder().header("authorization", format!("session {session}"));
+            request.body(()).unwrap().into_parts().0
+        };
+        let bound = asked("s-cap-0");
+        let who = crate::scopes::authenticate(&state, &bound)
             .await
             .unwrap_or_else(|e| panic!("bound session did not resolve: {}", e.0));
+        let caller = crate::scopes::rows_caller(&state, who, &bound, b"", Some("Host-1"), None)
+            .await
+            .unwrap_or_else(|e| panic!("bound session's host isn't admitted: {}", e.0));
         assert_eq!(caller.account, code);
-        headers.insert("authorization", "session s2".parse().unwrap());
-        let denied = crate::scopes::rows_caller(&state, &headers, Some("Host-1"), None).await;
+        let denied = crate::scopes::authenticate(&state, &asked("s2")).await;
         assert_eq!(denied.err().map(|e| e.0), Some(HttpStatusCode::UNAUTHORIZED));
         server.abort();
     }
