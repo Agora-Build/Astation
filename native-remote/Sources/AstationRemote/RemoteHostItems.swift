@@ -114,3 +114,39 @@ public final class RemoteHostItems {
         pending[id ?? sent] = (clock(), reader)
     }
 }
+
+// MARK: Presentation
+
+extension RemoteHostItems {
+    /// A read or a decision that didn't go through, for the Flutter bridge. A refusal keeps the host's code:
+    /// `stale_target` starts a read again from 0.
+    public nonisolated static func failure(_ error: RemoteHostRouteError) -> (code: String, message: String) {
+        switch error {
+        case .unavailable: return ("request_unavailable", "The request wasn’t sent. Try again.")
+        case .disconnected, .timedOut: return ("request_unavailable", "The host didn’t answer. Try again.")
+        case .refused(let code): return (code, "Atem refused the request (\(code)).")
+        }
+    }
+}
+
+extension ActivityEntry {
+    /// The entry for the Flutter bridge: the status by its wire name and the reason's text, as the host gave them.
+    /// `createdAt` is in milliseconds. An item for the people in Astation has no `host`.
+    public var presentation: [String: Any] {
+        var row: [String: Any] = ["id": id, "from": from.sender, "status": itemStatusInfo(status: status).name, "n": n,
+            "createdAt": createdAt]
+        switch kind {
+        case .message: row["kind"] = "message"
+        case .task: row["kind"] = "task"
+        }
+        if case .host(let host, _) = to { row["host"] = host }
+        row["project"] = projectId
+        row["reason"] = reason?.text
+        return row
+    }
+}
+
+extension ActivityPage {
+    /// The page for the Flutter bridge.
+    public var presentation: [String: Any] { ["entries": entries.map(\.presentation), "next": next, "more": more] }
+}

@@ -237,4 +237,72 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertFalse(f.items.receive(.family(family: "session", op: "sessions", json: "{}")), "Another message is not this client's")
         XCTAssertFalse(f.items.receive(.family(family: "agentChat", op: "activity_changed", json: unread)))
     }
+
+    // MARK: - For the Flutter bridge
+
+    private func entry(_ name: String) throws -> ActivityEntry {
+        let item = try XCTUnwrap(cases("entries").first { $0["name"] as? String == name }, name)
+        return try activityEntryRead(entryJson: json(XCTUnwrap(item["entry"])))
+    }
+
+    /// What Dart's `ActivityEntry.fromJson` reads.
+    func testAnEntryIsPresentedAsThePhonesReadIt() throws {
+        var read = 0
+        for item in try cases("entries") {
+            let wire = try XCTUnwrap(item["entry"] as? [String: Any]), name = item["name"] as? String ?? ""
+            var expected: [String: Any] = [:]
+            for key in ["id", "kind", "status", "n"] { expected[key] = wire[key] }
+            expected["from"] = (wire["from"] as? [String: Any])?["sender"]
+            expected["host"] = (wire["to"] as? [String: Any])?["host_id"]
+            expected["project"] = wire["project_id"]
+            expected["reason"] = wire["reason"]
+            expected["createdAt"] = wire["created_at"]
+            XCTAssertEqual(try activityEntryRead(entryJson: json(wire)).presentation as NSDictionary, expected as NSDictionary, name)
+            read += 1
+        }
+        XCTAssertEqual(read, 11)
+
+        XCTAssertEqual(try entry("a task this host sent, its target offline").presentation as NSDictionary,
+            ["id": "aaaaaaaa-0000-4000-8000-000000000004", "kind": "task", "from": "host:host-a", "host": "host-b",
+             "project": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "relayed", "reason": "host-b is offline", "n": 0,
+             "createdAt": 1_793_264_005_000] as NSDictionary)
+        XCTAssertEqual(try entry("a message to the people in Astation, read").presentation as NSDictionary,
+            ["id": "aaaaaaaa-0000-4000-8000-000000000005", "kind": "message", "from": "host:host-a",
+             "project": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "consumed", "n": 1,
+             "createdAt": 1_793_264_005_000] as NSDictionary, "no host, and no reason")
+        XCTAssertNil(try entry("an item with no project").presentation["project"])
+        XCTAssertEqual(try entry("a reason the table doesn't hold").presentation["reason"] as? String, "queued behind a backup")
+    }
+
+    /// What Dart's `ActivityAnswer` reads.
+    func testAPageIsPresentedAsThePhonesReadIt() throws {
+        func page(_ name: String) throws -> ActivityPage {
+            let result = try XCTUnwrap(cases("results").first { $0["name"] as? String == name }?["result"], name)
+            guard case .activity(let page) = try itemResultRead(messageJson: json(["type": "session", "data": result])).result else {
+                return try XCTUnwrap(nil as ActivityPage?, "Expected a page: \(name)")
+            }
+            return page
+        }
+        let first = try page("the first page, more to come")
+        XCTAssertEqual(first.presentation as NSDictionary,
+            ["entries": first.entries.map(\.presentation), "next": 4, "more": true] as NSDictionary)
+        XCTAssertEqual((first.presentation["entries"] as? [[String: Any]])?.compactMap { $0["status"] as? String },
+            ["working", "delivered", "sent", "relayed"])
+        XCTAssertEqual(try page("nothing new").presentation as NSDictionary,
+            ["entries": [[String: Any]](), "next": 9, "more": false] as NSDictionary)
+    }
+
+    func testAFailureIsPresentedWithItsCodeAndText() {
+        let stale = RemoteHostItems.failure(.refused("stale_target"))
+        XCTAssertEqual(stale.code, "stale_target", "the phones read a host again from 0 on this code")
+        XCTAssertEqual(stale.message, "Atem refused the request (stale_target).")
+        XCTAssertEqual(RemoteHostItems.failure(.refused("busy")).code, "busy")
+        XCTAssertEqual(RemoteHostItems.failure(.unavailable).message, "The request wasn’t sent. Try again.")
+        for error in [RemoteHostRouteError.disconnected, .timedOut] {
+            XCTAssertEqual(RemoteHostItems.failure(error).message, "The host didn’t answer. Try again.")
+        }
+        for error in [RemoteHostRouteError.unavailable, .disconnected, .timedOut] {
+            XCTAssertEqual(RemoteHostItems.failure(error).code, "request_unavailable")
+        }
+    }
 }

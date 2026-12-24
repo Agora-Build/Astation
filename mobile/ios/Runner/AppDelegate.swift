@@ -1735,6 +1735,37 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }
+    case "repoKey":
+      reply((args["remote"] as? String).flatMap(RemoteProjectRepo.key))
+    case "projectActivity", "sendWorkRequest":
+      guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let failed = { (error: RemoteHostRouteError) in
+        let failure = RemoteHostItems.failure(error)
+        reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+      }
+      // The phone has a channel to one host at a time: the one whose agents it shows.
+      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id else {
+        failed(.unavailable); return
+      }
+      if call.method == "projectActivity" {
+        guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+          failed(.unavailable); return
+        }
+        agents.projectActivity(project: project, after: after) { answer in
+          switch answer {
+          case .success(let page): reply(page.presentation)
+          case .failure(let error): failed(error)
+          }
+        }
+      } else {
+        guard let id = args["id"] as? String, let request = args["request"] as? String else { failed(.unavailable); return }
+        agents.sendWorkRequest(request, id: id) { answer in
+          if case .failure(let error) = answer { failed(error) } else { reply(nil) }
+        }
+      }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
