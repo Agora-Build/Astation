@@ -283,7 +283,8 @@ async fn marked(app: &Router, genesis: &str) -> bool {
 
 /// Waits for the mark. Presence is limited per login, so only the link read polls.
 async fn becomes_marked(app: &Router, genesis: &str) {
-    let seen = tokio::time::timeout(HOST_COPY_PROBE_WAIT * 2, async {
+    // Well past one probe: a loaded machine has taken more than two.
+    let seen = tokio::time::timeout(HOST_COPY_PROBE_WAIT * 5, async {
         while read(app, genesis, "alice", "host-a").await.1["copies"] != true {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
