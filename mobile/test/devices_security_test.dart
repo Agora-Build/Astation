@@ -8,11 +8,15 @@ import 'open_target_test.dart'
     show ManagerGateway, controllerOf, launch, openSecurity, securityRow;
 
 const _device = 'phone-device-1';
+const _mac = 'astation-0A1B2C3D-0000-4000-8000-000000000000';
 
 class _Gateway extends ManagerGateway {
   List<ManagerRequestNotice> requests = [];
   String? setup;
   final calls = <String>[];
+
+  /// The trusted devices, in place of the one the base gateway lists.
+  List<TrustedDevice>? devices;
 
   @override
   WorkspaceSnapshot state() {
@@ -34,7 +38,7 @@ class _Gateway extends ManagerGateway {
       managerRequestAvailable: !manager,
       managerSetup: setup,
       managesDeviceList: manager,
-      trustedDevices: manager ? base.trustedDevices : const [],
+      trustedDevices: manager ? devices ?? base.trustedDevices : const [],
       managerRequests: manager ? requests : const [],
       hosts: base.hosts,
       agents: base.agents,
@@ -146,6 +150,54 @@ void main() {
     await tester.tap(find.text('Add a device'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['remove $_device', 'invite']);
+    await gateway.dispose();
+  });
+
+  testWidgets('a device shows Station’s name, and acts on its ID', (
+    tester,
+  ) async {
+    TrustedDevice mac([String name = '']) =>
+        TrustedDevice('1' * 64, '2' * 64, _mac, const ['view'], name: name);
+    final gateway = _Gateway()..devices = [mac('Truck')];
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester);
+    final row = find.byKey(const ValueKey('device-$_mac'));
+    expect(_in(row, 'Truck'), findsOneWidget);
+    expect(find.text(_mac), findsNothing);
+
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.text(_mac), findsNothing);
+    await tester.tap(find.text('Remove device'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['remove $_mac']);
+    await gateway.dispose();
+  });
+
+  testWidgets('a name that arrives later keeps every row where it was', (
+    tester,
+  ) async {
+    TrustedDevice device(String id, [String name = '']) =>
+        TrustedDevice('1' * 64, '2' * 64, id, const ['view'], name: name);
+    final gateway = _Gateway()..devices = [device(_mac), device(_device)];
+    // Large text, so the rows are taller than a list row's smallest height.
+    await launch(tester, gateway, 'account', scale: 1.5);
+    await openSecurity(tester);
+    final first = find.byKey(const ValueKey('device-$_mac'));
+    final second = find.byKey(const ValueKey('device-$_device'));
+    // Without a name the row shows the ID, on one line however long it is.
+    expect(_in(first, _mac), findsOneWidget);
+    expect(tester.getSize(first).height, greaterThan(72));
+    expect(tester.getSize(first).height, tester.getSize(second).height);
+    final before = (tester.getRect(first), tester.getRect(second));
+
+    gateway
+      ..devices = [device(_mac, 'Truck'), device(_device)]
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(_in(first, 'Truck'), findsOneWidget);
+    expect(_in(second, _device), findsOneWidget);
+    expect((tester.getRect(first), tester.getRect(second)), before);
     await gateway.dispose();
   });
 

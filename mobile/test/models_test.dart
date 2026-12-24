@@ -292,6 +292,20 @@ void main() {
       }
     },
   );
+  test('a trusted device takes Station’s name when it is a usable one', () {
+    TrustedDevice device(Object? name) => TrustedDevice.fromJson({
+      'genesis': '1' * 64,
+      'head': '2' * 64,
+      'device': 'astation-a',
+      'roles': ['view'],
+      'name': ?name,
+    });
+    expect(device('Truck').name, 'Truck');
+    for (final bad in [null, 7, 'x' * 129]) {
+      expect(device(bad).name, '', reason: '$bad');
+    }
+  });
+
   test('signed-out state cannot carry live data or authority', () {
     final json = workspace()..['account'] = null;
     expect(() => WorkspaceSnapshot.fromJson(json), throwsFormatException);

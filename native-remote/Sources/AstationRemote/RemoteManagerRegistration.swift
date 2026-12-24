@@ -23,8 +23,22 @@ enum RemoteManagerRegistration {
         return fields
     }
 
+    /// Station's names for the account's devices, by device ID. Labels to show only: Station isn't
+    /// trusted for identity, so nothing may key on a name or check one.
+    static func deviceNames(_ devices: [[String: Any]]) -> [String: String] {
+        var names: [String: String] = [:]
+        for device in devices.prefix(256) {
+            guard let id = device["astation_id"] as? String, let label = device["label"] as? String,
+                  let name = displayNameCheck(input: label.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
+            else { continue }
+            names[id] = name
+        }
+        return names
+    }
+
     static func run(identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
         token: () async throws -> String, check: () throws -> Void, hostFrame: (String) throws -> Void = { _ in },
+        deviceNames: ([String: String]) -> Void = { _ in },
         receive: () async throws -> String, send: (String) async throws -> Void) async throws -> String {
         let deviceID = identity.publicIdentity.deviceID
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -79,6 +93,7 @@ enum RemoteManagerRegistration {
             guard encryption["data_account"] as? String == account, encryption["mode"] as? String == "off",
                   encryption["kid"] is NSNull else { throw RemotePhonePairingError.accountKeysRequired }
         }
+        deviceNames(Self.deviceNames(devices))
         return account
     }
 }

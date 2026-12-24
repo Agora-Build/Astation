@@ -1264,9 +1264,19 @@ class WorkspaceDirectory {
 
 @immutable
 class TrustedDevice {
-  const TrustedDevice(this.genesis, this.head, this.device, this.roles);
+  const TrustedDevice(
+    this.genesis,
+    this.head,
+    this.device,
+    this.roles, {
+    this.name = '',
+  });
   final String genesis, head, device;
   final List<String> roles;
+
+  /// Station's name for the device, or empty. Shown only: Station isn't
+  /// trusted for identity, so every action uses [device].
+  final String name;
 
   factory TrustedDevice.fromJson(Map<String, Object?> json) {
     final genesis = _string(json, 'genesis');
@@ -1283,11 +1293,13 @@ class TrustedDevice {
         )) {
       throw const FormatException('Invalid trusted device.');
     }
+    final name = json['name'];
     return TrustedDevice(
       genesis,
       head,
       _string(json, 'device'),
       List.unmodifiable(roles.cast<String>()),
+      name: name is String && name.length <= 128 ? name : '',
     );
   }
 }
