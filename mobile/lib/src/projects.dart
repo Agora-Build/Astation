@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'account_project.dart';
 import 'account_widgets.dart';
+import 'activity.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
@@ -18,18 +19,19 @@ enum _Tab {
   overview('Overview'),
   credentials('Credentials', ScopedKind.credential),
   memory('Memory', ScopedKind.fact),
-  vault('Vault', ScopedKind.vault);
+  vault('Vault', ScopedKind.vault),
+  activity('Activity');
 
   const _Tab(this.label, [this.kind]);
   final String label;
 
-  /// What the tab lists. Null for Overview.
+  /// What the tab lists. Null for Overview and Activity.
   final ScopedKind? kind;
 }
 
 /// Account › Projects: the project list, and one project's messaging, hosts
-/// and repos, with what its agents can use. Every save in Overview is one
-/// signed device-list change.
+/// and repos, with what its agents can use and what its hosts sent each
+/// other. Every save in Overview is one signed device-list change.
 class ProjectsPage extends StatefulWidget {
   const ProjectsPage({
     super.key,
@@ -385,6 +387,20 @@ class _ProjectsPageState extends State<ProjectsPage> {
           hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
           title: _title,
           onConnection: widget.onConnection,
+        ),
+      ];
+    }
+    if (_tab == _Tab.activity) {
+      return [
+        ...tabs,
+        const SizedBox(height: 16),
+        ProjectActivity(
+          key: ValueKey('activity-${project.id}'),
+          controller: controller,
+          reviewed: widget.reviewed,
+          project: project,
+          hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
+          title: _title,
         ),
       ];
     }
