@@ -166,6 +166,21 @@ pub trait VaultStore: Send + Sync {
         summary: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError>;
+
+    /// A project's sealed repos document (Atem's projects.md, section 3): one copy
+    /// per account and digest. Stores it, or replaces the one stored.
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError>;
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError>;
 }
 
 // ─────────────────────────── In-memory implementation ───────────────────────────
@@ -186,6 +201,8 @@ struct VaultRow {
 #[derive(Clone)]
 pub struct InMemoryVaultStore {
     vaults: Arc<RwLock<HashMap<String, VaultRow>>>,
+    /// Sealed repos documents by (account, digest).
+    project_repos: Arc<RwLock<HashMap<(String, String), String>>>,
     seq: Arc<AtomicI64>,
 }
 
@@ -193,6 +210,7 @@ impl InMemoryVaultStore {
     pub fn new() -> Self {
         Self {
             vaults: Arc::new(RwLock::new(HashMap::new())),
+            project_repos: Arc::new(RwLock::new(HashMap::new())),
             seq: Arc::new(AtomicI64::new(0)),
         }
     }
@@ -416,6 +434,14 @@ impl VaultStore for InMemoryVaultStore {
                 vault.work_session_id = target.to_string();
             }
         }
+        let mut repos = self.project_repos.write().await;
+        let moved: Vec<(String, String)> =
+            repos.keys().filter(|(account, _)| source_set.contains(account.as_str())).cloned().collect();
+        for key in moved {
+            if let Some(sealed) = repos.remove(&key) {
+                repos.entry((target.to_string(), key.1)).or_insert(sealed);
+            }
+        }
         Ok(())
     }
 
@@ -467,6 +493,32 @@ impl VaultStore for InMemoryVaultStore {
         }
         Ok(())
     }
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError> {
+        self.project_repos
+            .write()
+            .await
+            .insert((account.to_string(), repos_hash.to_string()), sealed.to_string());
+        Ok(())
+    }
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError> {
+        Ok(self
+            .project_repos
+            .read()
+            .await
+            .get(&(account.to_string(), repos_hash.to_string()))
+            .cloned())
+    }
+
 }
 
 // ─────────────────────────── Postgres implementation ───────────────────────────
@@ -863,6 +915,38 @@ impl VaultStore for PgVaultStore {
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }
+    async fn put_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+        sealed: &str,
+    ) -> Result<(), VaultError> {
+        sqlx::query(
+            "INSERT INTO project_repos (account_id, repos_hash, sealed) VALUES ($1, $2, $3) \
+             ON CONFLICT (account_id, repos_hash) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()",
+        )
+        .bind(account)
+        .bind(repos_hash)
+        .bind(sealed)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_project_repos(
+        &self,
+        account: &str,
+        repos_hash: &str,
+    ) -> Result<Option<String>, VaultError> {
+        sqlx::query_scalar("SELECT sealed FROM project_repos WHERE account_id = $1 AND repos_hash = $2")
+            .bind(account)
+            .bind(repos_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
 }
 
 /// Row shape for sqlx FromRow mapping of vault_entries.

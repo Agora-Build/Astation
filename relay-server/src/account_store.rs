@@ -1239,6 +1239,33 @@ async fn merge_postgres_data(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
+    merge_project_repos(tx, sources, destination).await
+}
+
+/// Moves the sources' sealed repos documents. One copy per account and digest:
+/// a digest both sides hold names the same document, so the destination's stays.
+pub(crate) async fn merge_project_repos(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    sources: &[String],
+    destination: &str,
+) -> Result<(), AccountError> {
+    sqlx::query(
+        "INSERT INTO project_repos (account_id, repos_hash, sealed, updated_at) \
+         SELECT $1, repos_hash, sealed, updated_at FROM project_repos \
+         WHERE account_id = ANY($2) AND account_id <> $1 \
+         ON CONFLICT (account_id, repos_hash) DO NOTHING",
+    )
+    .bind(destination)
+    .bind(sources)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("DELETE FROM project_repos WHERE account_id = ANY($2) AND account_id <> $1")
+        .bind(destination)
+        .bind(sources)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
     Ok(())
 }
 

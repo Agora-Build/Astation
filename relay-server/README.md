@@ -216,6 +216,18 @@ Authz: in-session callers (same `work_session_id` = bound astation_id) can read 
 write content. Past content writers from another work session can read and update
 the summary, but cannot write content. Others are denied (403).
 
+### Project repos documents (Atem v0.20.0)
+One sealed copy per data account and SHA-256 digest (migration 0065). The
+Station can't read or check the text, and doesn't delete copies yet.
+
+- `PUT /api/project-repos/:repos_hash` (body: the `e1.` text, at most 128 KiB) → `204` - Store the copy, or replace the one stored for that digest. Only a manager's app
+- `GET /api/project-repos/:repos_hash` → `200` with the text, or `404` - Any current host or app device of the account
+
+A host calls with `Authorization: session <session_id>` and `?id=<atem_id>`, an
+app with `Authorization: Bearer <access token>` and `?id=<device id>`. Both are
+judged against the device list at the Station's head: `403` when it doesn't
+name the caller.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
