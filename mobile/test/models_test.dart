@@ -970,7 +970,7 @@ void main() {
   });
   group('a task Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset
-    // host-work-prompt-framing-v1.json (sha256 fc6ed81a…).
+    // host-work-prompt-framing-v1.json (sha256 69858f60…).
     final vector = jsonDecode(
       File('test/fixtures/host-work-prompt-framing-v1.json').readAsStringSync(),
     ) as Map<String, Object?>;
