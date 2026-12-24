@@ -63,6 +63,14 @@ assert.match(vaultRewrite[1], /client_max_body_size\s+16m;/, "the relay's VAULT_
 assert.match(vaultRewrite[1], /proxy_request_buffering\s+off;/, "the relay authenticates before it reads the body");
 assert.match(vaultRewrite[1], /proxy_pass\s+http:\/\/\$station_relay;/);
 
+const credCommit = config.match(
+  /location\s+~\s+\^\/api\/remote\/v1\/logs\/\[0-9a-f\]\+\/cred\/\(commit\|grants\)\$\s*\{([^}]+)\}/,
+);
+assert.ok(credCommit, "a credential commit needs its own body limit");
+assert.match(credCommit[1], /client_max_body_size\s+16m;/, "the relay's MAX_COMMIT");
+assert.match(credCommit[1], /proxy_request_buffering\s+off;/, "the relay checks the login before it reads the body");
+assert.match(credCommit[1], /proxy_pass\s+http:\/\/\$station_relay;/);
+
 console.log("nginx proxy tests passed");
 
 // /metrics is scraped from each relay container directly; it must never be
