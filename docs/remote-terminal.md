@@ -185,7 +185,7 @@ offers **Retry**, **Cancel Removal** or **Later**, as it does after Deny and
 Revoke.
 
 This Mac's name is the computer's own until you choose another: in Settings >
-Security, click **Rename…** beside This Mac. Your phones and other Macs then show
+Devices and Security > This Mac, click **Rename…**. Your phones and other Macs then show
 the new name. It takes up to 64 characters and no Touch ID; an empty name goes
 back to the computer's own.
 

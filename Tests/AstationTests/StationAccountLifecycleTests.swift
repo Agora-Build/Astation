@@ -813,21 +813,77 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertNotEqual(label(socket), "Truck", "an empty name goes back to the computer's")
     }
 
-    func testOnlyThisMacsRowOffersRename() throws {
+    private func settings(_ fixture: StationAccountFixture) -> SettingsWindowController {
         _ = NSApplication.shared
-        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
-        let settings = SettingsWindowController(hubManager: fixture.hub,
-            hotkeyManager: HotkeyManager(defaults: fixture.defaults),
+        return SettingsWindowController(hubManager: fixture.hub, hotkeyManager: HotkeyManager(defaults: fixture.defaults),
             recordingManager: AudioRecordingManager(defaults: fixture.defaults, applicationCatalog: { [] }))
-        func buttons(current: Bool, online: Bool) -> [String] {
-            let device = RelayAccountDevice(astationId: current ? AstationIdentity.shared.id : "other-mac", label: "Truck",
-                dataAccount: "other-data", registeredAt: 1, lastSeenAt: 1, online: online)
-            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            return descendants(settings.accountDeviceRow(device, current: current)).compactMap { ($0 as? NSButton)?.title }
+    }
+
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    func testOnlyThisMacsRowOffersRename() throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let settings = settings(fixture)
+        let rows = AccountDeviceRow.rows(thisMac: "mac", macName: "Truck", registered: [
+            RelayAccountDevice(astationId: "mac", label: "Truck", dataAccount: "mac", registeredAt: 1, lastSeenAt: 1, online: true),
+            RelayAccountDevice(astationId: "phone", label: "Wraith", dataAccount: "mac", registeredAt: 1, lastSeenAt: 1, online: true),
+        ], members: [.init(id: "mac", roles: ["view", "manage"]), .init(id: "phone", roles: ["view", "control"])], lastSeen: { _ in "" })
+        func menu(_ row: AccountDeviceRow) -> [String] {
+            settings.deviceMenu(row).items.filter { !$0.isSeparatorItem }.map(\.title)
         }
-        XCTAssertEqual(buttons(current: true, online: true), ["Rename…"])
-        XCTAssertEqual(buttons(current: false, online: true), ["Merge…"], "each device renames only itself")
-        XCTAssertEqual(buttons(current: false, online: false), ["Merge…", "Remove…"])
+        XCTAssertEqual(menu(rows[0]), ["Rename This Mac…"])
+        XCTAssertEqual(menu(rows[1]), ["Make Manager…", "Remove Device…"], "each device renames only itself")
+
+        let views = descendants(settings.deviceRowView(rows[1]))
+        XCTAssertEqual(views.compactMap { ($0 as? NSTextField)?.stringValue }, ["Wraith", "Online", "Can control agents"])
+        XCTAssertEqual(views.compactMap { ($0 as? NSButton)?.accessibilityLabel() }, ["More for Wraith"])
+        let waiting = AccountDeviceRow(id: "tablet", name: "iPad", thisMac: false, role: .view, presence: "Last seen 2 hr. ago",
+            note: "Removing this device didn't finish.", actions: [])
+        XCTAssertEqual(descendants(settings.deviceRowView(waiting)).compactMap { ($0 as? NSTextField)?.stringValue },
+            ["iPad", "Last seen 2 hr. ago · Removing this device didn't finish.", "View only"])
+        XCTAssertTrue(descendants(settings.deviceRowView(waiting)).allSatisfy { !($0 is NSButton) }, "nothing to choose, so no menu")
+    }
+
+    func testDevicesAndSecurityHasFourTabsAndShowsOneAtATime() throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let settings = settings(fixture)
+        let page = settings.makeSecurityView()
+        let views = descendants(page)
+        XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "Devices and Security" })
+        let tabs = try XCTUnwrap(views.compactMap { $0 as? NSSegmentedControl }.first)
+        XCTAssertEqual((0..<tabs.segmentCount).map { tabs.label(forSegment: $0) }, ["Devices", "Encryption", "Recovery", "This Mac"])
+        let panes = page.subviews.filter { $0 is NSScrollView }
+        XCTAssertEqual(panes.count, 4)
+        func titles(_ pane: NSView) -> [String] {
+            descendants(pane).compactMap { $0 as? NSButton }.filter { !$0.isHidden && !$0.title.isEmpty }.map(\.title)
+        }
+        XCTAssertEqual(panes.map(\.isHidden), [false, true, true, true])
+        XCTAssertEqual(titles(panes[0]), ["Add Phone or Tablet…"], "no Refresh, and each device's actions are in its own menu")
+        XCTAssertEqual(titles(panes[1]), ["Change Key…"], "Leave Rows Behind shows only when a key change is stuck")
+        XCTAssertEqual(titles(panes[2]),
+            ["Set Up Account Security…", "Show Recovery Key…", "Restore Account…", "Restore Encryption Key…"])
+        XCTAssertEqual(titles(panes[3]), ["Rename…", "Manage Host Senders…", "Review Control Activity…"],
+            "a repair shows only when it is needed; Host Sending Access stays until Projects ships")
+
+        tabs.selectedSegment = 2
+        XCTAssertTrue(tabs.sendAction(tabs.action, to: tabs.target))
+        XCTAssertEqual(panes.map(\.isHidden), [true, true, false, true])
+    }
+
+    func testADeviceAskingToBeAManagerShowsALineAtTheTopOfDevices() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        let settings = settings(fixture)
+        let page = settings.makeSecurityView()
+        func reviews() -> [String] {
+            descendants(page).compactMap { $0 as? NSButton }.filter { $0.title == "Review…" && !$0.isHiddenOrHasHiddenAncestor }
+                .compactMap { $0.accessibilityLabel() }
+        }
+        XCTAssertEqual(reviews(), [])
+        fixture.hub.managerRequests = [ManagerRequestNotice(id: "request-a", name: "Wraith", device: "phone")]
+        try await waitUntil { reviews() == ["Review Wraith’s manager request"] }
+        XCTAssertTrue(descendants(page).contains { ($0 as? NSTextField)?.stringValue == "Wraith asks to be a manager." })
+        fixture.hub.managerRequests = []
+        try await waitUntil { reviews().isEmpty }
     }
 
     func testARenameWhileRegisteringSendsTheNewNameAfterTheAck() async throws {

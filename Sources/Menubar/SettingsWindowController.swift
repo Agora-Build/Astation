@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import Foundation
 import AstationRemote
 
@@ -22,7 +23,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private lazy var accountController = AccountSettingsViewController(hub: hubManager)
     private lazy var integrationController = MainActor.assumeIsolated {
         IntegrationApprovalViewController(hub: hubManager, openSecurity: { [weak self] in
-            self?.tabView?.selectTabViewItem(withIdentifier: "security")
+            // Set Up Account Security lives with the Recovery Kit.
+            self?.showSecurity(.recovery)
         })
     }
     private let shortcutsController: KeyboardShortcutsViewController
@@ -50,11 +52,20 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
     private var managerAccessWindow: ManagerAccessWindowController?
     private var managerOfferWindow: ManagerOfferWindowController?
-    private var removeDeviceButton: NSButton?
-    private var trustedDeviceStatusLabel: NSTextField?
+    private var securityTabControl: NSSegmentedControl?
+    private var securityPanes: [NSView] = []
+    private var managerRequestStack: NSStackView?
+    private var managerRequestsSubscription: AnyCancellable?
+    private var deviceStack: NSStackView?
+    private var devicesStatusLabel: NSTextField?
+    private var devicesTimer: Timer?
+    /// The last device action's progress or result, in place of Station's own message.
+    private var deviceMessage: (text: String, isError: Bool)?
+    private var finishingDeviceRemoval = false
     private var finishHostRemovalButton: NSButton?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
+    private var thisMacNameLabel: NSTextField?
     private var relayIdentityKeyStatusLabel: NSTextField?
     private var relayIdentityKeyRetryButton: NSButton?
     private var relayIdentityKeyRepairButton: NSButton?
@@ -62,12 +73,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var relayIdentityKeyReconnectButton: NSButton?
     private var relayIdentityKeyAuthorizationPending = false
     private var relayIdentityKeyActionMessage: String?
-    private var relayAccountStack: NSStackView?
-    private var relayAccountStatusLabel: NSTextField?
-    private var leaveGroupButton: NSButton?
     private var encryptionStatusLabel: NSTextField?
-    private var encryptionRotateButton: NSButton?
+    private var encryptionChangeButton: NSButton?
     private var encryptionShowButton: NSButton?
+    private var recoveryKeyDetailLabel: NSTextField?
     private var encryptionLeaveRowsButton: NSButton?
     private var pendingEncryptionRecoveryKey: String?
     /// The last key action's progress or error, under the key status.
@@ -111,14 +120,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             if tabView?.selectedTabViewItem?.identifier as? String == "integrations" {
                 MainActor.assumeIsolated { integrationController.refreshForDisplay() }
             }
-            renderRelayAccountState()
+            renderDevices()
             hubManager.requestRelayAccountState()
             renderEncryptionState()
             renderRelayIdentityKeyState()
             hubManager.requestRelayEncryptionState()
-            MainActor.assumeIsolated { renderTrustedDeviceRemoval(); renderHostRemoval() }
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            securityShown()
             return
         }
 
@@ -167,7 +176,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             tabs.addTabViewItem(dictation)
         }
         let security = NSTabViewItem(identifier: "security")
-        security.label = "Security"
+        security.label = "Devices and Security"
         security.view = makeSecurityView()
         tabs.addTabViewItem(security)
         let about = NSTabViewItem(identifier: "about")
@@ -503,10 +512,50 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         Log.info("Network changed - IP updated in settings UI")
     }
 
-    // MARK: - Security
+    // MARK: - Devices and Security
 
-    private func makeSecurityView() -> NSView {
+    func makeSecurityView() -> NSView {
         let container = NSView()
+        let title = NSTextField(labelWithString: "Devices and Security")
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        let control = NSSegmentedControl(labels: SecurityTab.allCases.map(\.label), trackingMode: .selectOne,
+            target: self, action: #selector(securityTabChosen(_:)))
+        control.setAccessibilityLabel("Devices and Security section")
+        securityTabControl = control
+        let header = NSStackView(views: [title, control])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 12
+        securityPanes = [makeDevicesPane(), makeEncryptionPane(), makeRecoveryPane(), makeThisMacPane()]
+        for view in [header] + securityPanes {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
+            header.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            header.widthAnchor.constraint(equalToConstant: 410)
+        ] + securityPanes.flatMap { pane in [
+            pane.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            pane.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            pane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            pane.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ] })
+        managerRequestsSubscription = hubManager.$managerRequests.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.renderManagerRequests($0) }
+        selectSecurityTab(.devices)
+
+        renderRelayIdentityKeyState()
+        renderDevices()
+        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval() }
+        hubManager.requestRelayAccountState()
+        renderEncryptionState()
+        hubManager.requestRelayEncryptionState()
+        return container
+    }
+
+    /// One tab's scrolling column, as wide as the other pages' text.
+    private func securityColumn() -> (pane: NSView, content: NSStackView) {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -515,18 +564,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 10
-        content.edgeInsets = NSEdgeInsets(top: 24, left: 20, bottom: 24, right: 20)
+        content.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 24, right: 20)
         document.addSubview(content)
         scroll.documentView = document
-        container.addSubview(scroll)
-        for view in [scroll, document, content] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-        }
+        for view in [document, content] { view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: container.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
@@ -538,190 +580,221 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             content.widthAnchor.constraint(equalToConstant: 450)
         ])
+        return (scroll, content)
+    }
 
-        content.addArrangedSubview(sectionTitle("Relay Device Key"))
-        content.addArrangedSubview(wrappingInfo(
-            "This Mac uses its device key to verify with the relay. Repair is available only when the stored key cannot be used; it keeps your Astation ID, pairings, and account data."
-        ))
-        let keyStatus = NSTextField(wrappingLabelWithString: "")
-        keyStatus.font = .systemFont(ofSize: 12, weight: .medium)
-        keyStatus.translatesAutoresizingMaskIntoConstraints = false
-        keyStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        relayIdentityKeyStatusLabel = keyStatus
-        content.addArrangedSubview(keyStatus)
-        let keyActions = NSStackView()
-        keyActions.orientation = .horizontal
-        keyActions.spacing = 8
-        let retryKey = NSButton(title: "Retry Key Access", target: self, action: #selector(retryRelayIdentityKey))
-        let repairKey = NSButton(title: "Repair Device Key...", target: self, action: #selector(repairRelayIdentityKey))
-        for button in [retryKey, repairKey] {
-            button.bezelStyle = .rounded
-            keyActions.addArrangedSubview(button)
+    @objc private func securityTabChosen(_ sender: NSSegmentedControl) {
+        guard let tab = SecurityTab(rawValue: sender.selectedSegment) else { return }
+        selectSecurityTab(tab)
+    }
+
+    private func selectSecurityTab(_ tab: SecurityTab) {
+        securityTabControl?.selectedSegment = tab.rawValue
+        for (index, pane) in securityPanes.enumerated() { pane.isHidden = index != tab.rawValue }
+        securityShown()
+    }
+
+    private var shownSecurityTab: SecurityTab? {
+        guard window?.isVisible == true, tabView?.selectedTabViewItem?.identifier as? String == "security" else { return nil }
+        return securityPanes.firstIndex { !$0.isHidden }.flatMap(SecurityTab.init(rawValue:))
+    }
+
+    /// Devices keeps itself current while it shows: Station is asked again every few seconds, and a removal
+    /// Station never answered is finished without asking.
+    private func securityShown() {
+        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval() }
+        guard shownSecurityTab == .devices else { return }
+        hubManager.requestRelayAccountState()
+        renderDevices()
+        MainActor.assumeIsolated { finishDeviceRemoval() }
+        guard devicesTimer == nil else { return }
+        // The default run loop mode: rows aren't rebuilt under an open menu or alert.
+        devicesTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] timer in
+            guard let self, self.shownSecurityTab == .devices else {
+                timer.invalidate()
+                self?.devicesTimer = nil
+                return
+            }
+            self.hubManager.requestRelayAccountState()
+            self.renderDevices()
         }
-        relayIdentityKeyRetryButton = retryKey
-        relayIdentityKeyRepairButton = repairKey
-        content.addArrangedSubview(keyActions)
-        let resetTrust = NSButton(title: "Recover Relay Trust...", target: self,
-                                  action: #selector(resetRelayIdentityTrust))
-        resetTrust.bezelStyle = .rounded
-        relayIdentityTrustResetButton = resetTrust
-        content.addArrangedSubview(resetTrust)
-        let reconnectKey = NSButton(title: "Complete Relay Reset...", target: self,
-                                    action: #selector(reconnectAfterRelayIdentityKeyRepair))
-        reconnectKey.bezelStyle = .rounded
-        relayIdentityKeyReconnectButton = reconnectKey
-        content.addArrangedSubview(reconnectKey)
-        content.addArrangedSubview(separator())
+    }
 
-        content.addArrangedSubview(sectionTitle("End-to-End Encryption"))
-        content.addArrangedSubview(wrappingInfo(
-            "Encrypt memory, skill files, and vault content before it reaches the relay. Only this Mac, paired Atems, and your separate encryption recovery key can unlock it."
-        ))
-        let encryptionStatus = NSTextField(wrappingLabelWithString: AtemKeyStatus.unavailable.text)
-        encryptionStatus.font = .systemFont(ofSize: 12, weight: .medium)
-        encryptionStatus.translatesAutoresizingMaskIntoConstraints = false
-        encryptionStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        content.addArrangedSubview(encryptionStatus)
-        encryptionStatusLabel = encryptionStatus
+    private func labelled(_ text: String, size: CGFloat = 11, color: NSColor = .secondaryLabelColor) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: size)
+        label.textColor = color
+        return label
+    }
 
-        let encryptionActions = NSStackView()
-        encryptionActions.orientation = .horizontal
-        encryptionActions.spacing = 8
-        let rotate = NSButton(title: "Rotate Key…", target: self, action: #selector(rotateEncryptionKey))
-        let show = NSButton(title: "Show Recovery Key…", target: self, action: #selector(showEncryptionRecoveryKey))
-        // The first key comes with the account's backup, and an account never leaves On.
-        for button in [rotate, show] {
-            button.bezelStyle = .rounded
-            encryptionActions.addArrangedSubview(button)
+    /// A title over a detail line, with its action at the trailing edge.
+    private func actionRow(title: NSTextField, detail: NSTextField, trailing: [NSView]) -> NSView {
+        title.font = .systemFont(ofSize: 13)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let text = NSStackView(views: [title, detail])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for view in trailing {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        encryptionRotateButton = rotate
-        encryptionShowButton = show
-        let leaveRows = NSButton(title: "Leave Rows Behind…", target: self, action: #selector(leaveEncryptionRowsBehind))
-        leaveRows.bezelStyle = .rounded
+        let row = NSStackView(views: [text] + trailing)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.distribution = .fill
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        return row
+    }
+
+    private func roundedButton(_ title: String, _ action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
+    }
+
+    // MARK: Devices
+
+    private func makeDevicesPane() -> NSView {
+        let (pane, content) = securityColumn()
+        let requests = NSStackView()
+        requests.orientation = .vertical
+        requests.alignment = .leading
+        requests.spacing = 8
+        requests.isHidden = true
+        managerRequestStack = requests
+        content.addArrangedSubview(requests)
+        content.addArrangedSubview(wrappingInfo(
+            "Macs, phones and tablets on your account. A manager can pair hosts, add or remove devices and unlock credentials."
+        ))
+        content.addArrangedSubview(roundedButton("Add Phone or Tablet…", #selector(showDeviceEnrollment)))
+        let devices = NSStackView()
+        devices.orientation = .vertical
+        devices.alignment = .leading
+        devices.spacing = 8
+        devices.translatesAutoresizingMaskIntoConstraints = false
+        devices.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        deviceStack = devices
+        content.addArrangedSubview(devices)
+        let status = labelled("")
+        status.translatesAutoresizingMaskIntoConstraints = false
+        status.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        devicesStatusLabel = status
+        content.addArrangedSubview(status)
+        return pane
+    }
+
+    // MARK: Encryption
+
+    private func makeEncryptionPane() -> NSView {
+        let (pane, content) = securityColumn()
+        content.addArrangedSubview(wrappingInfo(
+            "Memory, vaults and skills are encrypted before they leave your devices. Station can’t read them. "
+                + "Only your devices, your paired hosts and your encryption recovery key can open them."
+        ))
+        content.addArrangedSubview(sectionTitle("Account Key"))
+        let status = NSTextField(wrappingLabelWithString: AtemKeyStatus.unavailable.text)
+        status.font = .systemFont(ofSize: 12, weight: .medium)
+        status.translatesAutoresizingMaskIntoConstraints = false
+        status.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        content.addArrangedSubview(status)
+        encryptionStatusLabel = status
+        content.addArrangedSubview(wrappingInfo("The key changes by itself when you remove a device or host."))
+        let change = roundedButton("Change Key…", #selector(rotateEncryptionKey))
+        encryptionChangeButton = change
+        let leaveRows = roundedButton("Leave Rows Behind…", #selector(leaveEncryptionRowsBehind))
         leaveRows.isHidden = true
-        encryptionActions.addArrangedSubview(leaveRows)
         encryptionLeaveRowsButton = leaveRows
-        content.addArrangedSubview(encryptionActions)
+        let actions = NSStackView(views: [change, leaveRows])
+        actions.orientation = .horizontal
+        actions.spacing = 8
+        content.addArrangedSubview(actions)
+        return pane
+    }
 
-        let restoreEncryption = NSButton(
-            title: "Restore Encryption Key…",
-            target: self,
-            action: #selector(restoreEncryptionKey)
-        )
-        restoreEncryption.bezelStyle = .rounded
-        content.addArrangedSubview(restoreEncryption)
-        content.addArrangedSubview(separator())
+    // MARK: Recovery
 
-        let accountTitle = sectionTitle("Astations on Your Agora.Build Account")
-        content.addArrangedSubview(accountTitle)
+    private func makeRecoveryPane() -> NSView {
+        let (pane, content) = securityColumn()
         content.addArrangedSubview(wrappingInfo(
-            "Each Mac keeps separate data until you choose Merge. An online Mac must approve; a lost or offline Mac requires a fresh Agora.Build sign-in and a notified 24-hour wait."
+            "For when you lose your devices. Keep both of these somewhere other than this Mac."
         ))
-        let accountStack = NSStackView()
-        accountStack.orientation = .vertical
-        accountStack.alignment = .leading
-        accountStack.spacing = 8
-        accountStack.translatesAutoresizingMaskIntoConstraints = false
-        accountStack.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        content.addArrangedSubview(accountStack)
-        relayAccountStack = accountStack
-
-        let accountActions = NSStackView()
-        accountActions.orientation = .horizontal
-        accountActions.spacing = 8
-        let refresh = NSButton(title: "Refresh", target: self, action: #selector(refreshRelayAccount))
-        refresh.bezelStyle = .rounded
-        let leave = NSButton(title: "Leave Shared Group…", target: self, action: #selector(leaveRelayGroup))
-        leave.bezelStyle = .rounded
-        leaveGroupButton = leave
-        accountActions.addArrangedSubview(refresh)
-        accountActions.addArrangedSubview(leave)
-        content.addArrangedSubview(accountActions)
-
-        let accountStatus = NSTextField(wrappingLabelWithString: "")
-        accountStatus.font = .systemFont(ofSize: 11)
-        accountStatus.textColor = .secondaryLabelColor
-        accountStatus.translatesAutoresizingMaskIntoConstraints = false
-        accountStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        relayAccountStatusLabel = accountStatus
-        content.addArrangedSubview(accountStatus)
+        content.addArrangedSubview(sectionTitle("Save Now"))
+        let kitDetail = labelled("Gets your account back if every manager is lost.")
+        let kit = roundedButton("Set Up Account Security…", #selector(showRecoveryKit))
+        recoverySetupButton = kit
+        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Recovery Kit"), detail: kitDetail, trailing: [kit]))
+        let keyDetail = labelled("")
+        recoveryKeyDetailLabel = keyDetail
+        let showKey = roundedButton("Show Recovery Key…", #selector(showEncryptionRecoveryKey))
+        encryptionShowButton = showKey
+        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Encryption recovery key"), detail: keyDetail,
+            trailing: [showKey]))
         content.addArrangedSubview(separator())
-
-        content.addArrangedSubview(sectionTitle("Trusted Phones and Tablets"))
-        content.addArrangedSubview(wrappingInfo(
-            "Scan a private setup code from this Mac, compare it on your phone, then approve the device's permissions."
-        ))
-        let addDevice = NSButton(title: "Add Phone or Tablet...", target: self, action: #selector(showDeviceEnrollment))
-        addDevice.bezelStyle = .rounded
-        content.addArrangedSubview(addDevice)
-        let managerRequests = NSButton(title: "Review Manager Requests...", target: self, action: #selector(showManagerRequests))
-        managerRequests.bezelStyle = .rounded
-        content.addArrangedSubview(managerRequests)
-        let managerOffer = NSButton(title: "Offer Manager Access...", target: self, action: #selector(showManagerOffer))
-        managerOffer.bezelStyle = .rounded
-        content.addArrangedSubview(managerOffer)
-        let removeDevice = NSButton(title: "Remove a Device...", target: self, action: #selector(removeTrustedDevice))
-        removeDevice.bezelStyle = .rounded
-        removeDeviceButton = removeDevice
-        content.addArrangedSubview(removeDevice)
-        let deviceStatus = NSTextField(wrappingLabelWithString: "")
-        deviceStatus.font = .systemFont(ofSize: 11)
-        deviceStatus.textColor = .secondaryLabelColor
-        deviceStatus.translatesAutoresizingMaskIntoConstraints = false
-        deviceStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        trustedDeviceStatusLabel = deviceStatus
-        content.addArrangedSubview(deviceStatus)
-        content.addArrangedSubview(separator())
-
-        content.addArrangedSubview(sectionTitle("Host Sending Access"))
-        content.addArrangedSubview(wrappingInfo("Review which Atem hosts can send agent work to each other, and revoke or readmit a sender."))
-        let hostAccess = NSButton(title: "Manage Host Senders...", target: self, action: #selector(showHostSenderAccess))
-        hostAccess.bezelStyle = .rounded
-        content.addArrangedSubview(hostAccess)
-        let controlActivity = NSButton(title: "Review Control Activity...", target: self, action: #selector(showControlActivity))
-        controlActivity.bezelStyle = .rounded
-        content.addArrangedSubview(controlActivity)
-        let finishHostRemoval = NSButton(title: "", target: self, action: #selector(finishHostRemoval))
-        finishHostRemoval.bezelStyle = .rounded
-        finishHostRemoval.isHidden = true
-        finishHostRemovalButton = finishHostRemoval
-        content.addArrangedSubview(finishHostRemoval)
-        content.addArrangedSubview(separator())
-
-        content.addArrangedSubview(sectionTitle("Account Recovery"))
-        content.addArrangedSubview(wrappingInfo(
-            "Set up this Mac's signed device list before approving integrations. Save the Recovery Kit somewhere off this Mac so you can restore encrypted data if trusted devices are lost."
-        ))
-        let idLabel = NSTextField(labelWithString: "Astation ID: \(RecoveryKit.masked(AstationIdentity.shared.id))")
-        idLabel.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        content.addArrangedSubview(idLabel)
-        let showButton = NSButton(title: "Set Up Account Security…", target: self, action: #selector(showRecoveryKit))
-        recoverySetupButton = showButton
-        showButton.bezelStyle = .rounded
-        content.addArrangedSubview(showButton)
-        content.addArrangedSubview(separator())
-
-        content.addArrangedSubview(sectionTitle("Restore on a New Mac"))
-        content.addArrangedSubview(wrappingInfo(
-            "Sign in to the same account and import your Recovery Kit v2. A reachable trusted Atem confirms the current device list. Your replacement device then needs manager approval or the recovery waiting period."
-        ))
-        let restoreButton = NSButton(title: "Restore Account…", target: self, action: #selector(restoreAccount))
-        restoreButton.bezelStyle = .rounded
-        content.addArrangedSubview(restoreButton)
+        content.addArrangedSubview(sectionTitle("Restore"))
+        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Restore an account"), detail: labelled(
+            "On a new Mac, with your Recovery Kit. Sign in to the same account first. A paired host confirms the device "
+                + "list; then another manager approves this Mac, or the waiting period passes."),
+            trailing: [roundedButton("Restore Account…", #selector(restoreAccount))]))
+        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Restore the encryption key"), detail: labelled(
+            "With your encryption recovery key. It starts with AEK1 and is not the Recovery Kit."),
+            trailing: [roundedButton("Restore Encryption Key…", #selector(restoreEncryptionKey))]))
         let status = NSTextField(wrappingLabelWithString: "")
         status.font = NSFont.systemFont(ofSize: 11)
         status.translatesAutoresizingMaskIntoConstraints = false
         status.widthAnchor.constraint(equalToConstant: 410).isActive = true
         content.addArrangedSubview(status)
         recoveryStatusLabel = status
+        return pane
+    }
 
-        renderRelayIdentityKeyState()
-        renderRelayAccountState()
-        MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval(); renderHostRemoval() }
-        hubManager.requestRelayAccountState()
-        renderEncryptionState()
-        hubManager.requestRelayEncryptionState()
-        return container
+    // MARK: This Mac
+
+    private func makeThisMacPane() -> NSView {
+        let (pane, content) = securityColumn()
+        content.addArrangedSubview(wrappingInfo(
+            "This Mac’s name, and the checks it does by itself. A repair button appears here only when something is wrong."
+        ))
+        let name = NSTextField(labelWithString: "")
+        thisMacNameLabel = name
+        let rename = roundedButton("Rename…", #selector(renameThisMac))
+        rename.setAccessibilityLabel("Rename This Mac")
+        content.addArrangedSubview(actionRow(title: name,
+            detail: labelled("This Mac’s name, as your phones and other Macs show it."), trailing: [rename]))
+        let keyStatus = labelled("")
+        relayIdentityKeyStatusLabel = keyStatus
+        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Station"), detail: keyStatus, trailing: []))
+        let retryKey = roundedButton("Retry Key Access", #selector(retryRelayIdentityKey))
+        let repairKey = roundedButton("Repair Device Key…", #selector(repairRelayIdentityKey))
+        let resetTrust = roundedButton("Recover Relay Trust…", #selector(resetRelayIdentityTrust))
+        let reconnectKey = roundedButton("Complete Relay Reset…", #selector(reconnectAfterRelayIdentityKeyRepair))
+        relayIdentityKeyRetryButton = retryKey
+        relayIdentityKeyRepairButton = repairKey
+        relayIdentityTrustResetButton = resetTrust
+        relayIdentityKeyReconnectButton = reconnectKey
+        for repair in [retryKey, repairKey, resetTrust, reconnectKey] { content.addArrangedSubview(repair) }
+        let finishHostRemoval = roundedButton("", #selector(finishHostRemoval))
+        finishHostRemoval.isHidden = true
+        finishHostRemovalButton = finishHostRemoval
+        content.addArrangedSubview(finishHostRemoval)
+        let idLabel = NSTextField(labelWithString: "Astation ID: \(RecoveryKit.masked(AstationIdentity.shared.id))")
+        idLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        idLabel.textColor = .secondaryLabelColor
+        content.addArrangedSubview(idLabel)
+        content.addArrangedSubview(separator())
+
+        // Goes when Projects ships.
+        content.addArrangedSubview(sectionTitle("Host Sending Access"))
+        content.addArrangedSubview(wrappingInfo("Review which Atem hosts can send agent work to each other, and revoke or readmit a sender."))
+        content.addArrangedSubview(roundedButton("Manage Host Senders…", #selector(showHostSenderAccess)))
+        content.addArrangedSubview(roundedButton("Review Control Activity…", #selector(showControlActivity)))
+        return pane
     }
 
     @objc private func relayIdentityKeyChanged() {
@@ -730,13 +803,19 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     private func renderRelayIdentityKeyState() {
-        relayIdentityKeyStatusLabel?.stringValue = relayIdentityKeyActionMessage ?? hubManager.relayIdentityStatusMessage
-            ?? (hubManager.identityRelayVerified ? "This Mac's relay device key is verified." : "Waiting for relay verification.")
+        thisMacNameLabel?.stringValue = hubManager.thisMacName ?? "This Mac"
+        let problem = relayIdentityKeyActionMessage ?? hubManager.relayIdentityStatusMessage
+        relayIdentityKeyStatusLabel?.stringValue = problem
+            ?? (hubManager.identityRelayVerified ? "This Mac’s device key is verified." : "Waiting for Station to verify this Mac.")
+        relayIdentityKeyStatusLabel?.textColor = problem == nil ? .secondaryLabelColor : .systemOrange
         let busy = relayIdentityKeyAuthorizationPending || hubManager.relayIdentityKeyIsBusy
+        // A repair shows only while it is needed.
+        relayIdentityKeyRetryButton?.isHidden = problem == nil
         relayIdentityKeyRetryButton?.isEnabled = !busy
-        relayIdentityKeyRepairButton?.isEnabled = !busy && hubManager.relayIdentityKeyCanRepair
+        relayIdentityKeyRepairButton?.isHidden = !hubManager.relayIdentityKeyCanRepair
+        relayIdentityKeyRepairButton?.isEnabled = !busy
         relayIdentityTrustResetButton?.isHidden = !hubManager.relayIdentityKeyCanResetRelayTrust
-        relayIdentityTrustResetButton?.isEnabled = !busy && hubManager.relayIdentityKeyCanResetRelayTrust
+        relayIdentityTrustResetButton?.isEnabled = !busy
         relayIdentityKeyReconnectButton?.isHidden = !hubManager.relayIdentityKeyRepairPending
         relayIdentityKeyReconnectButton?.isEnabled = !busy && hubManager.relayIdentityKeyCanReconnectAfterRepair
     }
@@ -857,11 +936,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func renderEncryptionState() {
         guard let label = encryptionStatusLabel else { return }
-        let status = MainActor.assumeIsolated { hubManager.accountKeyStatus() }
-        label.stringValue = status.text
-        let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
-        if let message = encryptionMessage ?? (stale ? AtemKeyStatus.staleRecoveryKeyText : nil)
-            ?? hubManager.relayEncryptionStatusMessage {
+        let (status, hosts) = MainActor.assumeIsolated { hubManager.accountKeyReading() }
+        label.stringValue = status.line(hosts: hosts)
+        if let message = encryptionMessage ?? hubManager.relayEncryptionStatusMessage {
             label.stringValue += "\n\(message)"
         }
         let hasKey: Bool
@@ -869,9 +946,13 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         case .unavailable, .noKey: hasKey = false
         default: hasKey = true
         }
-        encryptionRotateButton?.isEnabled = hasKey && !rotatingKey
+        encryptionChangeButton?.isEnabled = hasKey && !rotatingKey
         encryptionShowButton?.isEnabled = hasKey
         encryptionLeaveRowsButton?.isHidden = Self.rowsToLeave(status) == nil
+        let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
+        recoveryKeyDetailLabel?.stringValue = stale ? AtemKeyStatus.staleRecoveryKeyText
+            : "Opens your encrypted memory, vaults and skills."
+        recoveryKeyDetailLabel?.textColor = stale ? .systemOrange : .secondaryLabelColor
     }
 
     /// The kid and row count the owner can choose to leave behind: a rotation whose hosts report rows they can't move.
@@ -899,7 +980,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         renderEncryptionState()
     }
 
-    /// The same rotation a removal starts, after the owner confirms the new backup.
+    /// The same change a removal starts.
     @objc private func rotateEncryptionKey() {
         rotatingKey = true
         encryptionMessage = "Saving the encrypted recovery backup..."
@@ -909,7 +990,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 // The separately saved recovery key doesn't open data under the new key.
                 encryptionMessage = try await hubManager.rotateAccountKey() == nil
                     ? AstationKeyRotationError.superseded.localizedDescription
-                    : "Key rotated. Show the recovery key to save the new one."
+                    : "Key changed. Save the new encryption recovery key from Recovery."
             } catch {
                 encryptionMessage = error.localizedDescription
             }
@@ -976,86 +1057,117 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     @objc private func relayAccountChanged() {
-        DispatchQueue.main.async { [weak self] in self?.renderRelayAccountState() }
+        DispatchQueue.main.async { [weak self] in self?.renderDevices() }
     }
 
-    @objc private func refreshRelayAccount() {
-        Task { @MainActor in
-            do {
-                try await hubManager.prepareAccountSecurityAccess()
-                hubManager.requestRelayAccountState()
-            } catch { setRecoveryStatus(error.localizedDescription, isError: true) }
-        }
-    }
-
-    private func renderRelayAccountState() {
-        guard let stack = relayAccountStack else { return }
+    private func renderDevices() {
+        guard let stack = deviceStack else { return }
         for view in stack.arrangedSubviews {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        let currentId = AstationIdentity.shared.id
-        let devices = hubManager.relayAccountDevices
-        guard !devices.isEmpty else {
+        let rows = MainActor.assumeIsolated { hubManager.accountDeviceRows(lastSeen: relativeTime) }
+        if rows.isEmpty {
             stack.addArrangedSubview(wrappingInfo(
                 hubManager.accountAuth.configuration == nil
                     ? "Relay account access is not configured in this build. Device management and online recovery are unavailable."
                     : hubManager.signedInAccount == nil
                     ? "Sign in to Agora.Build in Account to register this Mac."
-                    : "Waiting for the relay to register this Mac…"
+                    : "Waiting for Station to register this Mac…"
             ))
-            leaveGroupButton?.isEnabled = false
-            relayAccountStatusLabel?.stringValue = hubManager.relayAccountStatusMessage ?? ""
-            return
         }
-
-        let current = devices.first { $0.astationId == currentId }
-        leaveGroupButton?.isEnabled = current.map { $0.dataAccount != currentId } ?? false
-        for device in devices {
-            stack.addArrangedSubview(accountDeviceRow(device, current: device.astationId == currentId))
+        for row in rows {
+            stack.addArrangedSubview(separator())
+            stack.addArrangedSubview(deviceRowView(row))
         }
         for request in hubManager.relayMergeRequests {
+            stack.addArrangedSubview(separator())
             stack.addArrangedSubview(mergeRequestRow(request))
         }
-        relayAccountStatusLabel?.stringValue = hubManager.relayAccountStatusMessage ?? ""
+        devicesStatusLabel?.stringValue = deviceMessage?.text ?? hubManager.relayAccountStatusMessage ?? ""
+        devicesStatusLabel?.textColor = deviceMessage?.isError == true ? .systemRed : .secondaryLabelColor
+        renderRelayIdentityKeyState()
     }
 
-    func accountDeviceRow(_ device: RelayAccountDevice, current: Bool) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 410).isActive = true
+    private func setDevicesStatus(_ message: String, isError: Bool) {
+        deviceMessage = message.isEmpty ? nil : (message, isError)
+        devicesStatusLabel?.stringValue = message.isEmpty ? hubManager.relayAccountStatusMessage ?? "" : message
+        devicesStatusLabel?.textColor = isError ? .systemRed : .secondaryLabelColor
+    }
 
-        let state = current ? "This Mac" : (device.online ? "Online" : "Last seen \(relativeTime(device.lastSeenAt))")
-        let text = NSTextField(wrappingLabelWithString:
-            "\(device.label)  ·  \(state)\n\(RecoveryKit.masked(device.astationId))  ·  \(device.dataAccount.hasPrefix("group-") ? "shared data" : "own data")")
-        text.font = .systemFont(ofSize: 11)
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        row.addArrangedSubview(text)
+    /// A line at the top of Devices for each device asking to be a manager; nothing while none asks.
+    private func renderManagerRequests(_ requests: [ManagerRequestNotice]) {
+        guard let stack = managerRequestStack else { return }
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for request in requests {
+            let title = NSTextField(labelWithString: "\(request.name) asks to be a manager.")
+            title.toolTip = request.device
+            let review = roundedButton("Review…", #selector(showManagerRequests))
+            review.setAccessibilityLabel("Review \(request.name)’s manager request")
+            stack.addArrangedSubview(actionRow(title: title,
+                detail: labelled("Enter the code it shows to approve it."), trailing: [review]))
+        }
+        stack.isHidden = requests.isEmpty
+    }
 
-        if current {
-            let rename = NSButton(title: "Rename…", target: self, action: #selector(renameThisMac))
-            rename.bezelStyle = .rounded
-            rename.setAccessibilityLabel("Rename This Mac")
-            row.addArrangedSubview(rename)
-        } else {
-            let mine = hubManager.relayAccountDevices.first { $0.astationId == AstationIdentity.shared.id }
-            if mine?.dataAccount != device.dataAccount {
-                let merge = SettingsActionButton(title: "Merge…", target: self, action: #selector(mergeRelayAstation(_:)))
-                merge.bezelStyle = .rounded
-                merge.payload = device.astationId
-                row.addArrangedSubview(merge)
-            }
-            if !device.online {
-                let remove = SettingsActionButton(title: "Remove…", target: self, action: #selector(removeRelayAstation(_:)))
-                remove.bezelStyle = .rounded
-                remove.payload = device.astationId
-                row.addArrangedSubview(remove)
+    func deviceRowView(_ row: AccountDeviceRow) -> NSView {
+        let name = NSTextField(labelWithString: row.name)
+        name.toolTip = row.name + "\n" + RecoveryKit.masked(row.id)
+        let detail = labelled([row.presence, row.note ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
+            color: row.note == nil ? .secondaryLabelColor : .systemOrange)
+        var trailing: [NSView] = []
+        if let role = row.role {
+            trailing.append(labelled(role.label))
+        }
+        if !row.actions.isEmpty {
+            let more = SettingsActionButton(title: "", target: self, action: #selector(showDeviceMenu(_:)))
+            more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+            more.imagePosition = .imageOnly
+            more.isBordered = false
+            more.payload = row.id
+            more.setAccessibilityLabel("More for \(row.name)")
+            trailing.append(more)
+        }
+        return actionRow(title: name, detail: detail, trailing: trailing)
+    }
+
+    private struct DeviceChoice {
+        let device: String
+        let action: AccountDeviceRow.Action
+    }
+
+    func deviceMenu(_ row: AccountDeviceRow) -> NSMenu {
+        let menu = NSMenu()
+        for action in row.actions {
+            if action == .remove, menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: action.title, action: #selector(deviceActionChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = DeviceChoice(device: row.id, action: action)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func showDeviceMenu(_ sender: SettingsActionButton) {
+        let rows = MainActor.assumeIsolated { hubManager.accountDeviceRows(lastSeen: relativeTime) }
+        guard let row = rows.first(where: { $0.id == sender.payload }) else { renderDevices(); return }
+        deviceMenu(row).popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
+    }
+
+    @objc private func deviceActionChosen(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? DeviceChoice else { return }
+        MainActor.assumeIsolated {
+            switch choice.action {
+            case .rename: renameThisMac()
+            case .leaveGroup: leaveRelayGroup()
+            case .makeManager: showManagerOffer(for: choice.device)
+            case .merge: mergeRelayAstation(choice.device)
+            case .remove: removeDevice(choice.device)
             }
         }
-        return row
     }
 
     /// No Touch ID: a name grants nothing.
@@ -1067,7 +1179,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             guard alert.runModal() == .alertFirstButtonReturn,
                   let field = alert.accessoryView as? NSTextField else { return }
             input = field.stringValue
-            if hubManager.renameThisMac(input) { return }
+            if hubManager.renameThisMac(input) { renderDevices(); return }
             refused = true
         }
     }
@@ -1120,9 +1232,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return formatter.localizedString(for: Date(timeIntervalSince1970: TimeInterval(seconds)), relativeTo: Date())
     }
 
-    @objc private func mergeRelayAstation(_ sender: SettingsActionButton) {
-        guard let id = sender.payload,
-              let device = hubManager.relayAccountDevices.first(where: { $0.astationId == id }) else { return }
+    private func mergeRelayAstation(_ id: String) {
+        guard let device = hubManager.relayAccountDevices.first(where: { $0.astationId == id }) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Merge memories, skills and vaults?"
@@ -1147,10 +1258,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     freshAccessToken: record.session.accessToken
                 )
             } catch {
-                relayAccountStatusLabel?.stringValue = error as? AccountLoginError == .freshProofUnavailable
+                setDevicesStatus(error as? AccountLoginError == .freshProofUnavailable
                     ? "The account service didn't provide the sign-in proof an offline merge needs. Approve the merge on the other Mac instead."
-                    : error.localizedDescription
-                relayAccountStatusLabel?.textColor = .systemRed
+                    : error.localizedDescription, isError: true)
             }
         }
     }
@@ -1160,7 +1270,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         hubManager.cancelRelayMerge(requestId: id)
     }
 
-    @objc private func leaveRelayGroup() {
+    private func leaveRelayGroup() {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Leave the shared data group?"
@@ -1169,19 +1279,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         hubManager.leaveRelayAccountGroup()
-    }
-
-    @objc private func removeRelayAstation(_ sender: SettingsActionButton) {
-        guard let id = sender.payload,
-              let device = hubManager.relayAccountDevices.first(where: { $0.astationId == id }) else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "Remove \(device.label)?"
-        alert.informativeText = "The relay revokes this Astation's device key and disconnects it. Its copy of already-downloaded data is not erased."
-        alert.addButton(withTitle: "Remove Device")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        hubManager.removeRelayAstation(astationId: id)
     }
 
     private func setRecoveryStatus(_ message: String, isError: Bool) {
@@ -1220,33 +1317,73 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         managerAccessWindow?.showWindow(nil)
     }
 
-    @MainActor @objc private func showManagerOffer() {
+    /// Make Manager… on a device's row: the offer window, with that device chosen.
+    @MainActor private func showManagerOffer(for device: String) {
         if managerOfferWindow == nil { managerOfferWindow = ManagerOfferWindowController(hub: hubManager) }
+        managerOfferWindow?.preferred = device
         managerOfferWindow?.showWindow(nil)
     }
 
-    private func setTrustedDeviceStatus(_ message: String, isError: Bool) {
-        trustedDeviceStatusLabel?.stringValue = message
-        trustedDeviceStatusLabel?.textColor = isError ? .systemRed : .secondaryLabelColor
-    }
-
-    /// A removal whose answer was lost waits to be finished before anything else changes the list.
-    @MainActor private func renderTrustedDeviceRemoval() {
-        let pending = try? hubManager.recoveryCoordinator().pendingDeviceRemoval()
-        removeDeviceButton?.title = pending.map { "Finish Removing \($0)..." } ?? "Remove a Device..."
-        if let pending, trustedDeviceStatusLabel?.stringValue.isEmpty == true {
-            setTrustedDeviceStatus("Removing \(pending) was approved, but the Station's answer didn't arrive. Finish it "
-                + "before pairing hosts or changing integrations.", isError: false)
+    /// A removal Station never answered is sent again each time Devices shows, without asking twice. Until it's
+    /// finished nothing else can change the list.
+    @MainActor private func finishDeviceRemoval() {
+        guard !finishingDeviceRemoval, let coordinator = try? hubManager.recoveryCoordinator(),
+              let pending = try? coordinator.pendingDeviceRemoval() else { return }
+        let name = hubManager.accountDeviceName(pending)
+        finishingDeviceRemoval = true
+        Task { @MainActor in
+            defer { finishingDeviceRemoval = false; renderDevices() }
+            do {
+                try await hubManager.prepareAccountSecurityAccess(allowSignIn: false)
+                let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
+                let current = { [weak self] in
+                    self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
+                }
+                let listed = try await coordinator.removableDevices(current: current)
+                guard current(), let finished = listed.finished else { return }
+                setDevicesStatus(Self.removalResult(name: name, removed: finished.removed), isError: !finished.removed)
+            } catch {
+                // An answered removal that didn't take effect is set aside, so the device can be removed again.
+                if error as? RemoteRecoveryError == .requiresReview, (try? coordinator.pendingDeviceRemoval()) == nil {
+                    setDevicesStatus(Self.removalResult(name: name, removed: false), isError: true)
+                } else { setDevicesStatus("Removing \(name) didn’t finish. \(error.localizedDescription)", isError: true) }
+            }
         }
     }
 
-    /// Removes a lost or stolen phone, tablet or other desktop from the signed device list.
-    @MainActor @objc private func removeTrustedDevice() {
-        removeDeviceButton?.isEnabled = false
-        setTrustedDeviceStatus("Loading this account's trusted devices...", isError: false)
+    static func removalResult(name: String, removed: Bool) -> String {
+        removed ? "Removed \(name). It can no longer reach this account's agents or approve changes."
+            : "The earlier removal of \(name) didn't take effect, so it's still on your account. Remove it again from its menu."
+    }
+
+    /// The owner's explicit choice for one device. A device on the device list is removed with a manager's
+    /// signature; one only Station knows is dropped from Station.
+    static func removalAlert(name: String, listed: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Remove \(name)?"
+        alert.informativeText = listed
+            ? "Use this when it’s lost, sold or no longer yours. You don’t need the device.\n\n"
+                + "It can no longer reach your agents or approve changes, and hosts refuse it as soon as they see the "
+                + "updated list. Your account key changes by itself. To use the device again, add it again."
+            : "Station revokes this device’s key and disconnects it. Its copy of already-downloaded data is not erased."
+        alert.addButton(withTitle: "Remove Device")
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    @MainActor private func removeDevice(_ device: String) {
+        let name = hubManager.accountDeviceName(device)
+        let listed = hubManager.accountDeviceMembers().contains { $0.id == device }
+        guard Self.removalAlert(name: name, listed: listed).runModal() == .alertFirstButtonReturn else { return }
+        guard listed else {
+            hubManager.removeRelayAstation(astationId: device)
+            return
+        }
+        setDevicesStatus("Removing \(name)…", isError: false)
         let pending = try? hubManager.recoveryCoordinator().pendingDeviceRemoval()
         Task { @MainActor in
-            defer { removeDeviceButton?.isEnabled = true; renderTrustedDeviceRemoval() }
+            defer { renderDevices() }
             do {
                 try await hubManager.prepareAccountSecurityAccess()
                 let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
@@ -1254,68 +1391,40 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
                 let coordinator = try hubManager.recoveryCoordinator()
-                let listed = try await coordinator.removableDevices(current: current)
+                // An earlier removal still waiting is finished first.
+                let removable = try await coordinator.removableDevices(current: current)
                 guard current() else { throw AccountLoginError.changed }
-                var note = ""
-                if let finished = listed.finished {
-                    note = finished.removed
-                        ? "Removed \(finished.device). It can no longer reach this account's agents or approve changes."
-                        : "The earlier removal of \(finished.device) didn't take effect, so it's still trusted."
-                    if let unavailable = listed.unavailable {
-                        setTrustedDeviceStatus(note + " " + unavailable.localizedDescription, isError: true)
+                if let finished = removable.finished {
+                    let note = Self.removalResult(name: hubManager.accountDeviceName(finished.device), removed: finished.removed)
+                    if let unavailable = removable.unavailable {
+                        setDevicesStatus(note + " " + unavailable.localizedDescription, isError: true)
                         return
                     }
-                    guard !finished.removed else { setTrustedDeviceStatus(note, isError: false); return }
+                    guard finished.device != device else { setDevicesStatus(note, isError: !finished.removed); return }
                 }
-                guard !listed.devices.isEmpty else {
-                    setTrustedDeviceStatus("There are no other trusted devices. This Mac can't remove itself.", isError: false)
+                guard removable.devices.contains(where: { $0.device == device }) else {
+                    setDevicesStatus("\(name) is no longer on your device list.", isError: false)
                     return
                 }
-                guard let device = Self.chooseDeviceToRemove(listed.devices) else {
-                    setTrustedDeviceStatus(note, isError: !note.isEmpty)
-                    return
-                }
-                setTrustedDeviceStatus("Removing \(device)...", isError: false)
                 try await coordinator.removeTrustedDevice(device, current: current) {
                     guard current() else { throw AccountLoginError.changed }
                     let authenticated = await withCheckedContinuation { continuation in
-                        DeviceOwnerAuth.authenticate(reason: "remove \(device) from your trusted devices") {
+                        DeviceOwnerAuth.authenticate(reason: "remove \(name) from your account") {
                             continuation.resume(returning: $0)
                         }
                     }
                     guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
                 }
                 guard current() else { return }
-                setTrustedDeviceStatus("Removed \(device). It can no longer reach this account's agents or approve changes.",
-                    isError: false)
+                setDevicesStatus(Self.removalResult(name: name, removed: true), isError: false)
             } catch {
                 // A pending removal answered without taking effect is set aside, so the next try starts over.
                 if let pending, error as? RemoteRecoveryError == .requiresReview,
                    (try? hubManager.recoveryCoordinator().pendingDeviceRemoval()) == nil {
-                    setTrustedDeviceStatus("The earlier removal of \(pending) didn't take effect, so it's still trusted. "
-                        + "Click Remove a Device... to remove it again.", isError: true)
-                } else { setTrustedDeviceStatus(error.localizedDescription, isError: true) }
+                    setDevicesStatus(Self.removalResult(name: hubManager.accountDeviceName(pending), removed: false), isError: true)
+                } else { setDevicesStatus(error.localizedDescription, isError: true) }
             }
         }
-    }
-
-    /// The owner's explicit choice; nil when cancelled.
-    private static func chooseDeviceToRemove(_ devices: [RemotePhoneTrustedDevice]) -> String? {
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "Remove a trusted device?"
-        alert.informativeText = "Choose a lost or stolen device. It loses access to this account's agents, approvals and "
-            + "device list at once; hosts refuse it as soon as they see the updated list. To use it again, it must be set up "
-            + "as a new device."
-        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26), pullsDown: false)
-        for device in devices {
-            menu.addItem(withTitle: device.device + " (" + device.roles.joined(separator: ", ") + ")")
-        }
-        alert.accessoryView = menu
-        alert.addButton(withTitle: "Remove Device")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, devices.indices.contains(menu.indexOfSelectedItem) else { return nil }
-        return devices[menu.indexOfSelectedItem].device
     }
 
     /// Shown only while a Deny and Revoke removal waits; it blocks other list changes until retried or cancelled.
@@ -1499,7 +1608,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         tabView?.selectTabViewItem(withIdentifier: "recording")
     }
     func showDictation() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "dictation") }
-    func showSecurity() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "security") }
+    func showSecurity(_ tab: SecurityTab = .devices) {
+        showWindow()
+        tabView?.selectTabViewItem(withIdentifier: "security")
+        selectSecurityTab(tab)
+    }
 
     @MainActor func showIntegration(_ integrationID: String) {
         showWindow()
@@ -1507,9 +1620,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         integrationController.showIntegration(integrationID)
     }
 
-    /// Settings > Security with Review Manager Requests in front, as a manager request notice opens it.
+    /// Devices with the manager request review in front, as a manager request notice opens it.
     @MainActor func openManagerRequests() {
-        showSecurity()
+        showSecurity(.devices)
         showManagerRequests()
     }
 
@@ -1518,6 +1631,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         credentialsController.cancelPending()
         recordingController.setPageVisible(false)
         shortcutsController.cancelRecording()
+        devicesTimer?.invalidate()
+        devicesTimer = nil
+        managerRequestsSubscription = nil
+        securityPanes = []
         tabView = nil
         sidebarTable = nil
         window = nil
@@ -1536,9 +1653,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         if tabViewItem.identifier as? String == "integrations" {
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
-        if tabViewItem.identifier as? String == "security" {
-            MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval(); renderHostRemoval() }
-        }
+        if tabViewItem.identifier as? String == "security" { securityShown() }
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)
         if sidebarTable?.selectedRow != index {

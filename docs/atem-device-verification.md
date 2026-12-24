@@ -137,7 +137,8 @@ the next pass. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
 Removal**; it is offered again when Astation next starts custody, and from
-**Finish Removing *host*...** in Settings. Until then, pairing a host, changing
+**Finish Removing *host*...** in Settings > Devices and Security > This Mac.
+Until then, pairing a host, changing
 an integration or removing a device names it instead of replacing its draft. A
 removal the Station stored but whose reply was lost is finished by the next
 read of the device list; one never stored is sent again
@@ -341,12 +342,13 @@ interaction or production relay pairing.
 
 Run these with the updated app and client on a disposable account:
 
-1. Pair a fresh host. Settings > Security should show **On** with the
+1. Pair a fresh host. Settings > Devices and Security > Encryption should show
+   **On** with the
    account's key, and `atem status` should report the host verified.
 2. Remove a host or a device. Settings should show the rotation, then the
    count of hosts on the new key, then **On** once each host has migrated.
    Existing memory, skills and vault data should remain readable.
-3. Use **Rotate Key…**, approve the backup, and repeat the checks.
+3. Use **Change Key…**, approve the backup, and repeat the checks.
 4. Interrupt a host during a rotation and relaunch Astation. The rotation
    must finish without a prompt once the host is back.
 

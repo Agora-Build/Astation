@@ -221,7 +221,7 @@ final class IntegrationApprovalViewController: NSViewController {
            case .failure(let error) = enrollmentParticipants {
             approveButton.isEnabled = false
             if error as? RemoteRecoveryError == .requiresReview || error as? RemoteVerifierGateError == .invalidRoster {
-                status.stringValue = "Open Security > Manage Host Senders to review Station servers and member processes for the current device list. Then return to Integrations and choose Load Requests."
+                status.stringValue = "Open Devices and Security > This Mac > Manage Host Senders to review Station servers and member processes for the current device list. Then return to Integrations and choose Load Requests."
             } else {
                 status.stringValue = error.localizedDescription
             }

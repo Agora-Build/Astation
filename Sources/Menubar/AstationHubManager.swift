@@ -90,7 +90,7 @@ class AstationHubManager: ObservableObject {
         var errorDescription: String? {
             let summary = "The selected Station declined this Mac's account registration."
             let detail = reason?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
-            if detail.isEmpty { return summary + " Review this Mac's registration in Settings > Security." }
+            if detail.isEmpty { return summary + " Review this Mac's registration in Settings > Devices and Security." }
             return summary + " " + String(detail.prefix(512))
         }
     }
@@ -364,6 +364,8 @@ class AstationHubManager: ObservableObject {
         didSet { refreshDirectMigrationContexts() }
     }
     @Published private(set) var relayMergeRequests: [RelayMergeRequest] = []
+    /// Devices asking to be managers, as the request watcher last read them.
+    @Published var managerRequests: [ManagerRequestNotice] = []
     @Published private(set) var relayAccountStatusMessage: String?
     @Published private(set) var relayEncryptionState: RelayEncryptionState? {
         didSet {
@@ -815,11 +817,43 @@ class AstationHubManager: ObservableObject {
     /// The owner's in-app confirmation: finish the switch to `kid` without the rows no host could move.
     @MainActor func leaveKeyRowsBehind(kid: String) -> Bool { atemKeys.leaveRowsBehind(kid: kid) }
 
-    @MainActor func accountKeyStatus() -> AtemKeyStatus {
+    @MainActor func accountKeyStatus() -> AtemKeyStatus { accountKeyReading().status }
+
+    /// The key's status, and how many hosts the device list holds to use it.
+    @MainActor func accountKeyReading() -> (status: AtemKeyStatus, hosts: Int) {
         guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
-              let log = try? coordinator.custodyMembership() else { return .unavailable }
+              let log = try? coordinator.custodyMembership() else { return (.unavailable, 0) }
         let reading = keyListCache.reading(log)
-        return atemKeys.status(log: log, hosts: reading.hosts, due: reading.due)
+        return (atemKeys.status(log: log, hosts: reading.hosts, due: reading.due), reading.hosts.count)
+    }
+
+    // MARK: - Devices and Security
+
+    /// The device list's native members; none while this Mac can't read the list.
+    @MainActor func accountDeviceMembers() -> [AccountDeviceRow.Member] {
+        guard !needsAccountSignIn, portalSettings != nil, let coordinator = try? recoveryCoordinator(),
+              let log = try? coordinator.custodyMembership(), log.accountId() == coordinator.accountID,
+              log.frozen() == nil else { return [] }
+        return log.members().filter { $0.kind == "native" && $0.status == .active }
+            .map { AccountDeviceRow.Member(id: $0.deviceId, roles: $0.roles) }
+    }
+
+    @MainActor func accountDevicesPending() -> AccountDeviceRow.Pending {
+        guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+              coordinator.relayURL == stationRelayUrl else { return .init() }
+        return .init(removal: try? coordinator.pendingDeviceRemoval(), offer: coordinator.managerOfferTarget)
+    }
+
+    /// Devices and Security's list: the device list's members and the devices Station registers, as one.
+    @MainActor func accountDeviceRows(lastSeen: (Int64) -> String) -> [AccountDeviceRow] {
+        AccountDeviceRow.rows(thisMac: AstationIdentity.shared.id, macName: thisMacName, registered: relayAccountDevices,
+            members: accountDeviceMembers(), pending: accountDevicesPending(), lastSeen: lastSeen)
+    }
+
+    /// Station's name for one of the account's devices, else its ID.
+    func accountDeviceName(_ id: String) -> String {
+        if id == AstationIdentity.shared.id, let name = thisMacName { return name }
+        return relayAccountDevices.first { $0.astationId == id }.map(\.label).flatMap { $0.isEmpty ? nil : $0 } ?? id
     }
 
     @MainActor private func keyEnvironment() -> AtemKeyController.Environment {
@@ -1396,7 +1430,7 @@ class AstationHubManager: ObservableObject {
         )
         relayIdentityKeyRepairPending = relayIdentityKeyRepairRecord != nil
         if relayIdentityKeyRepairPending {
-            relayIdentityStatusMessage = "Device key recovery is paused. Complete the relay reset in Settings > Security, then reconnect."
+            relayIdentityStatusMessage = "Device key recovery is paused. Complete the relay reset in Settings > Devices and Security > This Mac, then reconnect."
         }
     }
 
@@ -3024,8 +3058,8 @@ class AstationHubManager: ObservableObject {
             stationSessions.open(host: host, account: account, log: log)
         } catch {
             stationHostNotices[host] = error as? RemoteRecoveryError == .requiresReview
-                ? "This Mac or this host isn't on the current device list. Review Settings > Security, then retry."
-                : "The device list isn't available on this Mac right now. Retry in a moment, or check Settings > Security."
+                ? "This Mac or this host isn't on the current device list. Review Settings > Devices and Security, then retry."
+                : "The device list isn't available on this Mac right now. Retry in a moment, or check Settings > Devices and Security."
             return
         }
         stationHostNotices[host] = nil
@@ -3728,8 +3762,8 @@ class AstationHubManager: ObservableObject {
         guard relayIdentityStatusMessage != nil else { return nil }
         if case .failed(let failure) = relayIdentityKeyManager.state { return failure.menuDescription }
         if relayIdentityKeyIsBusy { return "Loading this Mac's relay device key" }
-        if relayIdentityKeyRepairPending { return "Complete relay device key recovery in Security settings" }
-        return "Relay device key verification needs attention in Security settings"
+        if relayIdentityKeyRepairPending { return "Complete relay device key recovery in Devices and Security" }
+        return "Relay device key verification needs attention in Devices and Security"
     }
     var relayIdentityKeyCanRepair: Bool { relayIdentityKeyManager.canRepair }
     var relayIdentityKeyCanResetRelayTrust: Bool {
@@ -3774,7 +3808,7 @@ class AstationHubManager: ObservableObject {
         switch beginRelayIdentityKeyRecoveryPause() {
         case .failure(let failure): return failure
         case .success:
-            relayIdentityStatusMessage = "Relay trust recovery is paused. Complete the relay reset in Settings > Security, then reconnect."
+            relayIdentityStatusMessage = "Relay trust recovery is paused. Complete the relay reset in Settings > Devices and Security > This Mac, then reconnect."
             NotificationCenter.default.post(name: .relayIdentityKeyChanged, object: nil)
             return nil
         }
@@ -3840,7 +3874,7 @@ class AstationHubManager: ObservableObject {
         case .loaded:
             relayIdentityKeyRejected = false
             if relayIdentityKeyRepairPending && !relayIdentityRepairReconnectRequested {
-                relayIdentityStatusMessage = "Device key recovery is paused. Complete the relay reset in Settings > Security, then reconnect."
+                relayIdentityStatusMessage = "Device key recovery is paused. Complete the relay reset in Settings > Devices and Security > This Mac, then reconnect."
                 break
             }
             relayIdentityStatusMessage = nil

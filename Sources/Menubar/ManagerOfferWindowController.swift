@@ -14,6 +14,8 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
     private let withdraw = NSButton(title: "Withdraw Offer", target: nil, action: nil)
     private let refresh = NSButton(title: "Refresh", target: nil, action: nil)
     private var candidates: [String] = []
+    /// The device whose row opened this window; chosen once the candidates load.
+    var preferred: String?
     private var waiting: (target: String, expires: UInt64)?
     private var accountIsCurrent: (() -> Bool)?
     private var task: Task<Void, Never>?
@@ -26,7 +28,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
         self.hub = hub
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 230),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Offer manager access"
+        window.title = "Make Manager"
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
@@ -59,12 +61,12 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
                     guard let self else { return }
                     if name == .accountLoginChanged, self.accountIsCurrent?() != false { return }
                     self.stop()
-                    self.show("Offer manager access", "Click Refresh to continue.")
+                    self.show("Make Manager", "Click Refresh to continue.")
                 }
             }
             observers.append((center, observer))
         }
-        show("Offer manager access", "")
+        show("Make Manager", "")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -164,11 +166,12 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
         case .none:
             devices.removeAllItems()
             for device in candidates { devices.addItem(withTitle: device) }
+            if let index = preferred.flatMap(candidates.firstIndex(of:)) { devices.selectItem(at: index) }
             if candidates.isEmpty {
                 show("No devices to offer", "Every other trusted device already manages this account. To add a new one, "
-                    + "click Add Phone or Tablet... first.")
+                    + "click Add Phone or Tablet… first.")
             } else {
-                show("Offer manager access", "Choose a device on this account. It becomes a manager once you confirm here "
+                show("Make Manager", "Choose a device on this account. It becomes a manager once you confirm here "
                     + "and it accepts on the device.")
             }
         case .waiting(let target, let expires):

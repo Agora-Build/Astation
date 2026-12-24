@@ -244,8 +244,8 @@ applicant proof, approved signed membership or authenticated key handoff.
 
 ### Mac manager window
 
-Settings -> Security -> Trusted Phones and Tablets opens the native Add Phone
-or Tablet window. It renders the QR entirely in memory, polls the selected
+Settings -> Devices and Security -> Devices -> **Add Phone or Tablet…** opens the
+native Add Phone or Tablet window. It renders the QR entirely in memory, polls the selected
 Station every two seconds while active, and displays only a verified applicant's
 name, safety code and initial permissions. It requires an explicit code-match
 confirmation followed by the existing fresh Touch ID/password gate.
@@ -341,7 +341,8 @@ enrolled iPhone or Android phone can open **Account → Devices and Security**, 
 reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
-**Settings → Security → Review Manager Requests**. On a manager phone, open
+**Settings → Devices and Security → Devices** and click **Review…** on the
+request's line. On a manager phone, open
 **Account → Devices and Security → Review Manager Requests**. Select the requesting device, enter its
 code and approve. Confirm with biometrics or the device passcode.
 Either device can read the signed decision again after a lost reply. Physical

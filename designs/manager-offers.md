@@ -11,8 +11,9 @@ publishes `set_roles`, then the sealed handoff
 ## Who offers, and to which device
 
 Any current native manager can make an offer. On the Mac, open **Settings →
-Security → Offer Manager Access…**. It lists the active native members of the
-signed list that don't hold `manage`. On a manager iPhone or Android phone, open
+Devices and Security → Devices** and choose **Make Manager…** in the device's
+menu. The window lists the active native members of the signed list that don't
+hold `manage`, with that device selected. On a manager iPhone or Android phone, open
 **Account → Devices and Security**, tap the device and turn on **Manage devices and account access**. The switch no longer grants `manage` directly. Turning it off
 still removes `manage` after the owner confirms. A same-account device that isn't
 on the list yet has no keys to bind. It first completes device verification

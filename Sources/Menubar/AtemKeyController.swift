@@ -141,13 +141,23 @@ enum AtemKeyStatus: Equatable {
         case .noKey: return "No key yet. Astation makes one when it backs up your account keys."
         case .on(let kid): return "On. Key \(kid)."
         case let .rotating(kid, on, hosts, rows, leaving):
-            let rotating = "Rotating to key \(kid). \(on) of \(hosts) \(hosts == 1 ? "host is" : "hosts are") on it."
-            if leaving { return rotating + " The rows no host could move are being left behind." }
-            if rows > 0 { return rotating + " \(rows) \(rows == 1 ? "row" : "rows") can't move to the new key: no host knows their project." }
-            return rotating
-        case .rotationDue: return "Rotation due. A device or host was removed, so the key needs to change."
-        case .rotationWaitsForKeys: return "Rotation waits for this Mac to receive every account key."
-        case .rotationFailed(let reason): return "Rotation failed. \(reason) Astation tries again."
+            let changing = "Changing to key \(kid). \(on) of \(hosts) \(hosts == 1 ? "host uses" : "hosts use") it so far."
+            if leaving { return changing + " The rows no host could move are being left behind." }
+            if rows > 0 { return changing + " \(rows) \(rows == 1 ? "row" : "rows") can't move to the new key: no host knows their project." }
+            return changing
+        case .rotationDue: return "A device or host was removed, so the key needs to change. Astation does it by itself."
+        case .rotationWaitsForKeys: return "The key change waits for this Mac to receive every account key."
+        case .rotationFailed(let reason): return "The key change failed. \(reason) Astation tries again."
+        }
+    }
+
+    /// The Encryption tab's line: for a settled key, also how many hosts use it.
+    func line(hosts: Int) -> String {
+        guard case .on(let kid) = self else { return text }
+        switch hosts {
+        case 0: return "On. Key \(kid). No hosts are paired yet."
+        case 1: return "On. Key \(kid), used by your host."
+        default: return "On. Key \(kid), used by all \(hosts) hosts."
         }
     }
 }

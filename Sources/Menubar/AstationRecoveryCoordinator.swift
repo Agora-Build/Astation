@@ -50,9 +50,9 @@ enum DeviceRemovalError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notManager:
-            return "This Mac isn't a manager of this account, so ask a manager to remove the device. If every manager is lost, use Restore Account… with your Recovery Kit."
+            return "This Mac isn't a manager of this account, so ask a manager to remove the device. If every manager is lost, restore the account with your Recovery Kit in Settings > Devices and Security > Recovery."
         case .otherPending(let device):
-            return "Removing \(device) is still waiting for the Station. In Settings, click Finish Removing \(device)... first."
+            return "Removing \(device) is still waiting for the Station. Open Settings > Devices and Security to finish it first."
         }
     }
 }
@@ -64,7 +64,7 @@ enum HostRemovalError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .pending(let host):
-            return "Removing \(host) from this account hasn't finished. In Settings, click Finish Removing \(host)... to retry or cancel it first."
+            return "Removing \(host) from this account hasn't finished. In Settings > Devices and Security > This Mac, click Finish Removing \(host)... to retry or cancel it first."
         }
     }
 }
@@ -1142,6 +1142,9 @@ final class AstationRecoveryCoordinator {
     }
 
     var pendingManagerPromotion: String? { saved.managerPromotion?.target }
+
+    /// The device an open manager offer waits on.
+    var managerOfferTarget: String? { saved.managerPromotion.flatMap { $0.offer == nil ? nil : $0.target } }
 
     /// Finishes a promotion interrupted after its approval, without asking to approve again. An offer is finished
     /// only once its target has accepted.
