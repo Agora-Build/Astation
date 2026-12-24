@@ -55,6 +55,9 @@ struct AgentRequest: Equatable, Identifiable {
 
     var quote: String { "“\(why)”" }
 
+    /// A request ends a day after it was made. A message has no end.
+    func isOpen(at now: Date) -> Bool { expiresAt.map { $0 > now } ?? true }
+
     /// Where an approval writes the credential's row. This session's is in the asking host's scope and names the
     /// session. nil for a denial, and for a choice the request carries nothing for.
     func place(_ answer: Answer) -> ConnectionPlace? {
@@ -88,19 +91,30 @@ final class AgentRequests: ObservableObject {
         case connections, credentials
     }
 
+    static let ended = "That request had already ended: another device answered it first, or its agent stopped."
+
     @Published private(set) var open: [AgentRequest] = []
     @Published private(set) var busy = false
     /// Why the last answer didn't go.
     @Published var failure: String?
+    /// Said when the host answers that the request had already ended.
+    @Published var notice: String?
     private let store: AgentRequestStore
+    private let now: () -> Date
+    /// Requests answered or ended in this run. A read that began before never brings one back.
+    private var settled: Set<String> = []
+    /// Reads are numbered, so one that answers after a newer one changes nothing.
+    private var reads = 0, shown = 0
 
-    init(store: AgentRequestStore) {
+    init(store: AgentRequestStore, now: @escaping () -> Date = Date.init) {
         self.store = store
+        self.now = now
     }
 
-    /// Connections has the requests for a connection, and Credentials the rest.
+    /// Connections has the requests for a connection, and Credentials the rest. One past its end isn't offered.
     func on(_ page: Page) -> [AgentRequest] {
-        open.filter { ($0.kind == .connection) == (page == .connections) }
+        let now = now()
+        return open.filter { ($0.kind == .connection) == (page == .connections) && $0.isOpen(at: now) }
     }
 
     /// What the sidebar puts on the page's item.
@@ -108,26 +122,35 @@ final class AgentRequests: ObservableObject {
 
     /// A list that can't be read stays as it was.
     func read() async {
-        if let requests = try? await store.read() { open = requests }
+        reads += 1
+        let read = reads
+        guard let requests = try? await store.read(), read > shown else { return }
+        shown = read
+        open = requests.filter { !settled.contains($0.id) }
     }
 
     /// Approve where `answer` says, or deny.
     func answer(_ request: AgentRequest, _ answer: AgentRequest.Answer, reason: String?) async {
-        await send(request) { _ = try await self.store.answer(request, answer, reason) }
+        await send(request) { try await self.store.answer(request, answer, reason) }
     }
 
     func reply(_ request: AgentRequest, _ text: String) async {
-        await send(request) { try await self.store.reply(request, text) }
+        await send(request) {
+            try await self.store.reply(request, text)
+            return .recorded
+        }
     }
 
-    /// The request leaves the list once its answer went, or the host says it had ended. One the owner doesn't
-    /// confirm stays open.
-    private func send(_ request: AgentRequest, _ answer: () async throws -> Void) async {
+    /// The request leaves the list once its answer went, and when the host says it had already ended, which the
+    /// owner is told. One the owner doesn't confirm stays open.
+    private func send(_ request: AgentRequest, _ answer: () async throws -> AgentRequest.Outcome) async {
         busy = true
         defer { busy = false }
         do {
-            try await answer()
+            let outcome = try await answer()
+            settled.insert(request.id)
             open.removeAll { $0.id == request.id }
+            if outcome == .ended { notice = Self.ended }
         } catch is CancellationError {} catch {
             failure = error.localizedDescription
         }
@@ -151,7 +174,7 @@ struct AgentRequestReview: Equatable {
     /// Who asks. The text starts with it.
     let who: String
     let text: String
-    /// Only what the request carries enough for.
+    /// Only what the request carries enough for, and what reaches the asking host.
     let choices: [Choice]
     let hint: String
 
@@ -176,8 +199,10 @@ struct AgentRequestReview: Equatable {
                 return Choice(answer: answer, title: "This session", detail: "Only \(who), until it stops",
                     reason: "let \(who) use \(request.ref) until it stops")
             case .repo:
-                return Choice(answer: answer, title: "This Git repo: \(name)", detail: value ? detail : "Agents working in this repo",
-                    reason: reason)
+                // A repo's key reaches a host only through a live project that holds the repo and that host.
+                guard projects.contains(where: { $0.repos.contains(place.id ?? "") && $0.hosts.contains(request.host) })
+                else { return nil }
+                return Choice(answer: answer, title: "This Git repo: \(name)", detail: detail, reason: reason)
             case .project:
                 // A project this Mac doesn't have can't be named.
                 return project == nil ? nil : Choice(answer: answer, title: "This project: \(name)", detail: detail, reason: reason)

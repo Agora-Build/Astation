@@ -22,11 +22,12 @@ final class AgentRequestsTests: XCTestCase {
     }
     private var projects: [AccountProject] { [truckGenie, app] }
 
+    private let made = Date(timeIntervalSince1970: 1_793_264_007)
+
     private func request(_ id: String, _ kind: AgentRequest.Kind, _ ref: String = "", why: String = "Publish the test package",
         host: String = "Genie-3c4d", session: String? = "ses-1", agent: String? = "Claude Code", project: String? = "p1",
         repo: String? = "github.com/agora-build/astation") -> AgentRequest {
-        let made = Date(timeIntervalSince1970: 1_793_264_007)
-        return AgentRequest(id: id, kind: kind, ref: ref, why: why, host: host, session: session, agent: agent, project: project,
+        AgentRequest(id: id, kind: kind, ref: ref, why: why, host: host, session: session, agent: agent, project: project,
             repo: repo, createdAt: made, expiresAt: kind == .need ? nil : made.addingTimeInterval(86_400))
     }
 
@@ -70,10 +71,40 @@ final class AgentRequestsTests: XCTestCase {
         }
     }
 
+    /// Read an hour after the requests were made.
     private func read(_ hosts: Hosts) async -> AgentRequests {
-        let requests = AgentRequests(store: hosts.store)
+        let now = made.addingTimeInterval(3_600)
+        let requests = AgentRequests(store: hosts.store, now: { now })
         await requests.read()
         return requests
+    }
+
+    /// Reads that answer only when the test lets them go, in any order.
+    @MainActor
+    private final class Held {
+        private var waiting: [CheckedContinuation<[AgentRequest], Never>] = []
+        var count: Int { waiting.count }
+
+        func read() async -> [AgentRequest] {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func answer(_ index: Int, _ requests: [AgentRequest]) {
+            waiting[index].resume(returning: requests)
+        }
+
+        /// Starts a read and returns once it waits on the hosts.
+        func begin(_ requests: AgentRequests) async -> Task<Void, Never> {
+            let before = count
+            let task = Task { await requests.read() }
+            while count == before { await Task.yield() }
+            return task
+        }
+    }
+
+    private final class Clock {
+        var now: Date
+        init(_ now: Date) { self.now = now }
     }
 
     // MARK: - The rows
@@ -112,6 +143,62 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(requests.open.map(\.id), ["q2"])
     }
 
+    func testAnOlderReadNeverReplacesANewerOne() async {
+        let held = Held()
+        let requests = AgentRequests(store: AgentRequestStore(read: { await held.read() }, answer: { _, _, _ in .recorded },
+            reply: { _, _ in }))
+        let older = await held.begin(requests), newer = await held.begin(requests)
+        held.answer(1, [router])
+        await newer.value
+        XCTAssertEqual(requests.open.map(\.id), ["q2"])
+        held.answer(0, [token, router])
+        await older.value
+        XCTAssertEqual(requests.open.map(\.id), ["q2"], "the read that began first answered last, and changes nothing")
+    }
+
+    func testAnAnsweredRequestNeverComesBackFromARead() async {
+        let held = Held()
+        var outcome = AgentRequest.Outcome.recorded
+        let requests = AgentRequests(store: AgentRequestStore(read: { await held.read() }, answer: { _, _, _ in outcome },
+            reply: { _, _ in }))
+        let first = await held.begin(requests)
+        held.answer(0, [token, router, docker])
+        await first.value
+
+        // A read is on its way while the owner answers; what it brings was true before the answer.
+        let during = await held.begin(requests)
+        await requests.answer(token, .denied, reason: nil)
+        outcome = .ended
+        await requests.answer(router, .global, reason: "let agents use OpenRouter in Global")
+        XCTAssertEqual(requests.open.map(\.id), ["q3"])
+        held.answer(1, [token, router, docker])
+        await during.value
+        XCTAssertEqual(requests.open.map(\.id), ["q3"], "neither the answered one nor the ended one is offered again")
+
+        // A host that hasn't caught up yet lists it once more.
+        let later = await held.begin(requests)
+        held.answer(2, [token, docker])
+        await later.value
+        XCTAssertEqual(requests.open.map(\.id), ["q3"])
+    }
+
+    func testARequestPastItsEndIsNotOffered() async {
+        let clock = Clock(made.addingTimeInterval(3_600))
+        let requests = AgentRequests(store: Hosts([token, router, docker]).store, now: { clock.now })
+        await requests.read()
+        XCTAssertEqual(requests.on(.credentials).map(\.id), ["q1", "q3"])
+        XCTAssertEqual(requests.count(on: .connections), 1)
+
+        clock.now = made.addingTimeInterval(86_400)
+        XCTAssertEqual(requests.on(.credentials).map(\.id), ["q3"], "a day after it was made the request has ended; a message has no end")
+        XCTAssertEqual(requests.on(.connections), [])
+        XCTAssertEqual(requests.count(on: .credentials), 1)
+        XCTAssertEqual(requests.count(on: .connections), 0)
+        XCTAssertTrue(token.isOpen(at: made.addingTimeInterval(86_399)))
+        XCTAssertFalse(token.isOpen(at: made.addingTimeInterval(86_400)))
+        XCTAssertTrue(docker.isOpen(at: .distantFuture))
+    }
+
     // MARK: - Review…
 
     func testTheSheetSaysWhoAsksWhereAndWhy() {
@@ -145,10 +232,22 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", project: nil)), [.session, .repo, .host, .global])
         XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", project: "p9")), [.session, .repo, .host, .global],
             "a project this Mac doesn't have")
-        XCTAssertEqual(answers(token, projects: []), [.session, .repo, .host, .global])
+        XCTAssertEqual(answers(token, projects: []), [.session, .host, .global], "no project holds the repo, so no host would get it")
         let terminal = request("q", .credential, "NPM_TOKEN", session: nil, agent: nil, project: nil, repo: nil)
         XCTAssertEqual(answers(terminal), [.host, .global])
         XCTAssertNil(review(terminal).initial, "with no session, nothing is picked for the owner")
+    }
+
+    func testThisGitRepoIsOfferedOnlyWhenAProjectHoldsTheRepoAndTheAskingHost() {
+        func offered(_ request: AgentRequest, projects: [AccountProject]? = nil) -> Bool {
+            review(request, projects: projects).choices.contains { $0.answer == .repo }
+        }
+        XCTAssertTrue(offered(token), "truck-genie holds the repo and Genie")
+        XCTAssertTrue(offered(request("q", .credential, "NPM_TOKEN", host: "Linux-5e6f", project: nil)), "Astation app does")
+        XCTAssertFalse(offered(token, projects: [app]), "Astation app holds the repo, but Genie isn't in it")
+        XCTAssertFalse(offered(request("q", .credential, "NPM_TOKEN", repo: "github.com/agora-build/vox")), "no project holds that repo")
+        XCTAssertFalse(offered(request("q", .connection, "OpenRouter", repo: "local:scratch")), "a folder with no remote")
+        XCTAssertFalse(offered(router, projects: [app]), "the same for a connection")
     }
 
     func testAConnectionNeverGivesItsKey() {
@@ -157,8 +256,11 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(sheet.text, "Codex on Genie asks for it while working in truck-genie. In its words: “Compare answers from two models”")
         XCTAssertEqual(sheet.hint, "Agents never see its key. With any other choice than this session, every agent there can use it "
             + "until you remove it.")
-        XCTAssertEqual(sheet.choices.map(\.detail), ["Only Codex on Genie, until it stops", "Agents working in this repo",
-            "Truck and Genie", "Only Genie", "Every paired host"])
+        XCTAssertEqual(sheet.choices.map(\.detail), ["Only Codex on Genie, until it stops", "Truck, Genie and Build Linux",
+            "Truck and Genie", "Only Genie", "Every paired host"], "the repo's row names the hosts that get it")
+        let access = ConnectionAccess(AccountConnection.Item(id: "a1", name: "OpenRouter"),
+            of: AccountConnection(id: "c", source: "OpenRouter", service: "OpenRouter", items: []), projects: projects, hosts: hosts)
+        XCTAssertEqual(access.groups.last?.rows.map(\.detail), ["Truck, Genie and Build Linux"], "as Change Access says it")
     }
 
     func testEachChoiceSaysWhatTouchIDConfirms() {
@@ -217,6 +319,11 @@ final class AgentRequestsTests: XCTestCase {
         await requests.answer(token, .host, reason: "let agents use NPM_TOKEN in Genie")
         XCTAssertEqual(requests.open.map(\.id), ["q2"], "its session stopped, or another manager answered first")
         XCTAssertNil(requests.failure)
+        XCTAssertEqual(requests.notice, "That request had already ended: another device answered it first, or its agent stopped.")
+
+        let recorded = await read(Hosts([token]))
+        await recorded.answer(token, .denied, reason: nil)
+        XCTAssertNil(recorded.notice, "an answer that went says nothing")
     }
 
     func testAnAnswerThatDoesntGoStaysOpenAndSaysWhy() async {
