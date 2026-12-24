@@ -252,6 +252,18 @@ class PreviewGateway implements AstationGateway {
     }
     connectionReasons.add(reason);
     connectionRevision++;
+    // A service has one default, so a named value's gives way.
+    final services = [
+      for (final row in names.defaults)
+        if (row['project_id'] == null) row['service'] as String,
+    ];
+    scoped = [
+      for (final row in scoped)
+        row.isDefault &&
+                services.any((service) => sameService(service, row.service!))
+            ? row.copyWith(isDefault: false)
+            : row,
+    ];
     this.connections = [...connections];
     connectionNames = names.toJson();
   }
@@ -267,15 +279,23 @@ class PreviewGateway implements AstationGateway {
   /// What the next change to them fails with, as a declined check does.
   String? scopedFailure;
 
+  /// What a read of them fails with.
+  String? scopedReadFailure;
+
   @override
   Future<List<ScopedItem>> scopedItems(
     String context,
     String account,
     ScopedKind kind,
-  ) async => [
-    for (final item in scoped)
-      if (item.kind == kind) item,
-  ];
+  ) async {
+    final failure = scopedReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return [
+      for (final item in scoped)
+        if (item.kind == kind) item,
+    ];
+  }
+
   @override
   Future<void> saveScopedItem(
     String context,
@@ -300,7 +320,7 @@ class PreviewGateway implements AstationGateway {
       ],
       ScopedOp.makeDefault => [
         for (final row in scoped)
-          row.service == item.service
+          row.service != null && sameService(row.service!, item.service!)
               ? row.copyWith(isDefault: row.id == item.id)
               : row,
       ],
@@ -309,6 +329,16 @@ class PreviewGateway implements AstationGateway {
           if (row.id != item.id) row,
       ],
     };
+    // A service has one default, so a connection's gives way.
+    if (change.op == ScopedOp.makeDefault) {
+      connections = [
+        for (final connection in connections)
+          sameService(connection.service, item.service!)
+              ? connection.makeDefault(null)
+              : connection,
+      ];
+      connectionRevision++;
+    }
   }
 
   /// What a host answers to a read of a project's activity, by

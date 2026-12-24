@@ -334,7 +334,8 @@ abstract class AstationGateway {
 
   /// One change to the scoped lists. A credential's is made once the device's
   /// check showing [reason] passes. A fact's or a vault's has no reason and
-  /// is saved at once.
+  /// is saved at once. A credential made its service's default takes the
+  /// place of any other, a connection's item included.
   Future<void> saveScopedItem(
     String context,
     String account,

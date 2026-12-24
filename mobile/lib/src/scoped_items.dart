@@ -187,8 +187,14 @@ class _ScopedItemsState extends State<ScopedItems> {
   /// Every item of the kind on the account. Null until read.
   List<ScopedItem>? _items;
   List<AccountConnection> _connections = const [];
+
+  /// Why the newest read failed. It shows over the rows of the read before,
+  /// and nothing is changed until a read succeeds.
   String? _problem;
   bool _busy = false;
+
+  /// The reads begun, so an older one's answer never replaces a newer one's.
+  int _reads = 0;
 
   ScopedKind get kind => widget.kind;
   List<AccountProject> get projects => widget.loaded.projects;
@@ -196,7 +202,7 @@ class _ScopedItemsState extends State<ScopedItems> {
   bool get _current =>
       mounted && managesAccount(widget.controller, widget.reviewed);
 
-  bool get _idle => _current && !_busy;
+  bool get _idle => _current && !_busy && _problem == null;
 
   @override
   void initState() {
@@ -209,19 +215,20 @@ class _ScopedItemsState extends State<ScopedItems> {
     final gateway = widget.controller.gateway;
     final context = widget.reviewed.context;
     final account = widget.reviewed.account!.id;
+    final read = ++_reads;
     try {
       final items = await gateway.scopedItems(context, account, kind);
       final connections = kind == ScopedKind.credential
           ? (await gateway.accountConnections(context, account)).connections
           : const <AccountConnection>[];
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(() {
         _items = items;
         _connections = connections;
         _problem = null;
       });
     } catch (error) {
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(
         () => _problem = error is GatewayFailure
             ? error.message
@@ -241,6 +248,8 @@ class _ScopedItemsState extends State<ScopedItems> {
         change,
         reason,
       );
+      await _load();
+      return null;
     } catch (error) {
       return error is GatewayFailure
           ? error.message
@@ -248,8 +257,6 @@ class _ScopedItemsState extends State<ScopedItems> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    await _load();
-    return null;
   }
 
   /// A change with no sheet of its own: [saved], or why it wasn't, shows
@@ -279,6 +286,7 @@ class _ScopedItemsState extends State<ScopedItems> {
       builder: (_) => _ScopeSheet(
         pick: pick,
         items: _items!,
+        connections: _connections,
         onSave: (change, reason) async {
           final failure = await _save(change, reason);
           if (failure == null) {
@@ -379,15 +387,21 @@ class _ScopedItemsState extends State<ScopedItems> {
   @override
   Widget build(BuildContext context) {
     final items = _items;
+    final problem = [
+      if (_problem case final problem?) ...[
+        Text(problem, style: mutedText),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(onPressed: _load, child: const Text('Try again')),
+        ),
+      ],
+    ];
     if (items == null) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_problem case final problem?) ...[
-            Text(problem, style: mutedText),
-            TextButton(onPressed: _load, child: const Text('Try again')),
-          ] else
-            const LinearProgressIndicator(),
+          ...problem,
+          if (_problem == null) const LinearProgressIndicator(),
         ],
       );
     }
@@ -410,6 +424,7 @@ class _ScopedItemsState extends State<ScopedItems> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ...problem,
         if (connected.isNotEmpty) ...[
           const _Heading(
             title: ScopedList.fromConnections,
@@ -534,12 +549,14 @@ class _ScopeSheet extends StatefulWidget {
   const _ScopeSheet({
     required this.pick,
     required this.items,
+    required this.connections,
     required this.onSave,
   });
   final ScopePick pick;
 
   /// The account's items of the same kind.
   final List<ScopedItem> items;
+  final List<AccountConnection> connections;
   final Future<String?> Function(ScopedChange change, String? reason) onSave;
 
   @override
@@ -565,6 +582,7 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
       service: service,
       to: chosen[scope],
       among: widget.items,
+      connections: widget.connections,
     );
     final change = edit.change;
     if (change == null && edit.refusal == null) {
@@ -605,7 +623,6 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
       String key,
       String hint,
       ValueChanged<String> onChanged, {
-      bool secret = false,
       bool sentence = false,
       int? limit,
     }) => Padding(
@@ -613,7 +630,6 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
       child: TextField(
         key: ValueKey(key),
         autofocus: key == 'scoped-name',
-        obscureText: secret,
         autocorrect: sentence,
         enableSuggestions: sentence,
         inputFormatters: [
@@ -634,7 +650,10 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
         sentence: !credential,
       ),
       if (credential) ...[
-        field('scoped-value', 'Value', (text) => value = text, secret: true),
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: _ValueField(onChanged: (text) => value = text),
+        ),
         field(
           'scoped-description',
           'Description, for agents',
@@ -707,4 +726,86 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
             ),
     );
   }
+}
+
+/// A credential's value. It is drawn as dots until it has a line break, and
+/// in full from then on, with a sentence that says so. An obscured field
+/// takes one line and drops the line breaks of what is pasted into it, so
+/// this one draws the dots itself.
+class _ValueField extends StatefulWidget {
+  const _ValueField({required this.onChanged});
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_ValueField> createState() => _ValueFieldState();
+}
+
+class _ValueFieldState extends State<_ValueField> {
+  final _value = _SecretController();
+
+  @override
+  void dispose() {
+    _value.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = _value.hasLines;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('scoped-value'),
+          controller: _value,
+          minLines: 1,
+          maxLines: 6,
+          keyboardType: lines
+              ? TextInputType.multiline
+              : TextInputType.visiblePassword,
+          textInputAction: lines
+              ? TextInputAction.newline
+              : TextInputAction.done,
+          // As an obscured field has them: a secret is never completed,
+          // corrected or learnt.
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          smartDashesType: SmartDashesType.disabled,
+          smartQuotesType: SmartQuotesType.disabled,
+          decoration: const InputDecoration(hintText: 'Value'),
+          onChanged: (text) {
+            widget.onChanged(text);
+            if (_value.hasLines != lines) setState(() {});
+          },
+        ),
+        if (lines)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              ScopePick.valueShown,
+              key: ValueKey('scoped-value-shown'),
+              style: smallText,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SecretController extends TextEditingController {
+  bool get hasLines => text.contains(RegExp('[\n\r]'));
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) => hasLines
+      ? super.buildTextSpan(
+          context: context,
+          style: style,
+          withComposing: withComposing,
+        )
+      : TextSpan(style: style, text: '•' * text.length);
 }

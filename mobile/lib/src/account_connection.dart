@@ -260,9 +260,27 @@ class AccountConnection {
     ]);
   }
 
-  /// Make default: the service has one default everywhere, and one in each
-  /// project.
-  AccountConnection makeDefault(String id, {String? project}) => _with(only, [
+  /// Make default: [item] of [connection] is its service's default
+  /// everywhere, or in [project]. A service has one of each, whichever of
+  /// its connections brings it.
+  static List<AccountConnection> withDefault(
+    List<AccountConnection> all,
+    AccountConnection connection,
+    String item, {
+    String? project,
+  }) => [
+    for (final row in all)
+      sameService(row.service, connection.service)
+          ? row.makeDefault(
+              row.id == connection.id ? item : null,
+              project: project,
+            )
+          : row,
+  ];
+
+  /// The item with [id] is the only default here, everywhere or in
+  /// [project]; with no [id], nothing is.
+  AccountConnection makeDefault(String? id, {String? project}) => _with(only, [
     for (final item in items)
       project == null
           ? item.copyWith(isDefault: item.id == id)
@@ -355,12 +373,22 @@ typedef AccountConnections = ({
 String _asciiLowercase(String text) =>
     text.replaceAllMapped(RegExp('[A-Z]'), (match) => match[0]!.toLowerCase());
 
+/// Atem takes two service names that differ only in ASCII case as one.
+bool sameService(String one, String other) =>
+    _asciiLowercase(one) == _asciiLowercase(other);
+
 /// What hosts read of the connections, in the shape of Atem's list of names:
 /// an entry for each item Atem can see, and the defaults. An item Atem can't
 /// see has no entry.
 @immutable
 class ConnectionNames {
-  factory ConnectionNames(List<AccountConnection> connections) {
+  /// Only places that still exist are listed: [projects] are the live ones
+  /// and [hosts] the paired ones, by ID.
+  factory ConnectionNames(
+    List<AccountConnection> connections, {
+    required List<AccountProject> projects,
+    required Map<String, String> hosts,
+  }) {
     final entries = <Map<String, Object?>>[];
     final defaults = <Map<String, Object?>>[];
     for (final connection in connections) {
@@ -368,19 +396,24 @@ class ConnectionNames {
         final ref = item.ref!;
         entries.add({
           'ref': ref,
-          'description': item.description,
+          'description': ConnectionDescription.listed(item.description),
           // Where agents can use it: one row of its key for each.
-          'scopes': [for (final place in item.places) place.toJson()],
+          'scopes': [
+            for (final place in item.places)
+              if (ConnectionRules.live(place, projects, hosts)) place.toJson(),
+          ],
         });
         if (item.isDefault) {
           defaults.add({'service': connection.service, 'ref': ref});
         }
         for (final project in item.defaultIn) {
-          defaults.add({
-            'service': connection.service,
-            'ref': ref,
-            'project_id': project,
-          });
+          if (projects.any((row) => row.id == project)) {
+            defaults.add({
+              'service': connection.service,
+              'ref': ref,
+              'project_id': project,
+            });
+          }
         }
       }
     }
@@ -434,6 +467,19 @@ abstract final class ConnectionRules {
             })
           place,
   ];
+
+  /// Whether a place still exists: a live project, a paired host, a repo of
+  /// a live project, or every host.
+  static bool live(
+    ConnectionPlace place,
+    List<AccountProject> projects,
+    Map<String, String> hosts,
+  ) => switch (place.scope) {
+    'project' => _project(place.id!, projects) != null,
+    'host' => hosts.containsKey(place.id),
+    'repo' => projects.any((project) => project.repos.contains(place.id)),
+    _ => true,
+  };
 
   /// "agora-build/astation", "truck-genie", "Genie", "Every host"
   static String placeName(
@@ -559,6 +605,9 @@ class ConnectionPick {
 
   final Map<String, Set<String>> _ticked;
 
+  /// The connections whose ticks were changed. Any other is saved as it is.
+  final _touched = <String>{};
+
   /// A tick counts only on an item Atem can refer to.
   Set<String> _kept(AccountConnection connection) =>
       connection.nameable.intersection(_ticked[connection.id] ?? const {});
@@ -579,16 +628,21 @@ class ConnectionPick {
   void tick(AccountConnection connection, ConnectionItem item, bool on) {
     final ids = _ticked.putIfAbsent(connection.id, () => {});
     on ? ids.add(item.id) : ids.remove(item.id);
+    _touched.add(connection.id);
   }
 
   /// Ticking a whole connection ticks everything in it, and new ones later.
-  void tickAll(AccountConnection connection, bool on) =>
-      _ticked[connection.id] = on ? {...connection.nameable} : {};
+  void tickAll(AccountConnection connection, bool on) {
+    _ticked[connection.id] = on ? {...connection.nameable} : {};
+    _touched.add(connection.id);
+  }
 
+  /// What [apply] saves for the connection.
   String say(AccountConnection connection) => switch (all(connection)) {
     false => 'Hidden from Atem',
-    true => 'All of it, and new ones later',
-    null =>
+    true when connection.only == null || _touched.contains(connection.id) =>
+      'All of it, and new ones later',
+    _ =>
       '${_kept(connection).length} of ${connection.items.length}. New ones stay hidden',
   };
 
@@ -637,10 +691,10 @@ class ConnectionPick {
     return lines.join(' ');
   }
 
-  /// What to save for [connection]. One with nothing to tick yet keeps what
-  /// it had.
+  /// What to save for [connection]. One whose ticks weren't changed, or with
+  /// nothing to tick yet, keeps what it had.
   AccountConnection apply(AccountConnection connection) =>
-      connection.nameable.isEmpty
+      connection.nameable.isEmpty || !_touched.contains(connection.id)
       ? connection
       : connection.see(all(connection) == true ? null : _kept(connection));
 }
@@ -704,6 +758,10 @@ class ConnectionAccess {
   static const text = 'Tick every place where agents can use it.';
   static const saved = 'Access saved.';
 
+  /// Atem's bound for the scopes of one entry in the list of names.
+  static const most = 64;
+  static const tooMany = 'Tick up to 64 places, or Every host.';
+
   final String title;
 
   /// What the device's check shows.
@@ -731,6 +789,10 @@ class ConnectionAccess {
   /// The places ticked that the list still offers.
   Set<ConnectionPlace> ticked(ConnectionItem item) =>
       item.places.toSet().intersection(_offered.toSet());
+
+  /// Why [ticked] can't be saved, or null when it can.
+  String? refusal(Set<ConnectionPlace> ticked) =>
+      places(ticked).length > most ? tooMany : null;
 
   /// What to save, in the list's order. Every host covers the rest, so it is
   /// saved alone.
@@ -803,16 +865,22 @@ abstract final class ConnectionDescription {
   static String reason(ConnectionItem item, AccountConnection connection) =>
       'Change the description of ${connection.fullName(item)}';
 
-  /// One line of at most 120 characters and 256 bytes, with no control or
-  /// format character.
-  static String clean(String input) {
+  /// What the sheet saves: one line of at most 120 characters and 256 bytes,
+  /// with no control or format character.
+  static String clean(String input) => _cut(input, limit);
+
+  /// A description as the list of names takes it: Atem's rule alone, so one
+  /// saved elsewhere keeps what the rule allows.
+  static String listed(String input) => _cut(input, null);
+
+  static String _cut(String input, int? most) {
     final line = input
         .split(RegExp('[\n\r\t\u000B\u000C\u0085\u2028\u2029]+'))
         .where((part) => part.isNotEmpty)
         .join(' ')
         .replaceAll(RegExp(r'[\p{Cc}\p{Cf}]', unicode: true), '')
         .trim();
-    var text = line.characters.take(limit);
+    var text = most == null ? line.characters : line.characters.take(most);
     while (utf8.encode(text.string).length > bytes) {
       text = text.skipLast(1);
     }

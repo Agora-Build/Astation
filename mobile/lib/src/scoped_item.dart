@@ -163,7 +163,8 @@ class ScopedChange {
     : op = ScopedOp.copy,
       value = null;
 
-  /// The credential becomes its service's default, in place of any other.
+  /// The credential becomes its service's default, in place of any other:
+  /// a named one, or one a connection brings.
   const ScopedChange.makeDefault(this.item)
     : op = ScopedOp.makeDefault,
       to = null,
@@ -265,6 +266,10 @@ abstract final class ScopedList {
   static const everyHost = 'Every paired host';
   static const deleted = 'Deleted.';
 
+  /// The Global vault where hosts look up repo names. Atem keeps it, so it
+  /// isn't listed among the owner's vaults.
+  static const repoDirectory = 'atem.repos';
+
   /// "Git repo", "Project", "Host" or "Global".
   static String label(ConnectionPlace place) => switch (place.scope) {
     'repo' => 'Git repo',
@@ -319,6 +324,9 @@ abstract final class ScopedList {
     final all = [
       for (final item in items)
         if (item.kind == kind &&
+            !(kind == ScopedKind.vault &&
+                item.scope == ConnectionPlace.global &&
+                item.name == repoDirectory) &&
             (project == null || applies(item.scope, project)))
           item,
     ];
@@ -359,8 +367,9 @@ abstract final class ScopedList {
   }
 
   /// What a closer scope does to a credential in a project, where one of the
-  /// same name is used instead. Null when the project's agents always get
-  /// this one.
+  /// same name is used instead: every closer scope that has its own, in the
+  /// order agents look (repo, project, host). Null when the project's agents
+  /// always get this one.
   static String? hidden(
     ScopedItem item,
     List<ScopedItem> among,
@@ -381,23 +390,23 @@ abstract final class ScopedList {
         closer.any((place) => place.scope == 'project')) {
       return 'Not used here: ${project.name} has its own';
     }
-    if (scope != 'repo') {
-      final repos = [
+    final repos = [
+      if (scope != 'repo')
         for (final place in closer)
           if (place.scope == 'repo') AccountProject.shortName(place.id!),
-      ];
-      if (repos.isNotEmpty) {
-        return 'Except in ${repos.join(' and ')}: the repo has its own';
-      }
-    }
+    ];
     final own = [
       if (scope == 'global')
         for (final place in closer)
           if (place.scope == 'host') hosts[place.id] ?? place.id!,
     ];
-    return own.isEmpty
-        ? null
-        : 'Except on ${ProjectRules.names(own)}: the host has its own';
+    final except = [
+      if (repos.isNotEmpty)
+        'Except in ${repos.join(' and ')}: the repo has its own',
+      if (own.isNotEmpty)
+        'Except on ${ProjectRules.names(own)}: the host has its own',
+    ];
+    return except.isEmpty ? null : except.join('. ');
   }
 
   /// Atem compares credential names ignoring ASCII case, and a name has only
@@ -556,8 +565,20 @@ class ScopePick {
   static const reservedName = 'atem.names';
   static const nameReserved =
       'Atem keeps its list of names under that name. Pick another.';
-  static const badValue =
-      'Enter a value of 1 to 65,536 bytes with no NUL character.';
+  static const badValue = 'Enter a value with no NUL character.';
+  static const valueShown =
+      'This value has several lines, so it is shown while you edit it.';
+  static const longValue =
+      'Use a shorter value: it can have about 65,000 bytes at most.';
+  static const vaultReserved =
+      'Atem keeps its list of repos under that name. Pick another.';
+
+  /// Atem's bound for a sealed value, the wrapping around it included.
+  static const maxSealed = 65536;
+
+  /// The bytes of a named value as it is sealed.
+  static int sealedBytes(String value) =>
+      utf8.encode(jsonEncode({'v': 1, 'kind': 'value', 'value': value})).length;
   static const badService =
       "Use a service name of 1 to 32 letters, digits, spaces, '.', '_' or '-', starting and ending with a letter or digit.";
 
@@ -649,7 +670,8 @@ class ScopePick {
   }
 
   /// Save or Copy, with what the sheet's fields hold for a new item and the
-  /// scope picked. [among] are the account's items of the same kind.
+  /// scope picked. [among] are the account's items of the same kind, and
+  /// [connections] what brings other keys.
   ScopedEdit edit({
     String name = '',
     String value = '',
@@ -657,6 +679,7 @@ class ScopePick {
     String service = '',
     required ConnectionPlace? to,
     required List<ScopedItem> among,
+    List<AccountConnection> connections = const [],
   }) {
     // Only a credential's name is one to a scope.
     bool taken(String name, {String? except}) => among.any(
@@ -671,6 +694,11 @@ class ScopePick {
       final named = name.trim();
       if (named.isEmpty) return const ScopedEdit.refused(noText);
       if (to == null) return const ScopedEdit.refused(noScope);
+      // In any scope, as a vault can move to Global.
+      if (kind == ScopedKind.vault &&
+          named.toLowerCase() == ScopedList.repoDirectory) {
+        return const ScopedEdit.refused(vaultReserved);
+      }
       if (kind != ScopedKind.credential) {
         return ScopedEdit.save(
           ScopedChange.add(ScopedItem(kind: kind, name: named, scope: to)),
@@ -680,15 +708,28 @@ class ScopePick {
       if (named.toLowerCase() == reservedName) {
         return const ScopedEdit.refused(nameReserved);
       }
-      final bytes = utf8.encode(value);
-      if (bytes.isEmpty || bytes.length > 65536 || bytes.contains(0)) {
+      if (value.isEmpty || value.contains('\u0000')) {
         return const ScopedEdit.refused(badValue);
+      }
+      if (sealedBytes(value) > maxSealed) {
+        return const ScopedEdit.refused(longValue);
       }
       final group = service.trim();
       if (group.isNotEmpty && !_service.hasMatch(group)) {
         return const ScopedEdit.refused(badService);
       }
       if (taken(named)) return const ScopedEdit.refused(inScope);
+      // Another key of the service, named or brought by a connection.
+      final first =
+          !among.any(
+            (other) =>
+                other.service != null && sameService(other.service!, group),
+          ) &&
+          !connections.any(
+            (connection) =>
+                sameService(connection.service, group) &&
+                connection.shown.isNotEmpty,
+          );
       return ScopedEdit.save(
         ScopedChange.add(
           ScopedItem(
@@ -698,9 +739,7 @@ class ScopePick {
             scope: to,
             service: group.isEmpty ? null : group,
             // The first key saved for a service is its default.
-            isDefault:
-                group.isNotEmpty &&
-                !among.any((other) => other.service == group),
+            isDefault: group.isNotEmpty && first,
           ),
           value: value,
         ),
