@@ -561,6 +561,10 @@ fn router(state: AppState) -> Router {
             post(vault_routes::set_summary_handler),
         )
         .route(
+            "/api/vault/:id/scope",
+            post(vault_routes::set_scope_handler),
+        )
+        .route(
             "/api/vault/:id/encryption",
             post(vault_routes::rewrite_encryption_handler)
                 .layer(DefaultBodyLimit::max(vault_routes::VAULT_REWRITE_BODY_LIMIT)),

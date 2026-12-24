@@ -988,8 +988,8 @@ impl PgMergeRequest {
 #[derive(sqlx::FromRow)]
 struct PgSkillMergeRow {
     account_id: String,
-    scope: String,
-    project: String,
+    #[sqlx(flatten)]
+    scope: crate::scopes::Scope,
     name: String,
     files: String,
     content_hash: String,
@@ -1162,7 +1162,7 @@ async fn merge_postgres_data(
     sqlx::query(
         "WITH ranked AS ( \
            SELECT id, row_number() OVER ( \
-             PARTITION BY scope, project, machine, content_hash \
+             PARTITION BY scope, host, project, repo, content_hash \
              ORDER BY created_at, id \
            ) AS duplicate_rank \
            FROM memories \
@@ -1188,10 +1188,10 @@ async fn merge_postgres_data(
     .map_err(db_err)?;
 
     let skills: Vec<PgSkillMergeRow> = sqlx::query_as(
-        "SELECT account_id, scope, project, name, files::text AS files, content_hash, \
+        "SELECT account_id, scope, host, project, repo, name, files::text AS files, content_hash, \
            source_agent, source_machine, created_at, deleted, purged \
          FROM skill_versions WHERE account_id = ANY($1) \
-         ORDER BY scope, project, name, \
+         ORDER BY scope, host, project, repo, name, \
            CASE WHEN account_id = $2 THEN 0 ELSE 1 END, version, created_at, account_id",
     )
     .bind(sources)
@@ -1204,21 +1204,23 @@ async fn merge_postgres_data(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
-    let mut versions: HashMap<(String, String, String), i64> = HashMap::new();
+    let mut versions: HashMap<(crate::scopes::Scope, String), i64> = HashMap::new();
     for skill in skills {
         let _old_account = skill.account_id;
-        let key = (skill.scope.clone(), skill.project.clone(), skill.name.clone());
+        let key = (skill.scope.clone(), skill.name.clone());
         let version = versions.entry(key).or_insert(0);
         *version += 1;
         sqlx::query(
-            "INSERT INTO skill_versions (account_id, scope, project, name, version, files, \
-               content_hash, source_agent, source_machine, created_at, deleted, purged, seq) \
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, \
+            "INSERT INTO skill_versions (account_id, scope, host, project, repo, name, version, \
+               files, content_hash, source_agent, source_machine, created_at, deleted, purged, seq) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, \
                nextval('knowledge_seq'))",
         )
         .bind(destination)
-        .bind(skill.scope)
-        .bind(skill.project)
+        .bind(skill.scope.scope)
+        .bind(skill.scope.host)
+        .bind(skill.scope.project)
+        .bind(skill.scope.repo)
         .bind(skill.name)
         .bind(*version)
         .bind(skill.files)
@@ -1776,9 +1778,7 @@ mod tests {
     fn memory(id: &str, content: &str) -> MemoryRow {
         MemoryRow {
             id: id.to_string(),
-            scope: "global".to_string(),
-            project: String::new(),
-            machine: String::new(),
+            scope: crate::scopes::Scope::global(),
             content: content.to_string(),
             content_hash: format!("hash:{content}"),
             confidence: "medium".to_string(),
@@ -1826,14 +1826,14 @@ mod tests {
         store.register("b", "user-1", "B", 1).await.unwrap();
         knowledge.add_memory("a", memory("m-a", "same")).await.unwrap();
         knowledge.add_memory("b", memory("m-b", "same")).await.unwrap();
-        let vault_id = vault.create_vault("b", "writer", "summary").await.unwrap();
+        let vault_id = vault.create_vault("b", "writer", &crate::scopes::Scope::global(), "summary").await.unwrap();
         let request = store.start_merge("a", "b", MergeMode::Online, 2).await.unwrap();
         let outcome = store.approve_merge("b", &request.request_id, 3).await.unwrap();
-        let rows = knowledge.pull_memories(&outcome.data_account, 0, 100).await.unwrap();
+        let rows = knowledge.pull_memories(&outcome.data_account, &crate::scopes::Reach::Manager, 0, 100).await.unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.iter().filter(|row| row.deleted_at.is_none()).count(), 1);
         assert!(rows.iter().all(|row| row.seq > 2));
-        assert_eq!(vault.list_readable(&outcome.data_account).await.unwrap()[0].vault_id, vault_id);
+        assert_eq!(vault.list_readable(&outcome.data_account, &crate::scopes::Reach::Manager).await.unwrap()[0].vault_id, vault_id);
     }
 
     #[tokio::test]
@@ -1918,11 +1918,10 @@ mod tests {
 
         let (knowledge, vault, store) = stores();
         knowledge.add_memory("a", memory("m-a", "plain")).await.unwrap();
-        let vault_id = vault.create_vault("a", "writer", "plain summary").await.unwrap();
+        let vault_id = vault.create_vault("a", "writer", &crate::scopes::Scope::global(), "plain summary").await.unwrap();
         // A binary file can't be sealed: it is plain text too.
         let binary = SkillRow {
-            scope: "global".into(),
-            project: String::new(),
+            scope: crate::scopes::Scope::global(),
             name: "binary".into(),
             version: 1,
             files: serde_json::json!({"asset.bin": base64::engine::general_purpose::STANDARD.encode([0xff_u8, 0xfe])}),
@@ -1947,11 +1946,11 @@ mod tests {
         store.set_key_state("a", KeyMode::On, kid1, 1, 1).await.unwrap().unwrap();
         assert_eq!(counts(store.encryption_state("a").await.unwrap()), ("on".into(), 6, 0, 0));
         knowledge
-            .rewrite_memory_fields("a", "m-a", "", &envelope(kid1), &hash(kid1))
+            .rewrite_memory_fields("a", &crate::scopes::Reach::Manager, "m-a", "", &envelope(kid1), &hash(kid1))
             .await
             .unwrap();
         vault
-            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid1)), &[])
+            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid1)), None, &[])
             .await
             .unwrap();
 
@@ -1961,7 +1960,7 @@ mod tests {
             Err(Refused::MigrationIncomplete { obsolete: 3 })
         );
         knowledge
-            .rewrite_memory_fields("a", "m-a", "", &envelope(kid2), &hash(kid2))
+            .rewrite_memory_fields("a", &crate::scopes::Reach::Manager, "m-a", "", &envelope(kid2), &hash(kid2))
             .await
             .unwrap();
         assert_eq!(
@@ -1969,7 +1968,7 @@ mod tests {
             Err(Refused::MigrationIncomplete { obsolete: 1 })
         );
         vault
-            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid2)), &[])
+            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid2)), None, &[])
             .await
             .unwrap();
         let on2 = store.set_key_state("a", KeyMode::On, kid2, 2, 5).await.unwrap().unwrap();
@@ -2036,7 +2035,9 @@ mod tests {
     async fn postgres_identity_migration_preserves_legacy_subjects_groups_and_recovery_records() {
         let database = TestDatabase::new("ACCOUNT_TEST_DATABASE_URL",4).await;
         let migrations = sqlx::migrate!("./migrations");
-        for migration in migrations.iter().filter(|m| m.version < 10) {
+        // The merge below moves rows in today's shape, so the old schema also gets the
+        // repos documents and the scope columns; neither touches what 0010 converts.
+        for migration in migrations.iter().filter(|m| m.version < 10 || [65, 66].contains(&m.version)) {
             sqlx::raw_sql(&migration.sql).execute(&database.pool).await.unwrap();
         }
         let store = PgAccountStore::new(database.pool.clone());
@@ -2096,9 +2097,9 @@ mod tests {
 
         for (id, account, content) in [("m-a", "a", "first"), ("m-b", "b", "second")] {
             sqlx::query(
-                "INSERT INTO memories (id, account_id, scope, project, machine, content, \
+                "INSERT INTO memories (id, account_id, scope, repo, content, \
                    content_hash, confidence, source_agent, source_machine, created_at) \
-                 VALUES ($1, $2, 'project', 'repo', '', $3, 'same-hash', 'medium', 'test', 'mac', 2)",
+                 VALUES ($1, $2, 'repo', 'repo', $3, 'same-hash', 'medium', 'test', 'mac', 2)",
             )
             .bind(id)
             .bind(account)
@@ -2111,9 +2112,9 @@ mod tests {
             [("a", 1_i64, "ha1", 1_i64), ("a", 2, "ha2", 2), ("b", 1, "hb1", 3)]
         {
             sqlx::query(
-                "INSERT INTO skill_versions (account_id, scope, project, name, version, files, \
+                "INSERT INTO skill_versions (account_id, scope, repo, name, version, files, \
                    content_hash, source_agent, source_machine, created_at) \
-                 VALUES ($1, 'project', 'repo', 'review', $2, '{}'::jsonb, $3, 'test', 'mac', $4)",
+                 VALUES ($1, 'repo', 'repo', 'review', $2, '{}'::jsonb, $3, 'test', 'mac', $4)",
             )
             .bind(account)
             .bind(version)
@@ -2271,7 +2272,7 @@ mod tests {
         let accounts = PgAccountStore::new(pool.clone());
         let knowledge = PgKnowledgeStore::new(pool.clone());
         let vault = PgVaultStore::new(pool.clone());
-        let vault_id = vault.create_vault("a", "atem", "plain summary").await.unwrap();
+        let vault_id = vault.create_vault("a", "atem", &crate::scopes::Scope::global(), "plain summary").await.unwrap();
         vault.append("a", &vault_id, "atem", "plain entry").await.unwrap();
         knowledge.add_memory("a", memory("m-a", "plain memory")).await.unwrap();
 
@@ -2317,6 +2318,7 @@ mod tests {
                 &vault_id,
                 // A host empties a plain summary when it migrates.
                 Some(""),
+                None,
                 &[VaultRewriteEntry { entry_no: sealed.entry_no, version: sealed.version, content: envelope(kid2) }],
             )
             .await
@@ -2357,6 +2359,7 @@ mod tests {
             .rewrite_encrypted_fields(
                 "a",
                 &vault_id,
+                None,
                 None,
                 &[VaultRewriteEntry { entry_no: 999, version: 1, content: envelope(kid2) }],
             )

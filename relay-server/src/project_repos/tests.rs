@@ -86,8 +86,9 @@ async fn call(state: &AppState, method: &str, uri: &str, auth: Option<&str>, bod
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// An app names its list; a host's session already does.
 fn uri(id: &str) -> String {
-    format!("/api/project-repos/{DIGEST}?id={id}")
+    format!("/api/project-repos/{DIGEST}?id={id}&genesis={GENESIS}")
 }
 
 #[tokio::test]
@@ -139,7 +140,7 @@ async fn the_text_is_an_e1_envelope_of_at_most_128_kib_under_a_64_hex_digest() {
         assert_eq!(put(uri("mac-1"), body.into()).await, StatusCode::BAD_REQUEST, "{body}");
     }
     for digest in [&DIGEST[1..], &DIGEST.to_uppercase(), &format!("{DIGEST}0"), "zz"] {
-        let uri = format!("/api/project-repos/{digest}?id=mac-1");
+        let uri = format!("/api/project-repos/{digest}?id=mac-1&genesis={GENESIS}");
         assert_eq!(put(uri.clone(), sealed(0)).await, StatusCode::BAD_REQUEST, "{digest}");
         assert_eq!(call(&state, "GET", &uri, Some("Bearer alice"), "").await.0, StatusCode::NOT_FOUND, "{digest}");
     }
@@ -163,7 +164,8 @@ async fn a_copy_is_kept_per_account() {
     assert_eq!(call(&state, "PUT", &uri("mac-1"), Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
     let other = session(&state, "mac-9", "host-9", &"cd".repeat(32)).await;
     assert_eq!(call(&state, "GET", &uri("host-9"), Some(&other), "").await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call(&state, "GET", &uri("mac-9"), Some("Bearer bob"), "").await.0, StatusCode::NOT_FOUND);
+    let bob = format!("/api/project-repos/{DIGEST}?id=mac-9&genesis={}", "cd".repeat(32));
+    assert_eq!(call(&state, "GET", &bob, Some("Bearer bob"), "").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -196,12 +198,15 @@ async fn callers_the_device_list_does_not_name_are_refused() {
         assert!(body.contains("isn't current in its device list"), "{body}");
     }
 
-    // An app: another login, a device the list doesn't name, a host's id.
-    for (login, id) in [("mallory", "mac-1"), ("alice", "phone-7"), ("alice", "host-1")] {
-        let (status, body) = get(id, Some(format!("Bearer {login}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{login} {id}");
+    // An app: another login, a device the list doesn't name, a host's id, a list not on this Station.
+    let unknown = format!("/api/project-repos/{DIGEST}?id=mac-1&genesis={}", "ef".repeat(32));
+    for (login, uri) in [("mallory", uri("mac-1")), ("alice", uri("phone-7")), ("alice", uri("host-1")), ("alice", unknown)] {
+        let (status, body) = call(&state, "GET", &uri, Some(&format!("Bearer {login}")), "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{login} {uri}");
         assert!(body.contains("device list doesn't name this device"), "{body}");
     }
+    let unnamed = format!("/api/project-repos/{DIGEST}?id=mac-1");
+    assert_eq!(call(&state, "GET", &unnamed, Some("Bearer alice"), "").await.0, StatusCode::BAD_REQUEST);
 }
 
 /// The same judgment over a signed list the Station stores, before and after a `remove_host`.
@@ -244,10 +249,6 @@ async fn postgres_serves_the_copy_to_the_stored_lists_host_and_manager() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO astation_accounts VALUES ('phone', 'alice', 'test', 'account-test', 0, 0)")
-        .execute(&pool)
-        .await
-        .unwrap();
     let state = AppState {
         recovery: RecoveryStore::postgres(pool.clone()),
         identity: Arc::new(crate::identity_store::PgIdentityStore::new(pool.clone())),
@@ -256,15 +257,16 @@ async fn postgres_serves_the_copy_to_the_stored_lists_host_and_manager() {
         ..self::state(RecoveryStore::disabled())
     };
     let host = session(&state, "account-test", "host-a", &genesis).await;
+    let phone = format!("/api/project-repos/{DIGEST}?id=phone&genesis={genesis}");
 
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&state, "PUT", &uri("host-a"), Some(&host), &sealed(0)).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(call(&state, "PUT", &uri("phone"), Some("Bearer mallory"), &sealed(0)).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(call(&state, "PUT", &uri("phone"), Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&state, "PUT", &phone, Some("Bearer mallory"), &sealed(0)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&state, "PUT", &phone, Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
     let replaced = format!("{}AAAA", sealed(0));
-    assert_eq!(call(&state, "PUT", &uri("phone"), Some("Bearer alice"), &replaced).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&state, "PUT", &phone, Some("Bearer alice"), &replaced).await.0, StatusCode::NO_CONTENT);
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await, (StatusCode::OK, replaced.clone()));
-    assert_eq!(call(&state, "GET", &uri("phone"), Some("Bearer alice"), "").await, (StatusCode::OK, replaced.clone()));
+    assert_eq!(call(&state, "GET", &phone, Some("Bearer alice"), "").await, (StatusCode::OK, replaced.clone()));
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM project_repos").fetch_one(&pool).await.unwrap();
     assert_eq!(stored, 1);
 

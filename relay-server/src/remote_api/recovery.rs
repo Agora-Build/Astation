@@ -488,48 +488,23 @@ impl RecoveryStore {
         let account = reply.1.0["account"].as_str()?;
         Membership::from_stored(account, &Hash32::from_hex(genesis).ok()?, &reply.1.0["membership"]).ok()
     }
-    /// The device list at the Station's head, as the scope routes read it. A plain
-    /// read: the list's lock isn't taken.
-    pub(crate) async fn directory(&self, genesis: &str) -> Result<Option<crate::scopes::Directory>, sqlx::Error> {
+    /// The device list at the Station's head and the login that owns it, as the scope
+    /// routes read it. A plain read: the list's lock isn't taken.
+    pub(crate) async fn directory(&self, genesis: &str) -> Result<Option<(String, crate::scopes::Directory)>, sqlx::Error> {
         #[cfg(test)]
-        if let Some((_, directory)) = self.directories.lock().unwrap().get(genesis) {
-            return Ok(Some(directory.clone()));
+        if let Some(listed) = self.directories.lock().unwrap().get(genesis) {
+            return Ok(Some(listed.clone()));
         }
         let Ok(hash) = Hash32::from_hex(genesis) else { return Ok(None) };
-        let stored: Option<(String, Value)> = if let Some(memory) = &self.memory {
-            memory.lock().await.get(genesis).map(|(_, root)| (root.account.clone(), root.membership.clone()))
+        let stored: Option<(String, String, Value)> = if let Some(memory) = &self.memory {
+            memory.lock().await.get(genesis).map(|(owner, root)| (owner.clone(), root.account.clone(), root.membership.clone()))
         } else if let Some(pool) = &self.pool {
-            sqlx::query_as("SELECT state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
+            sqlx::query_as("SELECT account_subject, state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
                 .bind(genesis).fetch_optional(pool).await?
         } else {
             None
         };
-        stored.map(|(account, membership)| head_directory(&account, &hash, &membership)).transpose()
-    }
-
-    /// The device lists `subject` owns for data account `account`, read the same way.
-    pub(crate) async fn directories_of(&self, subject: &str, account: &str) -> Result<Vec<crate::scopes::Directory>, sqlx::Error> {
-        let stored: Vec<(String, Value)> = if let Some(memory) = &self.memory {
-            memory.lock().await.iter()
-                .filter(|(_, (owner, root))| owner == subject && root.account == account)
-                .map(|(genesis, (_, root))| (genesis.clone(), root.membership.clone())).collect()
-        } else if let Some(pool) = &self.pool {
-            sqlx::query_as("SELECT genesis_hash, state->'membership' FROM remote_recovery_roots \
-                WHERE account_subject = $1 AND state->>'account' = $2")
-                .bind(subject).bind(account).fetch_all(pool).await?
-        } else {
-            Vec::new()
-        };
-        #[allow(unused_mut)]
-        let mut lists = stored.iter().map(|(genesis, membership)| {
-            let hash = Hash32::from_hex(genesis).map_err(|_| sqlx::Error::Protocol("invalid recovery root".into()))?;
-            head_directory(account, &hash, membership)
-        }).collect::<Result<Vec<_>, _>>()?;
-        #[cfg(test)]
-        lists.extend(self.directories.lock().unwrap().values()
-            .filter(|(owner, directory)| owner == subject && directory.account == account)
-            .map(|(_, directory)| directory.clone()));
-        Ok(lists)
+        stored.map(|(owner, account, membership)| Ok((owner, head_directory(&account, &hash, &membership)?))).transpose()
     }
 
     /// The test seam: a list as the scope routes read it, without signed entries.
@@ -1168,6 +1143,7 @@ impl RecoveryStore {
             let before = list(&before)?;
             manager_handoffs::sync(connection, &before, &log).await?;
             manager_states::sync(connection, &before, &log).await?;
+            crate::scopes::erase(connection, &crate::scopes::Directory::of(&before), &crate::scopes::Directory::of(&log)).await?;
             // Only the delegated store writes slots, and its reads filter by `keeps` too.
             if self.delegated_enabled() {
                 custody::sync(connection, genesis, &log).await?;

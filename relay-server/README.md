@@ -201,20 +201,63 @@ See the [Vault storage design](../docs/vault-storage.md) for versioning,
 transaction boundaries, and the exact current access predicates.
 
 Durable, append-only, versioned shared context store for collaborating atems.
-Backed by Postgres (`DATABASE_URL`). All requests require
-`Authorization: session <session_id>` and `?id=<client_id>`. The session must
-be bound by a verified Astation (see above): `401` otherwise, `503` if the
-identity store is unavailable.
+Backed by Postgres (`DATABASE_URL`). Callers and scopes are described under
+[Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) below.
 
-- `POST /api/vault {summary}` → `{vault_id}` - Create a vault
-- `GET /api/vault` → `[{vault_id, summary}]` - List readable vaults
+- `POST /api/vault {summary, scope, host, project, repo}` → `{vault_id}` - Create a vault in a scope
+- `GET /api/vault` → `[{vault_id, summary, scope, host, project, repo}]` - List the vaults the caller is sent
 - `GET /api/vault/:id [?since=<seq>&history=true]` → `[VaultEntry]` - Read (current view or history)
 - `POST /api/vault/:id {text, entry_id?}` → `{entry_no, version, seq}` - Append (no `entry_id`) or override (with `entry_id`)
 - `POST /api/vault/:id/summary {text}` → `{}` - Update summary
+- `POST /api/vault/:id/scope {scope, host, project, repo}` → `{}` - Move the vault to another scope. It keeps its id, entries and history
+- `POST /api/vault/:id/encryption {summary?, repo?, entries}` → `{}` - Seal listed rows again under a new account key. `repo` is the new hash of a vault whose scope is `repo`
 
-Authz: in-session callers (same `work_session_id` = bound astation_id) can read and
-write content. Past content writers from another work session can read and update
-the summary, but cannot write content. Others are denied (403).
+A vault of another account is `403`. One the caller isn't sent is `404`, on every call.
+
+### Scopes on memory, skills and vaults (Atem v0.20.0)
+Atem's `scopes.md` is the contract. Migration 0066 adds the fields and starts
+the memory, skill and vault tables empty.
+
+**Who calls.** A current host or a manager's app, nobody else:
+
+- A host: `Authorization: session <session_id>` and `?id=<atem_id>`. The id
+  must be the host the session is bound to, and that host must be current in
+  the session's device list.
+- A manager's app: `Authorization: Bearer <access token>` and
+  `?id=<device id>&genesis=<its device list>`. The login must own that list, and
+  the list must name the device as a manager in effect.
+- `401` without a bound session or a login, `400` without `?id=` (or an app's
+  `genesis`), `403` otherwise. Nothing is read or written before this passes.
+  The id is recorded as a vault's `created_by` and an entry's `writer_id`.
+
+**The scope fields** are on a memory row, a skill row and a vault: `scope`
+(`global`, `host`, `project` or `repo`) with `host`, `project` and `repo`, each
+`""` unless its scope uses it. A skill is named by the four fields and `name`, in
+the `delete`, `purge` and `rewrite` ops and in the history queries. A set that
+doesn't fit is `invalid memory`, `invalid skill`, or `400` for a vault.
+
+**What is sent**, judged at the device list's head at each call: `global` and
+`repo` rows to every current host, `host` rows to that host, `project` rows to
+the hosts of that project, and every row to a manager. A pull leaves the other
+rows out before it applies `limit`. A skill or vault the caller isn't sent is
+answered as one that doesn't exist.
+
+**Writes** outside what the caller is sent, or into the scope of a host or
+project that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
+`add` or a skill `push`, and `403 out of scope` for `POST /api/vault` and
+`POST /api/vault/:id/scope`. A `delete`, `invalidate`, `purge`, `rewrite` or
+vault write naming a row the caller isn't sent changes nothing.
+
+**Erase.** When the Station stores a `remove_host`, it deletes every row in
+that host's scope, history included, and leaves no deletion rows.
+
+**Account key change.** A memory `rewrite` op carries the row's new `repo`
+hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
+for the stored hash and `repo` for the new one. `repo` hashes count toward the
+fields that must be under the new key before `on`.
+
+`project` rows are stored, and sent only to managers for now: the Station reads a
+project's hosts once the shared core that verifies the new project entry is pinned.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
@@ -224,24 +267,23 @@ Station can't read or check the text, and doesn't delete copies yet.
 - `GET /api/project-repos/:repos_hash` → `200` with the text, or `404` - Any current host or app device of the account
 
 A host calls with `Authorization: session <session_id>` and `?id=<atem_id>`, an
-app with `Authorization: Bearer <access token>` and `?id=<device id>`. Both are
-judged against the device list at the Station's head: `403` when it doesn't
-name the caller.
+app with `Authorization: Bearer <access token>` and
+`?id=<device id>&genesis=<its device list>`. Both are judged against the device
+list at the Station's head: `403` when it doesn't name the caller.
 
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
-Vault). All requests require `Authorization: session <session_id>` and
-`?id=<client_id>`; account = the caller's `work_session_id` (the paired
-astation_id) — atems paired to different astations never see each other's
-memories or skills.
+Vault). Callers and scopes are described under
+[Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) above. Accounts never
+see each other's memories or skills.
 
 - `POST /api/memory/batch {ops: [...]}` → `{"results": [OpResult]}` - Batch add/delete/invalidate memory ops (body limit 2 MB, at most 64 ops)
 - `GET /api/memory [?since=<seq>&limit=<n>]` → `{"memories": [MemoryRow]}` - Pull memories (default `since=0`, `limit=200`, capped at 500). There is no `next_since`: the next cursor is the highest `seq` in the page.
 - `POST /api/skills/batch {ops: [...]}` → `{"results": [OpResult]}` - Batch push/delete/purge skill ops (body limit 16 MB, at most 16 ops)
 - `GET /api/skills [?since=<seq>&limit=<n>]` → `{"skills": [SkillRow]}` - Pull skills (default `since=0`, `limit=200`, capped at 500; no `next_since`)
-- `GET /api/skills/versions?scope=&project=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
-- `GET /api/skills/version?scope=&project=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
+- `GET /api/skills/versions?scope=&host=&project=&repo=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
+- `GET /api/skills/version?scope=&host=&project=&repo=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
 
 Memory ops and validity (Atem Memory 1.1, migration 0004):
 
@@ -259,6 +301,7 @@ unauthenticated client can't make the relay buffer a large body), then:
 |-----------|----------|
 | Missing/invalid/unbound session | 401 (body never read) |
 | Missing `?id=` | 400 |
+| A caller the device list doesn't admit | 403 (body never read) |
 | Body over the byte limit | 413 |
 | Over the op cap | 413 `{"error":"too many ops"}` |
 | Malformed body or an unknown `op` | 400 for the whole batch (the atem client never sends unknown ops) |
@@ -274,10 +317,11 @@ acks them), so they are only ever input problems:
   → `possible credential: ...`; the reserved `atem:memory:` token →
   `reserved token` (memories) / `possible credential: <path>: reserved token`
   (skill files);
-- an invalid scope, or a NUL (`\u0000`, which Postgres can't store) in any
+- scope fields that don't fit their scope, or a NUL (`\u0000`, which Postgres can't store) in any
   memory string field, an invalidate `id`/`superseded_by`, an `invalid_at`
   or `valid_at` that isn't positive → `invalid memory`; in a skill's
-  name/project/source/hash or a file relpath → `invalid skill`;
+  name/scope fields/source/hash or a file relpath → `invalid skill`;
+- a scope the caller isn't sent, or whose host or project isn't live → `out of scope`;
 - skill file bytes that aren't canonical standard base64 → `invalid base64`;
 - a memory id owned by another account → `id conflict`.
 

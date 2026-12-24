@@ -5749,7 +5749,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn binding_messages_drive_resolve_caller() {
+    async fn binding_messages_drive_the_rows_caller() {
         let state = memory_identity_state();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-binder";
@@ -5811,15 +5811,16 @@ pub(crate) mod tests {
         // The cap-sized resync replaced the set; s2 is gone.
         assert_eq!(resolve(&state, "s2").await, None);
 
-        // resolve_caller authorizes exactly the bound sessions.
+        // The memory, skill and vault calls admit exactly the bound sessions.
+        list_host_1(&state, code);
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("authorization", "session s-cap-0".parse().unwrap());
-        let caller = crate::vault_routes::resolve_caller(&state, &headers, Some("atem-a"))
+        let caller = crate::scopes::rows_caller(&state, &headers, Some("Host-1"), None)
             .await
             .unwrap_or_else(|e| panic!("bound session did not resolve: {}", e.0));
-        assert_eq!(caller.work_session_id, code);
+        assert_eq!(caller.account, code);
         headers.insert("authorization", "session s2".parse().unwrap());
-        let denied = crate::vault_routes::resolve_caller(&state, &headers, Some("atem-a")).await;
+        let denied = crate::scopes::rows_caller(&state, &headers, Some("Host-1"), None).await;
         assert_eq!(denied.err().map(|e| e.0), Some(HttpStatusCode::UNAUTHORIZED));
         server.abort();
     }
@@ -5847,13 +5848,19 @@ pub(crate) mod tests {
             .status()
     }
 
+    /// The bound sessions' host, `Host-1`, is current in the list of account `account`.
+    fn list_host_1(state: &crate::AppState, account: &str) {
+        let list = crate::scopes::Directory { account: account.into(), hosts: ["Host-1".to_string()].into(), ..Default::default() };
+        state.recovery.set_directory(TEST_GENESIS, "owner", list);
+    }
+
     async fn assert_routes(state: &crate::AppState, session: &str, expected: HttpStatusCode) {
         for (method, uri, body) in [
-            ("POST", "/api/vault?id=atem-a", r#"{"summary":"x"}"#),
-            ("GET", "/api/vault?id=atem-a", ""),
-            ("GET", "/api/memory?id=atem-a", ""),
-            ("GET", "/api/skills?id=atem-a", ""),
-            ("POST", "/api/memory/batch?id=atem-a", r#"{"ops":[]}"#),
+            ("POST", "/api/vault?id=Host-1", r#"{"summary":"x","scope":"global"}"#),
+            ("GET", "/api/vault?id=Host-1", ""),
+            ("GET", "/api/memory?id=Host-1", ""),
+            ("GET", "/api/skills?id=Host-1", ""),
+            ("POST", "/api/memory/batch?id=Host-1", r#"{"ops":[]}"#),
         ] {
             assert_eq!(
                 http_status(state, method, uri, session, body).await,
@@ -5875,6 +5882,7 @@ pub(crate) mod tests {
         state.sessions.create(granted).await.unwrap();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-routes";
+        list_host_1(&state, code);
         let key = TestKey::generate();
 
         assert_routes(&state, &session_id, HttpStatusCode::UNAUTHORIZED).await;
@@ -5910,6 +5918,7 @@ pub(crate) mod tests {
         ));
         // As main() does at startup.
         assert_eq!(restarted.relay.load_keys(restarted.identity.as_ref()).await.unwrap(), 1);
+        list_host_1(&restarted, code);
         assert_routes(&restarted, "pg-session", HttpStatusCode::OK).await;
         assert_routes(&restarted, "pg-unbound", HttpStatusCode::UNAUTHORIZED).await;
 
@@ -6446,6 +6455,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(ack["ok"], true);
+        list_host_1(&state, &state.accounts.resolve_data_account(removed_id).await.unwrap());
         assert_routes(&state, &session_id, HttpStatusCode::OK).await;
 
         let ack = control(

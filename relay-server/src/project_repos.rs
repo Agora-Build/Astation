@@ -35,7 +35,7 @@ pub async fn put_handler(
     Query(query): Query<CallerQuery>,
     body: Body,
 ) -> Response {
-    let caller = match caller(&state, &headers, query.id.as_deref()).await {
+    let caller = match caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await {
         Ok(caller) => caller,
         Err(refusal) => return refusal.into_response(),
     };
@@ -69,7 +69,7 @@ pub async fn get_handler(
     Path(repos_hash): Path<String>,
     Query(query): Query<CallerQuery>,
 ) -> Response {
-    let caller = match caller(&state, &headers, query.id.as_deref()).await {
+    let caller = match caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await {
         Ok(caller) => caller,
         Err(refusal) => return refusal.into_response(),
     };

@@ -104,14 +104,14 @@ pub async fn batch_handler(
     Query(query): Query<AuthQuery>,
     body: Body,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
+    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
     let ops: Vec<Value> = read_batch(body, SKILLS_BATCH_BODY_LIMIT, SKILLS_BATCH_MAX_OPS).await?;
     // Validate the entire transport before applying any operation.
     let ops = normalize_ops(ops)?;
-    let encryption = encryption_state(&state, &caller.work_session_id).await?;
+    let encryption = encryption_state(&state, &caller.account).await?;
     let mut results = Vec::with_capacity(ops.len());
     for op in ops {
-        results.push(apply_skill_op(&state, &caller.work_session_id, &encryption, op).await?);
+        results.push(apply_skill_op(&state, &caller, &encryption, op).await?);
     }
     Ok(Json(json!({"results": results})))
 }

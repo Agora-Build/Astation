@@ -1,14 +1,99 @@
-//! Who calls the memory, skill, vault and repos-document routes (Atem's v0.20.0
-//! contracts: scopes.md "Who calls", projects.md section 3). A host calls with its
-//! pairing session and `?id=<atem_id>`, an app with its account login and
-//! `?id=<device id>`. Both are judged at the Station's device-list head, at each call.
+//! Who calls the memory, skill, vault and repos-document routes, and what each
+//! caller is sent (Atem's v0.20.0 contracts: scopes.md, projects.md section 3).
+//! A host calls with its pairing session and `?id=<atem_id>`, an app with its
+//! account login and `?id=<device id>&genesis=<its device list>`. Both are
+//! judged at the Station's device-list head, at each call.
 
 use crate::account_store::VerifyError;
 use crate::vault_routes::{err, ErrResp};
 use crate::AppState;
 use atem_client::membership::{MemberStatus, Membership};
 use axum::http::{HeaderMap, StatusCode};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// A row's four scope fields, all in the clear (scopes.md, "The scope on a row").
+/// Two rows are in the same scope when all four are equal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, sqlx::FromRow)]
+pub struct Scope {
+    /// `global`, `host`, `project` or `repo`.
+    pub scope: String,
+    /// The host's `atem_id` when `scope` is `host`, else `""`.
+    #[serde(default)]
+    pub host: String,
+    /// The project's id when `scope` is `project`, else `""`.
+    #[serde(default)]
+    pub project: String,
+    /// The keyed hash of the repo key when `scope` is `repo`, else `""`.
+    #[serde(default)]
+    pub repo: String,
+}
+
+impl Scope {
+    #[cfg(test)]
+    pub(crate) fn global() -> Self {
+        Self { scope: "global".into(), ..Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host(id: &str) -> Self {
+        Self { scope: "host".into(), host: id.into(), ..Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn repo(hash: &str) -> Self {
+        Self { scope: "repo".into(), repo: hash.into(), ..Default::default() }
+    }
+
+    /// Exactly the field its `scope` uses is set. Postgres can't store a NUL.
+    pub(crate) fn well_formed(&self) -> bool {
+        let set = match self.scope.as_str() {
+            "global" => [false, false, false],
+            "host" => [true, false, false],
+            "project" => [false, true, false],
+            "repo" => [false, false, true],
+            _ => return false,
+        };
+        [&self.host, &self.project, &self.repo]
+            .iter()
+            .zip(set)
+            .all(|(field, used)| field.is_empty() != used && !field.contains('\0'))
+    }
+}
+
+/// What a caller is sent (scopes.md, "What Station sends").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// A manager: every row.
+    Manager,
+    /// A current host: `global` and `repo` rows, and its own `host` rows.
+    Host(String),
+}
+
+impl Reach {
+    pub fn sent(&self, scope: &Scope) -> bool {
+        match (self, scope.scope.as_str()) {
+            (Reach::Manager, _) => true,
+            (Reach::Host(_), "global" | "repo") => true,
+            (Reach::Host(id), "host") => scope.host == *id,
+            _ => false,
+        }
+    }
+
+    /// The host a query filters by; `None` reads every row.
+    pub(crate) fn host(&self) -> Option<&str> {
+        match self {
+            Reach::Manager => None,
+            Reach::Host(id) => Some(id),
+        }
+    }
+}
+
+/// A WHERE clause's test that a row is sent to the host bound as `$host`
+/// (NULL for a manager). Kept beside [`Reach::sent`]: the two are one rule.
+pub(crate) fn sent_sql(host: &str) -> String {
+    format!("({host}::text IS NULL OR scope IN ('global', 'repo') OR (scope = 'host' AND host = {host}))")
+}
 
 /// A device list at the Station's head, as these routes read it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,12 +126,43 @@ impl Directory {
             members,
         }
     }
+
+    /// Whether a scope's host or project is live in this list.
+    fn live(&self, scope: &Scope) -> bool {
+        match scope.scope.as_str() {
+            "host" => self.hosts.contains(&scope.host),
+            "project" => false,
+            _ => true,
+        }
+    }
+}
+
+/// Erases every row in the scope of a host that a stored change removed from the
+/// list, history included (scopes.md, "When things change"). No deletion rows
+/// are left: each host acts on the device list.
+pub(crate) async fn erase(conn: &mut sqlx::PgConnection, before: &Directory, after: &Directory) -> Result<(), sqlx::Error> {
+    let hosts: Vec<&str> = before.hosts.difference(&after.hosts).map(String::as_str).collect();
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    let gone = "scope = 'host' AND host = ANY($2)";
+    for sql in [
+        format!("DELETE FROM memories WHERE account_id = $1 AND {gone}"),
+        format!("DELETE FROM skill_versions WHERE account_id = $1 AND {gone}"),
+        format!("DELETE FROM vault_entries WHERE vault_id IN (SELECT vault_id FROM vaults WHERE work_session_id = $1 AND {gone})"),
+        format!("DELETE FROM vaults WHERE work_session_id = $1 AND {gone}"),
+    ] {
+        sqlx::query(&sql).bind(&after.account).bind(&hosts).execute(&mut *conn).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, serde::Deserialize)]
 pub struct CallerQuery {
     /// A host's `atem_id`, or an app's device id.
     pub id: Option<String>,
+    /// An app's device list. A host's session already names its list.
+    pub genesis: Option<String>,
 }
 
 /// What the device list names the caller.
@@ -58,10 +174,35 @@ pub(crate) enum Role {
     Member,
 }
 
+/// A device the list names.
 pub(crate) struct Caller {
     /// The data account whose rows the call reads and writes.
     pub account: String,
+    /// `?id=`: a host's `atem_id`, or an app's device id.
+    pub id: String,
     pub role: Role,
+    directory: Directory,
+}
+
+/// The caller of a memory, skill or vault call: a current host or a manager's app.
+pub(crate) struct RowsCaller {
+    pub account: String,
+    /// Recorded as a vault's `created_by` and an entry's `writer_id`.
+    pub id: String,
+    /// What the caller is sent.
+    pub reach: Reach,
+    directory: Directory,
+}
+
+impl RowsCaller {
+    pub(crate) fn sent(&self, scope: &Scope) -> bool {
+        self.reach.sent(scope)
+    }
+
+    /// A new row may take this scope: the caller is sent it, and its host or project is live.
+    pub(crate) fn may_write(&self, scope: &Scope) -> bool {
+        self.sent(scope) && self.directory.live(scope)
+    }
 }
 
 fn unavailable() -> ErrResp {
@@ -75,7 +216,12 @@ fn forbidden(words: &str) -> ErrResp {
 /// The caller of a request, or its refusal: 401 without a session or login, 400
 /// without `?id=`, 403 when the device list doesn't name the caller, 503 when a
 /// store is down. Nothing is read or written before this passes.
-pub(crate) async fn caller(state: &AppState, headers: &HeaderMap, id: Option<&str>) -> Result<Caller, ErrResp> {
+pub(crate) async fn caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: Option<&str>,
+    genesis: Option<&str>,
+) -> Result<Caller, ErrResp> {
     let auth = headers.get("authorization").and_then(|h| h.to_str().ok()).unwrap_or("");
     let session =
         auth.strip_prefix("session ").or_else(|| auth.strip_prefix("Session ")).map(str::trim).filter(|s| !s.is_empty());
@@ -86,7 +232,7 @@ pub(crate) async fn caller(state: &AppState, headers: &HeaderMap, id: Option<&st
     let id = id.filter(|s| !s.is_empty()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing ?id=<client_id>"))?.to_string();
     match (session, login) {
         (Some(session), _) => host(state, session, id).await,
-        (None, Some(token)) => app(state, token, id).await,
+        (None, Some(token)) => app(state, token, id, genesis).await,
         (None, None) => Err(err(StatusCode::UNAUTHORIZED, "missing session authorization")),
     }
 }
@@ -117,13 +263,15 @@ async fn host(state: &AppState, session: &str, id: String) -> Result<Caller, Err
         unavailable()
     })?;
     match directory {
-        Some(list) if list.account == account && list.hosts.contains(&id) => Ok(Caller { account, role: Role::Host }),
+        Some((_, directory)) if directory.account == account && directory.hosts.contains(&id) => {
+            Ok(Caller { account, id, role: Role::Host, directory })
+        }
         _ => Err(forbidden("this session's host isn't current in its device list")),
     }
 }
 
-/// An app's login owns its device list, and that list names the device.
-async fn app(state: &AppState, token: &str, id: String) -> Result<Caller, ErrResp> {
+/// An app names its device list: its login owns that list, and the list names the device.
+async fn app(state: &AppState, token: &str, id: String, genesis: Option<&str>) -> Result<Caller, ErrResp> {
     let subject = state.accounts.verify_access_token(token).await.map(|a| a.subject).map_err(|e| match e {
         VerifyError::Rejected | VerifyError::MissingBearer | VerifyError::MalformedBearer => {
             err(StatusCode::UNAUTHORIZED, "account login required")
@@ -131,19 +279,43 @@ async fn app(state: &AppState, token: &str, id: String) -> Result<Caller, ErrRes
         VerifyError::InsufficientScope => forbidden("this login lacks the scope"),
         _ => unavailable(),
     })?;
-    let account = data_account(state, &id).await?;
-    let lists = state.recovery.directories_of(&subject, &account).await.map_err(|e| {
-        tracing::error!("Recovery store error reading a login's device lists: {}", e);
+    let genesis = genesis
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing ?genesis=<device list>"))?;
+    let listed = state.recovery.directory(genesis).await.map_err(|e| {
+        tracing::error!("Recovery store error reading a device list: {}", e);
         unavailable()
     })?;
-    let mut named = lists.iter().filter(|list| list.managers.contains(&id) || list.members.contains(&id));
-    match (named.next(), named.next()) {
-        (Some(list), None) => {
-            let role = if list.managers.contains(&id) { Role::Manager } else { Role::Member };
-            Ok(Caller { account, role })
+    let role = |directory: &Directory| {
+        if directory.managers.contains(&id) {
+            Some(Role::Manager)
+        } else {
+            directory.members.contains(&id).then_some(Role::Member)
         }
+    };
+    match listed {
+        Some((owner, directory)) if owner == subject => match role(&directory) {
+            Some(role) => Ok(Caller { account: directory.account.clone(), id, role, directory }),
+            None => Err(forbidden("this login's device list doesn't name this device")),
+        },
         _ => Err(forbidden("this login's device list doesn't name this device")),
     }
+}
+
+/// Other devices, services and browser grants have no access to these rows.
+pub(crate) async fn rows_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: Option<&str>,
+    genesis: Option<&str>,
+) -> Result<RowsCaller, ErrResp> {
+    let caller = caller(state, headers, id, genesis).await?;
+    let reach = match caller.role {
+        Role::Host => Reach::Host(caller.id.clone()),
+        Role::Manager => Reach::Manager,
+        Role::Member => return Err(forbidden("only a host or a manager's app reads and writes these rows")),
+    };
+    Ok(RowsCaller { account: caller.account, id: caller.id, reach, directory: caller.directory })
 }
 
 #[cfg(test)]
@@ -181,5 +353,112 @@ mod tests {
                 members: set(&["viewer-1"]),
             }
         );
+    }
+
+    /// Storing a `remove_host` erases the rows in that host's scope, history
+    /// included, and nothing else.
+    #[tokio::test]
+    #[ignore = "requires isolated Postgres"]
+    async fn postgres_storing_remove_host_erases_that_hosts_rows() {
+        use crate::knowledge_store::{KnowledgeStore, MemoryRow, PgKnowledgeStore, SkillRow};
+        use crate::remote_api::push_ingress::tests::Fixture;
+        use crate::remote_api::recovery::RecoveryStore;
+        use crate::vault_store::{PgVaultStore, VaultStore};
+        use atem_client::membership::{sign_entry, Action, Head};
+        use atem_client::KeyId;
+
+        let database = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+        let pool = database.pool.clone();
+        let f = Fixture::new(1_700_000_000_000);
+        let genesis = f.log.genesis_hash().to_hex();
+        sqlx::query("INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, 'alice', $2)")
+            .bind(&genesis)
+            .bind(serde_json::json!({"account": "account-test", "membership": f.log.to_stored(), "blobs": {}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let knowledge = PgKnowledgeStore::new(pool.clone());
+        let vault = PgVaultStore::new(pool.clone());
+        let memory = |id: &str, scope: &Scope| MemoryRow {
+            id: id.into(),
+            scope: scope.clone(),
+            content: format!("fact {id}"),
+            content_hash: format!("h:{id}"),
+            confidence: "medium".into(),
+            source_agent: "claude".into(),
+            source_machine: "host-a".into(),
+            created_at: 1_700_000_000,
+            deleted: false,
+            deleted_at: None,
+            valid_at: None,
+            invalid_at: None,
+            superseded_by: None,
+            seq: 0,
+        };
+        let skill = |version: i64, scope: &Scope| SkillRow {
+            scope: scope.clone(),
+            name: "notes".into(),
+            version,
+            files: serde_json::json!({"SKILL.md": "aGk="}),
+            content_hash: format!("h:{version}"),
+            source_agent: "claude".into(),
+            source_machine: "host-a".into(),
+            created_at: 1_700_000_000,
+            deleted: false,
+            purged: false,
+            seq: 0,
+        };
+        // The removed host's scope, another host's, global and repo, and the same host id in another account.
+        let scopes = [Scope::host("host-a"), Scope::host("host-z"), Scope::global(), Scope::repo("repo-a")];
+        for account in ["account-test", "account-other"] {
+            for (n, scope) in scopes.iter().enumerate() {
+                let id = format!("{account}-{n}");
+                knowledge.add_memory(account, memory(&id, scope)).await.unwrap();
+                knowledge.add_memory(account, memory(&format!("{id}-old"), scope)).await.unwrap();
+                knowledge.invalidate_memory(account, &Reach::Manager, &format!("{id}-old"), 1_700_000_100, Some(&id)).await.unwrap();
+                knowledge.push_skill(account, skill(1, scope), 0).await.unwrap();
+                knowledge.push_skill(account, skill(2, scope), 1).await.unwrap();
+                let vault_id = vault.create_vault(account, "host-a", scope, "summary").await.unwrap();
+                vault.append(account, &vault_id, "host-a", "v1").await.unwrap();
+                vault.override_entry(account, &vault_id, 1, "host-a", "v2").await.unwrap();
+            }
+        }
+        let counts = || {
+            let pool = pool.clone();
+            async move {
+                let mut counts = Vec::new();
+                for sql in [
+                    "SELECT count(*) FROM memories WHERE account_id = $1 AND scope = $2 AND host = $3",
+                    "SELECT count(*) FROM skill_versions WHERE account_id = $1 AND scope = $2 AND host = $3",
+                    "SELECT count(*) FROM vaults WHERE work_session_id = $1 AND scope = $2 AND host = $3",
+                    "SELECT count(*) FROM vault_entries JOIN vaults USING (vault_id) WHERE work_session_id = $1 AND scope = $2 AND host = $3",
+                ] {
+                    for (account, scope, host) in [
+                        ("account-test", "host", "host-a"),
+                        ("account-test", "host", "host-z"),
+                        ("account-test", "global", ""),
+                        ("account-test", "repo", ""),
+                        ("account-other", "host", "host-a"),
+                    ] {
+                        let n: i64 = sqlx::query_scalar(sql).bind(account).bind(scope).bind(host).fetch_one(&pool).await.unwrap();
+                        counts.push(n);
+                    }
+                }
+                counts
+            }
+        };
+        assert_eq!(counts().await, [[2; 5], [2; 5], [1; 5], [2; 5]].concat());
+
+        let recovery = RecoveryStore::postgres(pool.clone());
+        let last = f.log.entries().last().unwrap();
+        let head = Head { seq: last.seq, hash: last.hash() };
+        let action = Action::RemoveHost { host_id: "host-a".into() };
+        let removal = sign_entry(&f.keys, &KeyId::new("manager"), f.log.draft("phone", f.created, &action)).unwrap();
+        assert_eq!(recovery.append_test_entry(&genesis, "alice", removal, head).await, StatusCode::OK);
+
+        let kept = |n: i64| [0, n, n, n, n];
+        assert_eq!(counts().await, [kept(2), kept(2), kept(1), kept(2)].concat());
+        database.cleanup().await;
     }
 }

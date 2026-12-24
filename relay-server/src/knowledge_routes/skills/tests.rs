@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 const ACCOUNT: &str = "skill-wire-test";
-const BATCH: &str = "/api/skills/batch?id=atem-test";
+const BATCH: &str = "/api/skills/batch?id=host-1";
 const KEY: &str = "scope=global&project=&name=demo";
 
 fn envelope(kid: &str, marker: u8, bytes: usize) -> String {
@@ -104,15 +104,15 @@ async fn stored_ciphertext_including_empty_files_reads_without_mutation() {
         .push_skill(ACCOUNT, serde_json::from_value(stored).unwrap(), 0)
         .await
         .unwrap();
-    let before = knowledge.pull_skills(ACCOUNT, 0, 500).await.unwrap();
+    let before = knowledge.pull_skills(ACCOUNT, &crate::scopes::Reach::Manager, 0, 500).await.unwrap();
     let app = crate::router(state);
-    let (_, page) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, page) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(page["skills"][0]["files"], compact["files"]);
     assert_eq!(page["skills"][0]["files_encoding"], "e1-text");
     assert_eq!(page["skills"][0]["seq"], original.seq);
     assert!(page.get("wire_version").is_none());
     assert_eq!(
-        knowledge.pull_skills(ACCOUNT, 0, 500).await.unwrap(),
+        knowledge.pull_skills(ACCOUNT, &crate::scopes::Reach::Manager, 0, 500).await.unwrap(),
         before
     );
     let counts = accounts.encryption_state(ACCOUNT).await.unwrap();
@@ -177,14 +177,14 @@ async fn exact_version_retries_and_concurrent_writes_never_renumber_ciphertext()
             .count(),
         1
     );
-    let (_, page) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, page) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(page["skills"].as_array().unwrap().len(), 2);
     assert_eq!(page["skills"][1]["seq"], seq + 1);
     assert_eq!(page["skills"][1]["files"], compact["files"]);
     let (_, cursor) = call(
         &app,
         "GET",
-        &format!("/api/skills?id=atem-test&since={seq}&limit=1"),
+        &format!("/api/skills?id=host-1&since={seq}&limit=1"),
         &session,
         None,
     )
@@ -281,7 +281,7 @@ async fn unknown_missing_malformed_and_mixed_encodings_refuse_the_entire_batch()
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body, json!({"error": expected}));
         assert!(knowledge
-            .pull_skills(ACCOUNT, 0, 500)
+            .pull_skills(ACCOUNT, &crate::scopes::Reach::Manager, 0, 500)
             .await
             .unwrap()
             .is_empty());
@@ -296,7 +296,7 @@ async fn unknown_missing_malformed_and_mixed_encodings_refuse_the_entire_batch()
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(knowledge
-        .pull_skills(ACCOUNT, 0, 500)
+        .pull_skills(ACCOUNT, &crate::scopes::Reach::Manager, 0, 500)
         .await
         .unwrap()
         .is_empty());
@@ -367,7 +367,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (_, plain) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=1"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=1"),
         &session,
         None,
     )
@@ -382,8 +382,8 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
         .unwrap();
     let compact = skill_with_empty_file();
     let (_, result) = call(&app, "POST", BATCH, &session, Some(json!({"ops": [{
-        "op": "rewrite", "scope": "global", "old_project": "", "name": "demo", "version": 1,
-        "project": "", "files": compact["files"], "files_encoding": "e1-text", "content_hash": compact["content_hash"]
+        "op": "rewrite", "scope": "global", "old_repo": "", "name": "demo", "version": 1,
+        "repo": "", "files": compact["files"], "files_encoding": "e1-text", "content_hash": compact["content_hash"]
     }]}))).await;
     assert_eq!(result["results"][0]["ok"], true, "{result}");
     let rewrite_seq = result["results"][0]["seq"].clone();
@@ -395,7 +395,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (_, history) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=1"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=1"),
         &session,
         None,
     )
@@ -422,7 +422,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (_, versions) = call(
         &app,
         "GET",
-        &format!("/api/skills/versions?id=atem-test&{KEY}"),
+        &format!("/api/skills/versions?id=host-1&{KEY}"),
         &session,
         None,
     )
@@ -436,7 +436,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (_, tombstone) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=2"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=2"),
         &session,
         None,
     )
@@ -446,7 +446,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (status, _) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=1"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=1"),
         &session,
         None,
     )
@@ -455,7 +455,7 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     let (status, _) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=99"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=99"),
         &session,
         None,
     )
@@ -478,7 +478,7 @@ async fn legacy_binary_history_and_obsolete_ciphertext_are_preserved() {
         .await
         .unwrap();
     let app = crate::router(state);
-    let (_, result) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, result) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(result["skills"][0]["files_encoding"], "base64");
     assert_eq!(result["skills"][0]["files"], binary_files);
     assert_eq!(result["skills"][1]["files_encoding"], "e1-text");
@@ -537,12 +537,12 @@ async fn authentication_precedes_body_read_and_accounts_cannot_cross_read() {
         Some(json!({"ops": [push(compact_skill(), 0)]})),
     )
     .await;
-    let (_, result) = call(&app, "GET", "/api/skills?id=atem-test", &other, None).await;
+    let (_, result) = call(&app, "GET", "/api/skills?id=host-1", &other, None).await;
     assert_eq!(result, json!({"skills": []}));
     let (_, result) = call(
         &app,
         "GET",
-        &format!("/api/skills/versions?id=atem-test&{KEY}"),
+        &format!("/api/skills/versions?id=host-1&{KEY}"),
         &other,
         None,
     )
@@ -551,7 +551,7 @@ async fn authentication_precedes_body_read_and_accounts_cannot_cross_read() {
     let (status, _) = call(
         &app,
         "GET",
-        &format!("/api/skills/version?id=atem-test&{KEY}&version=1"),
+        &format!("/api/skills/version?id=host-1&{KEY}&version=1"),
         &other,
         None,
     )
@@ -603,7 +603,7 @@ async fn production_limits_cover_wire_size_op_count_and_normalized_size() {
     let (status, result) = call(&app, "POST", BATCH, &session, Some(payload)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{result}");
     assert_eq!(result["error"], "normalized request body too large");
-    let (_, empty) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, empty) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(empty["skills"], json!([]));
 }
 
@@ -624,7 +624,7 @@ async fn large_encrypted_files_travel_once_and_round_trip_without_byte_changes()
     let (status, result) = call(&app, "POST", BATCH, &session, Some(body)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["results"][0]["ok"], true);
-    let (_, page) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, page) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(page["skills"][0]["files"], compact["files"]);
 }
 
@@ -681,7 +681,7 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
     let committed_seq = result["results"][0]["seq"].clone();
     state.knowledge = Arc::new(PgKnowledgeStore::new(database.reconnect(2).await));
     let replica = crate::router(state.clone());
-    let (_, compact) = call(&replica, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, compact) = call(&replica, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(
         compact["skills"][0]["files"],
         skill_with_empty_file()["files"]
@@ -719,7 +719,7 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
         1,
         "{results:?}"
     );
-    let (_, updated) = call(&app, "GET", "/api/skills?id=atem-test", &session, None).await;
+    let (_, updated) = call(&app, "GET", "/api/skills?id=host-1", &session, None).await;
     assert_eq!(updated["skills"].as_array().unwrap().len(), 2);
     assert_eq!(
         updated["skills"][1]["files"],
@@ -735,7 +735,7 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
     let (_, replayed) = call(
         &restarted,
         "GET",
-        "/api/skills?id=atem-test",
+        "/api/skills?id=host-1",
         &session,
         None,
     )
@@ -764,7 +764,7 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
     let (_, unchanged) = call(
         &restarted,
         "GET",
-        "/api/skills?id=atem-test",
+        "/api/skills?id=host-1",
         &session,
         None,
     )
@@ -772,15 +772,15 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
     assert_eq!(unchanged, updated);
     restarted_pool.close().await;
     for (method, uri, body) in [
-        ("GET", "/api/skills?id=atem-test", None),
+        ("GET", "/api/skills?id=host-1", None),
         (
             "GET",
-            "/api/skills/versions?id=atem-test&scope=global&name=demo",
+            "/api/skills/versions?id=host-1&scope=global&name=demo",
             None,
         ),
         (
             "GET",
-            "/api/skills/version?id=atem-test&scope=global&name=demo&version=1",
+            "/api/skills/version?id=host-1&scope=global&name=demo&version=1",
             None,
         ),
         ("POST", BATCH, Some(json!({"ops": [push(next, 2)]}))),
