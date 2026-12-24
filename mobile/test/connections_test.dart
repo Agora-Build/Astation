@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_widgets.dart';
 import 'package:astation_mobile/src/connections.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -127,6 +129,9 @@ class _PageState extends State<_Page> {
   );
 }
 
+ConnectionNames _names(List<AccountConnection> connections) =>
+    ConnectionNames(connections, projects: _projects, hosts: _hosts);
+
 ManagerGateway _gateway({List<AccountConnection>? connections}) =>
     ManagerGateway()
       ..extraHosts = const [
@@ -248,7 +253,7 @@ void main() {
         ),
       );
       expect(connection.items[1], _playground);
-      expect(ConnectionNames([connection]).defaults, [
+      expect(_names([connection]).defaults, [
         {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
       ]);
     });
@@ -275,7 +280,7 @@ void main() {
           <String>[],
         ],
       );
-      expect(ConnectionNames([connection]).defaults, [
+      expect(_names([connection]).defaults, [
         {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p2'},
         {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p1'},
         {'service': 'Agora', 'ref': 'Agora:Production'},
@@ -297,7 +302,7 @@ void main() {
           ConnectionPlace.repo(_atem),
         ],
       );
-      final names = ConnectionNames([
+      final names = _names([
         _agora(items: [_dev, everywhere, _production, _billing]),
       ]);
       // Billing isn't ticked, so it has no entry.
@@ -327,10 +332,139 @@ void main() {
           {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
         ],
       });
-      expect(ConnectionNames([_agora(only: const {})]).toJson(), {
+      expect(_names([_agora(only: const {})]).toJson(), {
         'entries': <Object?>[],
         'defaults': <Object?>[],
       });
+    });
+
+    test('lists only the places and defaults that still exist', () {
+      final item = _playground.copyWith(
+        places: const [
+          ConnectionPlace.project('p1'),
+          ConnectionPlace.project('deleted'),
+          ConnectionPlace.host(_genie),
+          ConnectionPlace.host('Gone-0000'),
+          ConnectionPlace.repo(_atem),
+          // No live project has this repo.
+          ConnectionPlace.repo('git.example.com/team/tool'),
+          ConnectionPlace.global,
+        ],
+        isDefault: true,
+        defaultIn: const ['deleted', 'p2'],
+      );
+      final names = _names([
+        _agora(items: [item]),
+      ]);
+      expect(names.entries.single['scopes'], [
+        {'scope': 'project', 'id': 'p1'},
+        {'scope': 'host', 'id': _genie},
+        {'scope': 'repo', 'id': _atem},
+        {'scope': 'global'},
+      ]);
+      expect(names.defaults, [
+        {'service': 'Agora', 'ref': 'Agora:Playground'},
+        {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
+      ]);
+      // With its project gone, a repo is no place either.
+      expect(
+        ConnectionNames(
+          [
+            _agora(items: [item]),
+          ],
+          projects: const [_truckGenie],
+          hosts: const {},
+        ).entries.single['scopes'],
+        [
+          {'scope': 'project', 'id': 'p1'},
+          {'scope': 'global'},
+        ],
+      );
+    });
+
+    test('lists each description within Atem’s bounds', () {
+      final names = _names([
+        _agora(
+          only: null,
+          items: [
+            _dev.copyWith(description: 'Test\u0000 calls\nfor\u200B Astation '),
+            _playground.copyWith(description: '語' * 200),
+            // Longer than the sheet takes, and still within Atem's rule.
+            _production.copyWith(description: 'a' * 200),
+            _billing,
+          ],
+        ),
+      ]);
+      expect(
+        [for (final entry in names.entries) entry['description']],
+        [
+          'Test calls for Astation',
+          '語' * 85,
+          'a' * 200,
+          'Invoices for live customers',
+        ],
+      );
+    });
+
+    test('a service has one default, whichever connection brings it', () {
+      const other = ConnectionItem(
+        id: 'b1',
+        name: 'Second account',
+        ref: 'agora:Second account',
+        isDefault: true,
+        defaultIn: ['p1', 'p2'],
+      );
+      const key = ConnectionItem(
+        id: 'o1',
+        name: 'Main',
+        ref: 'OpenRouter:Main',
+        isDefault: true,
+        defaultIn: ['p1'],
+      );
+      // Its service differs from Agora only in ASCII case.
+      const second = AccountConnection(
+        id: 'agora-2',
+        source: 'Agora Console',
+        service: 'agora',
+        only: null,
+        items: [other],
+      );
+      const router = AccountConnection(
+        id: 'openrouter',
+        source: 'OpenRouter',
+        service: 'OpenRouter',
+        only: null,
+        items: [key],
+      );
+      final all = [_agora(), second, router];
+
+      var next = AccountConnection.withDefault(all, all[0], 'a3');
+      expect(
+        [for (final item in next[0].items) item.isDefault],
+        [false, false, true, false],
+      );
+      expect(next[1].items.single.isDefault, isFalse);
+      // A project's own default stays, and so does another service's.
+      expect(next[1].items.single.defaultIn, ['p1', 'p2']);
+      expect(next[2], router);
+
+      next = AccountConnection.withDefault(all, all[0], 'a3', project: 'p2');
+      expect(next[0].items[1].defaultIn, isEmpty);
+      expect(next[0].items[2].defaultIn, ['p2']);
+      expect(next[1].items.single.defaultIn, ['p1']);
+      expect(next[1].items.single.isDefault, isTrue);
+      expect(next[0].items[0].isDefault, isTrue);
+      expect(next[2], router);
+      expect(
+        [
+          for (final row in _names(next).defaults)
+            if (row['project_id'] == 'p2') row['ref'],
+        ],
+        ['Agora:Production'],
+      );
+
+      expect(sameService('Fish Audio', 'fish audio'), isTrue);
+      expect(sameService('É', 'é'), isFalse);
     });
 
     test('reads back what it writes, and refuses anything else', () {
@@ -467,6 +601,29 @@ void main() {
         );
       },
     );
+
+    test('a pick sheet nobody touched saves nothing', () {
+      // Every item ticked one by one isn't "all of it, and new ones later".
+      final connection = _agora(only: const {'a1', 'a2', 'a3', 'a4'});
+      final pick = ConnectionPick([connection]);
+      expect(pick.all(connection), isTrue);
+      expect(pick.say(connection), '4 of 4. New ones stay hidden');
+      expect(pick.apply(connection), connection);
+
+      // Once its ticks change, ticking everything is the whole connection,
+      // as its row then says.
+      pick
+        ..tick(connection, _billing, false)
+        ..tick(connection, _billing, true);
+      expect(pick.say(connection), 'All of it, and new ones later');
+      expect(pick.apply(connection).only, isNull);
+
+      final other = ConnectionPick([connection])
+        ..tick(connection, _billing, false)
+        ..tick(connection, _billing, true)
+        ..tick(connection, _billing, false);
+      expect(other.apply(connection).only, {'a1', 'a2', 'a3'});
+    });
 
     test('the pick sheet starts from what Atem sees now', () {
       final connection = _agora();
@@ -651,6 +808,18 @@ void main() {
         const [ConnectionPlace.global],
       );
       expect(access.places({}), isEmpty);
+    });
+
+    test('Change access takes up to 64 places', () {
+      final hosts = {for (var i = 0; i < 70; i++) 'host-$i': 'Host $i'};
+      final access = ConnectionAccess(_dev, _agora(), const [], hosts);
+      Set<ConnectionPlace> ticked(int count) => {
+        for (var i = 0; i < count; i++) ConnectionPlace.host('host-$i'),
+      };
+      expect(access.refusal(ticked(64)), isNull);
+      expect(access.refusal(ticked(65)), ConnectionAccess.tooMany);
+      // Every host is one place, whatever else is ticked.
+      expect(access.refusal({...ticked(70), ConnectionPlace.global}), isNull);
     });
 
     test('Make default offers everywhere or one project', () {
@@ -1049,6 +1218,175 @@ void main() {
     expect(_saveButton, findsNothing);
     await gateway.dispose();
   });
+
+  testWidgets('a pick sheet nobody touched asks for no check', (tester) async {
+    final connection = _agora(only: const {'a1', 'a2', 'a3', 'a4'});
+    final gateway = _gateway(connections: [connection]);
+    await _open(tester, gateway);
+    await _tap(tester, _key('choose-seen'));
+    expect(_tickBox(tester, _key('see-agora')).value, isTrue);
+    expect(
+      _in(_key('see-agora'), '4 of 4. New ones stay hidden'),
+      findsOneWidget,
+    );
+    await _save(tester);
+    expect(gateway.connectionReasons, isEmpty);
+    expect(gateway.connections.single, connection);
+    expect(find.text(ConnectionPick.saved), findsNothing);
+    await tester.pumpAndSettle();
+    expect(_saveButton, findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('the saved list names only places that still exist', (
+    tester,
+  ) async {
+    final item = _dev.copyWith(
+      places: const [
+        ConnectionPlace.project('p1'),
+        ConnectionPlace.project('deleted'),
+        ConnectionPlace.host('Gone-0000'),
+        ConnectionPlace.host(_truck),
+        ConnectionPlace.repo('git.example.com/team/tool'),
+      ],
+    );
+    final gateway = _gateway(
+      connections: [
+        _agora(items: [item, _playground, _production, _billing]),
+      ],
+    );
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a3'));
+    await _tap(tester, _key('change-description'));
+    await tester.enterText(_key('connection-description-field'), 'Live calls');
+    await _save(tester);
+    final entries = gateway.connectionNames!['entries'] as List;
+    expect(entries.first['scopes'], [
+      {'scope': 'project', 'id': 'p1'},
+      {'scope': 'host', 'id': _truck},
+    ]);
+    await tester.pumpAndSettle();
+    await gateway.dispose();
+  });
+
+  testWidgets('Make default takes it from the service’s other keys', (
+    tester,
+  ) async {
+    const second = AccountConnection(
+      id: 'agora-2',
+      source: 'Agora Console',
+      service: 'Agora',
+      only: null,
+      items: [ConnectionItem(id: 'b1', name: 'Second', ref: 'Agora:Second')],
+    );
+    // A key added by hand for the same service, in another case.
+    const spare = ScopedItem(
+      id: 'n1',
+      kind: ScopedKind.credential,
+      name: 'AGORA_SPARE_KEY',
+      scope: ConnectionPlace.global,
+      service: 'agora',
+      isDefault: true,
+    );
+    final gateway = _gateway(connections: [_agora(), second])
+      ..scoped = const [spare];
+    await _open(tester, gateway);
+    expect(_in(_key('connection-agora-a1'), 'Default'), findsOneWidget);
+    await _tap(tester, _key('connection-agora-2-b1'));
+    await _tap(tester, _key('make-default'));
+    await _save(tester);
+    expect(gateway.connectionReasons, ['Make Second the default Agora']);
+    expect(gateway.connections[0].items[0].isDefault, isFalse);
+    expect(gateway.connections[1].items[0].isDefault, isTrue);
+    expect(gateway.scoped.single, spare.copyWith(isDefault: false));
+    expect(gateway.connectionNames!['defaults'], [
+      {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
+      {'service': 'Agora', 'ref': 'Agora:Second'},
+    ]);
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('connections-back'));
+    expect(_in(_key('connection-agora-a1'), 'Default'), findsNothing);
+    expect(_in(_key('connection-agora-2-b1'), 'Default'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets(
+    'a read that fails after a save shows, and changes wait for one',
+    (tester) async {
+      final gateway = _gateway();
+      await _open(tester, gateway);
+      await _tap(tester, _key('connection-agora-a3'));
+      await _tap(tester, _key('change-description'));
+      await tester.enterText(
+        _key('connection-description-field'),
+        'Live calls',
+      );
+      gateway.connectionReadFailure = 'Station didn’t answer.';
+      await _save(tester);
+      await tester.pumpAndSettle();
+
+      // The change was saved, but the page still shows the read before it.
+      expect(gateway.connections.single.items[2].description, 'Live calls');
+      expect(_saveButton, findsNothing);
+      expect(find.text('Station didn’t answer.'), findsOneWidget);
+      expect(
+        _in(_key('connection-description'), ConnectionRules.noDescription),
+        findsOneWidget,
+      );
+      TextButton button(String key) => tester.widget(_key(key));
+      expect(button('change-description').onPressed, isNull);
+      expect(button('make-default').onPressed, isNull);
+      expect(button('change-access').onPressed, isNull);
+
+      gateway.connectionReadFailure = null;
+      await _tap(tester, find.text('Try again'));
+      expect(find.text('Station didn’t answer.'), findsNothing);
+      expect(_in(_key('connection-description'), 'Live calls'), findsOneWidget);
+      expect(button('change-description').onPressed, isNotNull);
+      await _tap(tester, _key('connections-back'));
+      expect(
+        tester.widget<FilledButton>(_key('choose-seen')).onPressed,
+        isNotNull,
+      );
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets(
+    'a save based on an old read isn’t made: the page reads again and says so',
+    (tester) async {
+      final gateway = _gateway();
+      await _open(tester, gateway);
+      await _tap(tester, _key('connection-agora-a1'));
+      await _tap(tester, _key('change-access'));
+      await _tap(tester, _key('access-host-$_truck'));
+
+      // Another device hides Playground meanwhile.
+      final theirs = _agora(only: const {'a1', 'a3'});
+      gateway
+        ..connections = [theirs]
+        ..connectionRevision += 1;
+      await _save(tester);
+      expect(gateway.connections.single, theirs);
+      expect(gateway.connectionReasons, isEmpty);
+      expect(_in(_key('note'), changedElsewhere), findsOneWidget);
+      // The sheet, which held the old state, is gone.
+      expect(_saveButton, findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+      await _tap(tester, _key('connections-back'));
+      expect(_key('connection-agora-a2'), findsNothing);
+
+      // Made again on what the page now shows, the change is saved.
+      await _tap(tester, _key('connection-agora-a1'));
+      await _tap(tester, _key('change-access'));
+      await _tap(tester, _key('access-host-$_truck'));
+      await _save(tester);
+      expect(gateway.connections.single.only, {'a1', 'a3'});
+      expect(gateway.connections.single.items[0].places, hasLength(2));
+      await tester.pumpAndSettle();
+      await gateway.dispose();
+    },
+  );
 
   testWidgets('Add a connection and Manage open Agora.Build', (tester) async {
     final gateway = _gateway();

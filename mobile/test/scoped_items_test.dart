@@ -607,7 +607,16 @@ void main() {
       // The project's wins over the host's and Global.
       expect(hidden(project, [everywhere, project, onGenie]), isNull);
       expect(hidden(project, [project, repo]), exceptRepo);
-      expect(hidden(everywhere, [everywhere, repo, onGenie]), exceptRepo);
+      // Every closer scope with its own is named, the repo first.
+      expect(
+        hidden(everywhere, [everywhere, onGenie, repo]),
+        '$exceptRepo. Except on Genie: the host has its own',
+      );
+      expect(
+        hidden(everywhere, [everywhere, onTruck, repo, onGenie]),
+        '$exceptRepo. Except on Truck and Genie: the host has its own',
+      );
+      expect(hidden(everywhere, [everywhere, onGenie, repo, project]), notUsed);
       expect(hidden(onGenie, [onGenie, repo]), exceptRepo);
       expect(
         hidden(everywhere, [everywhere, onGenie]),
@@ -936,8 +945,8 @@ void main() {
       expect(refused('Atem.Names'), ScopePick.nameReserved);
       expect(refused('NPM_TOKEN', value: ''), ScopePick.badValue);
       expect(refused('NPM_TOKEN', value: 'a\u0000b'), ScopePick.badValue);
-      expect(refused('NPM_TOKEN', value: 'a' * 65537), ScopePick.badValue);
-      expect(refused('NPM_TOKEN', value: 'a' * 65536), isNull);
+      // Several lines are a value like any other.
+      expect(refused('NPM_TOKEN', value: 'line 1\nline 2\n'), isNull);
       expect(refused('NPM_TOKEN', service: 'Fish/Audio'), ScopePick.badService);
       expect(refused('NPM_TOKEN', service: 'a' * 33), ScopePick.badService);
       expect(refused('NPM_TOKEN', service: 'Audio.'), ScopePick.badService);
@@ -950,24 +959,68 @@ void main() {
       expect(refused('ANTHROPIC_API_KEY', to: _onGenie), isNull);
     });
 
+    test(
+      'a value is bounded as it is sealed, wrapping and escapes included',
+      () {
+        final add = _add(ScopedKind.credential);
+        String? refused(String value) => add
+            .edit(name: 'K', value: value, to: _global, among: const [])
+            .refusal;
+        const sealed = '{"v":1,"kind":"value","value":"secret"}';
+        expect(ScopePick.sealedBytes('secret'), sealed.length);
+        expect(ScopePick.sealedBytes(''), 33);
+        // 65,536 bytes in all, so 65,503 of plain text.
+        expect(ScopePick.sealedBytes('a' * 65503), 65536);
+        expect(refused('a' * 65503), isNull);
+        expect(refused('a' * 65504), ScopePick.longValue);
+        expect(refused('a' * 65536), ScopePick.longValue);
+        // UTF-8 bytes count, not characters.
+        expect(refused('語' * 21834), isNull);
+        expect(refused('語' * 21835), ScopePick.longValue);
+        // A quote, a backslash or a line break takes two bytes sealed.
+        expect(refused('"' * 32751), isNull);
+        expect(refused('"' * 32752), ScopePick.longValue);
+        expect(refused('a\n' * 21834), isNull);
+        expect(refused('a\n' * 21835), ScopePick.longValue);
+      },
+    );
+
     test('the first key saved for a service is its default', () {
       final add = _add(ScopedKind.credential, project: _truckGenie);
-      ScopedItem added(String service) => add
+      ScopedItem added(
+        String service, {
+        List<AccountConnection> connections = const [],
+      }) => add
           .edit(
             name: 'NEW_KEY',
             value: 'secret',
             service: service,
             to: _inP1,
             among: _credentials,
+            connections: connections,
           )
           .change!
           .item;
       expect(added(' ElevenLabs ').service, 'ElevenLabs');
       expect(added('ElevenLabs').isDefault, isTrue);
-      // Fish Audio has its default.
+      // Fish Audio has its keys, whatever the case of its name.
       expect(added('Fish Audio').isDefault, isFalse);
+      expect(added('fish audio').isDefault, isFalse);
       expect(added('').service, isNull);
       expect(added('').isDefault, isFalse);
+
+      // A connection's keys count too, once Atem sees one.
+      expect(added('Agora').isDefault, isTrue);
+      expect(added('Agora', connections: const [_agora]).isDefault, isFalse);
+      expect(added('agora', connections: const [_agora]).isDefault, isFalse);
+      expect(
+        added('ElevenLabs', connections: const [_agora]).isDefault,
+        isTrue,
+      );
+      expect(
+        added('Agora', connections: [_agora.see(const {})]).isDefault,
+        isTrue,
+      );
     });
 
     test('a fact or a vault is saved at once', () {
@@ -1019,6 +1072,62 @@ void main() {
             )
             .refusal,
         isNull,
+      );
+    });
+
+    test('the vault Atem keeps repo names in is neither listed nor made', () {
+      const directory = ScopedItem(
+        id: 'v0',
+        kind: ScopedKind.vault,
+        name: 'atem.repos',
+        scope: _global,
+      );
+      const fact = ScopedItem(
+        id: 'm0',
+        kind: ScopedKind.fact,
+        name: 'atem.repos',
+        scope: _global,
+      );
+      expect(
+        [
+          for (final group in _groups(const [
+            directory,
+            _vault,
+            fact,
+          ], kind: ScopedKind.vault))
+            for (final row in group.rows) row.item.id,
+        ],
+        ['v1'],
+      );
+      expect(
+        _groups(
+          const [directory],
+          kind: ScopedKind.vault,
+          project: _truckGenie,
+        ),
+        isEmpty,
+      );
+      // A fact may say it.
+      expect(_groups(const [fact], kind: ScopedKind.fact), hasLength(1));
+
+      final add = _add(ScopedKind.vault);
+      for (final name in const ['atem.repos', ' Atem.Repos ']) {
+        for (final to in const [_global, _inP1]) {
+          expect(
+            add.edit(name: name, to: to, among: const []),
+            const ScopedEdit.refused(ScopePick.vaultReserved),
+          );
+        }
+      }
+      expect(
+        add.edit(name: 'atem.repos notes', to: _global, among: const []).change,
+        isNotNull,
+      );
+      expect(
+        _add(ScopedKind.fact)
+            .edit(name: 'atem.repos', to: _global, among: const [])
+            .change,
+        isNotNull,
       );
     });
 
@@ -1266,6 +1375,111 @@ void main() {
     expect(_in(added, 'NPM_TOKEN'), findsOneWidget);
     expect(_in(added, 'Default npm'), findsOneWidget);
     expect(_in(added, 'Publishes packages'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a value is dots on one line, and shown once it has several', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _openProject(tester, gateway, 'Credentials');
+    await _tap(tester, _key('add-scoped'));
+    final field = _key('scoped-value');
+    String drawn() => tester
+        .state<EditableTextState>(
+          find.descendant(of: field, matching: find.byType(EditableText)),
+        )
+        .renderEditable
+        .text!
+        .toPlainText();
+    TextField value() => tester.widget(field);
+
+    await tester.enterText(_key('scoped-name'), 'SIGNING_KEY');
+    await tester.enterText(field, 'secret');
+    await tester.pump();
+    expect(drawn(), '••••••');
+    expect(_key('scoped-value-shown'), findsNothing);
+    expect(value().keyboardType, TextInputType.visiblePassword);
+    expect(value().textInputAction, TextInputAction.done);
+    expect(value().autocorrect, isFalse);
+    expect(value().enableSuggestions, isFalse);
+    expect(value().enableIMEPersonalizedLearning, isFalse);
+    expect(value().smartDashesType, SmartDashesType.disabled);
+    expect(value().smartQuotesType, SmartQuotesType.disabled);
+
+    // A pasted key keeps its line breaks, and says why it now shows.
+    const key = '-----BEGIN KEY-----\nMIIB\n-----END KEY-----\n';
+    await tester.enterText(field, key);
+    await tester.pump();
+    expect(drawn(), key);
+    expect(
+      tester.widget<Text>(_key('scoped-value-shown')).data,
+      'This value has several lines, so it is shown while you edit it.',
+    );
+    expect(value().keyboardType, TextInputType.multiline);
+    expect(value().textInputAction, TextInputAction.newline);
+
+    // Back on one line, it is dots again.
+    await tester.enterText(field, 'secret');
+    await tester.pump();
+    expect(drawn(), '••••••');
+    expect(_key('scoped-value-shown'), findsNothing);
+
+    await tester.enterText(field, key);
+    await tester.pump();
+    await _save(tester);
+    expect(gateway.scopedChanges.single.value, key);
+    await tester.pumpAndSettle();
+    await gateway.dispose();
+  });
+
+  testWidgets('a named key made the default takes it from a connection’s', (
+    tester,
+  ) async {
+    final gateway = _gateway(
+      items: [_credential('n1', 'AGORA_SPARE_KEY', _global, service: 'agora')],
+    );
+    await _openCredentials(tester, gateway);
+    expect(_in(_key('connected-agora-a1'), 'Default'), findsOneWidget);
+    await _tap(tester, _key('scoped-n1'));
+    await _noted(tester, _key('item-makeDefault'));
+    expect(gateway.scopedReasons, [
+      'Make AGORA_SPARE_KEY the default for agora',
+    ]);
+    await tester.pumpAndSettle();
+    // The service has one default, and a project's own stays.
+    expect(_in(_key('scoped-n1'), 'Default agora'), findsOneWidget);
+    expect(_in(_key('connected-agora-a1'), 'Default'), findsNothing);
+    expect(gateway.connections.single.items[0].isDefault, isFalse);
+    expect(gateway.connections.single.items[1].defaultIn, ['p2']);
+    await gateway.dispose();
+  });
+
+  testWidgets('a read that fails after a change shows over the list', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _openCredentials(tester, gateway);
+    await _tap(tester, _key('scoped-c7'));
+    gateway.scopedReadFailure = 'Station didn’t answer.';
+    await _noted(tester, _key('item-delete'));
+    expect(find.text('Deleted.'), findsOneWidget);
+    await tester.pumpAndSettle();
+
+    // It was deleted, but the list still shows the read before it.
+    expect(gateway.scoped.any((item) => item.id == 'c7'), isFalse);
+    expect(find.text('Station didn’t answer.'), findsOneWidget);
+    expect(_key('scoped-c7'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(_key('add-scoped')).onPressed, isNull);
+
+    gateway.scopedReadFailure = null;
+    await _tap(tester, find.text('Try again'));
+    expect(find.text('Station didn’t answer.'), findsNothing);
+    expect(_key('scoped-c7'), findsNothing);
+    expect(
+      tester.widget<OutlinedButton>(_key('add-scoped')).onPressed,
+      isNotNull,
+    );
     await gateway.dispose();
   });
 

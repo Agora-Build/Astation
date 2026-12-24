@@ -36,6 +36,9 @@ const _app = AccountProject(
 const _projects = [_truckGenie, _app];
 const _hosts = {_genie: 'Genie', _studio: 'Studio', _truck: 'Truck'};
 
+/// When the requests by name end, a day after they were made.
+final _expires = DateTime.utc(2026, 12, 25, 9);
+
 AgentRequest _request(
   String id,
   AgentRequestKind kind, {
@@ -46,6 +49,7 @@ AgentRequest _request(
   String? agent = 'Claude Code',
   String? project = 'p1',
   String? repo = _astation,
+  DateTime? expiresAt,
 }) => AgentRequest(
   id: id,
   kind: kind,
@@ -57,22 +61,27 @@ AgentRequest _request(
   workspace: session == null ? null : 'Astation',
   project: project,
   repo: repo,
+  expiresAt: expiresAt ?? (kind == AgentRequestKind.need ? null : _expires),
 );
 
 AgentRequest _named(
   String id, {
+  String host = _genie,
   String? session = 'ses-1',
   String? agent = 'Claude Code',
   String? project = 'p1',
   String? repo = _astation,
+  DateTime? expiresAt,
 }) => _request(
   id,
   AgentRequestKind.credential,
   ref: 'NPM_TOKEN',
+  host: host,
   session: session,
   agent: agent,
   project: project,
   repo: repo,
+  expiresAt: expiresAt,
 );
 
 final _token = _named('q1');
@@ -116,11 +125,14 @@ List<AgentAnswer> _answers(
 /// The cards as the approvals deck would show them, on a manager phone with
 /// Genie, Studio and Truck.
 class _Cards extends StatefulWidget {
-  const _Cards(this.gateway, this.opened);
+  const _Cards(this.gateway, this.opened, this.now);
   final ManagerGateway gateway;
 
   /// What Add a credential and Add a connection were asked to open.
   final List<String> opened;
+
+  /// The time, for a request's expiry.
+  final DateTime Function() now;
 
   @override
   State<_Cards> createState() => _CardsState();
@@ -154,8 +166,11 @@ class _CardsState extends State<_Cards> {
           builder: (context, _) {
             final state = controller.snapshot;
             if (state == null) return const SizedBox.shrink();
-            final requests = this.requests ??= AgentRequests(controller, state)
-              ..read();
+            final requests = this.requests ??= AgentRequests(
+              controller,
+              state,
+              now: widget.now,
+            )..read();
             return ListenableBuilder(
               listenable: requests,
               builder: (context, _) => SingleChildScrollView(
@@ -186,7 +201,25 @@ class _CardsState extends State<_Cards> {
   );
 }
 
-ManagerGateway _gateway([List<AgentRequest>? requests]) => ManagerGateway()
+/// A manager's gateway whose reads of the requests wait for the test.
+class _HeldGateway extends ManagerGateway {
+  /// When set, each read waits here, in the order begun.
+  List<Completer<List<AgentRequest>>>? reads;
+
+  @override
+  Future<List<AgentRequest>> agentRequests(String context, String account) {
+    final reads = this.reads;
+    if (reads == null) return super.agentRequests(context, account);
+    final read = Completer<List<AgentRequest>>();
+    reads.add(read);
+    return read.future;
+  }
+}
+
+ManagerGateway _gateway([
+  List<AgentRequest>? requests,
+  ManagerGateway? gateway,
+]) => (gateway ?? ManagerGateway())
   ..extraHosts = const [
     HostSummary(
       id: _truck,
@@ -200,13 +233,19 @@ ManagerGateway _gateway([List<AgentRequest>? requests]) => ManagerGateway()
 
 /// Shows the cards. Gives what Add a credential and Add a connection were
 /// asked to open.
-Future<List<String>> _show(WidgetTester tester, ManagerGateway gateway) async {
+Future<List<String>> _show(
+  WidgetTester tester,
+  ManagerGateway gateway, {
+  DateTime Function()? now,
+}) async {
   final opened = <String>[];
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(_Cards(gateway, opened));
+  await tester.pumpWidget(
+    _Cards(gateway, opened, now ?? () => DateTime.utc(2026, 12, 24, 21)),
+  );
   await tester.pumpAndSettle();
   return opened;
 }
@@ -263,10 +302,24 @@ void main() {
         'workspace': 'Astation',
         'project': 'p1',
         'repo': _astation,
+        'expiresAt': _expires.millisecondsSinceEpoch,
       });
       // What doesn't apply is absent.
-      expect(_terminal.toJson().keys, ['id', 'kind', 'ref', 'why', 'host']);
+      expect(_terminal.toJson().keys, [
+        'id',
+        'kind',
+        'ref',
+        'why',
+        'host',
+        'expiresAt',
+      ]);
       expect(_docker.toJson().containsKey('ref'), isFalse);
+      expect(_docker.toJson().containsKey('expiresAt'), isFalse);
+      // A request by name says when it ends.
+      expect(
+        () => AgentRequest.fromJson({..._token.toJson()}..remove('expiresAt')),
+        throwsFormatException,
+      );
       for (final bad in <Map<String, Object?>>[
         {'id': ''},
         {'kind': 'unlock'},
@@ -280,6 +333,7 @@ void main() {
         {'workspace': 3},
         {'project': 3},
         {'repo': 3},
+        {'expiresAt': 'tomorrow'},
       ]) {
         expect(
           () => AgentRequest.fromJson({..._token.toJson(), ...bad}),
@@ -300,6 +354,18 @@ void main() {
       // From a terminal, the host alone.
       expect(_terminal.who(_hosts), 'Genie');
       expect(_token.who(const {}), 'Claude Code on $_genie');
+    });
+
+    test('ends at its expiry', () {
+      expect(
+        _token.expired(_expires.subtract(const Duration(seconds: 1))),
+        isFalse,
+      );
+      expect(_token.expired(_expires), isTrue);
+      expect(_token.expired(_expires.add(const Duration(days: 1))), isTrue);
+      // One that needs something carries none.
+      expect(_docker.expiresAt, isNull);
+      expect(_docker.expired(_expires.add(const Duration(days: 400))), isFalse);
     });
 
     test('an approval gives access where the answer says', () {
@@ -393,7 +459,29 @@ void main() {
         host,
         global,
       ]);
-      expect(_answers(_token, projects: const []), [
+      // A repo's credentials go to the hosts of the projects that have it,
+      // so the repo is offered only when one has it and the asking host.
+      expect(_answers(_token, projects: const []), [session, host, global]);
+      expect(_answers(_token, projects: const [_app]), [session, host, global]);
+      expect(
+        _answers(
+          _token,
+          projects: const [
+            AccountProject(
+              id: 'p1',
+              name: 'truck-genie',
+              address: 'truck-genie',
+              hosts: [_truck, _genie],
+              messaging: true,
+              repos: [],
+            ),
+            _app,
+          ],
+        ),
+        [session, project, host, global],
+      );
+      // Another project than the session's may be the one.
+      expect(_answers(_named('q', host: _studio, project: null)), [
         session,
         repo,
         host,
@@ -684,6 +772,76 @@ void main() {
     expect(find.textContaining('Denied'), findsNothing);
     await tester.pumpAndSettle();
     expect(_card('q2'), findsNothing);
+    expect(_card('q3'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a request past its expiry isn’t offered, nor answered', (
+    tester,
+  ) async {
+    var now = _expires.subtract(const Duration(hours: 1));
+    final soon = _named(
+      'q5',
+      expiresAt: _expires.subtract(const Duration(minutes: 30)),
+    );
+    final gateway = _gateway([_token, soon, _docker]);
+    await _show(tester, gateway, now: () => now);
+    expect(_card('q1'), findsOneWidget);
+    expect(_card('q5'), findsOneWidget);
+
+    // It ends while its sheet is open: nothing is written or sent for it.
+    await _open(tester, 'q5');
+    now = _expires.subtract(const Duration(minutes: 30));
+    await _noted(tester, _approve);
+    expect(gateway.requestAnswers, isEmpty);
+    expect(find.text(AgentRequestReview.ended), findsOneWidget);
+    expect(find.textContaining('Approved'), findsNothing);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+    expect(_approve, findsNothing);
+    expect(_card('q5'), findsNothing);
+    expect(_card('q1'), findsOneWidget);
+
+    // The hosts still list them, and the phone no longer shows them.
+    gateway.openRequests = [_token, soon, _docker];
+    now = _expires;
+    await _held(tester).read();
+    await tester.pumpAndSettle();
+    expect(_held(tester).open, [_docker]);
+    expect(_card('q1'), findsNothing);
+    expect(_card('q5'), findsNothing);
+    expect(_card('q3'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a read begun before an answer doesn’t bring its request back', (
+    tester,
+  ) async {
+    final gateway = _HeldGateway();
+    await _show(tester, _gateway([_token, _router], gateway));
+    expect(_card('q1'), findsOneWidget);
+
+    // The read holds what the host listed before the answer.
+    final reads = gateway.reads = [];
+    final reading = _held(tester).read();
+    await _open(tester, 'q1');
+    await _noted(tester, _deny);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+    expect(_card('q1'), findsNothing);
+    reads.single.complete([_token, _router]);
+    await reading;
+    await tester.pumpAndSettle();
+    expect(_card('q1'), findsNothing);
+    expect(_card('q2'), findsOneWidget);
+
+    // Nor does an older read's answer replace a newer one's.
+    reads.clear();
+    final older = _held(tester).read(), newer = _held(tester).read();
+    reads[1].complete([_router, _docker]);
+    await newer;
+    reads[0].complete([_router]);
+    await older;
+    await tester.pumpAndSettle();
+    expect(_card('q2'), findsOneWidget);
     expect(_card('q3'), findsOneWidget);
     await gateway.dispose();
   });

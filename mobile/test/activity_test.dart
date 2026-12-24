@@ -803,6 +803,42 @@ void main() {
       first.take(_entry('t', status: MessageStatus.completed, n: 5));
       expect(lines(first), ['Completed']);
     });
+
+    test(
+      'a host’s later listing replaces its own at the same n and status',
+      () {
+        final list = ActivityList();
+        String line() => list.entries.single.line(_hosts);
+        final offline = _entry(
+          't',
+          status: MessageStatus.relayed,
+          reason: '$_genie is offline',
+        );
+        final relayed = _entry('t', status: MessageStatus.relayed);
+        list.take(offline, _truck);
+        expect(line(), 'Relayed · Genie is offline');
+        // Its reason passed, at the same n and status.
+        list.take(relayed, _truck);
+        expect(line(), 'Relayed');
+        // Another host's listing is no newer than it.
+        list.take(offline, _genie);
+        expect(line(), 'Relayed');
+        // Nor does the host's own replace a higher n, or a later status.
+        list.take(_entry('t', status: MessageStatus.delivered, n: 1), _genie);
+        list.take(relayed, _truck);
+        expect(line(), 'Delivered');
+        list.take(
+          _entry(
+            't',
+            status: MessageStatus.delivered,
+            reason: 'agent not ready',
+            n: 1,
+          ),
+          _genie,
+        );
+        expect(line(), 'Delivered · agent not ready');
+      },
+    );
   });
 
   test('an item of today shows its time, and an earlier one its date too', () {
@@ -1055,6 +1091,40 @@ void main() {
     );
     await gateway.dispose();
   });
+
+  testWidgets(
+    'a host’s reason that passed leaves the row when it is read again',
+    (tester) async {
+      final waiting = _entry(
+        'aaaaaaaa',
+        status: MessageStatus.paused,
+        reason: 'needs a decision',
+        n: 3,
+        from: 'host:$_genie',
+        to: _truck,
+      );
+      final gateway = _gateway(truck: [waiting]);
+      await _open(tester, gateway);
+      final row = _row('aaaaaaaa', _truck);
+      expect(_in(row, 'Paused · needs a decision'), findsOneWidget);
+
+      // Truck lists it again with another reason, at the same n and status.
+      gateway.activityPages['$_truck 9'] = _page([
+        _entry(
+          'aaaaaaaa',
+          status: MessageStatus.paused,
+          reason: 'interrupted',
+          n: 3,
+          from: 'host:$_genie',
+          to: _truck,
+        ),
+      ], 10);
+      await _tap(tester, _button(row, 'Resume'));
+      expect(_in(row, 'Paused · interrupted'), findsOneWidget);
+      expect(_in(row, 'Paused · needs a decision'), findsNothing);
+      await gateway.dispose();
+    },
+  );
 
   testWidgets('a decision for an offline host goes to the sending host', (
     tester,

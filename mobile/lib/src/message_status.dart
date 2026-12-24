@@ -255,20 +255,34 @@ class ActivityList {
 
   final _entries = <ActivityEntry>[];
 
+  /// The host whose read gave each row its entry.
+  final _readers = <String, String>{};
+
   List<ActivityEntry> get entries => List.unmodifiable(_entries);
 
-  /// An entry as a host lists it: a new row, or a listed row's newer state.
-  void take(ActivityEntry entry) {
+  /// An entry as [reader] lists it: a new row, or a listed row's newer state.
+  /// At the same `n` and status, a host's later listing replaces its own
+  /// earlier one: its reason may have changed.
+  void take(ActivityEntry entry, [String? reader]) {
     final index = _entries.indexWhere((listed) => listed.row == entry.row);
     if (index >= 0) {
-      if (entry.replaces(_entries[index])) _entries[index] = entry;
-      return;
+      final listed = _entries[index];
+      final again =
+          reader != null &&
+          reader == _readers[entry.row] &&
+          entry.kind == listed.kind &&
+          entry.n == listed.n &&
+          entry.status == listed.status;
+      if (!again && !entry.replaces(listed)) return;
+      _entries[index] = entry;
+    } else {
+      _entries
+        ..add(entry)
+        ..sort((one, other) {
+          final newest = other.createdAt.compareTo(one.createdAt);
+          return newest != 0 ? newest : one.row.compareTo(other.row);
+        });
     }
-    _entries
-      ..add(entry)
-      ..sort((one, other) {
-        final newest = other.createdAt.compareTo(one.createdAt);
-        return newest != 0 ? newest : one.row.compareTo(other.row);
-      });
+    if (reader != null) _readers[entry.row] = reader;
   }
 }

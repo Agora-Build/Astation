@@ -17,6 +17,7 @@ import 'theme.dart';
 typedef _Loaded = ({
   List<AccountConnection> connections,
   List<AccountProject> projects,
+  String revision,
 });
 
 /// Account › Connections: each connection with what Atem sees of it, and one
@@ -47,8 +48,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
 
   /// The item whose page shows; null for the list.
   ({String connection, String item})? _open;
+
+  /// Why the newest read failed. It shows over the rows of the read before,
+  /// and nothing is changed until a read succeeds.
   String? _problem;
   bool _busy = false;
+
+  /// The reads begun, so an older one's answer never replaces a newer one's.
+  int _reads = 0;
 
   /// A save went through since the last sheet opened.
   bool _saved = false;
@@ -58,7 +65,13 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   /// Still the manager and account the page opened on.
   bool get _current => mounted && managesAccount(controller, widget.reviewed);
 
-  bool get _idle => _current && !_busy;
+  bool get _idle => _current && !_busy && _problem == null;
+
+  /// Every paired host's name by its ID.
+  Map<String, String> get _hosts {
+    final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
+    return {for (final host in paired) host.id: hostTitle(host, paired)};
+  }
 
   @override
   void initState() {
@@ -69,8 +82,9 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   Future<void> _load() async {
     if (!_current) return;
     final reviewed = widget.reviewed, account = reviewed.account!.id;
+    final read = ++_reads;
     try {
-      final connections = await controller.gateway.accountConnections(
+      final answer = await controller.gateway.accountConnections(
         reviewed.context,
         account,
       );
@@ -78,13 +92,17 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         reviewed.context,
         account,
       );
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(() {
-        _loaded = (connections: connections, projects: projects.projects);
+        _loaded = (
+          connections: answer.connections,
+          projects: projects.projects,
+          revision: answer.revision,
+        );
         _problem = null;
       });
     } catch (error) {
-      if (!_current) return;
+      if (!_current || read != _reads) return;
       setState(
         () => _problem = error is GatewayFailure
             ? error.message
@@ -93,41 +111,58 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     }
   }
 
-  /// One save of the whole list, with [change] made to [connection], then the
-  /// list read again. Null once saved, else why not.
-  Future<String?> _save(
+  /// One save of the whole list as last read, with [change] made to it, then
+  /// the list read again. Null once saved, else why not.
+  Future<String?> _saveAll(
     String reason,
-    AccountConnection Function(AccountConnection) change, {
-    AccountConnection? connection,
-  }) async {
+    List<AccountConnection> Function(List<AccountConnection>) change,
+  ) async {
     if (!_idle) return 'Go back and open Connections again.';
-    final reviewed = widget.reviewed, now = _loaded!.connections;
-    final next = [
-      for (final row in now)
-        connection == null || row.id == connection.id ? change(row) : row,
-    ];
+    final reviewed = widget.reviewed, loaded = _loaded!;
+    final next = change(loaded.connections);
     // Nothing changed, so there is nothing to confirm.
-    if (listEquals(next, now)) return null;
+    if (listEquals(next, loaded.connections)) return null;
     setState(() => _busy = true);
     try {
       await controller.gateway.saveAccountConnections(
         reviewed.context,
         reviewed.account!.id,
         next,
-        ConnectionNames(next),
+        ConnectionNames(next, projects: loaded.projects, hosts: _hosts),
         reason,
+        loaded.revision,
       );
+      _saved = true;
+      await _load();
+      return null;
     } catch (error) {
+      if (error is GatewayFailure && error.code == GatewayFailure.stale) {
+        await _load();
+        if (mounted) {
+          showNote(context, changedElsewhere, problem: true, below: _title);
+        }
+        return changedElsewhere;
+      }
       return error is GatewayFailure
           ? error.message
           : 'The change wasn’t saved. Try again.';
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    _saved = true;
-    await _load();
-    return null;
   }
+
+  /// [_saveAll] with [change] made to [connection], or to each one.
+  Future<String?> _save(
+    String reason,
+    AccountConnection Function(AccountConnection) change, {
+    AccountConnection? connection,
+  }) => _saveAll(
+    reason,
+    (all) => [
+      for (final row in all)
+        connection == null || row.id == connection.id ? change(row) : row,
+    ],
+  );
 
   /// Shows [sheet], and then [saved] under the title when it saved a change.
   Future<void> _sheet(Widget sheet, String saved) async {
@@ -152,11 +187,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
-      final loaded = _loaded;
-      final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
-      final hosts = {
-        for (final host in paired) host.id: hostTitle(host, paired),
-      };
+      final loaded = _loaded, hosts = _hosts;
       final connection = loaded?.connections
           .where((row) => row.id == _open?.connection)
           .firstOrNull;
@@ -194,7 +225,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   'Go back and open Connections again.',
                   style: mutedText,
                 )
-              else if (loaded == null) ...[
+              else ...[
                 if (_problem case final problem?) ...[
                   Text(problem, style: mutedText),
                   Align(
@@ -204,12 +235,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                       child: const Text('Try again'),
                     ),
                   ),
-                ] else
-                  const LinearProgressIndicator(),
-              ] else if (item == null)
-                ..._list(loaded, hosts)
-              else
-                ..._item(connection!, item, loaded, hosts),
+                ],
+                if (loaded == null) ...[
+                  if (_problem == null) const LinearProgressIndicator(),
+                ] else if (item == null)
+                  ..._list(loaded, hosts)
+                else
+                  ..._item(connection!, item, loaded, hosts),
+              ],
             ],
           ),
         ),
@@ -347,13 +380,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                                 projects,
                                 hosts,
                               ),
-                              onSave: (row) => _save(
+                              onSave: (row) => _saveAll(
                                 row.reason,
-                                (now) => now.makeDefault(
+                                (all) => AccountConnection.withDefault(
+                                  all,
+                                  connection,
                                   item.id,
                                   project: row.project,
                                 ),
-                                connection: connection,
                               ),
                             ),
                             ConnectionDefault.saved,
@@ -449,7 +483,8 @@ class _PickSheetState extends State<_PickSheet> with SheetSaving {
 
   @override
   Widget build(BuildContext context) {
-    final (:connections, :projects) = widget.loaded;
+    final connections = widget.loaded.connections;
+    final projects = widget.loaded.projects;
     final note = pick.note(connections, projects, widget.hosts);
     return AccountSheet(
       title: ConnectionPick.title,
@@ -528,7 +563,11 @@ class _AccessSheetState extends State<_AccessSheet> with SheetSaving {
       button: 'Save with $deviceCheck',
       onSave: saving
           ? null
-          : () => run(() => widget.onSave(access.places(ticked))),
+          : () => run(
+              () async =>
+                  access.refusal(ticked) ??
+                  await widget.onSave(access.places(ticked)),
+            ),
       children: [
         const SizedBox(height: 6),
         for (final group in access.groups) ...[

@@ -116,7 +116,9 @@ class _ProjectActivityState extends State<ProjectActivity> {
       }
       if (!_current) return;
       setState(() {
-        answer.entries.forEach(_list.take);
+        for (final entry in answer.entries) {
+          _list.take(entry, host);
+        }
         _read = true;
       });
       _cursors[host] = math.max(after, answer.next);

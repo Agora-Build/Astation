@@ -10,6 +10,11 @@ const mutedText = TextStyle(color: AppColors.muted, fontSize: 13, height: 1.5);
 const smallText = TextStyle(color: AppColors.muted, fontSize: 12);
 const sheetTitleText = TextStyle(fontSize: 22, fontWeight: FontWeight.w500);
 
+/// What a save says when what it was based on changed meanwhile. The page
+/// has read it again; a sheet closes, as its fields are of the old state.
+const changedElsewhere =
+    'This changed on another device. Check it and try again.';
+
 /// What a save button calls the device's check.
 String get deviceCheck =>
     defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
@@ -232,67 +237,73 @@ class AccountSheet extends StatelessWidget {
   /// A second button, between the saving one and Cancel.
   final Widget? second;
 
-  /// Null while a save runs.
+  /// Null while a save runs. The sheet stays open until it ends.
   final VoidCallback? onSave;
 
   @override
-  Widget build(BuildContext context) => RevealNewContent(
-    child: SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        22,
-        6,
-        22,
-        26 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: sheetTitleText),
-          if (text != null) ...[
-            const SizedBox(height: 8),
-            Text(text!, style: mutedText),
-          ],
-          ...children,
-          if (problem != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              problem!,
-              key: const ValueKey('sheet-problem'),
-              style: const TextStyle(color: AppColors.amber, fontSize: 13),
+  Widget build(BuildContext context) => PopScope(
+    canPop: onSave != null,
+    child: RevealNewContent(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          22,
+          6,
+          22,
+          26 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: sheetTitleText),
+            if (text != null) ...[
+              const SizedBox(height: 8),
+              Text(text!, style: mutedText),
+            ],
+            ...children,
+            if (problem != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                problem!,
+                key: const ValueKey('sheet-problem'),
+                style: const TextStyle(color: AppColors.amber, fontSize: 13),
+              ),
+            ],
+            const SizedBox(height: 14),
+            if (outlined)
+              OutlinedButton(
+                key: const ValueKey('sheet-save'),
+                onPressed: onSave,
+                child: Text(button),
+              )
+            else
+              FilledButton(
+                key: const ValueKey('sheet-save'),
+                style: destructive
+                    ? FilledButton.styleFrom(
+                        backgroundColor: Theme.of(context).colorScheme.error,
+                      )
+                    : null,
+                onPressed: onSave,
+                child: Text(button),
+              ),
+            if (second != null) ...[const SizedBox(height: 10), second!],
+            TextButton(
+              key: const ValueKey('sheet-cancel'),
+              onPressed: onSave == null
+                  ? null
+                  : () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
             ),
           ],
-          const SizedBox(height: 14),
-          if (outlined)
-            OutlinedButton(
-              key: const ValueKey('sheet-save'),
-              onPressed: onSave,
-              child: Text(button),
-            )
-          else
-            FilledButton(
-              key: const ValueKey('sheet-save'),
-              style: destructive
-                  ? FilledButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.error,
-                    )
-                  : null,
-              onPressed: onSave,
-              child: Text(button),
-            ),
-          if (second != null) ...[const SizedBox(height: 10), second!],
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-        ],
+        ),
       ),
     ),
   );
 }
 
 /// A sheet that saves: a refusal or a failure stays on it, and a save closes
-/// it.
+/// it. Nothing else closes it while the save runs.
 mixin SheetSaving<T extends StatefulWidget> on State<T> {
   String? problem;
   bool saving = false;
@@ -303,10 +314,23 @@ mixin SheetSaving<T extends StatefulWidget> on State<T> {
       saving = true;
       problem = null;
     });
-    final failure = await change();
+    // A drag closes a sheet past its PopScope, so no touch gets through
+    // until the save ends.
+    final shield = OverlayEntry(
+      builder: (_) => const AbsorbPointer(child: SizedBox.expand()),
+    );
+    Overlay.of(context, rootOverlay: true).insert(shield);
+    final String? failure;
+    try {
+      failure = await change();
+    } finally {
+      shield
+        ..remove()
+        ..dispose();
+    }
     if (!mounted) return;
-    if (failure == null) {
-      Navigator.pop(context, true);
+    if (failure == null || failure == changedElsewhere) {
+      Navigator.pop(context, failure == null);
     } else {
       setState(() {
         saving = false;

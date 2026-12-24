@@ -92,32 +92,94 @@ class PreviewGateway implements AstationGateway {
   Set<String> projectKeys = {};
   List<String> seenRepos = [];
 
+  /// Counts the changes to the projects. A read's `revision` is this number,
+  /// and a change based on another is refused as stale; a test raises it to
+  /// stand for another device's change.
+  int projectRevision = 0;
+
   /// The device check's reason for each project change, in order.
   final projectReasons = <String>[];
+
+  /// For each project removed, whether its memory and vaults moved to Global.
+  final projectRemovals = <bool>[];
 
   /// What the next project change fails with, as a declined check does.
   String? projectFailure;
 
-  void _projectChange(String reason) {
+  /// What a read of the projects fails with.
+  String? projectReadFailure;
+
+  void _projectChange(String reason, String revision) {
     final failure = projectFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    if (revision != '$projectRevision') {
+      throw const GatewayFailure(GatewayFailure.stale, 'The projects changed.');
+    }
     projectReasons.add(reason);
+    projectRevision++;
   }
 
   @override
   Future<AccountProjects> accountProjects(
     String context,
     String account,
-  ) async =>
-      (projects: [...projects], keys: {...projectKeys}, repos: [...seenRepos]);
+  ) async {
+    final failure = projectReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return (
+      projects: [...projects],
+      keys: {...projectKeys},
+      repos: [...seenRepos],
+      revision: '$projectRevision',
+    );
+  }
+
+  /// The repo key rule as the contract words it; the apps take it from the
+  /// shared core.
+  @override
+  Future<String?> repoKey(String remote) async {
+    if (remote.contains(RegExp(r'[\p{Cc}\p{Cf}\p{Z}]', unicode: true)) ||
+        remote.toLowerCase().startsWith('local:')) {
+      return null;
+    }
+    var text = remote.replaceAllMapped(
+      RegExp('[A-Z]'),
+      (match) => match[0]!.toLowerCase(),
+    );
+    final scheme = RegExp(r'^[a-z][a-z0-9+.-]*://').firstMatch(text);
+    if (scheme != null) text = text.substring(scheme.end);
+    final slash = text.indexOf('/');
+    var host = slash < 0 ? text : text.substring(0, slash);
+    var path = slash < 0 ? '' : text.substring(slash + 1);
+    // Credentials end at the last `@` before the path.
+    host = host.substring(host.lastIndexOf('@') + 1);
+    final colon = host.indexOf(':');
+    if (colon >= 0) {
+      final after = host.substring(colon + 1);
+      // With no scheme `host:path` is the scp form; anything else is a port.
+      if (!RegExp(r'^[0-9]*$').hasMatch(after)) {
+        if (scheme != null) return null;
+        path = slash < 0 ? after : '$after/$path';
+      }
+      host = host.substring(0, colon);
+    }
+    for (var before = ''; before != path;) {
+      before = path;
+      path = path.replaceAll(RegExp(r'^/+|/+$'), '');
+      if (path.endsWith('.git')) path = path.substring(0, path.length - 4);
+    }
+    return host.isEmpty || path.isEmpty ? null : '$host/$path';
+  }
+
   @override
   Future<void> setAccountProject(
     String context,
     String account,
     AccountProject project,
     String reason,
+    String revision,
   ) async {
-    _projectChange(reason);
+    _projectChange(reason, revision);
     final index = projects.indexWhere((row) => row.id == project.id);
     projects = [
       for (final (at, row) in projects.indexed) at == index ? project : row,
@@ -131,8 +193,11 @@ class PreviewGateway implements AstationGateway {
     String account,
     String project,
     String reason,
-  ) async {
-    _projectChange(reason);
+    String revision, {
+    required bool moveToGlobal,
+  }) async {
+    _projectChange(reason, revision);
+    projectRemovals.add(moveToGlobal);
     projects = [
       for (final row in projects)
         if (row.id != project) row,
@@ -145,17 +210,29 @@ class PreviewGateway implements AstationGateway {
   /// The list of names handed over with the last save.
   Map<String, Object?>? connectionNames;
 
+  /// Counts the saves of the connections, as [projectRevision] does the
+  /// project changes.
+  int connectionRevision = 0;
+
   /// The device check's reason for each connection save, in order.
   final connectionReasons = <String>[];
 
   /// What the next connection save fails with, as a declined check does.
   String? connectionFailure;
 
+  /// What a read of the connections fails with.
+  String? connectionReadFailure;
+
   @override
-  Future<List<AccountConnection>> accountConnections(
+  Future<AccountConnections> accountConnections(
     String context,
     String account,
-  ) async => [...connections];
+  ) async {
+    final failure = connectionReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return (connections: [...connections], revision: '$connectionRevision');
+  }
+
   @override
   Future<void> saveAccountConnections(
     String context,
@@ -163,10 +240,30 @@ class PreviewGateway implements AstationGateway {
     List<AccountConnection> connections,
     ConnectionNames names,
     String reason,
+    String revision,
   ) async {
     final failure = connectionFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    if (revision != '$connectionRevision') {
+      throw const GatewayFailure(
+        GatewayFailure.stale,
+        'The connections changed.',
+      );
+    }
     connectionReasons.add(reason);
+    connectionRevision++;
+    // A service has one default, so a named value's gives way.
+    final services = [
+      for (final row in names.defaults)
+        if (row['project_id'] == null) row['service'] as String,
+    ];
+    scoped = [
+      for (final row in scoped)
+        row.isDefault &&
+                services.any((service) => sameService(service, row.service!))
+            ? row.copyWith(isDefault: false)
+            : row,
+    ];
     this.connections = [...connections];
     connectionNames = names.toJson();
   }
@@ -182,15 +279,23 @@ class PreviewGateway implements AstationGateway {
   /// What the next change to them fails with, as a declined check does.
   String? scopedFailure;
 
+  /// What a read of them fails with.
+  String? scopedReadFailure;
+
   @override
   Future<List<ScopedItem>> scopedItems(
     String context,
     String account,
     ScopedKind kind,
-  ) async => [
-    for (final item in scoped)
-      if (item.kind == kind) item,
-  ];
+  ) async {
+    final failure = scopedReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return [
+      for (final item in scoped)
+        if (item.kind == kind) item,
+    ];
+  }
+
   @override
   Future<void> saveScopedItem(
     String context,
@@ -215,7 +320,7 @@ class PreviewGateway implements AstationGateway {
       ],
       ScopedOp.makeDefault => [
         for (final row in scoped)
-          row.service == item.service
+          row.service != null && sameService(row.service!, item.service!)
               ? row.copyWith(isDefault: row.id == item.id)
               : row,
       ],
@@ -224,6 +329,16 @@ class PreviewGateway implements AstationGateway {
           if (row.id != item.id) row,
       ],
     };
+    // A service has one default, so a connection's gives way.
+    if (change.op == ScopedOp.makeDefault) {
+      connections = [
+        for (final connection in connections)
+          sameService(connection.service, item.service!)
+              ? connection.makeDefault(null)
+              : connection,
+      ];
+      connectionRevision++;
+    }
   }
 
   /// What a host answers to a read of a project's activity, by
