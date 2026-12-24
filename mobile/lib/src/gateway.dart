@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
 import 'account_project.dart';
+import 'message_status.dart';
 import 'models.dart';
 import 'scoped_item.dart';
 
@@ -319,6 +320,27 @@ abstract class AstationGateway {
     String account,
     ScopedChange change,
     String? reason,
+  );
+
+  /// `activity_list {project_id, after}` on [host]'s channel: one page of
+  /// the project's messages and tasks as that host lists them. [after] is
+  /// the `seq` of the last entry read from that host, 0 at first.
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
+  );
+
+  /// `work_cancel`, `work_resume` or `work_done` for the item [id], on
+  /// [host]'s channel.
+  Future<void> sendWorkRequest(
+    String context,
+    String account,
+    String host,
+    String id,
+    WorkRequest request,
   );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -814,6 +836,49 @@ class NativeGateway implements AstationGateway {
     'account': account,
     'change': change.toJson(),
     'reason': ?reason,
+  });
+
+  @override
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
+  ) async {
+    final data = await _invoke<Map>('projectActivity', {
+      'context': context,
+      'account': account,
+      'host': host,
+      'project': project,
+      'after': after,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open the page again.');
+    }
+    return (
+      entries: [
+        for (final row in (data['entries'] as List).cast<Map>())
+          ActivityEntry.fromJson(Map<String, Object?>.from(row)),
+      ],
+      next: data['next'] as int,
+      more: data['more'] as bool,
+    );
+  }
+
+  @override
+  Future<void> sendWorkRequest(
+    String context,
+    String account,
+    String host,
+    String id,
+    WorkRequest request,
+  ) => _invoke<void>('sendWorkRequest', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'id': id,
+    'request': request.name,
   });
 
   @override

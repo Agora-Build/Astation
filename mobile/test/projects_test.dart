@@ -429,11 +429,16 @@ void main() {
     final repo = _key('project-repo-$_astation');
     expect(_in(repo, 'agora-build/astation'), findsOneWidget);
     expect(_in(repo, 'Hosts use their own checkout'), findsOneWidget);
-    // It opens on Overview, beside what its agents can use.
-    for (final tab in ['Overview', 'Credentials', 'Memory', 'Vault']) {
+    // It opens on Overview, beside what its agents can use and its activity.
+    for (final tab in const [
+      'Overview',
+      'Credentials',
+      'Memory',
+      'Vault',
+      'Activity',
+    ]) {
       expect(find.text(tab), findsOneWidget);
     }
-    expect(find.text('Activity'), findsNothing);
 
     await _tap(tester, _key('projects-back'));
     expect(_key('project-p1'), findsOneWidget);

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 
@@ -222,6 +223,50 @@ class PreviewGateway implements AstationGateway {
           if (row.id != item.id) row,
       ],
     };
+  }
+
+  /// What a host answers to a read of a project's activity, by
+  /// "host after". Any other read answers an empty last page.
+  final activityPages = <String, ActivityAnswer>{};
+
+  /// What a read fails with, by "host after" too.
+  final activityFailures = <String, GatewayFailure>{};
+
+  /// Each read, in order, as "host project after".
+  final activityReads = <String>[];
+
+  /// Each decision sent, in order.
+  final workRequests = <(String host, String id, WorkRequest request)>[];
+
+  /// What the next decision fails with.
+  String? workFailure;
+
+  @override
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
+  ) async {
+    activityReads.add('$host $project $after');
+    final failure = activityFailures['$host $after'];
+    if (failure != null) throw failure;
+    return activityPages['$host $after'] ??
+        (entries: const <ActivityEntry>[], next: after, more: false);
+  }
+
+  @override
+  Future<void> sendWorkRequest(
+    String context,
+    String account,
+    String host,
+    String id,
+    WorkRequest request,
+  ) async {
+    final failure = workFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    workRequests.add((host, id, request));
   }
 
   @override
