@@ -59,9 +59,17 @@ enum AtemClientListModel {
         let status: RemoteHostStatus?
         /// "Paired on …"; nil for a host linked to this Mac but not on the device list.
         var pairing: String? = nil
+        /// Running agents, and how many of them wait for an answer.
+        var agents = 0
+        var waiting = 0
         var id: String { clientID }
         var route: HostRoute { .of(clientID: clientID) }
         var detail: String { [status?.label, pairing].compactMap { $0 }.joined(separator: " · ") }
+        /// What needs the owner comes before the plain count.
+        var count: String? {
+            if waiting > 0 { return "\(waiting) need\(waiting == 1 ? "s" : "") you" }
+            return agents > 0 ? "\(agents) agent\(agents == 1 ? "" : "s")" : nil
+        }
     }
 
     /// Hosts linked to this Mac and the device list's other hosts, best status first.
@@ -70,10 +78,18 @@ enum AtemClientListModel {
         listed: [String],
         displayName: (String) -> String? = { _ in nil },
         pairedOn: (String) -> String? = { _ in nil },
+        agents: (String) -> (running: Int, waiting: Int) = { _ in (0, 0) },
         status: (String) -> RemoteHostStatus?
     ) -> [HostRow] {
         let onList = Set(listed)
         func pairing(_ host: String) -> String? { onList.contains(host) ? pairedOn(host) : nil }
+        // Only an open session says what a host's agents are doing now.
+        func counted(_ row: HostRow) -> HostRow {
+            guard row.status == .connected else { return row }
+            var row = row
+            (row.agents, row.waiting) = agents(row.clientID)
+            return row
+        }
         var rows = online.map { client in
             HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
                 label: Self.displayName(displayName: client.displayName, atemId: client.atemId, fallbackId: client.id),
@@ -85,6 +101,7 @@ enum AtemClientListModel {
                 label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id),
                 pairing: pairing(host))
         }
+        rows = rows.map(counted)
         return rows.sorted {
             // A host whose status isn't known yet sorts with the offline ones.
             let ranks = [$0, $1].map { $0.status?.rank ?? RemoteHostStatus.offline.rank }
@@ -112,23 +129,32 @@ enum AtemClientListModel {
 
 struct ConnectionsView: View {
     @ObservedObject var hubManager: AstationHubManager
-    let onRemoteControl: (String, AtemAgentInfo?) -> Void
+    @ObservedObject var terminal: AgentTerminalController
+    var onPairHost: () -> Void = {}
     /// Which client's agents are shown on the right panel.
     @State private var selectedClientId: String?
 
     var body: some View {
         HSplitView {
-            ClientListPanel(hubManager: hubManager, selectedClientId: $selectedClientId)
+            ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox,
+                selectedClientId: $selectedClientId, onPairHost: onPairHost)
                 .frame(minWidth: 230, maxWidth: 310)
 
-            AgentListPanel(
-                hubManager: hubManager,
-                clientId: selectedClientId,
-                onRemoteControl: onRemoteControl
-            )
-                .frame(minWidth: 340)
+            Group {
+                if let opened = terminal.opened, opened.clientID == selectedClientId {
+                    AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, opened: opened)
+                } else {
+                    AgentListPanel(hubManager: hubManager, clientId: selectedClientId,
+                        onOpenAgent: { client, agent in terminal.open(clientId: client, agent: agent) })
+                }
+            }
+                .frame(minWidth: 520)
         }
-        .frame(minWidth: 620, minHeight: 400)
+        .frame(minWidth: 780, minHeight: 400)
+        // The page belongs to its host's row: another row, or none, leaves the agent.
+        .onChange(of: selectedClientId) { _, selected in
+            if terminal.opened?.clientID != selected { terminal.close() }
+        }
         .onAppear {
             hubManager.loadListedHosts()
             hubManager.hostListVisible(true)
@@ -174,7 +200,9 @@ struct ConnectionsView: View {
 
 private struct ClientListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var inbox: ApprovalInbox
     @Binding var selectedClientId: String?
+    let onPairHost: () -> Void
 
     private var rows: [AtemClientListModel.HostRow] {
         AtemClientListModel.hostRows(
@@ -182,6 +210,9 @@ private struct ClientListPanel: View {
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName,
             pairedOn: hubManager.pairedOnLabel(host:),
+            agents: { id in
+                ((hubManager.agentsByClientId[id] ?? []).filter(\.isRunning).count, inbox.waitingAgents(sourceID: id).count)
+            },
             status: hubManager.hostStatus(clientID:))
     }
 
@@ -233,6 +264,13 @@ private struct ClientListPanel: View {
                     .padding(.vertical, 4)
                 }
             }
+
+            Divider()
+            Button(action: onPairHost) {
+                Label("Pair Host…", systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .padding(10)
+            .help("Enter the code that atem pair shows on the host")
         }
         .background(Color(NSColor.windowBackgroundColor))
     }
@@ -294,13 +332,25 @@ private struct HostRowView: View {
                             .background(Color.accentColor.opacity(0.15))
                             .cornerRadius(3)
                     }
+                    if let count = row.count {
+                        // On the name's line, so the status under it keeps the row's width.
+                        Spacer(minLength: 4)
+                        let tint: Color = row.waiting > 0 ? .orange : .secondary
+                        Text(count)
+                            .font(.caption2)
+                            .fontWeight(row.waiting > 0 ? .semibold : .regular)
+                            .foregroundColor(tint)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(tint.opacity(0.14), in: Capsule())
+                            .fixedSize()
+                            .help(row.waiting > 0 ? "An agent on this host waits for your approval" : "Agents running on this host")
+                    }
                 }
                 Text(row.detail)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onTogglePin {
                 Button(action: onTogglePin) {
@@ -326,7 +376,7 @@ private struct HostRowView: View {
     }
 }
 
-private struct StatusDot: View {
+struct StatusDot: View {
     let status: RemoteHostStatus?
 
     var body: some View {
@@ -340,305 +390,5 @@ private struct StatusDot: View {
         case .offline?: Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
         case nil: Color.clear.frame(width: 8, height: 8)
         }
-    }
-}
-
-// MARK: - Agent list panel
-
-private struct AgentListPanel: View {
-    @ObservedObject var hubManager: AstationHubManager
-    let clientId: String?
-    let onRemoteControl: (String, AtemAgentInfo?) -> Void
-    @State private var showingLaunch = false
-    @State private var showingOutcomes = false
-
-    private var agents: [AtemAgentInfo] {
-        guard let id = clientId else { return [] }
-        return hubManager.agentsByClientId[id] ?? []
-    }
-
-    private var selectedClient: ConnectedClient? {
-        guard let id = clientId else { return nil }
-        return hubManager.client(withId: id)
-    }
-
-    private var stationHost: String? { clientId.flatMap(StationHostSessions.host(clientID:)) }
-
-    private var clientIsOnline: Bool { selectedClient != nil }
-
-    private var accessBlockReason: RemoteAccessBlockReason? {
-        clientId.flatMap { hubManager.remoteAccessBlockReason(for: $0) }
-    }
-
-    private var sessionStatus: AtemSessionClient.ConnectionStatus? {
-        clientId.flatMap { hubManager.sessionStatusByClientId[$0] }
-    }
-
-    private var panelTitle: String {
-        guard let c = selectedClient else {
-            if let host = stationHost {
-                return AtemClientListModel.displayName(displayName: hubManager.stationHostName(host), atemId: host, fallbackId: host)
-            }
-            return clientId.map { String($0.prefix(8)) + "…" } ?? "No client selected"
-        }
-        return AtemClientListModel.displayName(
-            displayName: c.displayName,
-            atemId: c.atemId,
-            fallbackId: c.id
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // ── Header ────────────────────────────────────────────────────
-            HStack {
-                Text("Agents")
-                    .font(.headline)
-                Spacer()
-                if clientId != nil {
-                    Text(panelTitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(panelTitle)
-                    if clientIsOnline, let id = clientId {
-                        Button {
-                            showingLaunch = true
-                        } label: {
-                            Label("New Agent", systemImage: "plus")
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                        .disabled(accessBlockReason != nil || sessionStatus?.phase != .ready)
-                        if hubManager.canReviewHostOutcomes(for: id) {
-                            Button("Outcomes") { showingOutcomes = true }
-                                .buttonStyle(.borderless).font(.caption)
-                                .disabled(accessBlockReason != nil || sessionStatus?.phase != .ready)
-                        }
-                        Button {
-                            onRemoteControl(id, nil)
-                        } label: {
-                            Label("Terminals", systemImage: "terminal")
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                        .disabled(accessBlockReason != nil)
-                        Button("Refresh") { hubManager.requestAgentList(from: id) }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                            .disabled(accessBlockReason != nil || (sessionStatus?.phase != .ready && sessionStatus?.canReconnect != true))
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color(NSColor.controlBackgroundColor))
-
-            Divider()
-
-            // ── Body ──────────────────────────────────────────────────────
-            if let message = hubManager.remoteInputStatusMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08))
-            }
-            if clientId == nil {
-                VStack(spacing: 8) {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 28))
-                        .foregroundColor(.secondary)
-                    Text("Select a client to view its agents")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let host = stationHost, selectedClient == nil, let id = clientId {
-                let notice = hubManager.stationHostNotices[host]
-                let status = hubManager.hostStatus(clientID: id)
-                let offline = status == .offline
-                VStack(spacing: 12) {
-                    Image(systemName: "network")
-                        .font(.system(size: 32))
-                        .foregroundColor(.secondary)
-                    // Until Station first answers, nothing says whether the host is there.
-                    if let status {
-                        Text(status.label)
-                            .font(.headline)
-                        Text(notice ?? (offline ? StationChannelSocket.notConnected
-                            : "This host is connected to Station. Its agents open here once you confirm with Touch ID or your password."))
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                            .textSelection(.enabled)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    if status != nil, !offline {
-                        Button(notice == nil ? "Connect" : "Retry") {
-                            NSApp.activate(ignoringOtherApps: true)
-                            hubManager.openStationHost(host)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let reason = accessBlockReason {
-                VStack(spacing: 12) {
-                    Image(systemName: "lock.shield")
-                        .font(.system(size: 32))
-                        .foregroundColor(.secondary)
-                    Text(reason == .verificationRequired ? "Verify this Atem" : "Remote access unavailable")
-                        .font(.headline)
-                    Text(reason.localizedDescription)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let sessionStatus, !sessionStatus.hasRegistrySnapshot {
-                VStack(spacing: 12) {
-                    if [.connecting, .reconnecting, .ready].contains(sessionStatus.phase) {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.system(size: 32))
-                            .foregroundColor(.secondary)
-                    }
-                    Text(sessionStatus.phase == .failed ? clientId.flatMap { hubManager.hostStatus(clientID: $0)?.label } ?? "Disconnected"
-                         : sessionStatus.phase == .reconnecting ? "Reconnecting sessions"
-                         : sessionStatus.phase == .connecting ? "Connecting securely" : "Loading sessions")
-                        .font(.headline)
-                    Text(sessionStatus.message)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                    if sessionStatus.canReconnect, let id = clientId {
-                        Button("Retry Session Connection") {
-                            NSApp.activate(ignoringOtherApps: true)
-                            hubManager.requestAgentList(from: id)
-                        }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if agents.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 36))
-                        .foregroundColor(.secondary)
-                    Text("No agents registered")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Text("Agents appear when Claude Code or Codex\nare running on this Atem.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                    if clientIsOnline, let id = clientId {
-                        Button("Refresh Sessions") { hubManager.requestAgentList(from: id) }
-                            .buttonStyle(.borderedProminent)
-                            .padding(.top, 4)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(agents) { agent in
-                            AgentRow(
-                                agent: agent,
-                                onRemoteControl: {
-                                    guard let clientId else { return }
-                                    onRemoteControl(clientId, agent)
-                                }
-                            )
-                        }
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 10)
-                }
-            }
-        }
-        .background(Color(NSColor.windowBackgroundColor))
-        .sheet(isPresented: $showingLaunch) {
-            if let id = clientId {
-                AgentLaunchView(hub: hubManager, clientID: id, onAttach: { agent in
-                    showingLaunch = false
-                    onRemoteControl(id, agent)
-                })
-                .id(id)
-            }
-        }
-        .sheet(isPresented: $showingOutcomes) {
-            if let id = clientId {
-                HostOutcomeView(hub: hubManager, source: .connection(id)) { showingOutcomes = false }.id(id)
-            }
-        }
-    }
-}
-
-// MARK: - Agent row
-
-private struct AgentRow: View {
-    let agent: AtemAgentInfo
-    let onRemoteControl: () -> Void
-
-    private var statusColor: Color { agent.isRunning ? .green : .red }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 9, height: 9)
-                .shadow(color: statusColor.opacity(0.6), radius: 3)
-                .help(agent.isRunning ? "Agent process is running." : "Agent process is not running.")
-                .accessibilityLabel(agent.isRunning ? "Running" : "Stopped")
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(agent.kind)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-
-                HStack(spacing: 10) {
-                    Text(agent.name + " [" + String(agent.id.suffix(12)) + "]")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .help(agent.id)
-
-                    Text(agent.activityLabel)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .help(!agent.isRunning ? "The agent process is not running."
-                              : agent.activityLabel == "Unknown"
-                              ? "Atem has no reliable activity report for this agent. Its terminal is still available."
-                              : "Activity reported by Atem's agent integration.")
-                }
-
-                HStack(spacing: 14) {
-                    Button(action: onRemoteControl) {
-                        Label("Open Terminal", systemImage: "terminal")
-                    }
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .disabled(!agent.isRunning)
-            }
-
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-        .cornerRadius(8)
     }
 }

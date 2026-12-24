@@ -293,7 +293,7 @@ final class AstationRecoveryCoordinator {
                         : request.purpose == .hostSender ? "confirm the reviewed host sending change"
                         : request.purpose == .project ? "confirm the reviewed project permissions"
                         : request.purpose == .hostEncKey ? "confirm the reviewed host encryption key"
-                        : request.purpose == .host ? "remove the denied host from this account"
+                        : request.purpose == .host ? "remove a host from this account"
                         : request.purpose == .remove ? "remove a device or integration from this account"
                         : request.purpose != .keyBackup ? "approve this account's device or integration access"
                         : "confirm this account's encrypted key backup"

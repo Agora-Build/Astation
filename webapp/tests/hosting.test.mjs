@@ -91,7 +91,7 @@ test("retired browser links show the native instructions and only the preview en
     }
     const fragment = "#station=test&session=test&key=retired-link-fixture";
     const landing = await render("/agent/" + fragment);
-    assert.match(landing, /id="connection-notice"[^>]*>\s*For a live session,[^<]*Open Terminal/);
+    assert.match(landing, /id="connection-notice"[^>]*>\s*For a live session,[^<]*choose your agent/);
     assert.match(landing, /href="\?preview=1">Try the interactive preview</);
     assert.match(landing, /<textarea\b[^>]*\bdisabled\b/);
     assert.match(landing, /<button\b[^>]*id="send"[^>]*\bdisabled\b/);

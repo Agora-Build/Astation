@@ -118,7 +118,7 @@ the older 200-message / 1 MiB adoption limit is historical.
 
 API status should advertise implemented features, supported providers and
 retention/recovery limits. Unsupported chat is a stable capability error;
-clients can offer Open Terminal. Never silently type a structured prompt into
+clients can offer the agent's Terminal tab. Never silently type a structured prompt into
 a provider that lacks a healthy adapter.
 
 ## Events, reconnect and notifications

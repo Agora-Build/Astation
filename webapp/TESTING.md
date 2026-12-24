@@ -11,7 +11,7 @@ Then open: http://localhost:8080
 
 The webapp serves [Stoa](../docs/stoa.md) at `/stoa/` and
 [Agent](../docs/agent-chat.md) at `/agent/`.
-`/agent/?preview=1` reviews the UI without connecting to an agent. For live prompts, choose **Open Terminal** in Astation.
+`/agent/?preview=1` reviews the UI without connecting to an agent. For live prompts, open the agent in Astation's **Agents** window.
 See [webapp structure](README.md) for the two apps and reusable RTC implementation.
 
 Run the browser-independent checks and the actual nginx image checks with:

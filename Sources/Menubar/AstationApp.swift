@@ -214,7 +214,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager.startIdentityRelay()
         hubManager.atemCustody.startPolling()
 
-        let notifications = ApprovalNotifications(
+        let notifications = ApprovalNotifications(inbox: hubManager.approvalInbox,
             register: { [weak hubManager] in hubManager?.setApprovalPushRegistration($0) },
             unregister: { [weak hubManager] in hubManager?.unregisterApprovalPush(platform: $0) },
             open: { [weak self] _ in

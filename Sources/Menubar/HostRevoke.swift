@@ -1,0 +1,25 @@
+import AtemClient
+import Foundation
+
+/// Revoke Host from Account…: what the Agents window can do for a host, read from the committed device list.
+enum HostRevoke: Equatable {
+    /// The pairing the list holds, which is the one the owner is asked about.
+    case ready(generation: UInt64)
+    case refused(String)
+
+    static let listUnavailable = "The device list isn't available on this Mac right now. Try again in a moment, or check Settings > Security."
+    static let notListed = "This host is no longer on your account."
+    static let notManager = "Only a manager can revoke a host. Make this Mac a manager in Settings > Security, or revoke the host from a device that is one."
+
+    static func title(_ name: String) -> String { "Revoke \(name) from your account?" }
+    static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
+        + "It’s removed from your account on all your devices, and your account key is replaced. To use it again, pair it again."
+
+    static func decision(host: String, log: MembershipLog?, account: String, thisMac: String) -> HostRevoke {
+        guard let log, log.accountId() == account else { return .refused(listUnavailable) }
+        guard let listed = log.host(hostId: host) else { return .refused(notListed) }
+        guard let member = log.member(deviceId: thisMac), member.kind == "native", member.status == .active,
+              member.roles.contains("manage") else { return .refused(notManager) }
+        return .ready(generation: listed.hostTrustGen)
+    }
+}

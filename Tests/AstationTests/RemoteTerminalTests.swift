@@ -181,7 +181,7 @@ final class RemoteTerminalControllerTests: XCTestCase {
         f.receive(.sessions([first, second]))
         XCTAssertNil(f.controller.session)
         XCTAssertEqual(f.controller.phase, .ready)
-        XCTAssertTrue(f.controller.status.contains("not reported"))
+        XCTAssertEqual(f.controller.status, "The host didn't report this agent's terminal. Go back and open the agent again.")
     }
 
     func testSelectionDuringListRefreshOpensChosenTerminalWhenListArrives() {

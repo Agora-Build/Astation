@@ -100,6 +100,17 @@ final class ApprovalInbox: ObservableObject {
 
     var pendingCount: Int { entries.filter { $0.available && $0.resolution == nil }.count }
 
+    /// One agent process's requests still waiting for an answer, oldest first.
+    func pending(sourceID: String, target: AtemSessionTarget) -> [ApprovalInboxEntry] {
+        entries.filter { $0.sourceID == sourceID && $0.target == target && $0.available && $0.resolution == nil }
+            .sorted { $0.request.created_at < $1.request.created_at }
+    }
+
+    /// The agents on one host that wait for an answer.
+    func waitingAgents(sourceID: String) -> Set<String> {
+        Set(entries.filter { $0.sourceID == sourceID && $0.available && $0.resolution == nil }.map(\.target.session_id))
+    }
+
     func sync(sourceID: String, client: AtemSessionClient, host: String) {
         var next = entries
         for index in next.indices where next[index].sourceID == sourceID {
@@ -215,40 +226,79 @@ struct ApprovalNotificationsView: View {
     }
 }
 
-private struct ApprovalRequestCard: View {
+struct ApprovalRequestCard: View {
     let entry: ApprovalInboxEntry
     @ObservedObject var inbox: ApprovalInbox
+    /// In the asking agent's own chat: no host line or reason field, and the answers sit in one row.
+    var inChat = false
     @State private var denial = ""
 
+    /// A rule that lasts for the agent's process is "for This Agent"; any other is the agent's own to name.
+    static func alwaysTitle(_ rules: [AtemApprovalRule]) -> String {
+        rules.allSatisfy { $0.scope == "session" } ? "Always Allow for This Agent" : "Always Allow…"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: inChat ? 8 : 10) {
             HStack {
-                Text("\(entry.provider.capitalized) on \(entry.host)").font(.headline)
+                Text(inChat ? "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
+                    : "\(entry.provider.capitalized) on \(entry.host)").font(.headline)
                 Spacer()
-                Text(entry.request.tool).font(.caption.monospaced()).foregroundStyle(.secondary)
+                if !inChat { Text(entry.request.tool).font(.caption.monospaced()).foregroundStyle(.secondary) }
             }
-            Text(entry.request.summary.isEmpty ? "Permission requested" : entry.request.summary).textSelection(.enabled)
+            if inChat {
+                if !entry.request.summary.isEmpty {
+                    Text(entry.request.summary).font(.callout.monospaced()).textSelection(.enabled)
+                }
+            } else {
+                Text(entry.request.summary.isEmpty ? "Permission requested" : entry.request.summary).textSelection(.enabled)
+            }
             Text(entry.status).font(.caption).foregroundStyle(.secondary)
             if entry.canAnswer {
-                TextField("Optional reason for denying", text: $denial)
-                HStack {
-                    Button("Deny", role: .destructive) {
-                        _ = inbox.answer(entry, decision: .deny, message: denial.isEmpty ? nil : denial)
-                    }.disabled(!AtemApprovalRequest.text(denial, minimum: 0, maximum: 512, newlines: true))
-                    Spacer()
-                    if !entry.request.always_rules.isEmpty {
-                        Menu("Always allow") {
-                            ForEach(entry.request.always_rules, id: \.rule_id) { rule in
-                                Button("\(rule.label) - \(rule.scope)") { confirm(rule) }
-                            }
-                        }.fixedSize()
+                if inChat {
+                    HStack {
+                        allowOnce
+                        always(Self.alwaysTitle(entry.request.always_rules))
+                        deny
+                        Spacer()
                     }
-                    Button("Allow once") { _ = inbox.answer(entry, decision: .allowOnce) }.buttonStyle(.borderedProminent)
+                } else {
+                    TextField("Optional reason for denying", text: $denial)
+                    HStack {
+                        deny
+                        Spacer()
+                        always("Always Allow")
+                        allowOnce
+                    }
                 }
             }
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(inChat ? 12 : 16).frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
             .background(ApprovalAttendanceView(entry: entry))
+    }
+
+    private var allowOnce: some View {
+        Button("Allow Once") { _ = inbox.answer(entry, decision: .allowOnce) }.buttonStyle(.borderedProminent)
+    }
+
+    private var deny: some View {
+        Button("Deny", role: .destructive) {
+            _ = inbox.answer(entry, decision: .deny, message: denial.isEmpty ? nil : denial)
+        }.disabled(!AtemApprovalRequest.text(denial, minimum: 0, maximum: 512, newlines: true))
+    }
+
+    /// One offered rule is a button; several are a menu. Either way the rule is confirmed before it is saved.
+    @ViewBuilder private func always(_ title: String) -> some View {
+        let rules = entry.request.always_rules
+        if rules.count == 1, inChat {
+            Button(title) { confirm(rules[0]) }
+        } else if !rules.isEmpty {
+            Menu(title) {
+                ForEach(rules, id: \.rule_id) { rule in
+                    Button("\(rule.label) - \(rule.scope)") { confirm(rule) }
+                }
+            }.fixedSize()
+        }
     }
 
     private func confirm(_ rule: AtemApprovalRule) {

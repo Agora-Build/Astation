@@ -755,7 +755,7 @@ class AstationHubManager: ObservableObject {
                 AtemVerificationUI.custodyUnlock(prompt, hostName: self?.custodyHostName(prompt.hostID) ?? prompt.hostID,
                     completion: decide)
             },
-            revoke: { [weak self] host, generation in self?.removeHostAfterDenial(host, generation: generation) },
+            revoke: { [weak self] host, generation in self?.removeHostFromAccount(host, generation: generation) },
             notify: { [weak self] notice in self?.custodyNotice(notice) },
             started: { [weak self] in
                 self?.offerPendingHostRemoval()
@@ -885,9 +885,18 @@ class AstationHubManager: ObservableObject {
         return DeviceAuthentication.deviceLabel(client.hostname) + " (" + host + ")"
     }
 
-    /// Deny and Revoke: the denial already went out; `remove_host` needs its own owner confirmation. Only
-    /// once the list no longer holds the host does its pin go here, long after the answer left.
-    @MainActor private func removeHostAfterDenial(_ host: String, generation: UInt64) {
+    /// What Revoke Host from Account… can do for `host`, read from this Mac's committed device list.
+    @MainActor func hostRevoke(_ host: String) -> HostRevoke {
+        guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+              coordinator.relayURL == stationRelayUrl else { return .refused(HostRevoke.listUnavailable) }
+        return .decision(host: host, log: try? coordinator.custodyMembership(), account: coordinator.accountID,
+            thisMac: coordinator.managerID)
+    }
+
+    /// Deny and Revoke, whose denial already went out, and the Agents window's Revoke Host from Account…:
+    /// `remove_host` needs its own owner confirmation. Only once the list no longer holds the host does its
+    /// pin go here, long after the answer left.
+    @MainActor func removeHostFromAccount(_ host: String, generation: UInt64) {
         let account = e2eDataAccount, origin = stationRelayUrl, epoch = accountGeneration
         let current = { [weak self] in
             self?.e2eDataAccount == account && self?.stationRelayUrl == origin && self?.accountGeneration == epoch
@@ -898,8 +907,8 @@ class AstationHubManager: ObservableObject {
                 // The coordinator's pin sweep drops the removed host's pin.
                 let removed = try await self.recoveryCoordinator(account: account).removeHost(host, generation: generation,
                     current: current)
-                Log.info(removed ? "[Custody] Removed \(host) from the account after Deny and Revoke"
-                    : "[Custody] \(host) was paired again since Deny and Revoke; it stays")
+                Log.info(removed ? "[Custody] Removed \(host) from the account"
+                    : "[Custody] \(host) was paired again since its removal was asked; it stays")
             } catch {
                 guard current() else { return }
                 Log.warn("[Custody] Removing \(host) didn't finish: \(error.localizedDescription)")
@@ -959,7 +968,7 @@ class AstationHubManager: ObservableObject {
                 return
             }
             switch buttons[choice] {
-            case "Retry": self.removeHostAfterDenial(host, generation: generation)
+            case "Retry": self.removeHostFromAccount(host, generation: generation)
             case "Cancel Removal":
                 do {
                     if try self.recoveryCoordinator().cancelHostRemoval(host, generation: generation) {
@@ -1228,6 +1237,8 @@ class AstationHubManager: ObservableObject {
     var sessionMessageHandler: ((AtemSessionMessage, RemoteTerminalConnection) -> Void)?
     var sessionStateDidChange: ((String) -> Void)?
     var approvalSessionDidChange: ((String, AtemSessionClient, String) -> Void)?
+    /// Approval requests from the hosts' agents: the Agents window and Approval Notifications both read it.
+    let approvalInbox = ApprovalInbox()
     private var approvalPushRegistration: ApprovalPushRegistration?
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
@@ -3138,7 +3149,7 @@ class AstationHubManager: ObservableObject {
             return true
         }
         remoteInputStatusMessage = clientId.flatMap { remoteAccessBlockReason(for: $0)?.localizedDescription }
-            ?? "Open Terminal and choose Take Control for this agent before sending voice or shortcut input."
+            ?? "Open the agent in the Agents window and choose Take Control in its Terminal before sending voice or shortcut input."
         if clientId == nil { remoteInputStatusMessage = RemoteAccessBlockReason.offline.localizedDescription }
         Log.info("[AgentInput] Rejected input without a session control lease")
         return false
@@ -3235,7 +3246,7 @@ class AstationHubManager: ObservableObject {
     // MARK: - Dev Console Command Dispatch
 
     func sendCommandToClient(_ command: String, action: String, clientId: String) -> Bool {
-        remoteInputStatusMessage = "Remote console commands were removed. Open Terminal, select a session and take control."
+        remoteInputStatusMessage = "Remote console commands were removed. Open the agent in the Agents window and take control in its Terminal."
         return false
     }
 

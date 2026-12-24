@@ -14,7 +14,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
     private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
-    private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager)
+    private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
+        pairHost: { [weak self] in self?.pairRemoteAtem() })
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager
