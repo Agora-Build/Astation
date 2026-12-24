@@ -103,8 +103,7 @@ integration ownership and native consent. Operators, not end users, manage
 the default's report key. [Portal #21](https://github.com/Agora-Build/Portal/issues/21#issuecomment-6531544904)
 tracks that internal setup. A custom origin remains pinned on failure; no
 default-origin or issuer fallback is allowed.
-The [Auth/Portal review](built-in-station-auth-portal-review.md) accepts this
-internal representation change. The owner resolved Q6 in favor of the separate
+The Auth/Portal review accepted this internal representation change. The owner resolved Q6 in favor of the separate
 dev origin, superseding the earlier production-origin/dev-issuer test plan.
 The current Volumetric deployment is reused for dev, with production deferred
 until verification. Preserve its existing encrypted store and rollback

@@ -289,7 +289,7 @@ deployment; intermediate relay health waits remain unchanged.
 
 The Agent page serves a local sample conversation at `/agent/?preview=1`.
 Its content security policy uses `connect-src 'none'`. An old companion link
-directs the user to **Connections** and **Open Terminal** in Astation. See the
+directs the user to **Agents** and **Open Terminal** in Astation. See the
 [Agent user guide](docs/agent-chat.md).
 
 Metrics: each relay serves Prometheus text at `GET :3000/metrics`. The
@@ -1733,10 +1733,9 @@ without requiring account membership in a custom Station. Platform operators
 manage its report key; end users cannot share/remove the built-in Station.
 This is internal service configuration, not another user enrollment path.
 Coordination: [Portal #21](https://github.com/Agora-Build/Portal/issues/21#issuecomment-6531544904).
-The [review](designs/protocol/built-in-station-auth-portal-review.md) confirms
-the public RFC 7638 key thumbprint and records the remaining disclosure,
-environment and live-verification requirements. Keep execution disabled until
-those requirements pass.
+The Auth/Portal review confirmed the public RFC 7638 key thumbprint and listed
+the remaining disclosure, environment and live-verification requirements. Keep
+execution disabled until those requirements pass.
 
 Native Astation uses the dev Portal for account/project and approval tokens,
 and requests separate `station-dev.agora.build` tokens from the same dev issuer

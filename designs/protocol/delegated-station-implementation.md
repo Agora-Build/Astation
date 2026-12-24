@@ -720,7 +720,7 @@ convergence/24-hour-boundary checks remain required before activation.
 
 ## Unknown Outcomes
 
-Connections now exposes a host-wide Outcomes window; the Activity sheet also
+The Agents window exposes a host-wide Outcomes window; the Activity sheet also
 lists the host's unresolved tasks. This remains available when the original
 agent session has ended. An authenticated native control member lists alerts
 through the same shared SDK channel used by the receipt adapter. A scan uses
@@ -888,7 +888,6 @@ heads, status forms, result_id, select only in host envelopes, D3's host
 encryption-key signature in the normal verification ceremony under the same
 owner authentication, and D4's first version without a vault directory.
 The exact review is in
-[the H-0 review](../reviews/2026-11-15-host-mail-h0.md) and
 [Atem #120 comment 6903887341](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6903887341).
 
 The shared mailbox wire in [Atem #173](https://github.com/Agora-Build/Atem/pull/173#issuecomment-6919736991)

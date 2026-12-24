@@ -74,9 +74,7 @@ to add a credential for a project that is not listed; no connected Atem is neede
 
 1. On the Mac, run a current, provisioned Astation build, sign in, and confirm
    its account/relay connection is available.
-2. On the Linux machine or other Mac, run `atem pair`. Use `atem pair --save`
-   if shared sign-in credentials should remain usable after Astation disconnects;
-   without saving, they have a five-minute grace period after disconnection.
+2. On the Linux machine or other Mac, run `atem pair`.
 3. Approve pairing in Astation and compare the complete safety codes. Type `y`
    in Atem; on the Mac click **Codes Match**, then use Touch ID in that window
    or click **Use Mac Password...** for macOS authentication.
@@ -197,7 +195,6 @@ for provisioning, profile renewal and signing checks. Automated tests use synthe
 credentials and remove their temporary Keychain item. No real credential is
 needed for testing.
 
-See [the lifecycle and storage design](../designs/credentials-ui.md) for
-authorization and persistence invariants, and the
+See the
 [Atem user guide](https://github.com/Agora-Build/Atem/blob/main/docs/credentials.md)
 for its pairing, upgrade and migration workflow.

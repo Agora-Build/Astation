@@ -247,8 +247,7 @@ Claude/Codex process or production owner authentication. Durable provider
 delivery and mobile OS conformance remain separate gates.
 
 The r9 contract is signed off for implementation at
-`c685abab92535b167f5f2658c814f0f72541d9a1`; see the
-[review and remaining gates](../designs/protocol/remote-agent-api-atem-r5-review.md).
+`c685abab92535b167f5f2658c814f0f72541d9a1`.
 The remaining native/service operations, scoped Discord integration, signed
 membership state and sealed push use the Atem-owned shared core. Signed
 membership/K-backup storage, durable native recovery snapshots and independent
