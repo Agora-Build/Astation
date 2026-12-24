@@ -471,7 +471,7 @@ export class Conversation {
 
   invalid() {
     this.disconnect(
-      "The agent sent invalid or oversized conversation data. Reopen from Astation or use Open Terminal.",
+      "The agent sent invalid or oversized conversation data. Reopen from Astation or use the agent's Terminal tab.",
     );
   }
 

@@ -368,7 +368,7 @@ function startPreview() {
 
 function showPreviewLink() {
   conversation.notice =
-    "For a live session, open Agents in Astation, choose your agent and select Open Terminal.";
+    "For a live session, open Agents in Astation and choose your agent.";
   $("mode-banner").hidden = false;
   const link = node("a", "", "Try the interactive preview");
   link.href = "?preview=1";

@@ -289,7 +289,7 @@ deployment; intermediate relay health waits remain unchanged.
 
 The Agent page serves a local sample conversation at `/agent/?preview=1`.
 Its content security policy uses `connect-src 'none'`. An old companion link
-directs the user to **Agents** and **Open Terminal** in Astation. See the
+directs the user to **Agents** in Astation, where each agent has a **Terminal** tab. See the
 [Agent user guide](docs/agent-chat.md).
 
 Metrics: each relay serves Prometheus text at `GET :3000/metrics`. The
