@@ -81,6 +81,8 @@ class AstationHubManager: ObservableObject {
         let socket: String
         let account: UUID
         let origin: String
+        /// `deviceNameRevision` when it was sent, so a rename registers again.
+        let name: Int
     }
     private struct StationRegistrationRefusal: LocalizedError {
         let reason: String?
@@ -95,6 +97,7 @@ class AstationHubManager: ObservableObject {
     private var stationRegistration: StationRegistrationContext?
     private var stationRegistrationPending: StationRegistrationContext?
     private var stationRegistrationGeneration = UUID()
+    private var deviceNameRevision = 0
     private var stationRegistrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var configuredStationOrigin: String
     private var stationRouteAccountDuringTransition: String?
@@ -234,7 +237,8 @@ class AstationHubManager: ObservableObject {
               authorized?.session.subject == owner else { throw AccountLoginError.changed }
         stationAccountSignInRequired = false
         NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
-        let context = StationRegistrationContext(socket: identityRelaySocketGeneration, account: epoch, origin: origin)
+        let context = StationRegistrationContext(socket: identityRelaySocketGeneration, account: epoch, origin: origin,
+            name: deviceNameRevision)
         if identityRelayVerified, stationRegistration == context { return }
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -2940,7 +2944,8 @@ class AstationHubManager: ObservableObject {
 
     /// "Paired on …" for a listed host, named as Station's device list names the Astation that paired it.
     func pairedOnLabel(host: String) -> String {
-        HostPairing.label(signer: hostPairingSigners[host], thisMac: AstationIdentity.shared.id, devices: relayAccountDevices)
+        HostPairing.label(signer: hostPairingSigners[host], thisMac: AstationIdentity.shared.id, devices: relayAccountDevices,
+            macName: thisMacName)
     }
 
     /// Station is asked which listed hosts it reaches only while a host list is on screen.
@@ -3649,10 +3654,14 @@ class AstationHubManager: ObservableObject {
             if forType == "relayRegisterAccount", let pending = stationRegistrationPending {
                 stationRegistrationPending = nil
                 let current = StationRegistrationContext(socket: identityRelaySocketGeneration,
-                    account: accountGeneration, origin: stationRelayUrl)
+                    account: accountGeneration, origin: stationRelayUrl, name: deviceNameRevision)
                 if pending == current {
                     if ok { stationRegistration = current }
                     finishStationRegistration(ok ? .success(()) : .failure(StationRegistrationRefusal(reason: message)))
+                } else if pending.socket == current.socket, pending.account == current.account,
+                          pending.origin == current.origin {
+                    // Renamed while this one was on its way: Station holds the earlier name.
+                    registerRelayAccountIfPossible()
                 }
             }
             if forType == "relayPushRegister" || forType == "relayPushUnregister" { return }
@@ -4128,9 +4137,11 @@ class AstationHubManager: ObservableObject {
         let generation = identityRelaySocketGeneration
         let accountEpoch = accountGeneration
         let relayURL = stationRelayUrl
-        let context = StationRegistrationContext(socket: generation, account: accountEpoch, origin: relayURL)
+        let context = StationRegistrationContext(socket: generation, account: accountEpoch, origin: relayURL,
+            name: deviceNameRevision)
         guard stationRegistration != context, stationRegistrationPending == nil else { return }
         stationRegistrationPending = context
+        let ownName = MacDeviceName.custom(accountDefaults)
         // Reauthorization can supersede a task on the same socket and account.
         let registration = UUID()
         stationRegistrationGeneration = registration
@@ -4141,7 +4152,7 @@ class AstationHubManager: ObservableObject {
                 guard try await auth.current()?.session.subject == owner else { throw AccountLoginError.signInRequired }
                 let token = try await auth.accessToken(relayURL: relayURL)
                 guard try await auth.current()?.session.subject == owner else { throw AccountLoginError.changed }
-                let rawLabel = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+                let rawLabel = ownName ?? MacDeviceName.system ?? ProcessInfo.processInfo.hostName
                 let label = DeviceAuthentication.deviceLabel(rawLabel)
                 guard let text = RelayIdentityProtocol.registerAccountMessage(
                     accessToken: token,
@@ -4172,6 +4183,21 @@ class AstationHubManager: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The owner's name for this Mac, else the computer's.
+    var thisMacName: String? { MacDeviceName.current(accountDefaults) }
+
+    /// Saves this Mac's name and sends it to Station, which names it to the account's other devices.
+    /// False when the name is refused.
+    func renameThisMac(_ input: String) -> Bool {
+        let before = MacDeviceName.custom(accountDefaults)
+        guard MacDeviceName.rename(input, defaults: accountDefaults) else { return false }
+        guard MacDeviceName.custom(accountDefaults) != before else { return true }
+        deviceNameRevision += 1
+        registerRelayAccountIfPossible()
+        objectWillChange.send()
+        return true
     }
 
     private func finishStationRegistration(_ result: Result<Void, Error>) {

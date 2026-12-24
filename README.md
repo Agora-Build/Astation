@@ -430,6 +430,10 @@ removed, Astation rotates the key in the background and each connected host
 moves to it. This setting does not change Atem credentials.
 See [account key](docs/credentials.md#account-key).
 
+Settings > Security also lists the Astations on your account. **Rename…** beside
+This Mac sets the name your phones and other Macs show for it; an empty name goes
+back to the computer's own.
+
 Sign in through Astation's menu or Settings. The app opens a browser for
 Agora.Build sign-in and keeps the session in the Keychain. See
 [Agora.Build login](docs/agora-build-login.md) for the account and server settings.

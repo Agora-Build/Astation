@@ -212,7 +212,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
         let index = devices.indexOfSelectedItem
         guard waiting == nil, candidates.indices.contains(index) else { return }
         let target = candidates[index]
-        let name = Self.offerName
+        let name = Self.offerName()
         show("Offering manager access...", "Confirm to offer manager access to \(target).")
         perform { [weak self] coordinator, live in
             let status = try await coordinator.offerManagerAccess(to: target, name: name, current: live) {
@@ -241,8 +241,8 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The name the offered device shows. Station refuses control and format characters.
-    static var offerName: String {
-        let name = (Host.current().localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    static func offerName(_ current: String? = MacDeviceName.current()) -> String {
+        let name = (current ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = !name.isEmpty && name.utf8.count <= 80 && !name.unicodeScalars.contains {
             $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
         }
