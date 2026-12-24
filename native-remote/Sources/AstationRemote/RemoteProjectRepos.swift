@@ -72,16 +72,8 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
     public func save(projectID: String, repos: [String], key: AccountKey, genesis: String, device: String,
         time: UInt64, sign: (Data) throws -> Data) async throws -> String {
         let built = try projectReposBuild(projectId: projectID, repos: repos)
-        let sealed = Data(try projectReposSeal(kid: key.kid, accountKey: key.k, document: built.document).utf8)
-        let path = try path(built.reposHash, genesis: genesis, device: device)
-        var request = try request("PUT", path)
-        request.httpBody = sealed
-        request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        for (name, value) in try RemoteRowsRequest.headers(device: device, genesis: genesis, method: "PUT",
-            path: path, body: sealed, time: time, sign: sign) {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
-        _ = try await call(request, expecting: 204)
+        try await put(built.document, reposHash: built.reposHash, key: key, genesis: genesis, device: device,
+            time: time, sign: sign)
         return built.reposHash
     }
 
@@ -89,6 +81,23 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
     /// accepted against the hash and the project; nil when the Station keeps no copy of it.
     public func read(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
         device: String) async throws -> [String]? {
+        try await accepted(projectID: projectID, reposHash: reposHash, keys: keys, genesis: genesis, device: device)
+            .map { try projectReposRead(document: $0).repos }
+    }
+
+    /// Before the `on` of a new account key: the same document stored again, sealed under `key`. Its bytes
+    /// and so its digest don't change, and no entry is signed. False when the Station keeps no copy of it.
+    public func reseal(projectID: String, reposHash: String, keys: [AccountKey], under key: AccountKey,
+        genesis: String, device: String, time: UInt64, sign: (Data) throws -> Data) async throws -> Bool {
+        guard let document = try await accepted(projectID: projectID, reposHash: reposHash, keys: keys,
+            genesis: genesis, device: device) else { return false }
+        try await put(document, reposHash: reposHash, key: key, genesis: genesis, device: device, time: time, sign: sign)
+        return true
+    }
+
+    /// The document's bytes, opened and accepted against the hash and the project; nil for a `404`.
+    private func accepted(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
+        device: String) async throws -> Data? {
         let data: Data
         do {
             data = try await call(try request("GET", path(reposHash, genesis: genesis, device: device)), expecting: 200)
@@ -100,7 +109,22 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
         }
         guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
         let document = try projectReposOpen(kid: kid, accountKey: key.k, projectId: projectID, text: text)
-        return try projectReposAccept(document: document, reposHash: reposHash, projectId: projectID).repos
+        _ = try projectReposAccept(document: document, reposHash: reposHash, projectId: projectID)
+        return document
+    }
+
+    private func put(_ document: Data, reposHash: String, key: AccountKey, genesis: String, device: String,
+        time: UInt64, sign: (Data) throws -> Data) async throws {
+        let sealed = Data(try projectReposSeal(kid: key.kid, accountKey: key.k, document: document).utf8)
+        let path = try path(reposHash, genesis: genesis, device: device)
+        var request = try request("PUT", path)
+        request.httpBody = sealed
+        request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        for (name, value) in try RemoteRowsRequest.headers(device: device, genesis: genesis, method: "PUT",
+            path: path, body: sealed, time: time, sign: sign) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        _ = try await call(request, expecting: 204)
     }
 
     /// The path with its query string, exactly as sent: the device signs it.

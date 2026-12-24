@@ -85,6 +85,44 @@ final class RemoteProjectReposTests: XCTestCase {
         }
     }
 
+    /// Before a new account key goes on: the same bytes under the new key, at the same digest.
+    func testAResealStoresTheSameDocumentUnderTheNewKey() async throws {
+        let (hash, sealed) = try await saved()
+        let before = try projectReposOpen(kid: key.kid, accountKey: key.k, projectId: project,
+            text: XCTUnwrap(String(data: sealed, encoding: .utf8)))
+        let seen = Seen()
+        let station = try client(seen) { request in request.httpMethod == "GET" ? (200, sealed) : (204, Data()) }
+        let done = try await station.reseal(projectID: project, reposHash: hash, keys: [spare, key], under: spare,
+            genesis: genesis, device: device, time: time, sign: sign)
+        XCTAssertTrue(done)
+        XCTAssertEqual(seen.calls.map { $0.request.httpMethod }, ["GET", "PUT"])
+        let put = try XCTUnwrap(seen.calls.last)
+        XCTAssertEqual(try Self.target(put.request), "/api/project-repos/\(hash)?id=dev-mac&genesis=\(genesis)")
+        XCTAssertNotNil(put.request.value(forHTTPHeaderField: "Astation-Device-Signature"))
+        let text = try XCTUnwrap(String(data: put.body, encoding: .utf8))
+        XCTAssertEqual(try fieldKid(text: text), spare.kid)
+        XCTAssertEqual(try projectReposOpen(kid: spare.kid, accountKey: spare.k, projectId: project, text: text), before,
+            "the plaintext, and so the digest, is unchanged")
+
+        // No copy: nothing to seal again, and nothing is sent after the read.
+        let none = Seen()
+        let missing = try await client(none) { _ in (404, Data()) }.reseal(projectID: project, reposHash: hash,
+            keys: [key], under: spare, genesis: genesis, device: device, time: time, sign: sign)
+        XCTAssertFalse(missing)
+        XCTAssertEqual(none.calls.map { $0.request.httpMethod }, ["GET"])
+
+        // A copy that isn't the one the hash names is never stored again.
+        let wrong = Seen()
+        let digest = String(repeating: "ab", count: 32)
+        let error = await thrown {
+            try await self.client(wrong) { request in request.httpMethod == "GET" ? (200, sealed) : (204, Data()) }
+                .reseal(projectID: self.project, reposHash: digest, keys: [self.key], under: self.spare,
+                    genesis: self.genesis, device: self.device, time: self.time, sign: self.sign)
+        }
+        XCTAssertEqual(Self.core(error), "repos digest_mismatch")
+        XCTAssertEqual(wrong.calls.map { $0.request.httpMethod }, ["GET"])
+    }
+
     func testASaveSendsOneSignedPutOfTheSealedDocument() async throws {
         let seen = Seen()
         var signed: [Data] = []
