@@ -84,8 +84,10 @@ internal class MobileHostItems(
     }
 
     fun disconnect() {
-        for (answer in pending.values) answer.completeExceptionally(HostWorkRefused("disconnected"))
+        // A waiting request may resume in place and take itself out of the map.
+        val waiting = pending.values.toList()
         pending.clear()
+        for (answer in waiting) answer.completeExceptionally(HostWorkRefused("disconnected"))
     }
 
     fun presentation(page: ActivityPage): Map<String, Any> =

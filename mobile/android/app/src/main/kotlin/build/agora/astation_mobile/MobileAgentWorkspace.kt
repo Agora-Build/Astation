@@ -168,8 +168,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 }
             } finally {
                 ready = false
-                for (read in hostExchanges.values) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
+                // A waiting exchange may resume in place and take itself out of the map.
+                val waiting = hostExchanges.values.toList()
                 hostExchanges.clear()
+                for (read in waiting) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
                 prompts?.disconnect()
                 prompts = null
                 reviews = null

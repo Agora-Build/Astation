@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'account_widgets.dart';
@@ -94,16 +96,17 @@ class HostLocks extends ChangeNotifier {
 
   /// For every agent until the host is locked, or for [session] alone: the
   /// one that asks.
-  Future<void> unlock(HostSummary host, [HostLockSession? session]) => _change(
-    host,
-    (context, account) => controller.gateway.unlockHost(
-      context,
-      account,
-      host.id,
-      session?.id,
-      HostLockPage.unlockReason(name(host), session),
-    ),
-  );
+  Future<void> unlock(HostSummary host, [HostLockSession? session]) =>
+      _change(host, (context, account) async {
+        await controller.gateway.unlockHost(
+          context,
+          account,
+          host.id,
+          session?.id,
+          HostLockPage.unlockReason(name(host), session),
+        );
+        _answered(host.id);
+      });
 
   /// The request ends, and the host stays locked.
   Future<void> deny(HostSummary host, HostUnlockRequest request) =>
@@ -114,10 +117,15 @@ class HostLocks extends ChangeNotifier {
           host.id,
           request.id,
         );
-        // Gone here too, in case the read that follows fails.
-        final lock = _locks[host.id];
-        if (lock?.request?.id == request.id) _set(host.id, lock!.answered);
+        _answered(host.id, request.id);
       });
+
+  /// The request is gone here too, in case the read that follows fails.
+  void _answered(String host, [String? request]) {
+    final lock = _locks[host], asked = lock?.request;
+    if (asked == null || (request != null && asked.id != request)) return;
+    _set(host, lock!.answered);
+  }
 
   /// End now: the host stops serving the sessions it was unlocked for.
   Future<void> endSessions(HostSummary host) => _change(
@@ -150,7 +158,13 @@ class HostLocks extends ChangeNotifier {
     }
     // A read begun before the change says what was before it.
     _begin(host.id);
-    await work(reviewed.context, reviewed.account!.id);
+    try {
+      await work(reviewed.context, reviewed.account!.id);
+    } catch (_) {
+      // Nothing changed: the read that was set aside is made again.
+      unawaited(_read(host.id));
+      rethrow;
+    }
     await _read(host.id);
   }
 

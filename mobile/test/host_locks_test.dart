@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/gateway.dart' show GatewayFailure;
 import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/host_locks.dart';
 import 'package:astation_mobile/src/models.dart';
@@ -1218,6 +1219,51 @@ void main() {
     await older;
     await tester.pumpAndSettle();
     expect(_status(_mini, 'Available · Unlocked'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a change that is refused reads the lock again', (tester) async {
+    final gateway = _HeldGateway();
+    await _show(tester, _gateway({_mini: _restarted}, gateway));
+    final locks = _held(tester);
+    final mini = locks.controller.snapshot!.hosts.firstWhere(
+      (host) => host.id == _mini,
+    );
+    // A read is on its way when the change is refused.
+    final reads = gateway.reads = [];
+    final reading = locks.read();
+    final before = [...reads];
+    reads.clear();
+    gateway.lockFailure = 'This wasn’t confirmed.';
+    await expectLater(locks.lock(mini), throwsA(isA<GatewayFailure>()));
+    for (final read in before) {
+      read.answer.complete(read.host == _mini ? _byHand : const HostLock());
+    }
+    await reading;
+    // The earlier read's answer is set aside, and the one made again counts.
+    expect(reads.map((read) => read.host), [_mini]);
+    reads.single.answer.complete(_unlocked);
+    await tester.pumpAndSettle();
+    expect(_status(_mini, 'Available · Unlocked'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('an unlock that went leaves no request, even when unread', (
+    tester,
+  ) async {
+    final gateway = _gateway({_mini: _restarted});
+    await _show(tester, gateway);
+    expect(_card(_mini), findsOneWidget);
+    final locks = _held(tester);
+    final mini = locks.controller.snapshot!.hosts.firstWhere(
+      (host) => host.id == _mini,
+    );
+    gateway.lockReadFailure = 'Mac mini can’t be reached.';
+    await locks.unlock(mini);
+    await tester.pumpAndSettle();
+    expect(gateway.lockChanges.single.change, 'unlock');
+    expect(locks.asking, isEmpty);
+    expect(_card(_mini), findsNothing);
     await gateway.dispose();
   });
 

@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.json.JSONArray
@@ -104,6 +105,15 @@ class MobileHostItemsTest {
         yield()
         answer()
         (outcome.await().exceptionOrNull() as? HostWorkRefused)?.reason
+    }
+
+    @Test fun aDisconnectFailsEveryWaitingRequest() = runBlocking {
+        var sent = 0
+        val items = MobileHostItems({ Outgoing("request-${sent++}", seal(it).frame) }, { }, ::read, { statuses[it.ordinal] })
+        // Unconfined: each request resumes in place when it is failed, as on the main thread.
+        val waiting = List(3) { async(Dispatchers.Unconfined) { runCatching { items.decide(task, "done") }.exceptionOrNull() } }
+        items.disconnect()
+        assertEquals(List(3) { "disconnected" }, waiting.map { (it.await() as? HostWorkRefused)?.reason })
     }
 
     @Test fun theStandInNamesAreTheStatusesOnTheWire() {
