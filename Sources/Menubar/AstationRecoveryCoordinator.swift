@@ -57,6 +57,43 @@ enum DeviceRemovalError: LocalizedError, Equatable {
     }
 }
 
+/// Change Access…: the `set_roles` a manager signs so another device can only view, or can also control agents. The
+/// phones sign the same entry.
+enum DeviceAccessChange {
+    enum Refusal: LocalizedError, Equatable {
+        case notManager, notListed, thisDevice, unchanged
+        /// An access change of this device was signed and still waits for the Station's answer.
+        case pending(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notManager:
+                return "This Mac isn't a manager of this account, so it can't change a device's access. Ask a manager to change it."
+            case .notListed: return "That device is no longer on your device list."
+            case .thisDevice: return "A device can't change its own access. Change it from another manager."
+            case .unchanged: return "That device already has this access."
+            case .pending(let device):
+                return "Changing \(device)'s access is still waiting for the Station. Open Settings > Devices and Security to finish it first."
+            }
+        }
+    }
+
+    static func roles(control: Bool) -> [String] { control ? ["control", "view"] : ["view"] }
+
+    /// The action `signer` may sign so `device` holds exactly `roles`, or why not.
+    static func action(device: String, roles: [String], signer: String, in log: MembershipLog) throws -> String {
+        guard log.frozen() == nil, let manager = log.member(deviceId: signer), manager.kind == "native",
+              manager.status == .active, manager.roles.contains("manage") else { throw Refusal.notManager }
+        guard device != signer else { throw Refusal.thisDevice }
+        guard let member = log.member(deviceId: device), member.kind == "native", member.status == .active else {
+            throw Refusal.notListed
+        }
+        guard member.roles.sorted() != roles else { throw Refusal.unchanged }
+        return String(decoding: try JSONSerialization.data(withJSONObject:
+            ["action": "set_roles", "device_id": device, "roles": roles], options: [.sortedKeys]), as: UTF8.self)
+    }
+}
+
 enum HostRemovalError: LocalizedError, Equatable {
     /// A Deny and Revoke removal of this host was saved and hasn't finished.
     case pending(String)
@@ -2100,7 +2137,7 @@ final class AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         guard current(), saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil,
               let kit = try currentKit() else { throw RemoteRecoveryError.requiresReview }
-        if let device = try pendingDeviceRemoval() { throw DeviceRemovalError.otherPending(device) }
+        if let change = try pendingDeviceChange() { throw change.pending }
         for _ in 0..<3 {
             let removal: HostRemoval
             switch try await hostRemoval(hostID, generation: generation, genesis: kit.genesisHash, current: current) {
@@ -2266,30 +2303,55 @@ final class AstationRecoveryCoordinator {
         Array((archive ?? []).suffix(15)) + [evidence]
     }
 
+    /// A saved change to one native member: its removal, or with `roles` its new access.
     private struct DeviceRemoval: Codable, Equatable {
         let stationOrigin: String
         let genesisHash: String
         let deviceID: String
         let bodyJSON: String
+        /// The access a `set_roles` draft gives the device; nil for a removal.
+        var roles: [String]?
 
         func checkpoint() throws -> Data {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             return try encoder.encode(self)
         }
+
+        /// Whether `log` shows what this change asked for.
+        func done(in log: MembershipLog) -> Bool {
+            let member = log.member(deviceId: deviceID)
+            guard let roles else { return member?.status != .active }
+            return member?.status == .active && member?.roles.sorted() == roles
+        }
+
+        var pending: Error { roles == nil ? DeviceRemovalError.otherPending(deviceID) : DeviceAccessChange.Refusal.pending(deviceID) }
     }
 
     struct RemovableDevices {
         /// A removal a lost reply left waiting, finished first: the device, and whether it is now removed.
         var finished: (device: String, removed: Bool)?
+        /// An access change a lost reply left waiting, finished first: the device, the access, and whether it has it.
+        var access: (device: String, roles: [String], changed: Bool)?
         var devices: [RemotePhoneTrustedDevice]
-        /// Why no device can be offered after `finished`, which still happened: say, this Mac was removed meanwhile.
+        /// Why no device can be offered after `finished` or `access`, which still happened: say, this Mac was
+        /// removed meanwhile.
         var unavailable: Error?
     }
 
-    /// The device whose signed removal still waits for the Station's answer; Settings offers to finish it.
+    private func pendingDeviceChange() throws -> DeviceRemoval? {
+        try saved.deviceRemoval.map { try JSONDecoder().decode(DeviceRemoval.self, from: $0) }
+    }
+
+    /// The device whose signed removal still waits for the Station's answer; Settings finishes it.
     func pendingDeviceRemoval() throws -> String? {
-        guard let data = saved.deviceRemoval else { return nil }
-        return try JSONDecoder().decode(DeviceRemoval.self, from: data).deviceID
+        guard let change = try pendingDeviceChange(), change.roles == nil else { return nil }
+        return change.deviceID
+    }
+
+    /// The device whose signed access change still waits for the Station's answer; Settings finishes it.
+    func pendingDeviceAccess() throws -> String? {
+        guard let change = try pendingDeviceChange(), change.roles != nil else { return nil }
+        return change.deviceID
     }
 
     /// The other native members (phones, tablets and desktops) this Mac can remove, at the refreshed head. A
@@ -2300,17 +2362,19 @@ final class AstationRecoveryCoordinator {
         if let host = try pendingHostRemoval() { throw HostRemovalError.pending(host.hostID) }
         try discardUnsignedDeviceRemoval()
         var finished: (device: String, removed: Bool)?
-        if let data = saved.deviceRemoval {
-            let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
-            finished = (removal.deviceID, try await sendDeviceRemoval(removal, confirmedAt: nil, current: current))
+        var access: (device: String, roles: [String], changed: Bool)?
+        if let change = try pendingDeviceChange() {
+            let took = try await sendDeviceRemoval(change, confirmedAt: nil, current: current)
+            if let roles = change.roles { access = (change.deviceID, roles, took) } else { finished = (change.deviceID, took) }
         }
         do {
             let log = try await refreshedLog(genesis: kit.genesisHash)
             try requireRemovingManager(log)
             guard current() else { throw AccountLoginError.changed }
-            return RemovableDevices(finished: finished, devices: RemotePhoneTrustedDevice.active(in: log, excluding: managerID))
-        } catch let failure where finished != nil {
-            return RemovableDevices(finished: finished, devices: [], unavailable: failure)
+            return RemovableDevices(finished: finished, access: access,
+                devices: RemotePhoneTrustedDevice.active(in: log, excluding: managerID))
+        } catch let failure where finished != nil || access != nil {
+            return RemovableDevices(finished: finished, access: access, devices: [], unavailable: failure)
         }
     }
 
@@ -2318,6 +2382,19 @@ final class AstationRecoveryCoordinator {
     /// authentication. A signed draft whose reply was lost is sent again without asking twice; one that lost its
     /// place in the list is kept as evidence and must be reviewed again. An unsigned draft never outlives the call.
     func removeTrustedDevice(_ device: String, current: () -> Bool, confirm: () async throws -> Void) async throws {
+        try await changeDevice(device, roles: nil, current: current, confirm: confirm)
+    }
+
+    /// Publishes `set_roles` so another native member can only view, or can also control agents, after `confirm`.
+    /// Taking `manage` from a manager this way makes the account key change by rule. The draft is handled as a
+    /// removal's is.
+    func changeDeviceAccess(_ device: String, control: Bool, current: () -> Bool,
+        confirm: () async throws -> Void) async throws {
+        try await changeDevice(device, roles: DeviceAccessChange.roles(control: control), current: current, confirm: confirm)
+    }
+
+    private func changeDevice(_ device: String, roles: [String]?, current: () -> Bool,
+        confirm: () async throws -> Void) async throws {
         try begin(); defer { busy = false }
         if let host = try pendingHostRemoval() { throw HostRemovalError.pending(host.hostID) }
         guard current(), saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil,
@@ -2330,12 +2407,18 @@ final class AstationRecoveryCoordinator {
         if saved.deviceRemoval == nil {
             guard saved.publication == nil else { throw RemoteRecoveryError.busy }
             let log = try await refreshedLog(genesis: kit.genesisHash)
-            try requireRemovingManager(log)
+            try requireRemovingManager(log, access: roles != nil)
             guard current() else { throw AccountLoginError.changed }
-            let action = try RemoteTrustedDeviceRemoval.action(removing: device, signer: managerID, in: log)
             let signedAt = now().wallMs
+            let action: String
+            if let roles {
+                action = try DeviceAccessChange.action(device: device, roles: roles, signer: managerID, in: log)
+                guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
+            } else {
+                action = try RemoteTrustedDeviceRemoval.action(removing: device, signer: managerID, in: log)
+            }
             let removal = DeviceRemoval(stationOrigin: relayURL, genesisHash: kit.genesisHash, deviceID: device,
-                bodyJSON: try log.draftEntry(signer: managerID, signedAt: signedAt, actionJson: action))
+                bodyJSON: try log.draftEntry(signer: managerID, signedAt: signedAt, actionJson: action), roles: roles)
             let context = try removal.checkpoint()
             let candidate = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in
                 try self.persist { $0.publication = bytes; $0.deviceRemoval = context }
@@ -2346,16 +2429,15 @@ final class AstationRecoveryCoordinator {
             try await confirm()
             confirmedAt = Self.clock().monoMs
         }
-        guard let data = saved.deviceRemoval else { throw RemoteRecoveryError.requiresReview }
-        let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
-        guard removal.deviceID == device else { throw DeviceRemovalError.otherPending(removal.deviceID) }
+        guard let removal = try pendingDeviceChange() else { throw RemoteRecoveryError.requiresReview }
+        guard removal.deviceID == device, removal.roles == roles else { throw removal.pending }
         guard try await sendDeviceRemoval(removal, confirmedAt: confirmedAt, current: current) else {
             throw RemoteRecoveryError.requiresReview
         }
     }
 
-    /// Sends the saved removal and settles its draft. Signs only a draft the owner confirmed in this call. True once
-    /// the device is no longer active; false when the signed draft lost its place, kept as evidence.
+    /// Sends the saved removal or access change and settles its draft. Signs only a draft the owner confirmed in this
+    /// call. True once the list shows the change; false when the signed draft lost its place, kept as evidence.
     private func sendDeviceRemoval(_ removal: DeviceRemoval, confirmedAt: UInt64?, current: () -> Bool) async throws -> Bool {
         guard let checkpoint = saved.publication, removal.stationOrigin == relayURL,
               try removal.genesisHash == currentKit()?.genesisHash else { throw RemoteRecoveryError.requiresReview }
@@ -2366,12 +2448,12 @@ final class AstationRecoveryCoordinator {
         publication = publisher
         let latest = try await refreshedLog(genesis: removal.genesisHash)
         guard current() else { throw RemoteChannelError.staleLink }
-        if try Self.holds(latest, removal.bodyJSON) || latest.member(deviceId: removal.deviceID)?.status != .active {
+        if try Self.holds(latest, removal.bodyJSON) || removal.done(in: latest) {
             try clearDeviceRemoval(removal, settled: latest)
             return true
         }
         // Settled above even if this Mac stopped managing meanwhile; only a write needs the role.
-        try requireRemovingManager(latest)
+        try requireRemovingManager(latest, access: removal.roles != nil)
         let append: AppendRequest
         if let retry = try publisher.requiresRefresh ? nil : publisher.outstanding() {
             guard latest.head() == publisher.head else {
@@ -2402,20 +2484,20 @@ final class AstationRecoveryCoordinator {
             let settled = try publisher.committedLog()
             try commitLog(settled)
             try archiveSupersededDeviceRemoval(removal)
-            return settled.member(deviceId: removal.deviceID)?.status != .active
+            return removal.done(in: settled)
         }
     }
 
     /// Other list changes wait, naming it, until a removal that didn't finish is finished from Settings. Pairing
     /// and integration changes would otherwise replace its saved draft.
     private func requireNoPendingRemoval() throws {
-        if let device = try pendingDeviceRemoval() { throw DeviceRemovalError.otherPending(device) }
+        if let change = try pendingDeviceChange() { throw change.pending }
         if let host = try pendingHostRemoval() { throw HostRemovalError.pending(host.hostID) }
     }
 
-    private func requireRemovingManager(_ log: MembershipLog) throws {
+    private func requireRemovingManager(_ log: MembershipLog, access: Bool = false) throws {
         guard let me = log.member(deviceId: managerID), me.status == .active, me.roles.contains("manage") else {
-            throw DeviceRemovalError.notManager
+            throw access ? DeviceAccessChange.Refusal.notManager : DeviceRemovalError.notManager
         }
         try requireManager(log, createKeys: false)
     }

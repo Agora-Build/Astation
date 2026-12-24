@@ -600,8 +600,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return securityPanes.firstIndex { !$0.isHidden }.flatMap(SecurityTab.init(rawValue:))
     }
 
-    /// Devices keeps itself current while it shows: Station is asked again every few seconds, and a removal
-    /// Station never answered is finished without asking.
+    /// Devices keeps itself current while it shows: Station is asked again every few seconds, and a removal or
+    /// access change Station never answered is finished without asking.
     private func securityShown() {
         MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval() }
         guard shownSecurityTab == .devices else { return }
@@ -1165,6 +1165,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             case .rename: renameThisMac()
             case .leaveGroup: leaveRelayGroup()
             case .makeManager: showManagerOffer(for: choice.device)
+            case .changeAccess: changeAccess(choice.device)
             case .merge: mergeRelayAstation(choice.device)
             case .remove: removeDevice(choice.device)
             }
@@ -1325,11 +1326,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         managerOfferWindow?.showWindow(nil)
     }
 
-    /// A removal Station never answered is sent again each time Devices shows, without asking twice. Until it's
-    /// finished nothing else can change the list.
+    /// A removal or access change Station never answered is sent again each time Devices shows, without asking
+    /// twice. Until it's finished nothing else can change the list.
     @MainActor private func finishDeviceRemoval() {
-        guard !finishingDeviceRemoval, let coordinator = try? hubManager.recoveryCoordinator(),
-              let pending = try? coordinator.pendingDeviceRemoval() else { return }
+        guard !finishingDeviceRemoval, let coordinator = try? hubManager.recoveryCoordinator() else { return }
+        let removal = try? coordinator.pendingDeviceRemoval()
+        guard let pending = removal ?? (try? coordinator.pendingDeviceAccess()) else { return }
         let name = hubManager.accountDeviceName(pending)
         finishingDeviceRemoval = true
         Task { @MainActor in
@@ -1341,13 +1343,24 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
                 let listed = try await coordinator.removableDevices(current: current)
-                guard current(), let finished = listed.finished else { return }
-                setDevicesStatus(Self.removalResult(name: name, removed: finished.removed), isError: !finished.removed)
+                guard current() else { return }
+                if let finished = listed.finished {
+                    setDevicesStatus(Self.removalResult(name: name, removed: finished.removed), isError: !finished.removed)
+                } else if let access = listed.access {
+                    setDevicesStatus(Self.accessResult(name: name, roles: access.roles, changed: access.changed),
+                        isError: !access.changed)
+                }
             } catch {
-                // An answered removal that didn't take effect is set aside, so the device can be removed again.
-                if error as? RemoteRecoveryError == .requiresReview, (try? coordinator.pendingDeviceRemoval()) == nil {
-                    setDevicesStatus(Self.removalResult(name: name, removed: false), isError: true)
-                } else { setDevicesStatus("Removing \(name) didn’t finish. \(error.localizedDescription)", isError: true) }
+                // An answered change that didn't take effect is set aside, so it can be made again.
+                let settled = error as? RemoteRecoveryError == .requiresReview
+                    && (try? coordinator.pendingDeviceRemoval()) == nil && (try? coordinator.pendingDeviceAccess()) == nil
+                if removal != nil {
+                    setDevicesStatus(settled ? Self.removalResult(name: name, removed: false)
+                        : "Removing \(name) didn’t finish. \(error.localizedDescription)", isError: true)
+                } else {
+                    setDevicesStatus(settled ? Self.accessResult(name: name, roles: [], changed: false)
+                        : "Changing \(name)’s access didn’t finish. \(error.localizedDescription)", isError: true)
+                }
             }
         }
     }
@@ -1368,6 +1381,108 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
             } catch { Log.warn("[Manager] Couldn't send the account keys to the other managers: \(error.localizedDescription)") }
+        }
+    }
+
+    static func accessResult(name: String, roles: [String], changed: Bool) -> String {
+        changed ? "\(name): \(AccountDeviceRow.Role(roles: roles).label)"
+            : "The earlier change to \(name)’s access didn't take effect. Change it again from its menu."
+    }
+
+    /// Change Access…: the two choices, with the one the device has now chosen. A manager has neither, and Save
+    /// stays off until one is picked.
+    final class AccessChoice: NSView {
+        private let viewOnly = NSButton(radioButtonWithTitle: AccountDeviceRow.Role.view.label, target: nil, action: nil)
+        private let control = NSButton(radioButtonWithTitle: AccountDeviceRow.Role.control.label, target: nil, action: nil)
+        weak var save: NSButton?
+
+        /// The access chosen; nil while neither is picked.
+        var role: AccountDeviceRow.Role? { control.state == .on ? .control : viewOnly.state == .on ? .view : nil }
+
+        init(current: AccountDeviceRow.Role) {
+            super.init(frame: NSRect(x: 0, y: 0, width: 340, height: 86))
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 3
+            for (button, detail) in [(viewOnly, "Reads chats only"), (control, "Chats with agents and answers approvals")] {
+                button.target = self
+                button.action = #selector(picked)
+                let note = NSTextField(labelWithString: detail)
+                note.font = .systemFont(ofSize: 11)
+                note.textColor = .secondaryLabelColor
+                // Under the title, past the radio button.
+                let indented = NSStackView(views: [note])
+                indented.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+                rows.addArrangedSubview(button)
+                rows.addArrangedSubview(indented)
+                rows.setCustomSpacing(9, after: indented)
+            }
+            viewOnly.state = current == .view ? .on : .off
+            control.state = current == .control ? .on : .off
+            rows.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(rows)
+            NSLayoutConstraint.activate([
+                rows.leadingAnchor.constraint(equalTo: leadingAnchor), rows.topAnchor.constraint(equalTo: topAnchor),
+                rows.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func pick(_ role: AccountDeviceRow.Role) {
+            viewOnly.state = role == .view ? .on : .off
+            control.state = role == .control ? .on : .off
+            save?.isEnabled = self.role != nil
+        }
+
+        @objc private func picked(_ sender: NSButton) { pick(sender === control ? .control : .view) }
+    }
+
+    static func accessAlert(name: String, role: AccountDeviceRow.Role) -> (alert: NSAlert, choice: AccessChoice) {
+        let alert = NSAlert()
+        alert.messageText = "Access for \(name)"
+        alert.informativeText = role == .manager
+            ? "It’s a manager now. Choosing either of these takes that away, and your account key changes by itself."
+            : "To let it change devices, hosts and projects, use Make Manager… instead."
+        let choice = AccessChoice(current: role)
+        alert.accessoryView = choice
+        let save = alert.addButton(withTitle: "Save with Touch ID")
+        alert.addButton(withTitle: "Cancel")
+        choice.save = save
+        save.isEnabled = choice.role != nil
+        return (alert, choice)
+    }
+
+    /// The owner's choice for one listed device, signed by this manager after Touch ID.
+    @MainActor private func changeAccess(_ device: String) {
+        let name = hubManager.accountDeviceName(device)
+        guard let member = hubManager.accountDeviceMembers().first(where: { $0.id == device }) else { renderDevices(); return }
+        let was = AccountDeviceRow.Role(roles: member.roles)
+        let sheet = Self.accessAlert(name: name, role: was)
+        guard sheet.alert.runModal() == .alertFirstButtonReturn, let chosen = sheet.choice.role, chosen != was else { return }
+        setDevicesStatus("Changing \(name)’s access…", isError: false)
+        Task { @MainActor in
+            defer { renderDevices() }
+            do {
+                try await hubManager.prepareAccountSecurityAccess()
+                let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
+                let current = { [weak self] in
+                    self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
+                }
+                let coordinator = try hubManager.recoveryCoordinator()
+                try await coordinator.changeDeviceAccess(device, control: chosen == .control, current: current) {
+                    guard current() else { throw AccountLoginError.changed }
+                    let authenticated = await withCheckedContinuation { continuation in
+                        DeviceOwnerAuth.authenticate(reason: "change what \(name) can do") {
+                            continuation.resume(returning: $0)
+                        }
+                    }
+                    guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
+                }
+                guard current() else { return }
+                setDevicesStatus("\(name): \(chosen.label)", isError: false)
+            } catch { setDevicesStatus(error.localizedDescription, isError: true) }
         }
     }
 
@@ -1421,6 +1536,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                         return
                     }
                     guard finished.device != device else { setDevicesStatus(note, isError: !finished.removed); return }
+                } else if let unavailable = removable.unavailable {
+                    // An access change was finished first, and this Mac can't manage the list any more.
+                    setDevicesStatus(unavailable.localizedDescription, isError: true)
+                    return
                 }
                 guard removable.devices.contains(where: { $0.device == device }) else {
                     setDevicesStatus("\(name) is no longer on your device list.", isError: false)
