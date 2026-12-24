@@ -1,0 +1,187 @@
+import SwiftUI
+
+/// A project's Activity: its messages and tasks, newest first, each with its status bar and the decisions that
+/// apply.
+struct ActivityListView: View {
+    static let none = "No messages or tasks yet."
+    static let messagingOff = "Turn on messaging to let these hosts talk to each other."
+
+    @ObservedObject var model: ActivityModel
+    /// A principal's name: a host's for `host:<host_id>`, a device's for `member:<device_id>`.
+    let name: (String) -> String
+    /// The project's messaging is on.
+    let messaging: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Messages and tasks").font(.headline)
+            GroupBox {
+                let entries = model.list.entries
+                if !entries.isEmpty {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.element.row) { index, entry in
+                            if index > 0 { Divider() }
+                            ActivityRow(entry: entry, route: entry.route(name: name), reason: entry.shownReason(name: name),
+                                busy: model.acting.contains(entry.row)) { action in
+                                    Task { await model.perform(action, on: entry) }
+                                }
+                                .padding(.vertical, 8).padding(.horizontal, 4)
+                        }
+                    }
+                } else if model.read || model.unread {
+                    Text(model.unread ? ActivityModel.unread : messaging ? Self.none : Self.messagingOff)
+                        .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+            }
+            (Text("Status comes from signed receipts that only the sender can read. On a host, ")
+                + Text("atem message status <id>").font(.caption.monospaced()) + Text(" shows the same line."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task { await model.load() }
+        .alert(model.failure?.title ?? "", isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.failure?.text ?? "") }
+    }
+
+    /// The time for an item of today, with its date for an earlier one.
+    static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        date.formatted(date: calendar.isDate(date, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
+    }
+}
+
+private struct ActivityRow: View {
+    let entry: ActivityEntry
+    /// "Truck → Genie"
+    let route: String
+    let reason: String?
+    let busy: Bool
+    let perform: (MessageAction) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // The buttons go under the route, and the ID under the status, where the two don't fit on one line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    heading
+                    Spacer(minLength: 8)
+                    actions
+                }
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 8) {
+                        heading
+                        Spacer(minLength: 0)
+                    }
+                    actions
+                }
+            }
+            if let current = entry.current {
+                MessageStatusBar(steps: entry.steps, current: current, tone: entry.tone)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    status.fixedSize()
+                    id
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    status.fixedSize(horizontal: false, vertical: true)
+                    id
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var heading: some View {
+        let task = entry.kind == .task
+        Text(task ? "TASK" : "MESSAGE")
+            .font(.system(size: 10.5, weight: .bold)).tracking(0.5)
+            .foregroundStyle(task ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background((task ? Color.accentColor : Color.secondary).opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
+        Text(route).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+        Text(ActivityListView.when(entry.createdAt)).font(.caption).foregroundStyle(.tertiary).fixedSize()
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            ForEach(entry.actions, id: \.self) { action in
+                Button(action.title) { perform(action) }.controlSize(.small).fixedSize()
+            }
+        }
+        .disabled(busy)
+    }
+
+    private var status: some View {
+        (Text(entry.status.label).fontWeight(.semibold) + Text(reason.map { " · " + $0 } ?? ""))
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var id: some View {
+        Text(entry.shortID).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
+            .textSelection(.enabled)
+    }
+}
+
+/// An item's steps in a row, filled up to the one it is at. Where the row is too narrow for every step's name,
+/// only the current one keeps its name. The line under the bar says the same in words.
+struct MessageStatusBar: View {
+    let steps: [MessageStatus]
+    let current: Int
+    let tone: ActivityEntry.Tone
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            bar(named: true)
+            bar(named: false)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func bar(named: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                if index > 0 {
+                    Rectangle().fill(index <= current ? Color.accentColor : Color.secondary.opacity(0.3))
+                        .frame(width: named ? 20 : 14, height: 1.5).padding(.horizontal, named ? 5 : 4)
+                }
+                HStack(spacing: 5) {
+                    dot(index)
+                    if named || index == current {
+                        Text(step.label).font(.system(size: 11, weight: index == current ? .semibold : .regular))
+                            .foregroundStyle(index == current ? AnyShapeStyle(.primary) : index < current ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                    }
+                }
+            }
+        }
+        .fixedSize()
+        .padding(3)
+    }
+
+    @ViewBuilder
+    private func dot(_ index: Int) -> some View {
+        if index < current {
+            Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+        } else if index == current {
+            Circle().fill(color).frame(width: 9, height: 9)
+                .background(Circle().fill(color.opacity(0.22)).frame(width: 15, height: 15))
+        } else {
+            Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.5).frame(width: 9, height: 9)
+        }
+    }
+
+    private var color: Color {
+        switch tone {
+        case .plain: return .accentColor
+        case .waiting: return .orange
+        case .bad: return .red
+        case .good: return .green
+        }
+    }
+}
