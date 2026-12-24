@@ -404,9 +404,12 @@ final class AtemE2EIdentity {
 
     static let credentialLabels: Set<String> = ["atem-cred-row-v1", "atem-cred-manifest-v1", "atem-scope-directory-v1", "atem-cred-grant-v1"]
 
-    /// A credential statement the shared core built; the caller has just confirmed the write with the owner.
+    /// A credential statement the shared core built. `credentials`: the caller has just confirmed the write
+    /// with the owner. `credentialsRoutine`: a commit the core says needs no confirmation, never a grant.
     func signCredentialStatement(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {
-        guard request.purpose == .credentials, request.freshConfirmation, request.keyId == keyID,
+        let fresh = request.purpose == .credentials && request.freshConfirmation
+        let routine = request.purpose == .credentialsRoutine && !request.freshConfirmation && request.label != "atem-cred-grant-v1"
+        guard fresh || routine, request.keyId == keyID,
               Self.credentialLabels.contains(request.label), request.bodyJson == nil else { throw AtemIdentityError.invalidState }
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),

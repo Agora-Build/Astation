@@ -37,17 +37,54 @@ final class AtemCredentialServiceTests: XCTestCase {
         return try CredStatementRequest(log: log, kind: .directory, statement: statement, signer: "mgr-1", keyId: keyID)
     }
 
+    private func value(_ value: String) -> CredContent { .value(value: value, sessions: []) }
+
+    private func entry(_ name: String, _ scope: CredScope) -> CredListEntry {
+        CredListEntry(reference: name, service: nil, description: "", scopes: [scope])
+    }
+
     @MainActor
-    func testANewProjectScopeDefaultsOnlyToHostsThatReportedIt() throws {
-        let (identity, _, _) = try identity()
-        let reports = ["github.com/agora-build/dialf": ["dev-2", "gone"]]
-        let service = AtemCredentialService(identity: identity, managerID: "mgr-1",
-            context: { throw AtemCredentialServiceError.signedOut }, accessToken: { _ in { "" } },
-            reportedHosts: { reports[$0] ?? [] })
-        let hosts = ["dev-1", "dev-2", "dev-3"]
-        XCTAssertEqual(service.defaultHosts(for: .global, among: hosts), hosts)
-        XCTAssertEqual(service.defaultHosts(for: .project("github.com/agora-build/dialf"), among: hosts), ["dev-2"])
-        XCTAssertEqual(service.defaultHosts(for: .project("github.com/agora-build/other"), among: hosts), [])
+    func testANamedValueIsSavedWithTheListThatNamesItInItsOneScope() throws {
+        let repo = CredScope.repo("github.com/agora-build/dialf")
+        let none = CredNamesList(entries: [], defaults: [])
+        let first = try AtemCredentialService.saving(scope: .global, name: "TOKEN", value: "one", list: none)
+        let listed = CredNamesList(entries: [entry("TOKEN", .global)], defaults: [])
+        XCTAssertEqual(first, [.put(scope: .global, reference: "TOKEN", content: value("one")), .names(listed)])
+        // Its next version leaves the list as it is; the same name in a repo is a separate credential.
+        XCTAssertEqual(try AtemCredentialService.saving(scope: .global, name: "token", value: "two", list: listed),
+            [.put(scope: .global, reference: "token", content: value("two"))])
+        XCTAssertEqual(try AtemCredentialService.saving(scope: repo, name: "TOKEN", value: "three", list: listed),
+            [.put(scope: repo, reference: "TOKEN", content: value("three")),
+             .names(CredNamesList(entries: [entry("TOKEN", .global), entry("TOKEN", repo)], defaults: []))])
+
+        // What a host's credentials launch mode refuses isn't written.
+        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_BASE_URL", value: "http://api.example.com",
+            list: none)) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidURL) }
+        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_API_KEY", value: "sk ant", list: none))
+        let keyed = CredNamesList(entries: [entry("ANTHROPIC_API_KEY", .global)], defaults: [])
+        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_AUTH_TOKEN", value: "token", list: keyed)) {
+            XCTAssertEqual(($0 as? RemoteCredentialError)?.errorDescription?.contains("ANTHROPIC_API_KEY"), true)
+        }
+        XCTAssertNoThrow(try AtemCredentialService.saving(scope: repo, name: "ANTHROPIC_AUTH_TOKEN", value: "token", list: keyed))
+        XCTAssertNoThrow(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_API_KEY", value: "sk-ant-2", list: keyed))
+    }
+
+    @MainActor
+    func testADeleteTakesTheNameOffTheListAndAReposScopeGoesWithItsLastCredential() {
+        let repo = CredScope.repo("github.com/agora-build/dialf")
+        let list = CredNamesList(entries: [entry("TOKEN", .global), entry("TOKEN", repo), entry("OTHER", repo)],
+            defaults: [CredListDefault(service: "Tokens", reference: "OTHER", projectId: nil)])
+        XCTAssertEqual(AtemCredentialService.deleting(scope: .global, name: "TOKEN", list: list),
+            [.delete(scope: .global, reference: "TOKEN"),
+             .names(CredNamesList(entries: [entry("TOKEN", repo), entry("OTHER", repo)], defaults: list.defaults))])
+        let one = CredNamesList(entries: [entry("TOKEN", .global), entry("OTHER", repo)], defaults: list.defaults)
+        XCTAssertEqual(AtemCredentialService.deleting(scope: repo, name: "TOKEN", list: list), [.delete(scope: repo, reference: "TOKEN"), .names(one)])
+        // The repo's last credential: its scope goes, and the default that named it.
+        XCTAssertEqual(AtemCredentialService.deleting(scope: repo, name: "OTHER", list: one),
+            [.deleteScope(repo), .names(CredNamesList(entries: [entry("TOKEN", .global)], defaults: []))])
+        // Global stays when its last credential goes: it holds the list.
+        XCTAssertEqual(AtemCredentialService.deleting(scope: .global, name: "TOKEN", list: CredNamesList(entries: [entry("TOKEN", .global)], defaults: [])),
+            [.delete(scope: .global, reference: "TOKEN"), .names(CredNamesList(entries: [], defaults: []))])
     }
 
     func testTheMacSignsOnlyCredentialStatementsWithItsExpectedKey() throws {
@@ -71,13 +108,23 @@ final class AtemCredentialServiceTests: XCTestCase {
         other = request.signRequest()
         other.label = "atem-device-verified-v1"
         XCTAssertThrowsError(try identity.signCredentialStatement(other, keyID: "mgr-1", expectedPublicKey: publicKey))
+        // A routine request is signed with no confirmation, and is never a grant or marked fresh.
+        other = request.signRequest()
+        other.purpose = .credentialsRoutine
+        XCTAssertThrowsError(try identity.signCredentialStatement(other, keyID: "mgr-1", expectedPublicKey: publicKey))
+        other.freshConfirmation = false
+        other.label = "atem-cred-grant-v1"
+        XCTAssertThrowsError(try identity.signCredentialStatement(other, keyID: "mgr-1", expectedPublicKey: publicKey))
         XCTAssertEqual(crypto.signingCalls, calls)
+        other.label = request.signRequest().label
+        XCTAssertNoThrow(try identity.signCredentialStatement(other, keyID: "mgr-1", expectedPublicKey: publicKey))
+        XCTAssertEqual(crypto.signingCalls, calls + 1)
     }
 
     func testOneConfirmationNamingTheChangeComesBeforeAnySignature() async throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()
-        let requests = [try directoryRequest(log), try directoryRequest(log)]
+        let requests = [try directoryRequest(log), try directoryRequest(log)].map { $0.signRequest() }
         let summary = RemoteCredentialSummary(title: "Add TOKEN to Global.", details: ["Grants dev-1: Global."])
         for approve in [false, true] {
             var reasons: [String] = []
@@ -98,6 +145,26 @@ final class AtemCredentialServiceTests: XCTestCase {
             }
             XCTAssertEqual(reasons, ["sign this change to Atem credentials: Add TOKEN to Global. Grants dev-1: Global."])
         }
+    }
+
+    func testARoutineCommitIsSignedWithNoConfirmationAndAFreshOneNeverIs() async throws {
+        let log = try vectorLog()
+        let (identity, crypto, publicKey) = try identity()
+        let signer = AtemCredentialSigner(identity: identity, keyID: "mgr-1", publicKey: publicKey) { _, reply in
+            XCTFail("asked the owner")
+            reply(false)
+            return {}
+        }
+        let fresh = try directoryRequest(log).signRequest()
+        var routine = fresh
+        routine.purpose = .credentialsRoutine
+        routine.freshConfirmation = false
+        let signatures = try await signer.signRoutine([routine, routine])
+        XCTAssertEqual(signatures.count, 2)
+        XCTAssertEqual(crypto.signingCalls, 2)
+        do { _ = try await signer.signRoutine([routine, fresh]); XCTFail("signed a fresh request with no confirmation") }
+        catch RemoteCredentialError.refused {}
+        XCTAssertEqual(crypto.signingCalls, 2)
     }
 
     func testHostCeremoniesAreKeptPerGenesisAndAnUnreadableStoreIsKept() throws {

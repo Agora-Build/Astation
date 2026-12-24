@@ -3,20 +3,54 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
+/// The keys a custodian draws, in order (a kid's 4 bytes, then its key's 32).
+private final class KeyFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [Data] = []
+
+    func push(_ key: [String: Any]) {
+        lock.withLock { queue += [CredVectors.hex(key["kid"] as! String), CredVectors.hex(key["key"] as! String)] }
+    }
+
+    func next(_ count: Int) throws -> Data {
+        try lock.withLock {
+            guard queue.first?.count == count else { throw RemoteCredentialError.refused("an unexpected key draw") }
+            return queue.removeFirst()
+        }
+    }
+}
+
+private final class ViewBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: CredListView
+    init(_ view: CredListView) { held = view }
+    var view: CredListView {
+        get { lock.withLock { held } }
+        set { lock.withLock { held = newValue } }
+    }
+}
+
 final class RemoteCredentialCustodianTests: XCTestCase {
     private var log: MembershipLog!
     private var genesis: String!
     private var now: HostClock!
+
+    private let openRouter = "OpenRouter:work"
+    private let dialf = CredVectors.repo.id!
 
     override func setUpWithError() throws {
         (log, genesis, now) = try CredVectors.list()
     }
 
     private func custodian(_ station: CredMemoryStation, storage: CredMemoryStorage = CredMemoryStorage(),
-        signer: CredTestSigner = CredTestSigner(), as device: String = "mgr-1") -> RemoteCredentialCustodian {
+        signer: CredTestSigner = CredTestSigner(), as device: String = "mgr-1",
+        view: (@Sendable (MembershipLog) throws -> CredListView)? = nil,
+        random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) }) -> RemoteCredentialCustodian {
         let log = self.log!, now = self.now!
         return RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: device, keyID: signer.keyID,
-            station: station, storage: storage, membership: { log }, signing: signer, clock: { now })
+            station: station, storage: storage, membership: { log },
+            listView: view ?? { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: []) },
+            signing: signer, random: random, clock: { now })
     }
 
     private func certified() async throws -> CredMemoryStation {
@@ -25,176 +59,438 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         return station
     }
 
-    private func put(_ name: String, _ value: String, scope: RemoteCredentialScope = .global,
-        hosts: [String] = ["dev-1"]) -> RemoteCredentialChange {
-        .put(scope: scope, label: scope.projectKey.map { _ in "github.com/Agora-Build/DialF" }, name: name, value: value, hosts: hosts)
+    /// dev-1 in the vectors' project, which holds the vectors' repo.
+    private var projectView: CredListView {
+        CredListView(hosts: ["dev-1"], projects: [CredLiveProject(projectId: CredVectors.projectID, hosts: ["dev-1"], repos: [dialf])])
     }
 
-    // MARK: - Scopes and names
+    private func connection(_ url: String = "https://openrouter.ai/api/v1", key: String, sessions: [String] = []) -> CredContent {
+        .connection(publicFields: [CredField(name: "base_url", value: url)], secretFields: [CredField(name: "api_key", value: key)],
+            sessions: sessions)
+    }
 
-    func testScopesNormalizeEveryRemoteOfAProjectAndRefuseLocalKeys() throws {
-        let remotes = try CredVectors.json("credentials-v1.json")["remotes"] as! [String: Any]
+    private func rows(_ body: Data) throws -> [[String]] {
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        return try (object["rows"] as! [[String: Any]]).map { wire -> [String] in
+            let signed = try RemoteCredentialSigned.parse(wire["row"])
+            guard case .row(let row) = try credStatementParse(kind: .row, statement: signed.statement) else { throw CredHostReadError(code: nil) }
+            return [row.scopeHmac, row.nameHmac, String(row.version)]
+        }.sorted { $0.lexicographicallyPrecedes($1) }
+    }
+
+    // MARK: - Agreement with the core's vectors
+
+    func testScopesAndReferencesHashAsTheVectorsSay() throws {
+        let vectors = try CredVectors.json("credentials-v1")
+        let inputs = vectors["inputs"] as! [String: Any], derived = vectors["derived"] as! [String: String]
+        let index = CredVectors.hex(inputs["index_key"] as! String)
+        let scopes: [(CredScope, String)] = [(.global, "global"), (.host(inputs["host_id"] as! String), "host"),
+            (.project(inputs["project_id"] as! String), "project"), (.repo(inputs["repo_key"] as! String), "repo")]
+        for (scope, name) in scopes {
+            XCTAssertEqual(try credScopeHmac(indexKey: index, scope: scope), derived["scope_hmac_" + name])
+        }
+        let remotes = vectors["remotes"] as! [String: Any]
         for same in remotes["same_scope"] as! [[String: String]] {
-            XCTAssertEqual(try RemoteCredentialScope.project(label: same["remote"]!), .project(same["project_key"]!))
-            XCTAssertEqual(try RemoteCredentialScope.project(label: same["label"]!), .project(same["project_key"]!))
+            XCTAssertEqual(try CredScope.repo(remote: same["remote"]!), .repo(same["repo_key"]!))
+            XCTAssertEqual(try CredScope.repo(remote: same["label"]!), .repo(same["repo_key"]!))
+            XCTAssertEqual(try credScopeHmac(indexKey: index, scope: .repo(remote: same["remote"]!)), same["scope_hmac"])
         }
-        for local in remotes["no_scope"] as! [String] {
-            XCTAssertThrowsError(try RemoteCredentialScope.project(label: local)) { XCTAssertEqual($0 as? RemoteCredentialError, .localProject) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localProject) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject) }
+        // Two spellings of one reference share a row.
+        let references = vectors["references"] as! [String: Any], same = references["same_hmac"] as! [String: Any]
+        for spelling in same["spellings"] as! [String] {
+            XCTAssertEqual(try credNameHmac(indexKey: index, scopeHmac: derived["scope_hmac_repo"]!, reference: spelling),
+                same["name_hmac"] as? String)
         }
-        XCTAssertThrowsError(try RemoteCredentialScope.project(label: "not a remote")) {
-            XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject)
+        for stored in ["global", "host", "project", "repo"] {
+            XCTAssertEqual(CredScope(kindName: stored, id: "x")?.kindName, stored)
         }
+        XCTAssertNil(CredScope(kindName: "account", id: nil))
     }
 
-    func testWriteTimeChecksRefuseWhatAtemWouldRefuse() async throws {
+    /// The vectors' one history of commits, written through the client with the vectors' keys:
+    /// each commit asks the confirmation the vector says and holds its rows, pins and grants.
+    func testTheClientWritesTheVectorsHistoryOfCommits() async throws {
+        let commits = try CredVectors.json("credentials-v1")["commits"] as! [String: Any]
         let station = try await certified()
-        let custodian = custodian(station)
-        let refusals: [(RemoteCredentialChange, RemoteCredentialError?)] = [
-            (put("-leading", "v"), .invalidName),
-            (put(String(repeating: "a", count: 65), "v"), .invalidName),
-            (put("TOKEN", ""), .invalidValue),
-            (put("TOKEN", "a\u{0}b"), .invalidValue),
-            (put("ANTHROPIC_BASE_URL", "http://api.example.com"), .invalidURL),
-            (put("ANTHROPIC_BASE_URL", "https://127.0.0.1/v1"), .invalidURL),
-            (put("ANTHROPIC_API_KEY", "sk ant"), nil),
-        ]
-        for (change, expected) in refusals {
-            do {
-                try await custodian.apply(change)
-                XCTFail("\(change) was written")
-            } catch let error as RemoteCredentialError {
-                if let expected { XCTAssertEqual(error, expected) }
+        let signer = CredTestSigner(), feed = KeyFeed()
+        let view = projectView
+        let custodian = custodian(station, signer: signer, view: { _ in view }, random: { try feed.next($0) })
+        var written = 0
+        var lastList = CredNamesList(entries: [], defaults: [])
+        for vector in commits["cases"] as! [[String: Any]] {
+            let name = vector["name"] as! String
+            // The client always gives the committed row, and the last case is on another state.
+            if ["without_the_committed_row", "a_sessions_row_put_for_every_session"].contains(name) { continue }
+            let listed = vector["changes"] as! [[String: Any]]
+            if (vector["directory"] as? [String: Any]) == nil { feed.push(commits["index"] as! [String: Any]) }
+            var added = Dictionary(uniqueKeysWithValues: try listed.filter { $0["change"] as? String == "add_scope" }
+                .map { (try CredVectors.scope($0["scope"]), $0) })
+            var changes: [RemoteCredentialChange] = []
+            for change in listed {
+                let kind = change["change"] as! String
+                if kind == "add_scope" { continue }
+                let scope = kind == "names" ? CredScope.global : try CredVectors.scope(change["scope"])
+                if let key = added.removeValue(forKey: scope) { feed.push(key) }
+                let reference = change["ref"] as? String ?? ""
+                switch kind {
+                case "put": changes.append(.put(scope: scope, reference: reference, content: try CredVectors.content(change["content"])))
+                case "delete": changes.append(.delete(scope: scope, reference: reference))
+                case "delete_scope": changes.append(.deleteScope(scope))
+                case "new_key":
+                    feed.push(change)
+                    changes.append(.newKey(scope))
+                case "names":
+                    guard case .names(let list) = try CredVectors.content(change["content"]) else { return XCTFail(name) }
+                    changes.append(.names(list))
+                    lastList = list
+                case "remove_sessions":
+                    changes.append(.removeSessions(scope: scope, reference: reference, sessions: change["sessions"] as! [String]))
+                default: XCTFail("\(name): \(kind)")
+                }
+            }
+            let asked = signer.summaries.count, routine = signer.routine
+            try await custodian.apply(changes)
+            written += 1
+
+            let expect = vector["expect"] as! [String: Any]
+            if expect["confirmation"] as? String == "routine" {
+                XCTAssertEqual(signer.summaries.count, asked, "\(name) asked the owner")
+                XCTAssertGreaterThan(signer.routine, routine, name)
+            } else {
+                XCTAssertEqual(signer.summaries.count, asked + 1, name)
+                XCTAssertEqual(signer.routine, routine, name)
+            }
+            let body = try XCTUnwrap(station.locked { station.commitBodies.last })
+            XCTAssertEqual(try rows(body), (expect["rows"] as! [[String: Any]]).map {
+                [$0["scope_hmac"] as! String, $0["name_hmac"] as! String, String(($0["version"] as! NSNumber).uint64Value)]
+            }.sorted { $0.lexicographicallyPrecedes($1) }, name)
+            let statement = CredVectors.hex((expect["directory"] as! [String: String])["statement"]!)
+            guard case .directory(let wanted) = try credStatementParse(kind: .directory, statement: statement) else { return XCTFail(name) }
+            let directory = try XCTUnwrap(station.directoryStatement)
+            XCTAssertEqual(directory.counter, wanted.counter, name)
+            XCTAssertEqual(directory.indexKid, wanted.indexKid, name)
+            XCTAssertEqual(directory.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] },
+                wanted.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] }, name)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let grants = try (object["grants"] as! [[String: Any]]).map { wire -> [String] in
+                let signed = try RemoteCredentialSigned.parse(wire["signed"])
+                let grant = try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature)
+                XCTAssertEqual(grant.deviceId, "dev-1")
+                return [grant.scopeHmac ?? "index", grant.kid, String(grant.dirCounter)]
+            }.sorted { $0.lexicographicallyPrecedes($1) }
+            XCTAssertEqual(grants, (expect["grants"] as! [[String: Any]]).map {
+                [$0["scope_hmac"] as? String ?? "index", $0["kid"] as! String, String(($0["dir_counter"] as! NSNumber).uint64Value)]
+            }.sorted { $0.lexicographicallyPrecedes($1) }, name)
+
+            // dev-1 opens what the commit put, by the core's read checks.
+            for change in listed where change["change"] as? String == "put" {
+                let read = try station.hostRead(try CredVectors.scope(change["scope"]), change["ref"] as! String)
+                XCTAssertEqual(read, try CredVectors.content(change["content"]), name)
             }
         }
-        XCTAssertNil(station.directory)
-        try await custodian.apply(put("ANTHROPIC_API_KEY", "sk-ant-one"))
+        XCTAssertEqual(written, 17)
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.names, lastList)
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, .host("dev-1")])
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["OpenRouter:work"], []])
+    }
+
+    // MARK: - The two confirmations
+
+    func testARoutineCommitIsSignedWithNoPrompt() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        try await custodian.connect(openRouter, connection(key: "sk-or-1"), in: [.global])
+        XCTAssertEqual(signer.summaries.count, 1)
+        XCTAssertEqual(signer.routine, 0)
+
+        // A new key from the service: nothing but the secret differs from the committed row.
+        try await custodian.connect(openRouter, connection(key: "sk-or-2"), in: [.global])
+        XCTAssertEqual(signer.summaries.count, 1, "no prompt")
+        // The row, its manifest and the directory.
+        XCTAssertEqual(signer.routine, 3)
+        XCTAssertEqual(try station.hostRead(.global, openRouter), connection(key: "sk-or-2"))
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.first?.rows.map(\.version), [2])
+    }
+
+    func testANewVersionThatChangesAPublicFieldAsks() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        try await custodian.connect(openRouter, connection(key: "sk-or-1"), in: [.global])
+        try await custodian.connect(openRouter, connection("https://openrouter.example/api/v1", key: "sk-or-1"), in: [.global])
+        XCTAssertEqual(signer.summaries.count, 2, "where the key is sent changed")
+        XCTAssertEqual(signer.routine, 0)
+        XCTAssertEqual(signer.summaries[1].title, "Save OpenRouter:work in Global.")
+    }
+
+    func testRemovingEndedSessionsNeedsNoPrompt() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        try await custodian.save("TOKEN", "one")
+        let host = CredScope.host("dev-1")
+        // Approved for two sessions on one host: a row the list doesn't name.
+        try await custodian.apply([.put(scope: host, reference: openRouter,
+            content: connection(key: "sk-or-1", sessions: ["ses-abcdefghij23", "ses-zyxwvutsrq76"]))])
+        XCTAssertEqual(signer.summaries.count, 2)
+        let listed = try await custodian.names()
+        XCTAssertEqual(listed.entries.map(\.reference), ["TOKEN"])
+
+        try await custodian.apply([.removeSessions(scope: host, reference: openRouter, sessions: ["ses-abcdefghij23"])])
+        XCTAssertEqual(signer.summaries.count, 2, "no prompt")
+        XCTAssertEqual(signer.routine, 3)
+        let left = try await custodian.content(scope: host, reference: openRouter)
+        XCTAssertEqual(left, connection(key: "sk-or-1", sessions: ["ses-zyxwvutsrq76"]))
+
+        // The last session ended: the row goes, still with no prompt (its manifest and the directory).
+        try await custodian.apply([.removeSessions(scope: host, reference: openRouter, sessions: ["ses-zyxwvutsrq76"])])
+        XCTAssertEqual(signer.summaries.count, 2)
+        XCTAssertEqual(signer.routine, 5)
+        do { _ = try await custodian.content(scope: host, reference: openRouter); XCTFail("still there") } catch RemoteCredentialError.notFound {}
         do {
-            try await custodian.apply(put("ANTHROPIC_AUTH_TOKEN", "token"))
-            XCTFail("both Anthropic key kinds in one scope")
-        } catch RemoteCredentialError.refused(let detail) {
-            XCTAssertTrue(detail.contains("ANTHROPIC_API_KEY"))
-        }
-        try await custodian.apply(put("ANTHROPIC_AUTH_TOKEN", "token", scope: .project(CredVectors.project)))
+            try await custodian.apply([.removeSessions(scope: host, reference: openRouter, sessions: ["ses-zyxwvutsrq76"])])
+            XCTFail("removed sessions of a row that is gone")
+        } catch RemoteCredentialError.notFound {}
+    }
+
+    // MARK: - Rows and the list of names
+
+    func testAConnectionInSeveralScopesWritesOneRowPerScopeWithOneContent() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let view = projectView
+        let custodian = custodian(station, signer: signer, view: { _ in view })
+        let content = connection(key: "sk-or-1")
+        try await custodian.connect(openRouter, content, in: [.global, CredVectors.repo])
+        XCTAssertEqual(station.locked { station.commitBodies.count }, 1, "one commit")
+        XCTAssertEqual(signer.summaries.count, 1)
+        // The list's row and one row in each scope.
+        XCTAssertEqual(try rows(XCTUnwrap(station.locked { station.commitBodies.last })).count, 3)
+        XCTAssertEqual(try station.hostRead(.global, openRouter), content)
+        XCTAssertEqual(try station.hostRead(CredVectors.repo, openRouter), content)
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, CredVectors.repo])
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [[openRouter], [openRouter]])
+        XCTAssertEqual(overview.names.entries, [CredListEntry(reference: openRouter, service: nil, description: "",
+            scopes: [.global, CredVectors.repo])])
+
+        // Its rows are written together: a new version in one of its scopes is refused.
+        let sent = station.locked { station.commitBodies.count }
+        do {
+            try await custodian.apply([.put(scope: .global, reference: openRouter, content: connection(key: "sk-or-2"))])
+            XCTFail("one scope of two")
+        } catch RemoteCredentialError.refused {}
+        // And with one content: two rows that differ are refused.
+        do {
+            try await custodian.apply([.put(scope: .global, reference: openRouter, content: connection(key: "sk-or-2")),
+                .put(scope: CredVectors.repo, reference: openRouter, content: connection(key: "sk-or-3"))])
+            XCTFail("two contents")
+        } catch RemoteCredentialError.refused {}
+        XCTAssertEqual(station.locked { station.commitBodies.count }, sent)
+
+        // A new secret in both is one routine commit.
+        try await custodian.connect(openRouter, connection(key: "sk-or-2"), in: [.global, CredVectors.repo])
+        XCTAssertEqual(signer.summaries.count, 1)
+        XCTAssertEqual(try station.hostRead(CredVectors.repo, openRouter), connection(key: "sk-or-2"))
+    }
+
+    func testANamesEntryWithNoScopeWritesNoRow() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        try await custodian.save("TOKEN", "one")
+        let global = try XCTUnwrap(station.directoryStatement?.entries.first?.scopeHmac)
+        let before = try XCTUnwrap(station.manifest(global)?.entries)
+
+        // The owner ticks a connection as a whole.
+        var list = try await custodian.names()
+        list.entries.append(CredListEntry(reference: openRouter, service: nil, description: "Model calls for the team", scopes: []))
+        try await custodian.apply([.names(list)])
+        XCTAssertEqual(signer.summaries.count, 1, "no prompt")
+        // Only the list's row, global's manifest and the directory.
+        XCTAssertEqual(signer.routine, 3)
+        let after = try XCTUnwrap(station.manifest(global)?.entries)
+        XCTAssertEqual(after.map(\.nameHmac), before.map(\.nameHmac), "no row for the connection")
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.names, list)
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["TOKEN"]])
+        do { _ = try await custodian.content(scope: .global, reference: openRouter); XCTFail("a row") } catch RemoteCredentialError.notFound {}
+        // A row for it without a scope in its entry is refused.
+        do {
+            try await custodian.apply([.put(scope: .global, reference: openRouter, content: connection(key: "sk-or-1"))])
+            XCTFail("a row the list doesn't name")
+        } catch RemoteCredentialError.refused {}
+    }
+
+    func testANamedValueIsInOneScopeAndCopyToIsASeparateCredential() async throws {
+        let station = try await certified()
+        let view = projectView
+        let custodian = custodian(station, view: { _ in view })
+        try await custodian.save("FISH_AUDIO_API_KEY", "fa-key-1")
+        // The same name in a second scope without its own entry is refused.
+        do {
+            try await custodian.apply([.put(scope: CredVectors.repo, reference: "FISH_AUDIO_API_KEY",
+                content: .value(value: "fa-key-repo", sessions: []))])
+            XCTFail("a named value in two scopes")
+        } catch RemoteCredentialError.refused {}
+        XCTAssertEqual(station.directoryStatement?.entries.count, 1)
+
+        // Copy To: its own entry and its own row.
+        try await custodian.save("FISH_AUDIO_API_KEY", "fa-key-repo", in: CredVectors.repo)
+        XCTAssertEqual(try station.hostValue("FISH_AUDIO_API_KEY"), "fa-key-1")
+        XCTAssertEqual(try station.hostValue("FISH_AUDIO_API_KEY", in: CredVectors.repo), "fa-key-repo")
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.names.entries.map(\.scopes), [[.global], [CredVectors.repo]])
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.version) }, [[1], [1]])
+        // Each changes alone.
+        try await custodian.save("FISH_AUDIO_API_KEY", "fa-key-2")
+        XCTAssertEqual(try station.hostValue("FISH_AUDIO_API_KEY"), "fa-key-2")
+        XCTAssertEqual(try station.hostValue("FISH_AUDIO_API_KEY", in: CredVectors.repo), "fa-key-repo")
     }
 
     // MARK: - Writing and reading back
 
-    func testFirstWriteStartsAtOneAndTheGrantedHostReadsIt() async throws {
+    func testFirstWriteStartsAtOneAndTheHostTheListGivesItToReadsIt() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
         let custodian = custodian(station, signer: signer)
         let empty = try await custodian.overview()
         XCTAssertEqual(empty.status, .empty)
+        XCTAssertEqual(empty.names, CredNamesList(entries: [], defaults: []))
         XCTAssertEqual(empty.hosts.map(\.id), ["dev-1"])
         XCTAssertNotNil(empty.hosts.first?.state.devicePub)
 
-        try await custodian.apply(put("ANTHROPIC_API_KEY", "sk-ant-global"))
+        try await custodian.save("ANTHROPIC_API_KEY", "sk-ant-global")
         XCTAssertEqual(station.directoryStatement?.counter, 1)
         XCTAssertEqual(signer.summaries.count, 1, "one confirmation per write")
-        XCTAssertEqual(signer.summaries[0].title, "Add ANTHROPIC_API_KEY to Global.")
-        XCTAssertTrue(signer.summaries[0].details.contains { $0.contains("dev-1") })
-        // One row, its manifest, the directory, the index and scope grants.
-        XCTAssertEqual(signer.signed, 5)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "ANTHROPIC_API_KEY"), "sk-ant-global")
+        XCTAssertEqual(signer.summaries[0].title, "Save ANTHROPIC_API_KEY in Global.")
+        XCTAssertEqual(signer.summaries[0].details, ["Update the list of names.", "Grants dev-1: the credential index, Global."])
+        // The value's row and the list's, global's manifest, the directory, the index and scope grants.
+        XCTAssertEqual(signer.signed, 6)
+        XCTAssertEqual(try station.hostValue("ANTHROPIC_API_KEY"), "sk-ant-global")
 
-        try await custodian.apply(put("GITHUB_TOKEN", "ghp-project", scope: .project(CredVectors.project)))
+        // A repo no live project holds: its key goes to no host.
+        try await custodian.save("GITHUB_TOKEN", "ghp-repo", in: CredVectors.repo)
         XCTAssertEqual(station.directoryStatement?.counter, 2)
-        XCTAssertEqual(try station.hostRead(project: CredVectors.project, name: "GITHUB_TOKEN"), "ghp-project")
-        XCTAssertThrowsError(try station.hostRead(project: nil, name: "GITHUB_TOKEN"))
+        XCTAssertThrowsError(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo))
+        XCTAssertThrowsError(try station.hostValue("GITHUB_TOKEN"))
 
         let overview = try await custodian.overview()
         XCTAssertEqual(overview.status, .ready)
-        XCTAssertEqual(overview.scopes.map(\.label), ["Global", "github.com/Agora-Build/DialF"])
-        XCTAssertEqual(overview.scopes[0].credentials.map(\.name), ["ANTHROPIC_API_KEY"])
-        XCTAssertEqual(overview.scopes[0].credentials[0].lastFetch?.host, "dev-1")
-        XCTAssertEqual(overview.scopes[1].hosts, ["dev-1"])
-        XCTAssertEqual(overview.hosts.first?.grantedScopes, Set(overview.scopes.map(\.scopeHmac)))
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, CredVectors.repo])
+        XCTAssertEqual(overview.scopes[0].rows.map(\.reference), ["ANTHROPIC_API_KEY"])
+        XCTAssertEqual(overview.scopes[0].rows[0].lastFetch?.host, "dev-1")
+        XCTAssertEqual(overview.hosts.first?.calledFor, [overview.scopes[0].scopeHmac])
+        XCTAssertEqual(overview.hosts.first?.grantedScopes, [overview.scopes[0].scopeHmac])
         XCTAssertEqual(overview.hosts.first?.indexGranted, true)
-        let copied = try await custodian.value(scope: .project(CredVectors.project), name: "GITHUB_TOKEN")
-        XCTAssertEqual(copied, "ghp-project")
+        XCTAssertEqual(overview.grantsDue, 0)
+        let copied = try await custodian.content(scope: CredVectors.repo, reference: "github_token")
+        XCTAssertEqual(copied, .value(value: "ghp-repo", sessions: []))
+        do { _ = try await custodian.content(scope: CredVectors.project, reference: "GITHUB_TOKEN"); XCTFail("no such scope") }
+        catch RemoteCredentialError.noScope {}
     }
 
-    func testVersionsRiseAndAreNeverReusedAfterADelete() async throws {
+    func testVersionsRiseAndADeletedNameStartsAgainAtOne() async throws {
         let station = try await certified()
         let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
-        try await custodian.apply(put("TOKEN", "two"))
+        try await custodian.save("TOKEN", "one")
+        try await custodian.save("TOKEN", "two")
         let scope = try XCTUnwrap(station.directoryStatement?.entries.first?.scopeHmac)
-        XCTAssertEqual(station.manifest(scope)?.entries.first?.version, 2)
-        try await custodian.apply(.delete(scope: .global, name: "TOKEN"))
-        XCTAssertEqual(station.manifest(scope)?.entries, [])
-        XCTAssertThrowsError(try station.hostRead(project: nil, name: "TOKEN"))
-        try await custodian.apply(put("TOKEN", "three"))
-        XCTAssertEqual(station.manifest(scope)?.entries.first?.version, 3)
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes[0].rows.map(\.version), [2])
+        try await custodian.remove("TOKEN")
+        XCTAssertThrowsError(try station.hostValue("TOKEN"))
+        let emptied = try await custodian.overview()
+        XCTAssertEqual(emptied.scopes[0].rows, [])
+        XCTAssertEqual(emptied.names.entries, [])
+        try await custodian.save("TOKEN", "three")
+        let again = try await custodian.overview()
+        XCTAssertEqual(again.scopes[0].rows.map(\.version), [1])
         XCTAssertEqual(station.manifest(scope)?.counter, 4)
         XCTAssertEqual(station.directoryStatement?.counter, 4)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "three")
+        XCTAssertEqual(try station.hostValue("TOKEN"), "three")
         do {
-            try await custodian.apply(.delete(scope: .global, name: "MISSING"))
+            try await custodian.apply([.delete(scope: .global, reference: "MISSING")])
             XCTFail("deleted a missing name")
         } catch RemoteCredentialError.notFound {}
+        do {
+            try await custodian.apply([.delete(scope: CredVectors.repo, reference: "TOKEN")])
+            XCTFail("deleted from a missing scope")
+        } catch RemoteCredentialError.noScope {}
     }
 
-    func testARemovedScopeComesBackAboveItsLastManifest() async throws {
+    func testADeletedScopeComesBackAtTheDirectorysCounter() async throws {
         let station = try await certified()
-        let custodian = custodian(station)
-        let project = RemoteCredentialScope.project(CredVectors.project)
-        try await custodian.apply(put("TOKEN", "one", scope: project))
-        try await custodian.apply(put("TOKEN", "two", scope: project))
-        try await custodian.apply(.removeScope(project))
-        XCTAssertEqual(station.directoryStatement?.entries, [])
-        XCTAssertThrowsError(try station.hostRead(project: CredVectors.project, name: "TOKEN"))
-        try await custodian.apply(put("TOKEN", "back", scope: project))
-        let scope = try XCTUnwrap(station.directoryStatement?.entries.first?.scopeHmac)
-        XCTAssertEqual(station.manifest(scope)?.counter, 4, "above the removed scope's manifest 2, at the directory's counter")
-        XCTAssertEqual(station.manifest(scope)?.entries.first?.version, 3)
-        XCTAssertEqual(try station.hostRead(project: CredVectors.project, name: "TOKEN"), "back")
+        let view = projectView
+        let custodian = custodian(station, view: { _ in view })
+        try await custodian.save("TOKEN", "one", in: CredVectors.repo)
+        try await custodian.save("TOKEN", "two", in: CredVectors.repo)
+        try await custodian.apply([.deleteScope(CredVectors.repo), .names(CredNamesList(entries: [], defaults: []))])
+        XCTAssertEqual(station.directoryStatement?.entries.count, 1, "global stays, with the list")
+        XCTAssertThrowsError(try station.hostValue("TOKEN", in: CredVectors.repo))
+        try await custodian.save("TOKEN", "back", in: CredVectors.repo)
+        let overview = try await custodian.overview()
+        let repo = try XCTUnwrap(overview.scopes.last)
+        XCTAssertEqual(station.manifest(repo.scopeHmac)?.counter, 4, "above the deleted scope's manifest 2, at the directory's counter")
+        XCTAssertEqual(try station.hostValue("TOKEN", in: CredVectors.repo), "back")
     }
 
-    func testABatchIsOneConfirmationAndOneCommit() async throws {
+    func testOneWriteOfSeveralRowsIsOneConfirmationAndOneCommit() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
-        let custodian = custodian(station, signer: signer)
-        try await custodian.apply(put("TOKEN", "old"))
-        try await custodian.apply(.batch([put("TOKEN", "new"), put("OTHER", "first"), put("OTHER", "second"),
-            put("GITHUB_TOKEN", "ghp", scope: .project(CredVectors.project))]))
+        let view = projectView
+        let custodian = custodian(station, signer: signer, view: { _ in view })
+        try await custodian.save("TOKEN", "old")
+        var list = try await custodian.names()
+        list.entries.append(CredListEntry(reference: "OTHER", service: nil, description: "", scopes: [.global]))
+        list.entries.append(CredListEntry(reference: "GITHUB_TOKEN", service: "GitHub", description: "Pushes", scopes: [CredVectors.repo]))
+        try await custodian.apply([.put(scope: .global, reference: "TOKEN", content: .value(value: "new", sessions: [])),
+            .put(scope: .global, reference: "OTHER", content: .value(value: "first", sessions: [])),
+            .put(scope: CredVectors.repo, reference: "GITHUB_TOKEN", content: .value(value: "ghp", sessions: [])), .names(list)])
         XCTAssertEqual(signer.summaries.count, 2)
-        XCTAssertEqual(signer.summaries[1].title, "Save 4 credential(s): TOKEN, OTHER, OTHER, GITHUB_TOKEN.")
+        XCTAssertEqual(signer.summaries[1].title, "Save TOKEN in Global.")
+        XCTAssertEqual(signer.summaries[1].details, ["Save OTHER in Global.", "Save GITHUB_TOKEN in github.com/agora-build/dialf.",
+            "Update the list of names.", "Grants dev-1: github.com/agora-build/dialf."])
         let directory = try XCTUnwrap(station.directoryStatement)
         XCTAssertEqual(directory.counter, 2)
-        // Global's next manifest and the new project scope's first, at the directory's counter.
+        // Global's next manifest and the new repo scope's first, at the directory's counter.
         XCTAssertEqual(directory.entries.map(\.manifestCounter), [2, 2])
-        for pin in directory.entries { XCTAssertEqual(station.manifest(pin.scopeHmac)?.counter, pin.manifestCounter) }
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "new")
-        XCTAssertEqual(try station.hostRead(project: nil, name: "OTHER"), "second")
-        XCTAssertEqual(try station.hostRead(project: CredVectors.project, name: "GITHUB_TOKEN"), "ghp")
+        XCTAssertEqual(try station.hostValue("TOKEN"), "new")
+        XCTAssertEqual(try station.hostValue("OTHER"), "first")
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "ghp")
+        // A row changed twice in one commit is refused.
         do {
-            try await custodian.apply(.batch([put("A", "a"), .delete(scope: .global, name: "TOKEN")]))
-            XCTFail("a delete in a batch")
+            try await custodian.apply([.put(scope: .global, reference: "OTHER", content: .value(value: "a", sessions: [])),
+                .put(scope: .global, reference: "OTHER", content: .value(value: "b", sessions: []))])
+            XCTFail("a row twice")
         } catch RemoteCredentialError.refused {}
     }
 
     // MARK: - Conflicts, lost answers and the floor
 
-    func testAConflictRebuildsAtTheNextCountersWithAFreshConfirmation() async throws {
+    func testAConflictBuildsAgainWithAFreshConfirmation() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
         let custodian = custodian(station, signer: signer)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
         station.locked { station.faults = [.conflict] }
-        try await custodian.apply(put("TOKEN", "two"))
+        try await custodian.save("TOKEN", "two")
         XCTAssertEqual(signer.summaries.count, 3)
-        XCTAssertTrue(signer.summaries[2].details.first?.contains("approve again") == true)
-        // The refused attempt's directory 2 and manifest 2 are never reused.
-        XCTAssertEqual(station.directoryStatement?.counter, 3)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "two")
+        XCTAssertEqual(signer.summaries[2].details.first, "The Station changed while saving; approve again.")
+        XCTAssertEqual(station.directoryStatement?.counter, 2)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "two")
 
         station.locked { station.faults = [.conflict, .conflict, .conflict] }
         do {
-            try await custodian.apply(put("TOKEN", "three"))
+            try await custodian.save("TOKEN", "three")
             XCTFail("kept retrying")
         } catch RemoteCredentialError.stationKeptChanging {}
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "two")
+        XCTAssertEqual(try station.hostValue("TOKEN"), "two")
     }
 
     func testALostAnswerIsRecognizedAndAnUnappliedCommitResendsTheSameBytes() async throws {
@@ -202,11 +498,11 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let signer = CredTestSigner()
         let storage = CredMemoryStorage()
         let custodian = custodian(station, storage: storage, signer: signer)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
 
         // Applied, answer lost: the next read sees its own directory and keeps it.
         station.locked { station.faults = [.applyThenLose] }
-        do { try await custodian.apply(put("TOKEN", "two")); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
+        do { try await custodian.save("TOKEN", "two"); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
         XCTAssertNotNil(try storage.keystore().pending)
         _ = try await custodian.overview()
         XCTAssertNil(try storage.keystore().pending)
@@ -214,14 +510,14 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
         // Not applied: exactly the signed bytes again, with no new signature.
         station.locked { station.faults = [.loseBeforeApply] }
-        do { try await custodian.apply(put("TOKEN", "three")); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
+        do { try await custodian.save("TOKEN", "three"); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
         let signed = signer.signed
         let first = try XCTUnwrap(station.locked { station.commitBodies.last })
         _ = try await custodian.overview()
         XCTAssertEqual(station.locked { station.commitBodies.last }, first)
         XCTAssertEqual(signer.signed, signed)
         XCTAssertEqual(station.directoryStatement?.counter, 3)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "three")
+        XCTAssertEqual(try station.hostValue("TOKEN"), "three")
         XCTAssertNil(try storage.keystore().pending)
     }
 
@@ -229,16 +525,16 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let station = try await certified()
         let storage = CredMemoryStorage()
         let custodian = custodian(station, storage: storage)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
         let before = station.locked { (station.directory, station.manifests, station.rows) }
         let keystore = try XCTUnwrap(storage.read())
-        try await custodian.apply(put("TOKEN", "two"))
+        try await custodian.save("TOKEN", "two")
         let after = station.locked { (station.directory, station.manifests, station.rows) }
         // As if directory 2 were another write's: rewind to directory 1, then lose an unapplied commit on top of it.
         station.locked { (station.directory, station.manifests, station.rows) = before }
         station.locked { station.faults = [.loseBeforeApply] }
         try storage.write(keystore)
-        do { try await custodian.apply(put("TOKEN", "three")); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
+        do { try await custodian.save("TOKEN", "three"); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
         // Directory 2 lands instead (another write's): the pending one is dropped, not sent.
         station.locked { (station.directory, station.manifests, station.rows) = after }
         let sent = station.locked { station.commitBodies.count }
@@ -246,16 +542,16 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(station.locked { station.commitBodies.count }, sent)
         XCTAssertNil(try storage.keystore().pending)
         XCTAssertEqual(try storage.keystore().directory?.hash, after.0?.hash)
-        try await custodian.apply(put("TOKEN", "four"))
+        try await custodian.save("TOKEN", "four")
         XCTAssertEqual(station.directoryStatement?.counter, 3)
     }
 
     func testAWithheldOrRolledBackDirectoryChangesNothing() async throws {
         let station = try await certified()
         let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
         let first = station.locked { (station.directory, station.manifests, station.rows) }
-        try await custodian.apply(put("TOKEN", "two"))
+        try await custodian.save("TOKEN", "two")
         let held = station.locked { (station.directory, station.manifests, station.rows) }
 
         station.locked { station.directory = nil }
@@ -264,7 +560,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         }
         station.locked { (station.directory, station.manifests, station.rows) = first }
         let sent = station.locked { station.commitBodies.count }
-        do { try await custodian.apply(put("TOKEN", "three")); XCTFail("rolled back") } catch let error as RemoteCredentialError {
+        do { try await custodian.save("TOKEN", "three"); XCTFail("rolled back") } catch let error as RemoteCredentialError {
             switch error {
             case .stale, .invalidStation: break
             default: XCTFail("\(error)")
@@ -272,22 +568,21 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         }
         XCTAssertEqual(station.locked { station.commitBodies.count }, sent)
         station.locked { (station.directory, station.manifests, station.rows) = held }
-        try await custodian.apply(put("TOKEN", "three"))
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "three")
+        try await custodian.save("TOKEN", "three")
+        XCTAssertEqual(try station.hostValue("TOKEN"), "three")
     }
 
-    func testARollbackToAnOlderDirectoryWithTheSameManifestsIsRefused() async throws {
+    func testARollbackToAnOlderDirectoryIsRefusedAndTheFloorStays() async throws {
         let station = try await certified()
         let storage = CredMemoryStorage()
         let custodian = custodian(station, storage: storage)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
         let first = station.locked { (station.directory, station.manifests, station.rows) }
-        // Directory 2 adds a scope and leaves Global's manifest as it was.
-        try await custodian.apply(put("GITHUB_TOKEN", "ghp", scope: .project(CredVectors.project)))
+        try await custodian.save("GITHUB_TOKEN", "ghp", in: CredVectors.repo)
         let floor = try storage.keystore().directory
         station.locked { (station.directory, station.manifests, station.rows) = first }
         let sent = station.locked { station.commitBodies.count }
-        do { try await custodian.apply(put("TOKEN", "two")); XCTFail("built on a rolled-back directory") } catch let error as RemoteCredentialError {
+        do { try await custodian.save("TOKEN", "two"); XCTFail("built on a rolled-back directory") } catch let error as RemoteCredentialError {
             switch error {
             case .stale, .invalidStation: break
             default: XCTFail("\(error)")
@@ -300,48 +595,56 @@ final class RemoteCredentialCustodianTests: XCTestCase {
     func testATamperedRowIsNeverOpened() async throws {
         let station = try await certified()
         let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
-        try await custodian.apply(put("OTHER", "two"))
+        try await custodian.save("TOKEN", "one")
+        try await custodian.save("OTHER", "two")
         let scope = try XCTUnwrap(station.directoryStatement?.entries.first?.scopeHmac)
         station.locked {
-            var rows = station.rows[scope]!
+            // Every row gets another row's value.
+            let rows = station.rows[scope]!
             let names = rows.keys.sorted()
-            let a = rows[names[0]]!, b = rows[names[1]]!
-            rows[names[0]] = RemoteCredentialRowWire(row: a.row, value: b.value, name: a.name)
-            rows[names[1]] = RemoteCredentialRowWire(row: b.row, value: a.value, name: b.name)
-            station.rows[scope] = rows
+            for (at, name) in names.enumerated() {
+                station.rows[scope]![name] = RemoteCredentialRowWire(row: rows[name]!.row,
+                    value: rows[names[(at + 1) % names.count]]!.value, name: rows[name]!.name)
+            }
         }
-        do { _ = try await custodian.value(scope: .global, name: "TOKEN"); XCTFail("opened") } catch RemoteCredentialError.invalidStation {}
+        do { _ = try await custodian.content(scope: .global, reference: "TOKEN"); XCTFail("opened") } catch RemoteCredentialError.invalidStation {}
     }
 
-    // MARK: - Takeover
+    func testTheKeystoreOfAnotherShapeIsRefusedAndKept() async throws {
+        let station = try await certified()
+        let storage = CredMemoryStorage()
+        let custodian = custodian(station, storage: storage)
+        try await custodian.save("TOKEN", "one")
+        try storage.edit { $0.format = 1 }
+        let held = try storage.read()
+        do { _ = try await custodian.overview(); XCTFail("read another format") } catch RemoteCredentialError.keystoreUnreadable {}
+        XCTAssertEqual(try storage.read(), held)
+    }
 
-    func testTakeoverGoesTwoToTheThirtyTwoAboveWithNewKeys() async throws {
+    // MARK: - Another manager's directory
+
+    func testADirectoryThisManagerHoldsNoKeysOfIsNotWrittenOver() async throws {
         let station = try await certified()
         let original = CredMemoryStorage()
-        try await custodian(station, storage: original).apply(put("TOKEN", "one"))
-        let oldIndex = try XCTUnwrap(station.directoryStatement?.indexKid)
+        try await custodian(station, storage: original).save("TOKEN", "one")
+        let held = station.locked { station.directory }
 
-        // This Mac's keystore lost (a reinstall): the Station's directory isn't one it holds keys for.
+        // This manager's keystore lost (a reinstall): the Station's directory isn't one it holds keys for.
         let fresh = custodian(station)
         let overview = try await fresh.overview()
         XCTAssertEqual(overview.status, .takeoverRequired(signer: "mgr-1"))
         XCTAssertEqual(overview.scopes, [])
-        do { try await fresh.apply(put("TOKEN", "two")); XCTFail("took over silently") } catch RemoteCredentialError.takeoverRequired(let signer) {
+        XCTAssertEqual(overview.grantsDue, 0)
+        do { try await fresh.save("TOKEN", "two"); XCTFail("wrote over it") } catch RemoteCredentialError.takeoverRequired(let signer) {
             XCTAssertEqual(signer, "mgr-1")
         }
-        try await fresh.apply(put("TOKEN", "two"), takeover: true)
-        let directory = try XCTUnwrap(station.directoryStatement)
-        XCTAssertEqual(directory.counter, 1 + (1 << 32))
-        XCTAssertNotEqual(directory.indexKid, oldIndex)
-        XCTAssertEqual(directory.entries.first?.manifestCounter, directory.counter)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "two")
-        // The superseded custodian now sees someone else's directory.
-        let old = try await custodian(station, storage: original).overview()
-        XCTAssertEqual(old.status, .takeoverRequired(signer: "mgr-1"))
+        let granted = try await fresh.grant()
+        XCTAssertEqual(granted, 0)
+        XCTAssertEqual(station.locked { station.directory }, held)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "one")
     }
 
-    func testARemovedManagersDirectoryIsTakenOverAboveItsCounter() async throws {
+    func testARemovedManagersDirectoryIsNotWrittenOver() async throws {
         let station = try await certified()
         // mgr-old wrote directory 40 while current; it's removed now, so nothing it signed verifies.
         let directory = CredDirectory(account: CredVectors.account, signer: "mgr-old", counter: 40, indexKid: "0badc0de", entries: [])
@@ -353,16 +656,15 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let custodian = custodian(station)
         let overview = try await custodian.overview()
         XCTAssertEqual(overview.status, .takeoverRequired(signer: "mgr-old"))
-        try await custodian.apply(put("TOKEN", "mine"), takeover: true)
-        XCTAssertEqual(station.directoryStatement?.counter, 40 + (1 << 32))
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "mine")
+        XCTAssertEqual(overview.directoryCounter, 40)
+        do { try await custodian.save("TOKEN", "mine"); XCTFail("wrote over it") } catch RemoteCredentialError.takeoverRequired {}
     }
 
     func testOnlyACurrentP256ManagerWrites() async throws {
         let station = try await certified()
         for device in ["viewer-1", "mgr-ed", "mgr-old", "svc-1", "nobody"] {
             do {
-                try await custodian(station, as: device).apply(put("TOKEN", "v"))
+                try await custodian(station, as: device).save("TOKEN", "v")
                 XCTFail("\(device) wrote")
             } catch RemoteCredentialError.notManager {}
         }
@@ -371,71 +673,161 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
     // MARK: - Grants
 
-    func testUntickingAHostRotatesTheScopeAndRegrantsTheRestInTheSameCommit() async throws {
-        let station = try await certified()
-        let storage = CredMemoryStorage()
-        let custodian = custodian(station, storage: storage)
-        try await custodian.apply(put("TOKEN", "one"))
-        try await custodian.apply(put("OTHER", "two"))
-        let before = try XCTUnwrap(station.directoryStatement?.entries.first)
-        // host-old was ticked before its removal from the device list.
-        try storage.edit { keystore in
-            for key in keystore.scopes.keys { keystore.scopes[key]!.hosts.append("host-old") }
-        }
-        try await custodian.apply(.setHosts(scope: .global, hosts: ["dev-1"]))
-        let after = try XCTUnwrap(station.directoryStatement?.entries.first)
-        XCTAssertNotEqual(after.kid, before.kid)
-        XCTAssertEqual(station.manifest(after.scopeHmac)?.entries.map(\.version), [1, 1])
-        // dev-1's grant at the new kid came with the rotation; the old kid's is gone.
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "one")
-        XCTAssertEqual(try station.hostRead(project: nil, name: "OTHER"), "two")
-        XCTAssertFalse(station.locked { station.grants.contains { $0.grant.kid == before.kid } })
-    }
+    func testAHostScopesKeyIsGrantedOnlyToThatHost() async throws {
+        try CredVectors.addHost("dev-2", to: log, now: now)
+        let station = CredMemoryStation(log: log)
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        let second = Data(repeating: 0x42, count: 32)
+        try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log))
+        try await custodian.uploadCertificate(device: "dev-2", certificate: CredVectors.certificate(log: log, device: "dev-2",
+            devicePub: second, host: "dev-2"))
 
-    func testUntickingTheLastHostRevokesAndTickingItAgainRegrants() async throws {
-        let station = try await certified()
-        let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
-        try await custodian.apply(.setHosts(scope: .global, hosts: []))
-        XCTAssertThrowsError(try station.hostRead(project: nil, name: "TOKEN")) {
-            XCTAssertEqual($0 as? CredHostReadError, CredHostReadError(code: "no_grant"))
-        }
+        try await custodian.save("TOKEN", "everywhere")
+        try await custodian.save("DEPLOY_TOKEN", "only dev-2", in: .host("dev-2"))
+        XCTAssertEqual(signer.summaries.last?.details.last, "Grants dev-2: host dev-2.")
         let overview = try await custodian.overview()
-        XCTAssertEqual(overview.scopes.first?.hosts, [])
-        XCTAssertEqual(overview.hosts.first?.grantedScopes, [])
-        let commits = station.locked { station.commitBodies.count }
-        try await custodian.apply(.setHosts(scope: .global, hosts: ["dev-1"]))
-        XCTAssertEqual(station.locked { station.commitBodies.count }, commits, "adding a host needs no new key")
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "one")
+        let global = try XCTUnwrap(overview.scopes.first { $0.scope == .global }).scopeHmac
+        let host = try XCTUnwrap(overview.scopes.first { $0.scope == .host("dev-2") }).scopeHmac
+        let holders = station.locked { Dictionary(grouping: station.grants, by: { $0.grant.scopeHmac ?? "index" })
+            .mapValues { Set($0.map(\.grant.deviceId)) } }
+        XCTAssertEqual(holders, ["index": ["dev-1", "dev-2"], global: ["dev-1", "dev-2"], host: ["dev-2"]])
+        XCTAssertEqual(overview.hosts.map(\.calledFor), [[global], [global, host]])
+        XCTAssertEqual(overview.grantsDue, 0)
+        // dev-1 holds the index key, so it finds the row, and no key to open it.
+        XCTAssertThrowsError(try station.hostValue("DEPLOY_TOKEN", in: .host("dev-2")))
+        XCTAssertEqual(try station.hostValue("TOKEN"), "everywhere")
+        // The core refuses that key for any other host, whoever asks.
+        let directory = try XCTUnwrap(station.directoryStatement)
+        let key = CredKeyToGrant(grantType: .scope, scope: .host("dev-2"), scopeHmac: host,
+            kid: try XCTUnwrap(directory.entries.first { $0.scopeHmac == host }).kid, dirCounter: directory.counter)
+        XCTAssertThrowsError(try credGrantRequest(log: log, signer: "mgr-1", grant: key,
+            key: CredKey(kid: key.kid, key: Data(repeating: 1, count: 32)),
+            device: CredDevice(deviceId: "dev-1", devicePub: try CredVectors.devicePub())))
     }
 
     func testAHostVerifiedAfterTheWriteIsGrantedOnRequest() async throws {
         let station = CredMemoryStation(log: log)
-        let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
+        let signer = CredTestSigner()
+        let custodian = custodian(station, signer: signer)
+        try await custodian.save("TOKEN", "one")
         XCTAssertEqual(station.locked { station.grants.count }, 0)
         let waiting = try await custodian.overview()
         XCTAssertEqual(waiting.hosts.first?.state, .missing)
-        XCTAssertEqual(waiting.scopes.first?.hosts, ["dev-1"], "the owner's choice is kept until the host verifies")
+        XCTAssertEqual(waiting.hosts.first?.calledFor, [waiting.scopes[0].scopeHmac])
+        XCTAssertEqual(waiting.grantsDue, 0, "nothing to send before the host verifies")
         try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log))
-        let granted = try await custodian.grantAccess()
+        let due = try await custodian.overview()
+        XCTAssertEqual(due.grantsDue, 2)
+        let granted = try await custodian.grant()
         XCTAssertEqual(granted, 2)
-        XCTAssertEqual(try station.hostRead(project: nil, name: "TOKEN"), "one")
-        let again = try await custodian.grantAccess()
+        XCTAssertEqual(signer.summaries.last, RemoteCredentialSummary(title: "Grant access to Atem credentials.",
+            details: ["Grants dev-1: the credential index, Global."]))
+        XCTAssertEqual(try station.hostValue("TOKEN"), "one")
+        let again = try await custodian.grant()
         XCTAssertEqual(again, 0)
     }
 
     func testANewCertificateForTheHostGetsFreshGrants() async throws {
         let station = try await certified()
         let custodian = custodian(station)
-        try await custodian.apply(put("TOKEN", "one"))
+        try await custodian.save("TOKEN", "one")
         // Re-verified with another device key: the Station drops the old grants.
         let other = Data(repeating: 0x42, count: 32)
         try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log, devicePub: other))
         XCTAssertEqual(station.locked { station.grants.count }, 0)
-        let granted = try await custodian.grantAccess()
+        let granted = try await custodian.grant()
         XCTAssertEqual(granted, 2)
         XCTAssertTrue(station.locked { station.grants.allSatisfy { $0.grant.devicePub == other } })
+    }
+
+    // MARK: - What a device-list change calls for
+
+    func testAHostThatLeavesAProjectLosesItsKeyAndTheOnesThatStayGetTheNewOne() async throws {
+        try CredVectors.addHost("dev-2", to: log, now: now)
+        let station = CredMemoryStation(log: log)
+        let both = CredListView(hosts: ["dev-1", "dev-2"], projects: [CredLiveProject(projectId: CredVectors.projectID,
+            hosts: ["dev-1", "dev-2"], repos: [dialf])])
+        let box = ViewBox(both)
+        let custodian = custodian(station, view: { _ in box.view })
+        try await custodian.uploadCertificate(device: "dev-1", certificate: CredVectors.certificate(log: log))
+        try await custodian.uploadCertificate(device: "dev-2", certificate: CredVectors.certificate(log: log, device: "dev-2",
+            devicePub: Data(repeating: 0x42, count: 32), host: "dev-2"))
+        try await custodian.save("TOKEN", "global")
+        try await custodian.save("AGORA_KEY", "project", in: CredVectors.project)
+        try await custodian.save("GITHUB_TOKEN", "repo", in: CredVectors.repo)
+        let before = try XCTUnwrap(station.directoryStatement)
+
+        var after = both
+        after.projects[0].hosts = ["dev-1"]
+        box.view = after
+        let calls = try await custodian.listChanged(before: both, after: after)
+        XCTAssertEqual(calls.indexKey, false)
+        XCTAssertEqual(Set(calls.newKeys), [CredVectors.project, CredVectors.repo])
+        XCTAssertEqual(calls.deleted, [])
+        let directory = try XCTUnwrap(station.directoryStatement)
+        XCTAssertEqual(directory.counter, before.counter + 1, "one commit")
+        let overview = try await custodian.overview()
+        let global = try XCTUnwrap(overview.scopes.first { $0.scope == .global })
+        for scope in overview.scopes where scope.scope != .global {
+            XCTAssertNotEqual(scope.kid, before.entries.first { $0.scopeHmac == scope.scopeHmac }?.kid)
+            XCTAssertEqual(scope.rows.map(\.version), [1], "sealed again at its version")
+            let holders = station.locked { Set(station.grants.filter { $0.grant.scopeHmac == scope.scopeHmac }.map(\.grant.deviceId)) }
+            XCTAssertEqual(holders, ["dev-1"], "\(scope.scope)")
+        }
+        XCTAssertEqual(global.kid, before.entries.first { $0.scopeHmac == global.scopeHmac }?.kid)
+        XCTAssertEqual(try station.hostValue("AGORA_KEY", in: CredVectors.project), "project")
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "repo")
+        XCTAssertEqual(overview.grantsDue, 0)
+    }
+
+    func testARemovedProjectsScopeGoesWithItsNamesAndAJoiningHostIsGranted() async throws {
+        let station = try await certified()
+        let none = CredListView(hosts: ["dev-1"], projects: [])
+        let box = ViewBox(none)
+        let custodian = custodian(station, view: { _ in box.view })
+        try await custodian.save("TOKEN", "global")
+        var list = try await custodian.names()
+        list.entries.append(CredListEntry(reference: "Agora:Astation dev", service: nil, description: "", scopes: [CredVectors.project]))
+        list.entries.append(CredListEntry(reference: openRouter, service: nil, description: "", scopes: [.global, CredVectors.project]))
+        list.defaults = [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: nil),
+            CredListDefault(service: "OpenRouter", reference: openRouter, projectId: CredVectors.projectID)]
+        let agora = CredContent.connection(publicFields: [CredField(name: "app_id", value: String(repeating: "0a", count: 16))],
+            secretFields: [], sessions: [])
+        try await custodian.apply([.put(scope: CredVectors.project, reference: "Agora:Astation dev", content: agora),
+            .put(scope: .global, reference: openRouter, content: connection(key: "sk-or-1")),
+            .put(scope: CredVectors.project, reference: openRouter, content: connection(key: "sk-or-1")), .names(list)])
+        XCTAssertThrowsError(try station.hostRead(CredVectors.project, openRouter), "no host is in the project yet")
+
+        // dev-1 joins the project: the project's key, with no new commit.
+        let joined = projectView
+        box.view = joined
+        let commits = station.locked { station.commitBodies.count }
+        let join = try await custodian.listChanged(before: none, after: joined)
+        XCTAssertEqual(join, CredKeyChanges(indexKey: false, newKeys: [], deleted: []))
+        XCTAssertEqual(station.locked { station.commitBodies.count }, commits)
+        XCTAssertEqual(try station.hostRead(CredVectors.project, openRouter), connection(key: "sk-or-1"))
+
+        // project_remove: its scope and rows go, and the list names neither any more.
+        box.view = none
+        let removed = try await custodian.listChanged(before: joined, after: none)
+        XCTAssertEqual(removed.deleted, [CredVectors.project])
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global])
+        XCTAssertEqual(overview.names.entries.map(\.reference), ["TOKEN", openRouter])
+        XCTAssertEqual(overview.names.entries.map(\.scopes), [[.global], [.global]])
+        XCTAssertEqual(overview.names.defaults, [])
+        XCTAssertEqual(try station.hostRead(.global, openRouter), connection(key: "sk-or-1"))
+        XCTAssertThrowsError(try station.hostRead(CredVectors.project, openRouter))
+
+        // remove_host asks for a new index key, which the caller is told; global gets a new key.
+        let global = try XCTUnwrap(station.directoryStatement?.entries.first)
+        box.view = CredListView(hosts: [], projects: [])
+        let gone = try await custodian.listChanged(before: none, after: box.view)
+        XCTAssertEqual(gone.indexKey, true)
+        XCTAssertEqual(gone.newKeys, [.global])
+        XCTAssertNotEqual(station.directoryStatement?.entries.first?.kid, global.kid)
+        XCTAssertThrowsError(try station.hostValue("TOKEN"), "dev-1 holds no grant at the new kid")
     }
 }
 
@@ -482,7 +874,7 @@ final class RemoteCredentialHostCheckTests: XCTestCase {
         station.locked { station.certificates["dev-1"] = bad }
         let custodian = RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: "mgr-1", keyID: "mgr-1-key",
             station: station, storage: CredMemoryStorage(), membership: { log }, signing: CredTestSigner(), clock: { now })
-        try await custodian.apply(.put(scope: .global, label: nil, name: "TOKEN", value: "v", hosts: ["dev-1"]))
+        try await custodian.save("TOKEN", "v")
         XCTAssertEqual(station.locked { station.grants.count }, 0)
         let overview = try await custodian.overview()
         guard case .refused = overview.hosts.first?.state else { return XCTFail("\(String(describing: overview.hosts.first))") }

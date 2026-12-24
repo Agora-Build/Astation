@@ -87,7 +87,8 @@ final class AtemHostCeremonyStore {
     }
 }
 
-/// Signs each write's statements after one Touch ID or login-password confirmation that names the change.
+/// Signs each write's statements: after one Touch ID or login-password confirmation that names the
+/// change, or with none for a commit the shared core calls routine.
 final class AtemCredentialSigner: RemoteCredentialSigning, @unchecked Sendable {
     private let identity: AtemE2EIdentity
     private let keyID: String
@@ -101,13 +102,21 @@ final class AtemCredentialSigner: RemoteCredentialSigning, @unchecked Sendable {
         self.authenticate = authenticate
     }
 
-    func sign(_ requests: [CredStatementRequest], summary: RemoteCredentialSummary) async throws -> [Data] {
+    func sign(_ requests: [SignRequest], summary: RemoteCredentialSummary) async throws -> [Data] {
         let reason = "sign this change to Atem credentials: " + summary.text
         let approved = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.main.async { _ = self.authenticate(reason) { done.resume(returning: $0) } }
         }
         guard approved else { throw RemoteCredentialError.cancelled }
-        return try requests.map { try identity.signCredentialStatement($0.signRequest(), keyID: keyID, expectedPublicKey: publicKey) }
+        return try requests.map { try identity.signCredentialStatement($0, keyID: keyID, expectedPublicKey: publicKey) }
+    }
+
+    func signRoutine(_ requests: [SignRequest]) async throws -> [Data] {
+        // Only what the core marked routine goes unconfirmed.
+        guard requests.allSatisfy({ $0.purpose == .credentialsRoutine }) else {
+            throw RemoteCredentialError.refused("A credential change that needs your confirmation was sent without one.")
+        }
+        return try requests.map { try identity.signCredentialStatement($0, keyID: keyID, expectedPublicKey: publicKey) }
     }
 }
 
@@ -130,12 +139,12 @@ protocol AtemCredentialBackend: AnyObject {
     /// The Station's host name, for "where values live".
     var stationName: String { get }
     func overview() async throws -> RemoteCredentialOverview
-    func apply(_ change: RemoteCredentialChange, takeover: Bool) async throws
+    /// Adds or updates the named value `name` in `scope` (Global or a repo).
+    func save(scope: CredScope, name: String, value: String) async throws
+    /// Deletes `name`; a repo's scope goes with its last credential.
+    func delete(scope: CredScope, name: String) async throws
     func grantAccess() async throws -> Int
-    func value(scope: RemoteCredentialScope, name: String) async throws -> String
-    /// The hosts a new scope is granted to: every current host for Global; for a
-    /// project, only the hosts that reported it (none when none did).
-    func defaultHosts(for scope: RemoteCredentialScope, among hosts: [String]) -> [String]
+    func value(scope: CredScope, name: String) async throws -> String
 }
 
 @MainActor
@@ -146,27 +155,24 @@ final class AtemCredentialService: AtemCredentialBackend {
         let relayURL: String
     }
 
-    static let keystoreService = "build.agora.astation.atem-credentials-v1"
+    static let keystoreService = "build.agora.astation.atem-credentials-v2"
 
     private let identity: AtemE2EIdentity
     private let managerID: String
     private let context: @MainActor () throws -> (Context, AstationRecoveryCoordinator)
     private let accessToken: @MainActor (String) -> @Sendable () async throws -> String
     private let authenticate: LocalCredentialActions.Authenticate
-    private let reportedHosts: @MainActor (String) -> [String]
     private var cached: (context: Context, custodian: RemoteCredentialCustodian)?
 
     init(identity: AtemE2EIdentity, managerID: String,
         context: @escaping @MainActor () throws -> (Context, AstationRecoveryCoordinator),
         accessToken: @escaping @MainActor (String) -> @Sendable () async throws -> String,
-        authenticate: @escaping LocalCredentialActions.Authenticate = LocalCredentialActions.deviceOwner,
-        reportedHosts: @escaping @MainActor (String) -> [String]) {
+        authenticate: @escaping LocalCredentialActions.Authenticate = LocalCredentialActions.deviceOwner) {
         self.identity = identity
         self.managerID = managerID
         self.context = context
         self.accessToken = accessToken
         self.authenticate = authenticate
-        self.reportedHosts = reportedHosts
     }
 
     var stationName: String {
@@ -214,21 +220,57 @@ final class AtemCredentialService: AtemCredentialBackend {
         return uploaded ? try await custodian.overview() : overview
     }
 
-    func apply(_ change: RemoteCredentialChange, takeover: Bool) async throws {
-        try await custodian().1.apply(change, takeover: takeover)
+    func save(scope: CredScope, name: String, value: String) async throws {
+        let custodian = try custodian().1
+        try await custodian.apply(Self.saving(scope: scope, name: name, value: value, list: custodian.names()))
+    }
+
+    func delete(scope: CredScope, name: String) async throws {
+        let custodian = try custodian().1
+        try await custodian.apply(Self.deleting(scope: scope, name: name, list: custodian.names()))
+    }
+
+    /// A named value's row with the list of names that describes it, in one commit.
+    static func saving(scope: CredScope, name: String, value: String, list: CredNamesList) throws -> [RemoteCredentialChange] {
+        func holds(_ other: String) -> Bool {
+            list.entries.contains { $0.reference.lowercased() == other.lowercased() && $0.scopes.contains(scope) }
+        }
+        // What a host's `credentials` launch mode refuses is refused before it is written.
+        if name == "ANTHROPIC_BASE_URL", !credBaseUrlValid(value: value) { throw RemoteCredentialError.invalidURL }
+        let keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        if keys.contains(name) {
+            guard credKeyValid(value: value) else {
+                throw RemoteCredentialError.refused("\(name) must be 1 to 4,096 bytes of visible ASCII.")
+            }
+            if let other = keys.first(where: { $0 != name && holds($0) }) {
+                throw RemoteCredentialError.refused("This scope already holds \(other). Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
+            }
+        }
+        let put = RemoteCredentialChange.put(scope: scope, reference: name, content: .value(value: value, sessions: []))
+        if holds(name) { return [put] }
+        var list = list
+        list.entries.append(CredListEntry(reference: name, service: nil, description: "", scopes: [scope]))
+        return [put, .names(list)]
+    }
+
+    static func deleting(scope: CredScope, name: String, list: CredNamesList) -> [RemoteCredentialChange] {
+        func named(_ reference: String) -> Bool { reference.lowercased() == name.lowercased() }
+        var list = list
+        list.entries.removeAll { named($0.reference) && $0.scopes == [scope] }
+        if !list.entries.contains(where: { named($0.reference) }) { list.defaults.removeAll { named($0.reference) } }
+        let last = scope.kind == .repo && !list.entries.contains { $0.scopes.contains(scope) }
+        return [last ? .deleteScope(scope) : .delete(scope: scope, reference: name), .names(list)]
     }
 
     func grantAccess() async throws -> Int {
-        try await custodian().1.grantAccess()
+        try await custodian().1.grant()
     }
 
-    func value(scope: RemoteCredentialScope, name: String) async throws -> String {
-        try await custodian().1.value(scope: scope, name: name)
-    }
-
-    func defaultHosts(for scope: RemoteCredentialScope, among hosts: [String]) -> [String] {
-        guard let project = scope.projectKey else { return hosts }
-        return Set(reportedHosts(project)).intersection(hosts).sorted()
+    func value(scope: CredScope, name: String) async throws -> String {
+        guard case .value(let value, _) = try await custodian().1.content(scope: scope, reference: name) else {
+            throw RemoteCredentialError.notFound
+        }
+        return value
     }
 
     /// Keeps a newly verified host's certificate and offers it to the Station.

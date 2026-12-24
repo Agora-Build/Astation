@@ -76,9 +76,9 @@ final class CredentialValueInput: NSStackView {
     }
 }
 
-/// One credential as the panel lists it: its scope, name, version and last fetch.
+/// One named value as the panel lists it: its scope (Global or a repo), name, version and last fetch.
 struct CredentialEntry: Equatable {
-    let scope: RemoteCredentialScope
+    let scope: CredScope
     let scopeLabel: String
     let name: String
     let version: UInt64
@@ -161,19 +161,13 @@ final class CredentialEditor: NSObject {
     @objc private func save() { onSave?() }
     @objc private func cancel() { onCancel?() }
 
-    /// The scope comes from the shared core's normalization; the typed spelling is kept as its label.
-    func validatedInput() throws -> (name: String, scope: RemoteCredentialScope, label: String?, value: String) {
-        if let entry { return (entry.name, entry.scope, entry.scope == .global ? nil : entry.scopeLabel, try Self.value(input.value)) }
+    /// A project's scope is its repo's, by the shared core's normalization of the remote.
+    func validatedInput() throws -> (name: String, scope: CredScope, value: String) {
+        if let entry { return (entry.name, entry.scope, try Self.value(input.value)) }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard credNameValid(name: name) else { throw RemoteCredentialError.invalidName }
-        var scope = RemoteCredentialScope.global, label: String?
-        if projectButton.state == .on {
-            let text = projectField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            scope = try RemoteCredentialScope.project(label: text)
-            label = (try? CredentialProject.projectLabel(text)).flatMap { $0?.lowercased() == scope.projectKey ? $0 : nil }
-                ?? scope.projectKey
-        }
-        return (name, scope, label, try Self.value(input.value))
+        let scope = projectButton.state == .on ? try CredScope.repo(remote: projectField.stringValue) : .global
+        return (name, scope, try Self.value(input.value))
     }
 
     static func value(_ value: String) throws -> String {
@@ -184,9 +178,9 @@ final class CredentialEditor: NSObject {
     func clear() { input.clear(); onSave = nil; onCancel = nil }
 }
 
-/// Settings → Credentials: the account's Atem credentials, end-to-end encrypted on the
-/// Station. This Mac seals and signs each change; the hosts ticked for a scope fetch
-/// its values with `atem cred get`.
+/// Settings → Credentials: the account's named values in Global and in repo scopes, end-to-end
+/// encrypted on the Station. This Mac seals and signs each change; the hosts the device list
+/// gives a scope to fetch its values with `atem cred get`.
 final class CredentialsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private enum Phase {
         case loading
@@ -217,9 +211,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     private let accessTitle = NSTextField(labelWithString: "Host access")
     private let accessDetail = NSTextField(wrappingLabelWithString: "")
     private let hostsStack = NSStackView()
-    private let saveAccessButton = NSButton(title: "Save Access", target: nil, action: nil)
     private let grantButton = NSButton(title: "Grant Missing", target: nil, action: nil)
-    private var hostBoxes: [(id: String, box: NSButton)] = []
     private var accessScope: String?
     private(set) var editor: CredentialEditor?
     private var pendingAlert: NSAlert?
@@ -251,7 +243,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         view = NSView()
         let title = NSTextField(labelWithString: "Credentials")
         title.font = .boldSystemFont(ofSize: 22)
-        let detail = NSTextField(wrappingLabelWithString: "API keys and passwords for your Atem hosts, end-to-end encrypted: this Mac encrypts and signs each value, the Station keeps only ciphertext, and only the hosts you grant can open a scope's values with `atem cred get`. Choose Global or a Git project. Changes and copies require Touch ID or your Mac login password.")
+        let detail = NSTextField(wrappingLabelWithString: "API keys and passwords for your Atem hosts, end-to-end encrypted: this Mac encrypts and signs each value, the Station keeps only ciphertext, and only the hosts a scope goes to can open its values with `atem cred get`. Choose Global or a Git project. Changes and copies require Touch ID or your Mac login password.")
         detail.textColor = .secondaryLabelColor
         for label in [availability, accessDetail, status] {
             label.font = .systemFont(ofSize: 11)
@@ -285,12 +277,9 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         hostsStack.orientation = .vertical
         hostsStack.alignment = .leading
         hostsStack.spacing = 4
-        saveAccessButton.target = self; saveAccessButton.action = #selector(saveAccess)
         grantButton.target = self; grantButton.action = #selector(grantMissing)
-        let accessButtons = NSStackView(views: [saveAccessButton, grantButton])
-        accessButtons.orientation = .horizontal
         let stack = NSStackView(views: [title, detail, availability, addButton, scroll, buttons,
-            accessTitle, accessDetail, hostsStack, accessButtons, status])
+            accessTitle, accessDetail, hostsStack, grantButton, status])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -357,13 +346,21 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         return nil
     }
 
+    /// Global and the repo scopes: the ones this panel lists.
+    private var scopes: [RemoteCredentialOverview.Scope] {
+        overview?.scopes.filter { $0.scope.kind == .global || $0.scope.kind == .repo } ?? []
+    }
+
     private func show(_ phase: Phase) {
         let selected = self.selected
         self.phase = phase
-        entries = overview?.scopes.flatMap { scope in
-            scope.credentials.map { CredentialEntry(scope: scope.scope, scopeLabel: scope.label, name: $0.name,
-                version: $0.version, lastFetch: $0.lastFetch) }
-        } ?? []
+        // Named values only: a connection's row isn't this panel's.
+        entries = scopes.flatMap { scope in
+            scope.rows.filter { !$0.reference.contains(":") }.map {
+                CredentialEntry(scope: scope.scope, scopeLabel: scope.scope.plainName, name: $0.reference,
+                    version: $0.version, lastFetch: $0.lastFetch)
+            }
+        }
         table.reloadData()
         if let selected, let row = entries.firstIndex(where: { $0.scope == selected.scope && $0.name == selected.name }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
@@ -386,16 +383,16 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         case .loaded(let overview):
             switch overview.status {
             case .takeoverRequired:
-                return "Another manager, or an earlier setup of this Mac, wrote this account's credentials, and this Mac doesn't hold their keys. Saving a credential here takes over with new keys; the earlier values must be entered again."
+                return "Another manager, or an earlier setup of this Mac, wrote this account's credentials, and this Mac doesn't hold their keys, so it can't read or change them."
             case .empty:
-                return "Values will live end-to-end encrypted on \(station). No hosts granted yet. Add a credential, then choose its hosts under Host access."
+                return "Values will live end-to-end encrypted on \(station). No hosts granted yet. Add a credential to get started."
             case .ready:
                 let granted = overview.hosts.filter { $0.indexGranted && !$0.grantedScopes.isEmpty && $0.state.devicePub != nil }
                 guard !granted.isEmpty else {
-                    return "Values live end-to-end encrypted on \(station). No hosts granted yet: run `atem pair verify` on a host, then tick it under Host access."
+                    return "Values live end-to-end encrypted on \(station). No hosts granted yet: run `atem pair verify` on a host, then choose Grant Missing."
                 }
                 let names = granted.map { host in
-                    "\(host.id) (\(overview.scopes.filter { host.grantedScopes.contains($0.scopeHmac) }.map(\.label).joined(separator: ", ")))"
+                    "\(host.id) (\(scopes.filter { host.grantedScopes.contains($0.scopeHmac) }.map(\.scope.plainName).joined(separator: ", ")))"
                 }
                 return "Values live end-to-end encrypted on \(station). Hosts that can fetch them: \(names.joined(separator: "; "))."
             }
@@ -405,9 +402,8 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     // MARK: - Host access
 
     private var accessTarget: RemoteCredentialOverview.Scope? {
-        guard let overview else { return nil }
-        if let selected { return overview.scopes.first { $0.scope == selected.scope } }
-        return overview.scopes.first { $0.scopeHmac == accessScope } ?? overview.scopes.first
+        if let selected { return scopes.first { $0.scope == selected.scope } }
+        return scopes.first { $0.scopeHmac == accessScope } ?? scopes.first
     }
 
     static func hostState(_ host: RemoteCredentialOverview.Host, scope: RemoteCredentialOverview.Scope?) -> String {
@@ -416,50 +412,32 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         case .refused(let reason): return "Needs verification (\(reason))"
         case .removed: return "Removed from this account"
         case .bound:
-            guard let scope, scope.hosts.contains(host.id) else { return "Not granted" }
+            guard let scope, host.calledFor.contains(scope.scopeHmac) else { return "Not granted" }
             return host.grantedScopes.contains(scope.scopeHmac) && host.indexGranted ? "Granted" : "Not yet granted"
         }
     }
 
     private func renderAccess() {
-        hostBoxes = []
         hostsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let target = accessTarget
         accessScope = target?.scopeHmac
-        accessTitle.stringValue = target.map { "Host access: \($0.label)" } ?? "Host access"
+        accessTitle.stringValue = target.map { "Host access: \($0.scope.plainName)" } ?? "Host access"
         guard let overview else {
             accessDetail.stringValue = ""
             return
         }
         accessDetail.stringValue = target == nil
-            ? (overview.hosts.isEmpty ? "No hosts are paired with this account yet." : "Add a credential to choose which hosts can fetch it.")
-            : "Ticked hosts can fetch this scope's values. Unticking a host gives the scope a new key and encrypts its values again."
+            ? (overview.hosts.isEmpty ? "No hosts are paired with this account yet." : "Add a credential to see which hosts can fetch it.")
+            : "Every host can fetch Global's values. A repo's values go to the hosts of the projects that hold the repo."
         for host in overview.hosts where host.state != .removed {
-            let box = NSButton(checkboxWithTitle: host.id, target: self, action: #selector(accessChanged))
-            box.state = target?.hosts.contains(host.id) == true ? .on : .off
-            box.isEnabled = target != nil && overview.status == .ready
+            let name = NSTextField(labelWithString: host.id)
             let state = NSTextField(labelWithString: Self.hostState(host, scope: target))
             state.font = .systemFont(ofSize: 11)
             state.textColor = .secondaryLabelColor
-            let row = NSStackView(views: [box, state])
+            let row = NSStackView(views: [name, state])
             row.orientation = .horizontal
             row.spacing = 10
             hostsStack.addArrangedSubview(row)
-            hostBoxes.append((host.id, box))
-        }
-    }
-
-    private var tickedHosts: [String] { hostBoxes.filter { $0.box.state == .on }.map(\.id).sorted() }
-
-    @objc private func accessChanged() { updateButtons() }
-
-    @objc private func saveAccess() {
-        guard let target = accessTarget, !busy else { return }
-        let hosts = tickedHosts
-        let removed = Set(target.hosts).subtracting(hosts)
-        run(removed.isEmpty ? "Approve to grant access." : "Approve to give \(target.label) a new key without \(removed.sorted().joined(separator: ", ")).",
-            done: "Host access saved.") { backend in
-            try await backend.apply(.setHosts(scope: target.scope, hosts: hosts), takeover: false)
         }
     }
 
@@ -467,7 +445,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         guard !busy else { return }
         run("Approve to grant access.", done: nil) { [weak self] backend in
             let count = try await backend.grantAccess()
-            self?.status.stringValue = count == 0 ? "Every ticked host already holds its grants." : "Sent \(count) grant(s)."
+            self?.status.stringValue = count == 0 ? "Every host already holds its grants." : "Sent \(count) grant(s)."
         }
     }
 
@@ -480,12 +458,11 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     }
 
     private func updateButtons() {
-        addButton.isEnabled = overview != nil && !busy
+        // Another manager's credentials can't be written from here.
+        addButton.isEnabled = !busy && (overview?.status == .ready || overview?.status == .empty)
         for button in [updateButton, copyButton, deleteButton] {
             button.isEnabled = addButton.isEnabled && selected != nil && overview?.status == .ready
         }
-        let target = accessTarget
-        saveAccessButton.isEnabled = !busy && overview?.status == .ready && target != nil && tickedHosts != target?.hosts.sorted()
         grantButton.isEnabled = !busy && overview?.status == .ready && (overview?.grantsDue ?? 0) > 0
     }
 
@@ -512,8 +489,8 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     @objc private func updateCredential() { if let selected { openEditor(entry: selected) } }
 
     private func openEditor(entry: CredentialEntry?) {
-        guard !busy, let overview, let window = view.window else { return }
-        let saved = overview.scopes.filter { $0.scope != .global }.map(\.label)
+        guard !busy, overview != nil, let window = view.window else { return }
+        let saved = scopes.filter { $0.scope.kind == .repo }.map(\.scope.plainName)
         let form = CredentialEditor(entry: entry, savedProjects: saved, reportedProjects: reportedProjects())
         editor = form
         form.onCancel = { [weak self] in self?.cancelPending() }
@@ -521,15 +498,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             guard let self, let form, self.editor === form else { return }
             do {
                 let input = try form.validatedInput()
-                let hosts = overview.scopes.first { $0.scope == input.scope }?.hosts
-                    ?? self.backend()?.defaultHosts(for: input.scope, among: overview.hosts.filter { $0.state != .removed }.map(\.id)) ?? []
-                let change = RemoteCredentialChange.put(scope: input.scope, label: input.label, name: input.name,
-                    value: input.value, hosts: hosts)
-                if case .takeoverRequired(let signer) = overview.status {
-                    self.confirmTakeover(signer: signer, on: form.panel) { self.save(change, from: form, takeover: true) }
-                } else {
-                    self.save(change, from: form, takeover: false)
-                }
+                self.save(scope: input.scope, name: input.name, value: input.value, from: form)
             } catch { form.status.stringValue = error.localizedDescription }
         }
         window.beginSheet(form.panel)
@@ -537,7 +506,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         requestProjects()
     }
 
-    private func save(_ change: RemoteCredentialChange, from form: CredentialEditor, takeover: Bool) {
+    private func save(scope: CredScope, name: String, value: String, from form: CredentialEditor) {
         guard let backend = backend() else { return }
         form.saveButton.isEnabled = false
         form.status.stringValue = "Approve with Touch ID or your Mac login password to sign and save."
@@ -545,7 +514,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         updateButtons()
         activity = Task { @MainActor [weak self, weak form] in
             var failure: Error?
-            do { try await backend.apply(change, takeover: takeover) } catch { failure = error }
+            do { try await backend.save(scope: scope, name: name, value: value) } catch { failure = error }
             guard let self else { return }
             self.writing = false
             if let form, self.editor === form {
@@ -554,28 +523,12 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
                     form.saveButton.isEnabled = true
                 } else {
                     self.closeEditor()
-                    self.status.stringValue = "Saved. Granted hosts fetch the new value with `atem cred get`."
+                    self.status.stringValue = "Saved. Hosts that hold the scope fetch the new value with `atem cred get`."
                 }
             } else if let failure {
                 self.status.stringValue = failure.localizedDescription
             }
             self.refreshCredentials()
-            self.updateButtons()
-        }
-    }
-
-    private func confirmTakeover(signer: String?, on window: NSWindow, _ proceed: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = "Take over this account's credentials?"
-        alert.informativeText = "\(signer.map { "Device \($0)" } ?? "Another manager"), or an earlier setup of this Mac, wrote them, and this Mac doesn't hold their keys. Taking over starts new keys at a counter far above theirs. Hosts can fetch again once granted, but the earlier values can't be read and must be entered again."
-        alert.addButton(withTitle: "Take Over and Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.alertStyle = .warning
-        pendingAlert = alert
-        presentConfirmation(alert, window) { [weak self, weak alert] response in
-            guard let self, let alert, self.pendingAlert === alert else { return }
-            self.pendingAlert = nil
-            if response == .alertFirstButtonReturn { proceed() }
             self.updateButtons()
         }
     }
@@ -619,11 +572,11 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
 
     @objc private func deleteCredential() {
         guard let selected, !busy, let window = view.window else { return }
-        let last = entries.filter { $0.scope == selected.scope }.count == 1
+        let last = selected.scope.kind == .repo && entries.filter { $0.scope == selected.scope }.count == 1
         let alert = NSAlert()
         alert.messageText = "Delete \(selected.name)?"
         alert.informativeText = "Hosts can no longer fetch it from \(selected.scopeLabel)." +
-            (last ? " It's this scope's last credential, so the scope and its host access are removed too." : "") +
+            (last ? " It's this project's last credential, so its scope is removed too." : "") +
             " You'll approve with Touch ID or your Mac login password."
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
@@ -633,9 +586,8 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             guard let self, let alert, self.pendingAlert === alert else { return }
             self.pendingAlert = nil
             guard response == .alertFirstButtonReturn else { self.updateButtons(); return }
-            let change: RemoteCredentialChange = last ? .removeScope(selected.scope) : .delete(scope: selected.scope, name: selected.name)
             self.run("Approve to delete \(selected.name).", done: "Credential deleted.") { backend in
-                try await backend.apply(change, takeover: false)
+                try await backend.delete(scope: selected.scope, name: selected.name)
             }
         }
     }

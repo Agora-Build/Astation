@@ -1,10 +1,12 @@
 import AtemClient
 import Foundation
 
-/// Signs a write's statements after one fresh owner confirmation that shows `summary`.
+/// Signs a write's statements. The shared core says which confirmation a write asks.
 public protocol RemoteCredentialSigning: Sendable {
-    /// The raw P-256 `r ‖ s` of each request's `signRequest()`, in order.
-    func sign(_ requests: [CredStatementRequest], summary: RemoteCredentialSummary) async throws -> [Data]
+    /// The raw P-256 `r ‖ s` of each request, in order, after one fresh owner confirmation that shows `summary`.
+    func sign(_ requests: [SignRequest], summary: RemoteCredentialSummary) async throws -> [Data]
+    /// The same for a routine commit (purpose `credentialsRoutine`): no prompt.
+    func signRoutine(_ requests: [SignRequest]) async throws -> [Data]
 }
 
 public struct RemoteCredentialSummary: Equatable, Sendable {
@@ -18,37 +20,68 @@ public struct RemoteCredentialSummary: Equatable, Sendable {
     }
 }
 
-/// A credential scope: global, or a project by its lowercase canonical key.
-public enum RemoteCredentialScope: Hashable, Sendable {
-    case global
-    case project(String)
+extension CredScope {
+    public static let global = CredScope(kind: .global, id: nil)
+    public static func host(_ id: String) -> CredScope { CredScope(kind: .host, id: id) }
+    public static func project(_ id: String) -> CredScope { CredScope(kind: .project, id: id) }
+    public static func repo(_ key: String) -> CredScope { CredScope(kind: .repo, id: key) }
 
-    /// A picked label or typed remote, normalized by the shared core. A `local:` key is never a scope.
-    public static func project(label: String) throws -> Self {
-        let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// A repo's scope from a picked or typed Git remote, normalized by the shared core. A `local:` key is never a scope.
+    public static func repo(remote: String) throws -> CredScope {
+        let text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localProject }
         guard let key = projectKeyOfRemote(url: text) ?? projectKeyOfRemote(url: "https://" + text),
-              (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), projectKey: key)) != nil else {
+              (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), scope: .repo(key))) != nil else {
             throw RemoteCredentialError.invalidProject
         }
-        return .project(key)
+        return .repo(key)
     }
 
-    public var projectKey: String? {
-        if case .project(let key) = self { return key }
-        return nil
+    /// `Global`, a repo's key, or a host's or project's id.
+    public var plainName: String {
+        switch kind {
+        case .global: return "Global"
+        case .host: return "host \(id ?? "")"
+        case .project: return "project \(id ?? "")"
+        case .repo: return id ?? ""
+        }
+    }
+
+    var kindName: String {
+        switch kind {
+        case .global: return "global"
+        case .host: return "host"
+        case .project: return "project"
+        case .repo: return "repo"
+        }
+    }
+
+    init?(kindName: String, id: String?) {
+        switch kindName {
+        case "global": self.init(kind: .global, id: id)
+        case "host": self.init(kind: .host, id: id)
+        case "project": self.init(kind: .project, id: id)
+        case "repo": self.init(kind: .repo, id: id)
+        default: return nil
+        }
     }
 }
 
-public enum RemoteCredentialChange: Sendable {
-    /// Add or update `name`. A new scope is granted to `hosts`.
-    case put(scope: RemoteCredentialScope, label: String?, name: String, value: String, hosts: [String])
-    case delete(scope: RemoteCredentialScope, name: String)
-    case removeScope(RemoteCredentialScope)
-    /// The hosts granted a scope. Unticking one gives the scope a new key.
-    case setHosts(scope: RemoteCredentialScope, hosts: [String])
-    /// Several additions or updates as one write (one confirmation, one commit).
-    case batch([RemoteCredentialChange])
+/// One change of a write, as the shared core's `CredChange` without the key material:
+/// the custodian adds a scope the directory doesn't hold (with a new key) before a row
+/// or the list of names is put in it, and makes the key of `newKey`.
+public enum RemoteCredentialChange: Equatable, Sendable {
+    /// A row: a new one, or its next version.
+    case put(scope: CredScope, reference: String, content: CredContent)
+    case delete(scope: CredScope, reference: String)
+    /// A scope deleted with its rows.
+    case deleteScope(CredScope)
+    /// A scope's new key: each row sealed again at its version.
+    case newKey(CredScope)
+    /// The list of names, written in the same commit as the rows it describes.
+    case names(CredNamesList)
+    /// Session ids taken from a `sessions` row; the row goes when none is left.
+    case removeSessions(scope: CredScope, reference: String, sessions: [String])
 }
 
 public struct RemoteCredentialOverview: Sendable {
@@ -69,14 +102,15 @@ public struct RemoteCredentialOverview: Sendable {
         }
     }
 
-    public struct Credential: Equatable, Sendable {
-        public let name: String
+    public struct Row: Equatable, Sendable {
+        /// A named value's name or a connection's `Service:name`, as it was written.
+        public let reference: String
         public let version: UInt64
         public let nameHmac: String
         public let lastFetch: LastFetch?
 
-        public init(name: String, version: UInt64, nameHmac: String, lastFetch: LastFetch?) {
-            self.name = name
+        public init(reference: String, version: UInt64, nameHmac: String, lastFetch: LastFetch?) {
+            self.reference = reference
             self.version = version
             self.nameHmac = nameHmac
             self.lastFetch = lastFetch
@@ -84,20 +118,17 @@ public struct RemoteCredentialOverview: Sendable {
     }
 
     public struct Scope: Equatable, Sendable {
-        public let scope: RemoteCredentialScope
-        public let label: String
+        public let scope: CredScope
         public let scopeHmac: String
         public let kid: String
-        public let credentials: [Credential]
-        public let hosts: [String]
+        /// Every row but the list of names. A host scope's row the list doesn't name is a `sessions` row.
+        public let rows: [Row]
 
-        public init(scope: RemoteCredentialScope, label: String, scopeHmac: String, kid: String, credentials: [Credential], hosts: [String]) {
+        public init(scope: CredScope, scopeHmac: String, kid: String, rows: [Row]) {
             self.scope = scope
-            self.label = label
             self.scopeHmac = scopeHmac
             self.kid = kid
-            self.credentials = credentials
-            self.hosts = hosts
+            self.rows = rows
         }
     }
 
@@ -107,45 +138,53 @@ public struct RemoteCredentialOverview: Sendable {
         public let indexGranted: Bool
         /// `scope_hmac`s granted at their current kid.
         public let grantedScopes: Set<String>
+        /// `scope_hmac`s of the scopes whose key the device list gives this host.
+        public let calledFor: Set<String>
 
-        public init(id: String, state: RemoteCredentialHostState, indexGranted: Bool, grantedScopes: Set<String>) {
+        public init(id: String, state: RemoteCredentialHostState, indexGranted: Bool, grantedScopes: Set<String>,
+            calledFor: Set<String>) {
             self.id = id
             self.state = state
             self.indexGranted = indexGranted
             self.grantedScopes = grantedScopes
+            self.calledFor = calledFor
         }
     }
 
     public let status: Status
     public let directoryCounter: UInt64?
+    public let names: CredNamesList
     public let scopes: [Scope]
     public let hosts: [Host]
     /// The fetch log couldn't be read; the rest is current.
     public let fetchLogUnavailable: Bool
 
-    public init(status: Status, directoryCounter: UInt64?, scopes: [Scope], hosts: [Host], fetchLogUnavailable: Bool) {
+    public init(status: Status, directoryCounter: UInt64?, names: CredNamesList, scopes: [Scope], hosts: [Host],
+        fetchLogUnavailable: Bool) {
         self.status = status
         self.directoryCounter = directoryCounter
+        self.names = names
         self.scopes = scopes
         self.hosts = hosts
         self.fetchLogUnavailable = fetchLogUnavailable
     }
 
-    /// Hosts ticked for a scope that hold a certificate but not yet its grant (or the index's).
+    /// Grants the device list calls for that a host with a certificate doesn't hold yet.
     public var grantsDue: Int {
-        hosts.reduce(0) { count, host in
+        guard status == .ready else { return 0 }
+        return hosts.reduce(0) { count, host in
             guard host.state.devicePub != nil else { return count }
-            let scopes = self.scopes.filter { $0.hosts.contains(host.id) && !host.grantedScopes.contains($0.scopeHmac) }.count
-            return count + scopes + (host.indexGranted || status != .ready ? 0 : 1)
+            return count + host.calledFor.subtracting(host.grantedScopes).count + (host.indexGranted ? 0 : 1)
         }
     }
 }
 
-/// The custodian manager's write path (e2e-encryption.md "Writing", "Before a manager
-/// seals a grant to a host", "Credentials formats (build step 5)"). Every format, seal,
-/// hmac and check is the shared core's; this keeps the keystore and talks to the Station.
+/// A manager's credentials by Atem's `designs/credentials.md`: it reads the list of names, the
+/// scopes and their rows, writes through the shared core's commit builder, and grants keys to the
+/// hosts the device list gives them to. Every format, seal, version, counter and check is the
+/// core's; this keeps the keystore and talks to the Station.
 public actor RemoteCredentialCustodian {
-    public static let counterMax: UInt64 = 1 << 62
+    public static let namesReference = "atem.names"
     static let maxCommitAttempts = 3
 
     public let account: String
@@ -155,12 +194,18 @@ public actor RemoteCredentialCustodian {
     private let station: RemoteCredentialStation
     private let storage: RemoteCredentialKeystoreStorage
     private let membership: @Sendable () async throws -> MembershipLog
+    private let listView: @Sendable (MembershipLog) throws -> CredListView
     private let signing: RemoteCredentialSigning
     private let random: @Sendable (Int) throws -> Data
     private let clock: @Sendable () -> HostClock
 
+    /// `listView` is the device list's part that decides who holds which key: its current hosts
+    /// and its live projects (by default the current hosts and no project).
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
+        listView: @escaping @Sendable (MembershipLog) throws -> CredListView = {
+            CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: [])
+        },
         signing: RemoteCredentialSigning, random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
         clock: @escaping @Sendable () -> HostClock = { RemoteSystemClock.now() }) {
         self.account = account
@@ -170,6 +215,7 @@ public actor RemoteCredentialCustodian {
         self.station = station
         self.storage = storage
         self.membership = membership
+        self.listView = listView
         self.signing = signing
         self.random = random
         self.clock = clock
@@ -185,44 +231,58 @@ public actor RemoteCredentialCustodian {
 
     // MARK: - Reading
 
+    /// The list of names, the scopes with their rows and versions, and each host's grants.
     public func overview() async throws -> RemoteCredentialOverview {
         let loaded = try await load()
         let hosts = try await hostStates(loaded.log)
+        var names = CredNamesList(entries: [], defaults: [])
         var scopes: [RemoteCredentialOverview.Scope] = []
         var fetchLogUnavailable = false
         if case .mine(let mine) = loaded.base {
             var fetches: [RemoteCredentialFetch] = []
             do { fetches = try await fetchLog() } catch { fetchLogUnavailable = true }
             for pin in mine.directory.entries {
-                guard let record = loaded.keystore.scopes[pin.scopeHmac], let manifest = mine.manifests[pin.scopeHmac] else { continue }
-                let rows = try await verifiedRows(loaded: loaded, mine: mine, scopeHmac: pin.scopeHmac,
-                    manifest: manifest.signed, entries: manifest.manifest.entries)
-                let credentials = try rows.map { row -> RemoteCredentialOverview.Credential in
-                    let name = try credOpen(kind: .displayName, scopeKey: record.key.key, binding: binding(row.row), text: row.name)
+                guard let record = loaded.keystore.scopes[pin.scopeHmac], let scope = record.scope,
+                      let manifest = mine.manifests[pin.scopeHmac] else { continue }
+                let stored = try await storedRows(loaded, mine, scopeHmac: pin.scopeHmac,
+                    names: manifest.manifest.entries.map(\.nameHmac))
+                var rows: [RemoteCredentialOverview.Row] = []
+                for row in stored {
+                    let reference = try Self.core {
+                        try credOpenName(scopeKey: record.key.key, binding: Self.binding(row.row), text: row.name)
+                    }
+                    if scope == .global, (try? credReference(reference: reference))?.kind == .names {
+                        names = try Self.namesList(row, key: record.key)
+                        continue
+                    }
                     let last = fetches.filter { $0.scopeHmac == pin.scopeHmac && $0.nameHmac == row.row.nameHmac }
                         .max { $0.lastAt < $1.lastAt }
-                    return .init(name: name, version: row.row.version, nameHmac: row.row.nameHmac, lastFetch: last.map {
+                    rows.append(.init(reference: reference, version: row.row.version, nameHmac: row.row.nameHmac, lastFetch: last.map {
                         .init(host: $0.deviceID, version: $0.version, at: Date(timeIntervalSince1970: TimeInterval($0.lastAt) / 1000))
-                    })
-                }.sorted { $0.name.lowercased() < $1.name.lowercased() }
-                let scope: RemoteCredentialScope = record.project.map { .project($0) } ?? .global
-                scopes.append(.init(scope: scope, label: record.label ?? record.project ?? "Global", scopeHmac: pin.scopeHmac,
-                    kid: pin.kid, credentials: credentials, hosts: record.hosts.sorted()))
+                    }))
+                }
+                rows.sort { $0.reference.lowercased() < $1.reference.lowercased() }
+                scopes.append(.init(scope: scope, scopeHmac: pin.scopeHmac, kid: pin.kid, rows: rows))
             }
         }
-        scopes.sort { a, b in
-            a.scope == .global || b.scope == .global ? a.scope == .global && b.scope != .global : a.label.lowercased() < b.label.lowercased()
-        }
+        // Global first, then hosts, projects and repos by id.
+        func order(_ scope: CredScope) -> String { (scope.kind == .global ? "" : scope.kindName) + "/" + (scope.id ?? "") }
+        scopes.sort { order($0.scope) < order($1.scope) }
         let keystore = loaded.keystore
+        let called = try calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))
         let overviewHosts = hosts.keys.sorted().map { id -> RemoteCredentialOverview.Host in
             let state = hosts[id]!
-            guard let pub = state.devicePub, let index = keystore.index, case .mine = loaded.base else {
-                return .init(id: id, state: state, indexGranted: false, grantedScopes: [])
+            guard case .mine = loaded.base, let index = keystore.index else {
+                return .init(id: id, state: state, indexGranted: false, grantedScopes: [], calledFor: [])
+            }
+            let wanted = Set((called[id] ?? []).compactMap { try? credScopeHmac(indexKey: index.key, scope: $0) })
+            guard let pub = state.devicePub else {
+                return .init(id: id, state: state, indexGranted: false, grantedScopes: [], calledFor: wanted)
             }
             let granted = Set(scopes.filter { keystore.granted(device: id, devicePub: pub, scope: $0.scopeHmac, kid: $0.kid) }
                 .map(\.scopeHmac))
-            return .init(id: id, state: state,
-                indexGranted: keystore.granted(device: id, devicePub: pub, scope: nil, kid: index.kid), grantedScopes: granted)
+            return .init(id: id, state: state, indexGranted: keystore.granted(device: id, devicePub: pub, scope: nil, kid: index.kid),
+                grantedScopes: granted, calledFor: wanted)
         }
         let status: RemoteCredentialOverview.Status
         switch loaded.base {
@@ -230,26 +290,32 @@ public actor RemoteCredentialCustodian {
         case .mine: status = .ready
         case .foreign(_, let signer): status = .takeoverRequired(signer: signer)
         }
-        return RemoteCredentialOverview(status: status, directoryCounter: loaded.base.directoryCounter, scopes: scopes,
-            hosts: overviewHosts, fetchLogUnavailable: fetchLogUnavailable)
+        return RemoteCredentialOverview(status: status, directoryCounter: loaded.base.directoryCounter, names: names,
+            scopes: scopes, hosts: overviewHosts, fetchLogUnavailable: fetchLogUnavailable)
     }
 
-    /// One value, opened with this manager's scope key after the core checks its row.
-    public func value(scope: RemoteCredentialScope, name: String) async throws -> String {
-        guard credNameValid(name: name) else { throw RemoteCredentialError.invalidName }
+    /// The list of names: global's `atem.names` row, empty when it has none yet.
+    public func names() async throws -> CredNamesList {
+        try await names(load())
+    }
+
+    /// One credential's content, opened with this manager's scope key after the core checks its row.
+    public func content(scope: CredScope, reference: String) async throws -> CredContent {
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { throw RemoteCredentialError.notFound }
-        let scopeHmac = try credScopeHmac(indexKey: index.key, projectKey: scope.projectKey)
+        let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) }
         guard let record = loaded.keystore.scopes[scopeHmac], let manifest = mine.manifests[scopeHmac] else {
             throw RemoteCredentialError.noScope
         }
-        let nameHmac = try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, name: name)
-        guard let entry = manifest.manifest.entries.first(where: { $0.nameHmac == nameHmac }) else {
+        let nameHmac = try Self.core { try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, reference: reference) }
+        guard manifest.manifest.entries.contains(where: { $0.nameHmac == nameHmac }),
+              let row = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: [nameHmac]).first else {
             throw RemoteCredentialError.notFound
         }
-        let rows = try await verifiedRows(loaded: loaded, mine: mine, scopeHmac: scopeHmac, manifest: manifest.signed, entries: [entry])
-        guard let row = rows.first, let text = row.value else { throw RemoteCredentialError.notFound }
-        return try credOpen(kind: .value, scopeKey: record.key.key, binding: binding(row.row), text: text)
+        return try Self.core {
+            try credOpenValue(scopeKey: record.key.key, binding: Self.binding(row.row), reference: reference, scope: scope,
+                text: row.value)
+        }
     }
 
     /// Every fetch-log entry (a few pages at most).
@@ -272,29 +338,36 @@ public actor RemoteCredentialCustodian {
 
     // MARK: - Writing
 
-    /// One write as one commit. A conflict re-reads, checks against the floor and
-    /// rebuilds at the next counters, with a fresh confirmation each time.
-    public func apply(_ change: RemoteCredentialChange, takeover: Bool = false) async throws {
-        if case .setHosts(let scope, let hosts) = change, try await onlyAdds(scope: scope, hosts: hosts) {
-            return
-        }
+    /// The changes as one commit, built by the core from the verified state. The core says which
+    /// confirmation it asks: a routine one is signed with no prompt, a fresh one asks the owner.
+    /// A conflict re-reads, checks against the floor and builds again.
+    public func apply(_ changes: [RemoteCredentialChange]) async throws {
         for attempt in 0..<Self.maxCommitAttempts {
             let loaded = try await load()
-            if case .foreign(_, let other) = loaded.base, !takeover { throw RemoteCredentialError.takeoverRequired(signer: other) }
-            let hosts = try await hostStates(loaded.log)
-            var builder = try Builder(custodian: self, loaded: loaded, hosts: hosts, retry: attempt > 0)
-            try await builder.apply(change)
-            let draft = try builder.finish()
-            let signatures = try await signing.sign(draft.requests, summary: draft.summary)
-            guard signatures.count == draft.requests.count else { throw RemoteCredentialError.cancelled }
-            let finished = try zip(draft.requests, signatures).map { try $0.finish(signature: $1) }
-            let body = try draft.body(finished)
-            var next = draft.keystore
-            next.pending = draft.pending(body: body)
+            let draft = try await build(changes, loaded: loaded, retry: attempt > 0)
+            let requests = draft.commit.signRequests()
+            let signatures: [Data]
+            var grants: [GrantDraft] = []
+            switch draft.commit.confirmation() {
+            case .routine:
+                // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
+                signatures = try await signing.signRoutine(requests)
+            case .fresh:
+                grants = draft.grants
+                signatures = try await signing.sign(requests + grants.map { $0.request.signRequest() }, summary: draft.summary)
+            }
+            guard signatures.count == requests.count + grants.count else { throw RemoteCredentialError.cancelled }
+            let signed = try Self.core { try draft.commit.finish(signatures: Array(signatures.prefix(requests.count))) }
+            let grantWires = try zip(grants, signatures.dropFirst(requests.count)).map { try $0.wire(signature: $1) }
+            let body = try draft.body(signed, grants: grantWires)
+            let pending = try draft.pending(body: body, grants: grants.map(\.issued))
+            var next = loaded.keystore
+            next.usedKids = draft.usedKids
+            next.pending = pending
             try save(next)
             do {
                 let answer = try await station.commit(genesis: genesis, body: body)
-                guard answer.counter == draft.directoryCounter, answer.hash == draft.directoryHash else {
+                guard answer.counter == pending.directory.counter, answer.hash == pending.directory.hash else {
                     throw RemoteCredentialStationError.invalidResponse
                 }
                 next.applyPending()
@@ -314,47 +387,83 @@ public actor RemoteCredentialCustodian {
         throw RemoteCredentialError.stationKeptChanging
     }
 
-    /// Seals and uploads every grant due to `hosts` (all current hosts when nil): the
-    /// index grant to each, and each scope's to the hosts ticked for it.
+    /// Seals and uploads every grant the device list calls for that a host with a certificate
+    /// lacks: the index key, and the key of each scope the list gives that host.
     @discardableResult
-    public func grantAccess(hosts only: [String]? = nil) async throws -> Int {
+    public func grant() async throws -> Int {
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return 0 }
-        var hosts = try await hostStates(loaded.log)
-        if let only { hosts = hosts.filter { only.contains($0.key) } }
-        let builder = try Builder(custodian: self, loaded: loaded, hosts: hosts, retry: false)
-        let due = builder.dueGrants(index: index, scopes: loaded.keystore.scopes)
-        guard !due.isEmpty else { return 0 }
-        let grants = try due.map { try builder.grant($0, dirCounter: mine.directory.counter) }
-        let requests = try grants.map { try request(.grant, $0.statement, log: loaded.log) }
-        let summary = RemoteCredentialSummary(title: "Grant access to Atem credentials.",
-            details: Builder.grantDetails(due, scopes: loaded.keystore.scopes))
-        let signatures = try await signing.sign(requests, summary: summary)
-        guard signatures.count == requests.count else { throw RemoteCredentialError.cancelled }
-        let wires = try zip(zip(requests, signatures), grants).map { pair, grant -> [String: Any] in
-            let signed = RemoteCredentialSigned(statement: grant.statement, signature: try pair.0.finish(signature: pair.1))
-            return Builder.grantWire(signed: signed, sealed: grant.sealed)
+        let keystore = loaded.keystore
+        let hosts = try await hostStates(loaded.log)
+        let called = try calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))
+        var grants: [GrantDraft] = []
+        for host in called.keys.sorted() {
+            guard let pub = hosts[host]?.devicePub else { continue }
+            let device = CredDevice(deviceId: host, devicePub: pub)
+            if !keystore.granted(device: host, devicePub: pub, scope: nil, kid: index.kid) {
+                let key = try Self.core { try credKeyToGrantIndex(log: loaded.log, floor: mine.floor, directory: mine.signed.cred) }
+                grants.append(try grantDraft(key, key: index, device: device, log: loaded.log))
+            }
+            for scope in called[host] ?? [] {
+                let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) }
+                guard let record = keystore.scopes[scopeHmac],
+                      !keystore.granted(device: host, devicePub: pub, scope: scopeHmac, kid: record.key.kid) else { continue }
+                let key = try Self.core {
+                    try credKeyToGrantScope(log: loaded.log, floor: mine.floor, directory: mine.signed.cred, index: index.cred,
+                        scope: scope)
+                }
+                grants.append(try grantDraft(key, key: record.key, device: device, log: loaded.log))
+            }
         }
+        guard !grants.isEmpty else { return 0 }
+        let summary = RemoteCredentialSummary(title: "Grant access to Atem credentials.", details: Self.grantDetails(grants))
+        let signatures = try await signing.sign(grants.map { $0.request.signRequest() }, summary: summary)
+        guard signatures.count == grants.count else { throw RemoteCredentialError.cancelled }
+        let wires = try zip(grants, signatures).map { try $0.wire(signature: $1) }
         try await station.grants(genesis: genesis, body: RemoteCredentialWire.encode(["v": 1, "grants": wires]))
-        var keystore = try readKeystore()
-        keystore.record(grants: grants.map(\.issued))
-        try save(keystore)
+        var next = try readKeystore()
+        next.record(grants: grants.map(\.issued))
+        try save(next)
         return grants.count
     }
 
-    /// Ticking more hosts needs no new key: record them and send their grants.
-    private func onlyAdds(scope: RemoteCredentialScope, hosts: [String]) async throws -> Bool {
+    /// What one device-list entry calls for, by the core: `before` is the list before that entry,
+    /// `after` the list after it. A scope that lost a holder gets a new key and a removed
+    /// project's or host's scope is deleted, in one commit; then every grant due is sent.
+    /// `indexKey` in the answer asks for a new index key, which this core doesn't build yet.
+    @discardableResult
+    public func listChanged(before: CredListView, after: CredListView) async throws -> CredKeyChanges {
         let loaded = try await load()
-        guard case .mine = loaded.base, let index = loaded.keystore.index else { return false }
-        let scopeHmac = try credScopeHmac(indexKey: index.key, projectKey: scope.projectKey)
-        guard var record = loaded.keystore.scopes[scopeHmac] else { throw RemoteCredentialError.noScope }
-        guard Set(record.hosts).isSubset(of: hosts) else { return false }
-        record.hosts = Array(Set(hosts)).sorted()
-        var keystore = loaded.keystore
-        keystore.scopes[scopeHmac] = record
-        try save(keystore)
-        try await grantAccess(hosts: hosts)
-        return true
+        guard case .mine = loaded.base else { return CredKeyChanges(indexKey: false, newKeys: [], deleted: []) }
+        let calls = try Self.core {
+            try credChangeCallsFor(before: before, after: after, scopes: loaded.keystore.scopes.values.compactMap(\.scope))
+        }
+        var changes = calls.newKeys.map(RemoteCredentialChange.newKey) + calls.deleted.map(RemoteCredentialChange.deleteScope)
+        if !calls.deleted.isEmpty {
+            let list = try await names(loaded)
+            let without = Self.removing(calls.deleted, from: list)
+            if without != list { changes.append(.names(without)) }
+        }
+        if !changes.isEmpty { try await apply(changes) }
+        try await grant()
+        return calls
+    }
+
+    /// The list without the deleted scopes: an entry left with no scope goes, and so does a
+    /// default whose credential or project went.
+    static func removing(_ deleted: [CredScope], from list: CredNamesList) -> CredNamesList {
+        func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
+        var entries: [CredListEntry] = []
+        for var entry in list.entries {
+            let had = entry.scopes.count
+            entry.scopes.removeAll(where: deleted.contains)
+            if entry.scopes.count == had || !entry.scopes.isEmpty { entries.append(entry) }
+        }
+        let kept = Set(entries.map { key($0.reference) })
+        let projects = Set(deleted.filter { $0.kind == .project }.compactMap(\.id))
+        return CredNamesList(entries: entries, defaults: list.defaults.filter {
+            kept.contains(key($0.reference)) && !($0.projectId.map(projects.contains) ?? false)
+        })
     }
 
     // MARK: - The Station's state against the floor
@@ -436,8 +545,7 @@ public actor RemoteCredentialCustodian {
             case "mismatch":
                 throw RemoteCredentialError.stale(detail)
             case "signer_unknown", "signer_not_manager", "signer_not_p256", "bad_signature":
-                // A lost or removed custodian's directory: unverifiable now, but hosts may
-                // already hold it as their floor, so a takeover goes above its counter.
+                // A lost or removed manager's directory: unverifiable now, and none of its keys are here.
                 guard case .directory(let parsed)? = try? credStatementParse(kind: .directory, statement: signed.statement),
                       parsed.account == account else { throw RemoteCredentialError.invalidStation(detail) }
                 if let mine = keystore.directory, parsed.counter <= mine.counter {
@@ -451,7 +559,6 @@ public actor RemoteCredentialCustodian {
         let directory = checked.directory
         guard let hash = checked.floor.hash else { throw RemoteCredentialError.invalidStation("no floor hash") }
         keystore.directory = RemoteCredentialFloorRecord(counter: checked.floor.counter, hash: hash)
-        keystore.highestDirectory = max(keystore.highestDirectory, directory.counter)
         guard directory.signer == signer, let index = keystore.index, index.kid == directory.indexKid else {
             return .foreign(readCounter: directory.counter, signer: directory.signer)
         }
@@ -476,7 +583,6 @@ public actor RemoteCredentialCustodian {
                 throw RemoteCredentialError.stale("manifest \(verified.counter) isn't this Mac's \(own.counter)")
             }
             keystore.manifests[pin.scopeHmac] = RemoteCredentialFloorRecord(counter: verified.counter, hash: manifest.hash)
-            keystore.highestManifest[pin.scopeHmac] = max(keystore.highestManifest[pin.scopeHmac] ?? 0, verified.counter)
             manifests[pin.scopeHmac] = (manifest, verified)
         }
         keystore.scopes = keystore.scopes.filter { manifests[$0.key] != nil }
@@ -492,7 +598,7 @@ public actor RemoteCredentialCustodian {
         guard member.authKey.alg == .p256 else { throw RemoteCredentialError.notManager("its device-list key isn't P-256") }
     }
 
-    func hostStates(_ log: MembershipLog) async throws -> [String: RemoteCredentialHostState] {
+    private func hostStates(_ log: MembershipLog) async throws -> [String: RemoteCredentialHostState] {
         let certificates = try await station.devices(genesis: genesis)
         var states: [String: RemoteCredentialHostState] = [:]
         for host in RemoteCredentialHostCheck.hosts(log) {
@@ -501,16 +607,26 @@ public actor RemoteCredentialCustodian {
         return states
     }
 
-    struct VerifiedRow {
-        let row: CredRow
-        let value: String?
-        let name: String
+    /// The scopes among `scopes` whose key the device list gives each current host, by the core.
+    private func calledFor(_ log: MembershipLog, scopes: [CredScope]) throws -> [String: [CredScope]] {
+        let view = try listView(log)
+        let keys = try Self.core { try credKeysCalledFor(view: view, scopes: scopes) }
+        return Dictionary(keys.map { ($0.hostId, $0.scopes) }, uniquingKeysWith: { first, _ in first })
     }
 
-    nonisolated func verifiedRows(loaded: Loaded, mine: Mine, scopeHmac: String, manifest: RemoteCredentialSigned,
-        entries: [CredManifestEntry]) async throws -> [VerifiedRow] {
-        var rows: [VerifiedRow] = []
-        let names = entries.map(\.nameHmac)
+    struct StoredRow {
+        let row: CredRow
+        let signed: RemoteCredentialSigned
+        let value: String
+        let name: String
+
+        var cred: CredStoredRow { CredStoredRow(row: signed.cred, valueC1: value, nameC1: name) }
+    }
+
+    /// Rows of a pinned scope as the Station stores them, each checked by the core.
+    private func storedRows(_ loaded: Loaded, _ mine: Mine, scopeHmac: String, names: [String]) async throws -> [StoredRow] {
+        guard let manifest = mine.manifests[scopeHmac] else { throw RemoteCredentialError.noScope }
+        var rows: [StoredRow] = []
         for start in stride(from: 0, to: names.count, by: RemoteCredentialWire.maxRowsPerRead) {
             let chunk = Array(names[start..<min(start + RemoteCredentialWire.maxRowsPerRead, names.count)])
             let served = try await station.rows(genesis: genesis, scope: scopeHmac, names: chunk)
@@ -520,28 +636,50 @@ public actor RemoteCredentialCustodian {
                 }
                 do {
                     let row = try credCheckRow(log: loaded.log, floor: mine.floor, directory: mine.signed.cred,
-                        scopeHmac: scopeHmac, manifest: manifest.cred, nameHmac: name, row: wire.row.cred,
+                        scopeHmac: scopeHmac, manifest: manifest.signed.cred, nameHmac: name, row: wire.row.cred,
                         valueC1: value, nameC1: wire.name)
-                    rows.append(VerifiedRow(row: row, value: value, name: wire.name))
+                    rows.append(StoredRow(row: row, signed: wire.row, value: value, name: wire.name))
                 } catch AtemError.Credential(_, let detail) { throw RemoteCredentialError.invalidStation(detail) }
             }
         }
         return rows
     }
 
-    nonisolated func binding(_ row: CredRow) -> CredTextBinding {
+    private func names(_ loaded: Loaded) async throws -> CredNamesList {
+        let none = CredNamesList(entries: [], defaults: [])
+        guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return none }
+        let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: .global) }
+        let nameHmac = try Self.core { try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, reference: Self.namesReference) }
+        guard let record = loaded.keystore.scopes[scopeHmac],
+              mine.manifests[scopeHmac]?.manifest.entries.contains(where: { $0.nameHmac == nameHmac }) == true,
+              let row = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: [nameHmac]).first else { return none }
+        return try Self.namesList(row, key: record.key)
+    }
+
+    private static func namesList(_ row: StoredRow, key: RemoteCredentialKey) throws -> CredNamesList {
+        let content = try core {
+            try credOpenValue(scopeKey: key.key, binding: binding(row.row), reference: namesReference, scope: .global, text: row.value)
+        }
+        guard case .names(let list) = content else { throw RemoteCredentialError.invalidStation("the list of names isn't one") }
+        return list
+    }
+
+    static func binding(_ row: CredRow) -> CredTextBinding {
         CredTextBinding(account: row.account, scopeHmac: row.scopeHmac, kid: row.kid, nameHmac: row.nameHmac, version: row.version)
     }
 
-    nonisolated func request(_ kind: CredStatementKind, _ statement: Data, log: MembershipLog) throws -> CredStatementRequest {
+    /// A core call, its refusals in this client's words.
+    static func core<T>(_ call: () throws -> T) throws -> T {
         do {
-            return try CredStatementRequest(log: log, kind: kind, statement: statement, signer: signer, keyId: keyID)
-        } catch AtemError.Credential(let code, let detail) where code.hasPrefix("signer_") {
-            throw RemoteCredentialError.notManager(detail)
+            return try call()
+        } catch AtemError.Credential(let code, let detail) {
+            if code.hasPrefix("signer_") { throw RemoteCredentialError.notManager(detail) }
+            if code == "not_listed" { throw RemoteCredentialError.notFound }
+            throw RemoteCredentialError.refused(detail)
         }
     }
 
-    nonisolated func newKey(avoiding used: Set<String>) throws -> RemoteCredentialKey {
+    private func newKey(avoiding used: Set<String>) throws -> RemoteCredentialKey {
         for _ in 0..<16 {
             let kid = try random(4).map { String(format: "%02x", $0) }.joined()
             if !used.contains(kid) { return RemoteCredentialKey(kid: kid, key: try random(32)) }
@@ -549,9 +687,230 @@ public actor RemoteCredentialCustodian {
         throw RemoteCredentialError.refused("No unused key id could be drawn.")
     }
 
+    // MARK: - A commit
+
+    struct GrantDraft {
+        let sealed: CredSealedGrant
+        let request: CredStatementRequest
+        let issued: RemoteCredentialIssuedGrant
+        let scope: CredScope?
+
+        func wire(signature: Data) throws -> [String: Any] {
+            let signed = RemoteCredentialSigned(statement: request.statementBytes(),
+                signature: try RemoteCredentialCustodian.core { try request.finish(signature: signature) })
+            return ["signed": signed.wire, "encapped_key": sealed.encappedKey.base64EncodedString(),
+                "ciphertext": sealed.ciphertext.base64EncodedString()]
+        }
+    }
+
+    struct Draft {
+        let commit: CredCommit
+        let base: String?
+        let index: RemoteCredentialKey
+        /// The scopes and their keys once the commit lands.
+        let scopes: [String: RemoteCredentialScopeRecord]
+        let usedKids: [String]
+        let grants: [GrantDraft]
+        let summary: RemoteCredentialSummary
+
+        /// The commit's exact bytes; `signed` follow the commit's statements: rows, manifests, the directory.
+        func body(_ signed: [CredSigned], grants: [[String: Any]]) throws -> Data {
+            let rows = commit.rows()
+            guard signed.count == rows.count + commit.manifests().count + 1, let directory = signed.last else {
+                throw RemoteCredentialError.refused("The commit's statements don't match its signatures.")
+            }
+            func wire(_ statement: CredSigned) -> [String: Any] {
+                RemoteCredentialSigned(statement: statement.statement, signature: statement.signature).wire
+            }
+            let rowWires = zip(rows, signed).map { ["row": wire($1), "value": $0.valueC1, "name": $0.nameC1] as [String: Any] }
+            return try RemoteCredentialWire.encode(["v": 1, "base": base ?? NSNull(), "directory": wire(directory),
+                "manifests": signed[rows.count..<(signed.count - 1)].map(wire), "rows": rowWires, "grants": grants])
+        }
+
+        func pending(body: Data, grants: [RemoteCredentialIssuedGrant]) throws -> RemoteCredentialPendingCommit {
+            let statement = commit.directory()
+            guard case .directory(let directory) = try RemoteCredentialCustodian.core({
+                try credStatementParse(kind: .directory, statement: statement)
+            }) else { throw RemoteCredentialError.refused("The commit has no directory.") }
+            var floors: [String: RemoteCredentialFloorRecord] = [:]
+            for manifest in commit.manifests() {
+                if case .manifest(let parsed)? = try? credStatementParse(kind: .manifest, statement: manifest) {
+                    floors[parsed.scopeHmac] = RemoteCredentialFloorRecord(counter: parsed.counter,
+                        hash: credStatementHash(statement: manifest))
+                }
+            }
+            return RemoteCredentialPendingCommit(base: base, body: body,
+                directory: RemoteCredentialFloorRecord(counter: directory.counter, hash: credStatementHash(statement: statement)),
+                manifests: floors, index: index, scopes: scopes, grants: grants)
+        }
+    }
+
+    /// The core's commit for `changes` on the verified state: the scopes it touches with the
+    /// stored rows the core asks for, a new key for each scope added or given one, and the
+    /// grants of the keys it makes to the hosts the device list gives them to.
+    private func build(_ changes: [RemoteCredentialChange], loaded: Loaded, retry: Bool) async throws -> Draft {
+        var used = Set(loaded.keystore.usedKids)
+        var drawn: [String] = []
+        func fresh() throws -> RemoteCredentialKey {
+            let key = try newKey(avoiding: used)
+            used.insert(key.kid)
+            drawn.append(key.kid)
+            return key
+        }
+        let index: RemoteCredentialKey
+        var mine: Mine?
+        var scopes: [String: RemoteCredentialScopeRecord] = [:]
+        switch loaded.base {
+        case .empty:
+            index = try fresh()
+        case .mine(let held):
+            guard let key = loaded.keystore.index else { throw RemoteCredentialError.keystoreUnreadable }
+            index = key
+            mine = held
+            scopes = loaded.keystore.scopes
+        case .foreign(_, let other):
+            throw RemoteCredentialError.takeoverRequired(signer: other)
+        }
+        func hmac(_ scope: CredScope) throws -> String { try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) } }
+        /// The `name_hmac` of `reference` when the scope's committed manifest lists it.
+        func listed(_ scopeHmac: String, _ reference: String) throws -> String? {
+            let name = try Self.core { try credNameHmac(indexKey: index.key, scopeHmac: scopeHmac, reference: reference) }
+            return mine?.manifests[scopeHmac]?.manifest.entries.contains { $0.nameHmac == name } == true ? name : nil
+        }
+
+        var added: [CredChange] = []
+        var core: [CredChange] = []
+        var lines: [String] = []
+        /// Committed scopes whose state the commit needs, each with the stored rows it needs.
+        var states: [String: Set<String>] = [:]
+        var needsList = false
+        /// A scope a row or the list goes in: added with a new key when the directory doesn't hold it.
+        func target(_ scope: CredScope) throws -> String {
+            let scopeHmac = try hmac(scope)
+            if scopes[scopeHmac] == nil {
+                let key = try fresh()
+                scopes[scopeHmac] = RemoteCredentialScopeRecord(scope, key: key)
+                added.append(.addScope(scope: scope, key: key.cred))
+            } else if mine?.manifests[scopeHmac] != nil, states[scopeHmac] == nil {
+                states[scopeHmac] = []
+            }
+            return scopeHmac
+        }
+        func held(_ scope: CredScope) throws -> String {
+            let scopeHmac = try hmac(scope)
+            guard mine?.manifests[scopeHmac] != nil, scopes[scopeHmac] != nil else { throw RemoteCredentialError.noScope }
+            return scopeHmac
+        }
+        for change in changes {
+            switch change {
+            case .put(let scope, let reference, let content):
+                let scopeHmac = try target(scope)
+                // The committed row lets the core see that only a connection's secret changed.
+                if let name = try listed(scopeHmac, reference) { states[scopeHmac]?.insert(name) }
+                core.append(.put(scope: scope, reference: reference, content: content))
+                lines.append("Save \(reference) in \(scope.plainName).")
+                needsList = true
+            case .delete(let scope, let reference):
+                let scopeHmac = try held(scope)
+                if states[scopeHmac] == nil { states[scopeHmac] = [] }
+                core.append(.delete(scope: scope, reference: reference))
+                lines.append("Delete \(reference) from \(scope.plainName).")
+                needsList = true
+            case .deleteScope(let scope):
+                let scopeHmac = try held(scope)
+                scopes.removeValue(forKey: scopeHmac)
+                states.removeValue(forKey: scopeHmac)
+                core.append(.deleteScope(scope: scope))
+                lines.append("Delete \(scope.plainName) and its credentials.")
+                needsList = true
+            case .newKey(let scope):
+                let scopeHmac = try held(scope)
+                let key = try fresh()
+                scopes[scopeHmac] = RemoteCredentialScopeRecord(scope, key: key)
+                states[scopeHmac] = Set(mine?.manifests[scopeHmac]?.manifest.entries.map(\.nameHmac) ?? [])
+                core.append(.newKey(scope: scope, key: key.cred))
+                lines.append("Give \(scope.plainName) a new key and seal its credentials again.")
+            case .names(let list):
+                _ = try target(.global)
+                core.append(.names(list: list))
+                lines.append("Update the list of names.")
+                needsList = true
+            case .removeSessions(let scope, let reference, let sessions):
+                let scopeHmac = try held(scope)
+                guard let name = try listed(scopeHmac, reference) else { throw RemoteCredentialError.notFound }
+                states[scopeHmac, default: []].insert(name)
+                core.append(.removeSessions(scope: scope, reference: reference, sessions: sessions))
+                lines.append("End \(sessions.count) session(s) of \(reference) on \(scope.plainName).")
+            }
+        }
+        if needsList {
+            // A commit that changes a row, a scope or the list is built on the stored list of names.
+            let global = try hmac(.global)
+            if mine?.manifests[global] != nil, scopes[global] != nil {
+                states[global, default: []].formUnion(try listed(global, Self.namesReference).map { [$0] } ?? [])
+            }
+        }
+
+        var input = CredCommitInput(signer: signer, index: index.cred, floor: mine?.floor ?? CredFloor(counter: 0, hash: nil),
+            directory: mine?.signed.cred, scopes: [])
+        if let mine {
+            for scopeHmac in states.keys.sorted() {
+                // The key the committed manifest names: a new key replaces it only once the commit lands.
+                guard let record = loaded.keystore.scopes[scopeHmac], let scope = record.scope,
+                      let manifest = mine.manifests[scopeHmac] else { throw RemoteCredentialError.noScope }
+                let rows = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: states[scopeHmac]!.sorted())
+                input.scopes.append(CredScopeState(scope: scope, key: record.key.cred, manifest: manifest.signed.cred,
+                    rows: rows.map(\.cred)))
+            }
+        }
+        let log = loaded.log
+        let commit = try Self.core { try CredCommit(log: log, input: input, changes: added + core, keyId: keyID) }
+
+        var grants: [GrantDraft] = []
+        let keys = commit.grants()
+        if !keys.isEmpty {
+            let hosts = try await hostStates(log)
+            let called = try calledFor(log, scopes: scopes.values.compactMap(\.scope))
+            for key in keys {
+                let material = key.scopeHmac.flatMap { scopes[$0]?.key } ?? index
+                for host in called.keys.sorted() {
+                    guard let pub = hosts[host]?.devicePub, key.scope.map({ called[host]?.contains($0) == true }) ?? true else {
+                        continue
+                    }
+                    grants.append(try grantDraft(key, key: material, device: CredDevice(deviceId: host, devicePub: pub), log: log))
+                }
+            }
+        }
+        var details = Array(lines.dropFirst()) + Self.grantDetails(grants)
+        if retry { details.insert("The Station changed while saving; approve again.", at: 0) }
+        return Draft(commit: commit, base: loaded.state.directory?.hash, index: index, scopes: scopes,
+            usedKids: loaded.keystore.usedKids + drawn, grants: grants,
+            summary: RemoteCredentialSummary(title: lines.first ?? "Change Atem credentials.", details: details))
+    }
+
+    /// One key sealed to one host by the core, with its statement to sign.
+    private func grantDraft(_ grant: CredKeyToGrant, key: RemoteCredentialKey, device: CredDevice,
+        log: MembershipLog) throws -> GrantDraft {
+        let toSign = try Self.core { try credGrantRequest(log: log, signer: signer, grant: grant, key: key.cred, device: device) }
+        let request = try Self.core {
+            try CredStatementRequest(log: log, kind: .grant, statement: toSign.statement, signer: signer, keyId: keyID)
+        }
+        return GrantDraft(sealed: toSign.sealed, request: request, issued: RemoteCredentialIssuedGrant(device: device.deviceId,
+            devicePub: device.devicePub, type: grant.grantType == .index ? "index" : "scope", scope: grant.scopeHmac,
+            kid: grant.kid, dirCounter: grant.dirCounter), scope: grant.scope)
+    }
+
+    static func grantDetails(_ grants: [GrantDraft]) -> [String] {
+        var byHost: [String: [String]] = [:]
+        for grant in grants {
+            byHost[grant.issued.device, default: []].append(grant.scope?.plainName ?? "the credential index")
+        }
+        return byHost.keys.sorted().map { "Grants \($0): \(byHost[$0]!.joined(separator: ", "))." }
+    }
+
     // MARK: - The keystore
 
-    func readKeystore() throws -> RemoteCredentialKeystore {
+    private func readKeystore() throws -> RemoteCredentialKeystore {
         guard let data = try storage.read() else {
             return RemoteCredentialKeystore(account: account, genesis: genesis, signer: signer)
         }
@@ -561,7 +920,7 @@ public actor RemoteCredentialCustodian {
         return try stored.checked(account: account, genesis: genesis, signer: signer)
     }
 
-    func save(_ keystore: RemoteCredentialKeystore) throws {
+    private func save(_ keystore: RemoteCredentialKeystore) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         try storage.write(encoder.encode(keystore))
