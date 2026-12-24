@@ -174,11 +174,13 @@ flowchart LR
 
 - Keep the circular profile avatar in the top-right corner. The account summary
   shows the name and sign-in status without a duplicate avatar.
-- **Devices & security** shows the account's trusted Astation devices, their
-  permissions and verification state, plus guidance for adding another device.
-  Adding or removing members requires native confirmation on a trusted manager.
-- **This device** shows only this phone's verification, permissions and local
-  device identity. A verified device does not restart enrollment from this row.
+- **Devices and Security** is one page inside Account with four tabs. **Devices**
+  lists the account's trusted Astation devices; tap one to change its access or
+  remove it. **Encryption** shows the account data key. **Recovery** shows the
+  Recovery Kit and the encryption recovery key. Adding or removing members
+  requires native confirmation on a trusted manager.
+- **This Phone**, the fourth tab, shows only this phone's name, verification and
+  local device identity. A verified device does not restart enrollment from it.
   Offer **Set up access** only when the phone still needs approval.
 - The prototype's device list and identity are sample data. These review screens
   do not enroll or remove devices, change permissions, or verify real keys.

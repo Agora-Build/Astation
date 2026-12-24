@@ -132,13 +132,39 @@ Future<void> loadList(WidgetTester tester, ManagerGateway gateway) async {
   await tester.pumpAndSettle();
 }
 
-/// Trusted devices is listed on Account, collapsed.
+/// Account is at its own list, with Paired hosts collapsed.
 Future<void> expectCollapsed(WidgetTester tester) async {
   if (selectedTab(tester) != WorkspaceTab.account.index) {
     await tapTab(tester, 'Account');
   }
-  expect(find.text('Trusted devices'), findsOneWidget);
-  expect(find.text('Control agents'), findsNothing);
+  expect(securityRow, findsOneWidget);
+  expect(find.text('Paired hosts'), findsOneWidget);
+  expect(find.byTooltip('Options for studio-preview'), findsNothing);
+}
+
+final securityRow = find.byKey(const ValueKey('open-devices-security'));
+
+/// Opens Account → Devices and Security on [tab], as the taps would.
+Future<void> openSecurity(
+  WidgetTester tester, [
+  SecurityTab tab = SecurityTab.devices,
+]) async {
+  if (selectedTab(tester) != WorkspaceTab.account.index) {
+    await tapTab(tester, 'Account');
+  }
+  await tester.ensureVisible(securityRow);
+  await tester.pumpAndSettle();
+  await tester.tap(securityRow);
+  await tester.pumpAndSettle();
+  if (tab != SecurityTab.devices) {
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SegmentedButton<SecurityTab>),
+        matching: find.text(tab.label),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
 }
 
 void main() {
@@ -201,13 +227,17 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('trusted-devices expands the list on Account', (tester) async {
+  testWidgets('trusted-devices opens Devices in Devices and Security', (
+    tester,
+  ) async {
     final gateway = ManagerGateway();
     await launch(tester, gateway, 'trusted-devices');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(find.text('Control agents'), findsOneWidget);
-    expect(find.byTooltip('Options for studio-preview'), findsNothing);
-    expect(onScreen(tester, find.text('Trusted devices')), isTrue);
+    expect(find.text('Devices and Security'), findsOneWidget);
+    expect(controllerOf(tester).securityTab, SecurityTab.devices);
+    expect(onScreen(tester, find.text('phone-device-1')), isTrue);
+    expect(find.text('Control agents'), findsNothing);
+    expect(controllerOf(tester).openTarget, isNull);
     await gateway.dispose();
   });
 
@@ -216,18 +246,18 @@ void main() {
     await launch(tester, gateway, 'paired-hosts');
     expect(selectedTab(tester), WorkspaceTab.account.index);
     expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
-    expect(find.text('Control agents'), findsNothing);
+    expect(controllerOf(tester).securityTab, isNull);
     expect(onScreen(tester, find.text('Paired hosts')), isTrue);
     await gateway.dispose();
   });
 
   testWidgets('a section waits while the device list loads', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(find.text('Trusted devices'), findsNothing);
+    expect(find.text('Paired hosts'), findsNothing);
     await loadList(tester, gateway);
-    expect(find.text('Control agents'), findsOneWidget);
+    expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
     await gateway.dispose();
   });
 
@@ -235,7 +265,7 @@ void main() {
     tester,
   ) async {
     final gateway = ManagerGateway()..managesList = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     expect(selectedTab(tester), WorkspaceTab.account.index);
     expect(controllerOf(tester).openTarget, isNull);
     gateway
@@ -250,7 +280,7 @@ void main() {
     tester,
   ) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     var notified = 0;
     controllerOf(tester).addListener(() => notified++);
     await tester.pump(const Duration(seconds: 21));
@@ -263,7 +293,7 @@ void main() {
 
   testWidgets('picking a tab drops a section still waiting', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     await tapTab(tester, 'Chats');
     await loadList(tester, gateway);
     expect(selectedTab(tester), WorkspaceTab.chats.index);
@@ -273,7 +303,7 @@ void main() {
 
   testWidgets('signing out drops a waiting target', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     unawaited(controllerOf(tester).signOut());
     await tester.pumpAndSettle();
     expect(find.byType(WorkspaceMaster), findsNothing);
@@ -287,7 +317,7 @@ void main() {
 
   testWidgets('switching account drops a waiting target', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
+    await launch(tester, gateway, 'paired-hosts');
     gateway
       ..accountId = 'other-account'
       ..emit();
@@ -302,8 +332,8 @@ void main() {
 
   testWidgets('a target never lands over another sheet', (tester) async {
     final gateway = ManagerGateway()..listLoaded = false;
-    await launch(tester, gateway, 'trusted-devices');
-    await tester.tap(find.text('This device'));
+    await launch(tester, gateway, 'paired-hosts');
+    await tester.tap(find.text('About Astation'));
     await tester.pumpAndSettle();
     await loadList(tester, gateway);
     expect(find.byType(BottomSheet), findsOneWidget);
@@ -320,6 +350,7 @@ void main() {
     final gateway = ManagerGateway();
     await launch(tester, gateway, 'device-compatibility');
     expect(selectedTab(tester), WorkspaceTab.account.index);
+    expect(controllerOf(tester).securityTab, SecurityTab.thisPhone);
     expect(onScreen(tester, find.text('Device compatibility')), isTrue);
     expect(find.byType(AppBar), findsNothing);
     await tester.pump(const Duration(seconds: 10));
@@ -339,13 +370,16 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('manager-setup shows manager access on an enrolled phone', (
+  testWidgets('manager-setup shows the manager card on an enrolled phone', (
     tester,
   ) async {
-    final gateway = ManagerGateway()..managerRequest = true;
+    final gateway = ManagerGateway()
+      ..managesList = false
+      ..managerRequest = true;
     await launch(tester, gateway, 'manager-setup');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(onScreen(tester, find.text('Manager Access')), isTrue);
+    expect(controllerOf(tester).securityTab, SecurityTab.devices);
+    expect(onScreen(tester, find.text('Ask to be a manager')), isTrue);
     expect(find.text('Start device setup'), findsNothing);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
@@ -413,12 +447,13 @@ void main() {
       await gateway.dispose();
     });
 
-    testWidgets('manager-setup scrolls far down to manager access', (
-      tester,
-    ) async {
-      final gateway = ManagerGateway()..managerRequest = true;
+    testWidgets('manager-setup shows the manager card', (tester) async {
+      final gateway = ManagerGateway()
+        ..managesList = false
+        ..managerRequest = true;
       await launch(tester, gateway, 'manager-setup', size: size, scale: 1.6);
-      expect(onScreen(tester, find.text('Manager Access')), isTrue);
+      expect(onScreen(tester, find.text('This phone isn’t a manager')), isTrue);
+      expect(find.text('Ask to be a manager'), findsOneWidget);
       expect(gateway.actions, isEmpty);
       await gateway.dispose();
     });

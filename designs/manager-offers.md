@@ -13,11 +13,10 @@ publishes `set_roles`, then the sealed handoff
 Any current native manager can make an offer. On the Mac, open **Settings →
 Security → Offer Manager Access…**. It lists the active native members of the
 signed list that don't hold `manage`. On a manager iPhone or Android phone, open
-**Account → Trusted devices** and turn on **Manage devices and account access**
-for that device. The switch no longer grants `manage` directly. Turning it off
+**Account → Devices and Security**, tap the device and turn on **Manage devices and account access**. The switch no longer grants `manage` directly. Turning it off
 still removes `manage` after the owner confirms. A same-account device that isn't
 on the list yet has no keys to bind. It first completes device verification
-through **Add Phone or Tablet…** or **Add a trusted device** (QR scan and safety
+through **Add Phone or Tablet…** or **Add a device** (QR scan and safety
 code), and then a manager offers to it.
 
 ## What an offer binds
@@ -42,11 +41,11 @@ per list.
 
 ## How the target accepts
 
-The target reads `GET manager-offers` while **Account → Manager Access** is open.
+The target reads `GET manager-offers` while its Manager Access screen is open.
 While the app is in front, a phone that doesn't manage also reads it whenever it
 refreshes its device list (on opening the app, coming back to it, and pulling to
-refresh). When an offer to it verifies, the **Manager Access** tile on Account
-reads "A manager offered this phone manager access." There is no push notice.
+refresh). When an offer to it verifies, **Devices and Security → Devices** reads
+"A manager offered this phone manager access." above **Accept manager access**. There is no push notice.
 It refreshes its list and checks each offer against it: same Station, account,
 genesis and head, a current manager signer, and its own device ID. It shows only
 an offer that verifies: "{name} offers to make this phone a manager of your
@@ -85,9 +84,9 @@ then seals the handoff as in flow (a). The target then uses **Finish Manager Set
 A manager phone works the same way. One Face ID, fingerprint or passcode with the
 reason "Offer manager access to {device}." signs both the offer and the entry. Its
 offer screen checks every three seconds while it is in front. Reopening the offer
-from **Account** after a restart finishes an accepted offer without asking again.
+from the device's row after a restart finishes an accepted offer without asking again.
 While the offer is open, the phone's other device-list changes are refused and
-**Trusted devices** disables those controls.
+**Devices** disables those controls.
 
 After **Accept**, the target checks every three seconds while it is in front, on
 iPhone and Android, until its role arrives or the offer ends. It then opens the

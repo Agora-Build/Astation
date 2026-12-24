@@ -3,7 +3,8 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway, controllerOf, launch;
+import 'open_target_test.dart'
+    show ManagerGateway, controllerOf, launch, openSecurity;
 
 /// A manager phone that offers manager access, or (without [managesList]) a
 /// phone a manager offered it to.
@@ -19,6 +20,9 @@ class OfferGateway extends ManagerGateway {
 
   /// The offer's reply is lost after it was saved.
   bool loseOfferReply = false;
+
+  /// Devices on the list besides [device].
+  final more = <TrustedDevice>[];
 
   static final expires = DateTime.utc(2036, 12, 21, 10, 5);
 
@@ -41,7 +45,9 @@ class OfferGateway extends ManagerGateway {
       managerOffer: managesList ? offerSent : null,
       managerOfferReceived: !managesList && received,
       managesDeviceList: managesList,
-      trustedDevices: managesList ? base.trustedDevices : const [],
+      trustedDevices: managesList
+          ? [...base.trustedDevices, ...more]
+          : const [],
       hosts: base.hosts,
       agents: base.agents,
     );
@@ -106,8 +112,12 @@ final waiting = ManagerOfferProgress(
 Finder switchFor(String label) =>
     find.widgetWithText(SwitchListTile, label).first;
 
-Future<void> openTrustedDevices(WidgetTester tester) async {
-  await tester.tap(find.text('Trusted devices'));
+final offerRow = find.byKey(const ValueKey('open-manager-offer'));
+
+/// Opens Devices and the access of [name].
+Future<void> openDevice(WidgetTester tester, [String name = device]) async {
+  await openSecurity(tester);
+  await tester.tap(find.byKey(ValueKey('device-$name')));
   await tester.pumpAndSettle();
 }
 
@@ -202,7 +212,7 @@ void main() {
         const ManagerOfferProgress(ManagerOfferState.added, device: device),
       ]);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device']);
@@ -233,7 +243,7 @@ void main() {
         const ManagerOfferProgress(ManagerOfferState.withdrawn, device: device),
       ]);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('withdraw-manager-offer')));
@@ -251,7 +261,7 @@ void main() {
         "The offer wasn't confirmed.",
       );
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     expect(find.text('Offer not sent'), findsOneWidget);
@@ -264,7 +274,7 @@ void main() {
       ..loseOfferReply = true
       ..steps.add(waiting);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device', 'check']);
@@ -280,7 +290,7 @@ void main() {
       ..loseOfferReply = true
       ..steps.add(waiting);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     gateway.refuse = const GatewayFailure(
       'manager_offer_failed',
       "Couldn't check the offer. Check the connection and try again.",
@@ -308,8 +318,8 @@ void main() {
     await launch(tester, gateway, 'account');
     await tester.pumpAndSettle();
     expect(gateway.calls, ['check']);
-    expect(find.text('Manager offer to $device'), findsNothing);
-    await openTrustedDevices(tester);
+    await openDevice(tester);
+    expect(offerRow, findsNothing);
     expect(
       tester
           .widget<SwitchListTile>(
@@ -336,7 +346,7 @@ void main() {
         const ManagerOfferProgress(ManagerOfferState.expired, device: device),
       ]);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device']);
@@ -358,14 +368,14 @@ void main() {
         const ManagerOfferProgress(ManagerOfferState.expired, device: device),
       ]);
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Manage devices and account access'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device']);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device', 'check']);
-    expect(find.text('Manager offer to $device'), findsNothing);
+    expect(offerRow, findsNothing);
     await gateway.dispose();
   });
 
@@ -390,7 +400,8 @@ void main() {
     await tester.pump(const Duration(seconds: 25));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['check', 'check']);
-    expect(find.text('Manager offer to $device'), findsNothing);
+    await openSecurity(tester);
+    expect(offerRow, findsNothing);
     await gateway.dispose();
   });
 
@@ -415,7 +426,8 @@ void main() {
     await tester.pump(const Duration(seconds: 25));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['check', 'check']);
-    expect(find.text('Manager offer to $device'), findsNothing);
+    await openSecurity(tester);
+    expect(offerRow, findsNothing);
     await gateway.dispose();
   });
 
@@ -468,15 +480,17 @@ void main() {
   testWidgets('an open offer holds other device changes and reopens', (
     tester,
   ) async {
+    const other = 'tablet-device-2';
     final gateway = OfferGateway()
+      ..more.add(TrustedDevice('3' * 64, '4' * 64, other, const ['view']))
       ..offerSent = SentManagerOffer(device, OfferGateway.expires, false)
       ..steps.add(
         const ManagerOfferProgress(ManagerOfferState.added, device: device),
       );
     await launch(tester, gateway, 'account');
-    expect(find.text('Manager offer to $device'), findsOneWidget);
+    await openDevice(tester, other);
+    expect(offerRow, findsOneWidget);
     expect(find.text('Waiting for the device to accept.'), findsOneWidget);
-    await openTrustedDevices(tester);
     for (final label in [
       'Control agents',
       'Manage devices and account access',
@@ -489,11 +503,9 @@ void main() {
           .onPressed,
       isNull,
     );
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('open-manager-offer')),
-    );
+    await tester.ensureVisible(offerRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('open-manager-offer')));
+    await tester.tap(offerRow);
     await tester.pumpAndSettle();
     expect(gateway.calls, ['check']);
     expect(find.text('Manager added'), findsOneWidget);
@@ -509,15 +521,14 @@ void main() {
         const ManagerOfferProgress(ManagerOfferState.added, device: device),
       );
     await launch(tester, gateway, 'account');
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('open-manager-offer')),
-    );
+    await openSecurity(tester);
+    await tester.ensureVisible(offerRow);
     await tester.pumpAndSettle();
     gateway.refuse = const GatewayFailure(
       'manager_offer_failed',
       "Couldn't check the offer. Check the connection and try again.",
     );
-    await tester.tap(find.byKey(const ValueKey('open-manager-offer')));
+    await tester.tap(offerRow);
     await tester.pump();
     await tester.pump();
     expect(gateway.calls, ['check']);
@@ -535,7 +546,7 @@ void main() {
   ) async {
     final gateway = OfferGateway();
     await launch(tester, gateway, 'account');
-    await openTrustedDevices(tester);
+    await openDevice(tester);
     await tester.tap(switchFor('Control agents'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['role control false']);
@@ -551,17 +562,17 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('an offered phone sees a notice on Manager Access', (
-    tester,
-  ) async {
+  testWidgets('an offered phone sees a notice in Devices', (tester) async {
     final gateway = OfferGateway()
       ..managesList = false
       ..received = true;
     await launch(tester, gateway, 'account');
+    await openSecurity(tester);
     expect(
       find.text('A manager offered this phone manager access.'),
       findsOneWidget,
     );
+    expect(find.text('Accept manager access'), findsOneWidget);
     gateway
       ..received = false
       ..emit();
@@ -570,6 +581,7 @@ void main() {
       find.text('A manager offered this phone manager access.'),
       findsNothing,
     );
+    expect(find.text('Ask to be a manager'), findsOneWidget);
     await gateway.dispose();
   });
 }

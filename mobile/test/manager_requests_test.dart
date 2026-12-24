@@ -2,7 +2,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway, launch, tapTab;
+import 'open_target_test.dart' show ManagerGateway, launch, openSecurity;
 
 final _id = 'A' * 43;
 final _other = 'B' * 43;
@@ -82,10 +82,10 @@ void main() {
     expect(find.text('No approvals waiting'), findsOneWidget);
   });
 
-  testWidgets('Account opens the reviewer only on a manager', (tester) async {
+  testWidgets('Devices opens the reviewer only on a manager', (tester) async {
     final gateway = _ReviewGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester);
     final tile = find.byKey(const ValueKey('review-manager-requests'));
     await tester.ensureVisible(tile);
     await tester.tap(tile);

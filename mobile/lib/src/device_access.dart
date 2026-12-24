@@ -262,8 +262,11 @@ Future<void> showDeviceAccess(
 /// This phone's name as Station and new device-list entries show it, with a
 /// rename action.
 class DeviceNameRow extends StatelessWidget {
-  const DeviceNameRow({super.key, required this.controller});
+  const DeviceNameRow({super.key, required this.controller, this.noteBelow});
   final WorkspaceController controller;
+
+  /// The page's title row, which the saved note sits under.
+  final GlobalKey? noteBelow;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -282,7 +285,7 @@ class DeviceNameRow extends StatelessWidget {
           icon: const Icon(Icons.edit_outlined),
           onPressed: controller.busy
               ? null
-              : () => _renameDevice(context, controller),
+              : () => _renameDevice(context, controller, noteBelow),
         ),
       ],
     ),
@@ -292,6 +295,7 @@ class DeviceNameRow extends StatelessWidget {
 Future<void> _renameDevice(
   BuildContext context,
   WorkspaceController controller,
+  GlobalKey? noteBelow,
 ) async {
   var input = controller.snapshot?.deviceName ?? '';
   String? message;
@@ -348,5 +352,7 @@ Future<void> _renameDevice(
       },
     ),
   );
-  if (saved == true && context.mounted) showNote(context, 'Device name saved');
+  if (saved == true && context.mounted) {
+    showNote(context, 'Device name saved', below: noteBelow);
+  }
 }

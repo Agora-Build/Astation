@@ -3,7 +3,8 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway, launch, tapTab;
+import 'open_target_test.dart'
+    show ManagerGateway, launch, openSecurity, securityRow, tapTab;
 
 const _kid = '0a1b2c3d';
 const _rotated = 'ffee0011';
@@ -111,12 +112,12 @@ void main() {
     KeyStatus(KeyStatusState.unavailable),
   ];
 
-  testWidgets('Account shows the key status and nothing to turn on', (
+  testWidgets('Encryption shows the key status and nothing to turn on', (
     tester,
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.encryption);
     for (final status in statuses) {
       await _show(tester, gateway, status: status);
       await tester.ensureVisible(_statusTile);
@@ -145,7 +146,7 @@ void main() {
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.recovery);
     for (final status in statuses) {
       await _show(tester, gateway, status: status);
       expect(
@@ -182,7 +183,7 @@ void main() {
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.recovery);
     await tester.ensureVisible(_showTile);
     expect(_staleNote, findsNothing);
     expect(find.text('Recovers encrypted Atem data'), findsOneWidget);
@@ -207,12 +208,25 @@ void main() {
     expect(find.text(_stale), findsNothing);
   });
 
+  testWidgets('Account says to save a key that changed', (tester) async {
+    final gateway = _KeyGateway();
+    await launch(tester, gateway, null);
+    await tapTab(tester, 'Account');
+    final hint = find.descendant(
+      of: securityRow,
+      matching: find.text('Save new key'),
+    );
+    expect(hint, findsNothing);
+    await _show(tester, gateway, status: statuses[1], stale: true);
+    expect(hint, findsOneWidget);
+  });
+
   testWidgets('Leave rows behind shows only for rows left, on a manager', (
     tester,
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.encryption);
     for (final status in statuses) {
       await _show(tester, gateway, status: status);
       expect(_leaveTile, findsNothing, reason: status.text);
@@ -248,7 +262,7 @@ void main() {
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.encryption);
     await _show(tester, gateway, status: _rowsLeft);
     await tester.ensureVisible(_leaveTile);
     await tester.tap(_leaveTile);
@@ -285,7 +299,7 @@ void main() {
   testWidgets('one row reads as one', (tester) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
-    await tapTab(tester, 'Account');
+    await openSecurity(tester, SecurityTab.encryption);
     await _show(
       tester,
       gateway,

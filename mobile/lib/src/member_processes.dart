@@ -278,7 +278,7 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
                           decoration: InputDecoration(
                             labelText: 'Processes',
                             counterText: '',
-                            helperText: 'Find a phone’s slot and ID in Account → Device compatibility.',
+                            helperText: 'Find a phone’s slot and ID in Devices and Security → This Phone → Device compatibility.',
                             helperMaxLines: 2,
                             errorText: entries == null
                                 ? 'Use a unique slot and a valid process ID for each row.'
