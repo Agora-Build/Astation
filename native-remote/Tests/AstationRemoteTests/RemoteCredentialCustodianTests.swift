@@ -708,7 +708,10 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             kid: try XCTUnwrap(directory.entries.first { $0.scopeHmac == host }).kid, dirCounter: directory.counter)
         XCTAssertThrowsError(try credGrantRequest(log: log, signer: "mgr-1", grant: key,
             key: CredKey(kid: key.kid, key: Data(repeating: 1, count: 32)),
-            device: CredDevice(deviceId: "dev-1", devicePub: try CredVectors.devicePub())))
+            device: CredDevice(deviceId: "dev-1", devicePub: try CredVectors.devicePub()))) { error in
+            guard case AtemError.Credential("mismatch", let detail) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(detail, "a host scope's key is granted only to that host")
+        }
     }
 
     func testAHostVerifiedAfterTheWriteIsGrantedOnRequest() async throws {
