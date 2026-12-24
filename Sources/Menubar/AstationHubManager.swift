@@ -1093,9 +1093,9 @@ class AstationHubManager: ObservableObject {
             guard let self, let coordinator, self.accountRecovery === coordinator else { return false }
             return self.atemKeys.committed(kid: kid)
         }
-        coordinator.custodyHandover = { [weak self] log in
+        coordinator.custodyHandover = { [weak self] log, quiet in
             guard let self else { throw RemoteChannelError.staleLink }
-            return try await self.atemCustody.handover(log: log)
+            return try await self.atemCustody.handover(log: log, quiet: quiet)
         }
         coordinator.onLocalVerifierSlotChange = { [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator else { return }

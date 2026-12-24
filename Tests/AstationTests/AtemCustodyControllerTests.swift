@@ -463,6 +463,22 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertTrue(station.reads.isEmpty)
     }
 
+    /// The watcher's key round reads quietly: a copy that doesn't open is logged there, and shown when the owner
+    /// opened the manager window.
+    func testAQuietHandoverLogsACopyThatDoesntOpenInsteadOfShowingIt() async throws {
+        head = 6
+        station.copies = ["host-a": try object("key-check-other")]
+        _ = try await controller().handover(log: log())
+        guard notices.count == 1, case .hostCopyUnreadable("host-a", "key_check_mismatch")? = notices.first else {
+            return XCTFail("\(notices)")
+        }
+        notices = []
+        let quiet = try await controller().handover(log: log(), quiet: true)
+        XCTAssertNotNil(quiet)
+        XCTAssertEqual(station.reads.map(\.host), ["host-a", "host-a"])
+        XCTAssertTrue(notices.isEmpty, "\(notices)")
+    }
+
     func testTheLinkMessagesMatchAtemsShapes() throws {
         let id = "6f1c2b0e-4d1a-4c2b-9f3e-2a1b0c9d8e7f"
         guard case .custodyUnlockRequest(let custody) = try JSONDecoder().decode(AstationMessage.self, from: Data(

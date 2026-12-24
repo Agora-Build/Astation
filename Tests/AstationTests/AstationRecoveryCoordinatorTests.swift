@@ -9203,13 +9203,13 @@ extension AstationRecoveryCoordinatorTests {
         h.keys.nextGenerated = [next]
         let rotated = try await coordinator.rotateKey(on: [], manual: true)
         XCTAssertEqual(rotated, next.kid)
-        coordinator.custodyHandover = { _ in throw RemoteCustodianError.keyStoreUnavailable }
+        coordinator.custodyHandover = { _, _ in throw RemoteCustodianError.keyStoreUnavailable }
         do {
             try await coordinator.refreshManagerHandoffs(current: { true })
             XCTFail("the bridge wasn't read")
         } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
         XCTAssertEqual(station.handoff(phone.id), first)
-        coordinator.custodyHandover = { _ in nil }
+        coordinator.custodyHandover = { _, _ in nil }
         try await coordinator.refreshManagerHandoffs(current: { true })
         let resealed = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
         let rotatedLog = try station.snapshot()
@@ -9234,7 +9234,7 @@ extension AstationRecoveryCoordinatorTests {
         var reads = 0
 
         // A locked key store fails the promotion's handoff; the role is published and the promotion resumes.
-        coordinator.custodyHandover = { _ in throw RemoteCustodianError.keyStoreUnavailable }
+        coordinator.custodyHandover = { _, _ in throw RemoteCustodianError.keyStoreUnavailable }
         let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
         do {
             _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
@@ -9242,7 +9242,7 @@ extension AstationRecoveryCoordinatorTests {
         } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
         XCTAssertEqual(coordinator.pendingManagerPromotion, phone.id)
         XCTAssertNil(station.handoff(phone.id))
-        coordinator.custodyHandover = { _ in reads += 1; return handing }
+        coordinator.custodyHandover = { _, _ in reads += 1; return handing }
         let resumed = try await coordinator.resumeManagerPromotion(current: { true })
         XCTAssertEqual(resumed, phone.id)
         XCTAssertEqual(reads, 1)
@@ -9281,11 +9281,11 @@ extension AstationRecoveryCoordinatorTests {
         defer { ManagerPromotionHTTPStub.install(nil) }
         let coordinator = try h.coordinator(transport: promotionHTTP())
         // A copy left out makes the next refresh read custody again.
-        coordinator.custodyHandover = { _ in FixedHanding(bridging: .init(bridges: [], leftOut: [.init(host: "host-b", code: "list_behind")])) }
+        coordinator.custodyHandover = { _, _ in FixedHanding(bridging: .init(bridges: [], leftOut: [.init(host: "host-b", code: "list_behind")])) }
         let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
         _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
         var reading = false, released = false
-        coordinator.custodyHandover = { _ in
+        coordinator.custodyHandover = { _, _ in
             reading = true
             while !released { try await Task.sleep(nanoseconds: 2_000_000) }
             return nil
@@ -9304,6 +9304,171 @@ extension AstationRecoveryCoordinatorTests {
         try await handoffs.value
         let refreshedLog = try await list.value
         XCTAssertEqual(refreshedLog.head(), try station.snapshot().head())
+    }
+
+    /// A phone promoted to manager by this Mac, and the approval's handoff the Station holds for it.
+    private func promotedPhone(_ h: RecoveryCoordinatorHarness) async throws
+        -> (station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, handoff: Data) {
+        let (station, phone) = try await promotionStation(h)
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
+        _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+        return (station, phone, try XCTUnwrap(station.handoff(phone.id)))
+    }
+
+    /// The watcher's key round, with no window open: each other manager gets the keys once per list head and again
+    /// after the head changes, with no list read and no owner prompt. Custody is read quietly, once per head.
+    func testTheKeyRoundHandsTheKeysOncePerListHead() async throws {
+        let h = RecoveryCoordinatorHarness()
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let (station, phone, promoted) = try await promotedPhone(h)
+
+        // A relaunch remembers nothing: the first round sends, later ones at the same head don't.
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        var quiet: [Bool] = []
+        coordinator.custodyHandover = { _, flag in quiet.append(flag); return nil }
+        let release = station.holdNextEntriesRead()
+        defer { release() }
+        let prompts = h.ownerRequests.count, interactive = h.identityCryptography.signingCalls
+        try await coordinator.sendManagerKeys(current: { true })
+        let first = try XCTUnwrap(station.handoff(phone.id))
+        XCTAssertNotEqual(first, promoted)
+        let log = try station.snapshot()
+        func keys(_ handoff: Data, in log: MembershipLog) throws -> [String] {
+            try RemoteManagerHandoff(json: String(decoding: handoff, as: UTF8.self)).open(log: log, identity: phone.identity) {
+                enc, ciphertext, info, aad in
+                var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                    info: info, encapsulatedKey: enc)
+                return try recipient.open(ciphertext, authenticating: aad)
+            }.keys.map(\.kid)
+        }
+        XCTAssertEqual(try keys(first, in: log), try XCTUnwrap(log.kBackup()).kids)
+        try await coordinator.sendManagerKeys(current: { true })
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(station.handoff(phone.id), first)
+        XCTAssertEqual(quiet, [true], "a handoff without this Mac's copies isn't read again by the round")
+        XCTAssertEqual(station.heldEntryReads(), 0, "the round reads no list")
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive + 1, "one handoff signature")
+        release()
+
+        // The manager window still reads it again, and alerts as before.
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(quiet, [true, false])
+
+        // A new head, here a rotated key: the next round sends again.
+        let next = rotationKey(0x31)
+        h.keys.nextGenerated = [next]
+        _ = try await coordinator.rotateKey(on: [], manual: true)
+        let rotated = try station.snapshot()
+        try await coordinator.sendManagerKeys(current: { true })
+        let second = try XCTUnwrap(station.handoff(phone.id))
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(try keys(second, in: rotated).first, next.kid)
+        XCTAssertEqual(quiet, [true, false, true])
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(station.handoff(phone.id), second)
+    }
+
+    /// The key round never takes the list: an operation the owner starts while it reads custody copies runs at once,
+    /// and the round seals nothing while one runs or a list change waits to be signed or answered.
+    func testTheKeyRoundNeverHoldsUpTheOwnerAndSkipsWhileAListChangeWaits() async throws {
+        let h = RecoveryCoordinatorHarness()
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let (station, phone, promoted) = try await promotedPhone(h)
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        var reading = false, released = false
+        coordinator.custodyHandover = { _, _ in
+            reading = true
+            while !released { try await Task.sleep(nanoseconds: 2_000_000) }
+            return nil
+        }
+        let round = Task { try await coordinator.sendManagerKeys(current: { true }) }
+        for _ in 0..<500 where !reading { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertTrue(reading)
+        _ = try await coordinator.credentialLog()
+
+        // A removal waiting for the owner's confirmation when the round comes back: nothing is sealed.
+        var confirming = false, answered = false
+        let removal = Task {
+            try await coordinator.removeTrustedDevice(phone.id, current: { true }) {
+                confirming = true
+                while !answered { try await Task.sleep(nanoseconds: 2_000_000) }
+                throw RemoteRecoveryError.confirmationRequired
+            }
+        }
+        for _ in 0..<500 where !confirming { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertTrue(confirming)
+        released = true
+        try await round.value
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(station.handoff(phone.id), promoted)
+
+        // Cancelled: the next round sends.
+        answered = true
+        do { try await removal.value; XCTFail("not confirmed") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        try await coordinator.sendManagerKeys(current: { true })
+        let sent = try XCTUnwrap(station.handoff(phone.id))
+        XCTAssertNotEqual(sent, promoted)
+
+        // A signed removal whose answer was lost stays saved across a relaunch, and the round waits for it.
+        station.loseNextAppendReply()
+        do { try await coordinator.removeTrustedDevice(phone.id, current: { true }) {}; XCTFail("reply lost") } catch {}
+        XCTAssertEqual(try coordinator.pendingDeviceRemoval(), phone.id)
+        let relaunched = try h.coordinator(transport: promotionHTTP())
+        relaunched.custodyHandover = { _, _ in XCTFail("nothing is read while a change waits"); return nil }
+        try await relaunched.sendManagerKeys(current: { true })
+        XCTAssertEqual(station.handoff(phone.id), sent)
+    }
+
+    /// A handoff replaces the one the Station holds, so a Mac that lacks a key the newest `k_backup` lists sends none,
+    /// from the key round or the manager window.
+    func testAMacMissingAListedKeySendsNoHandoff() async throws {
+        let h = RecoveryCoordinatorHarness()
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let (station, phone, promoted) = try await promotedPhone(h)
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        coordinator.custodyHandover = { _, _ in XCTFail("nothing is read for a handoff that isn't sent"); return nil }
+        let held = h.keys.keys
+        h.keys.keys = []
+        do { try await coordinator.sendManagerKeys(current: { true }); XCTFail("a key is missing") }
+        catch { XCTAssertEqual(error as? AstationKeyRotationError, .keysMissing) }
+        do { try await coordinator.refreshManagerHandoffs(current: { true }); XCTFail("a key is missing") }
+        catch { XCTAssertEqual(error as? AstationKeyRotationError, .keysMissing) }
+        XCTAssertEqual(station.handoff(phone.id), promoted)
+
+        h.keys.keys = held
+        coordinator.custodyHandover = nil
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertNotEqual(station.handoff(phone.id), promoted)
+    }
+
+    /// Only a Mac that manages the list, with another manager on it, has anything to send.
+    func testTheKeyRoundSendsNothingWhenThisMacManagesAloneOrNotAtAll() async throws {
+        for change in endsThisMacsManagement {
+            let h = RecoveryCoordinatorHarness()
+            defer { ManagerPromotionHTTPStub.install(nil) }
+            _ = try await h.coordinator().setup()
+            /// The relay's list committed on this Mac, then served over HTTP to a relaunched coordinator.
+            func relaunched(sends: Bool) async throws -> ManagerPromotionHTTPStub.Station {
+                let latest = try await h.coordinator().refreshCustodyMembership()
+                let station = ManagerPromotionHTTPStub.Station(log: latest)
+                ManagerPromotionHTTPStub.install(station)
+                let coordinator = try h.coordinator(transport: promotionHTTP())
+                coordinator.custodyHandover = { _, _ in XCTAssertTrue(sends, "\(change)"); return nil }
+                try await coordinator.sendManagerKeys(current: { true })
+                return station
+            }
+            let alone = try await relaunched(sends: false)
+            XCTAssertNil(alone.handoff("manager-b"))
+            let other = try await addSecondManager(harness: h)
+            let both = try await relaunched(sends: true)
+            XCTAssertNotNil(both.handoff("manager-b"))
+            try await append(change, harness: h, signer: "manager-b", identity: other)
+            let ended = try await relaunched(sends: false)
+            XCTAssertNil(ended.handoff("manager-b"), "\(change)")
+        }
     }
 
     /// Presence, the inbox round and seen are routine: no owner prompt and no interactive signature, signed by this

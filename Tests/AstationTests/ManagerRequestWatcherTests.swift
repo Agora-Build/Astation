@@ -19,6 +19,8 @@ private final class FakeManagerRequestSource: ManagerRequestSource {
     var next: ManagerRequestPoll = .inbox(due: [], listed: [])
     var presenceError: Error?
     var pollError: Error?
+    var keyRounds = 0
+    var keysError: Error?
     /// Holds an `active: false` report until cancelled, like a Station that doesn't answer.
     var hangAway = false
     /// Holds each inbox read until `release()`, like a Station slow to answer.
@@ -46,6 +48,11 @@ private final class FakeManagerRequestSource: ManagerRequestSource {
         if stallPolls { await withCheckedContinuation { stalled.append($0) } }
         if let pollError { throw pollError }
         return next
+    }
+
+    func sendManagerKeys(current: () -> Bool) async throws {
+        keyRounds += 1
+        if let keysError { throw keysError }
     }
 
     func release() {
@@ -256,6 +263,62 @@ final class ManagerRequestWatcherTests: XCTestCase {
         XCTAssertEqual(notifier.shown, [phone])
         XCTAssertEqual(notifier.removed, [])
         XCTAssertEqual(notifier.removedAll, 0)
+    }
+
+    /// The key round follows each inbox read that found this Mac managing, with no window open. The source sends
+    /// only what its list still owes, so asking every round costs nothing.
+    func testTheKeyRoundFollowsAnInboxReadAndNeverRunsWhilePausedBusyOrNotAManager() async {
+        let watcher = watcher()
+        await watcher.poll()
+        await watcher.poll()
+        XCTAssertEqual(source.keyRounds, 2)
+
+        source.next = .busy
+        await watcher.poll()
+        source.next = .inbox(due: [], listed: [])
+        source.manager = false
+        await watcher.poll()
+        source.manager = true
+        source.pollError = URLError(.timedOut)
+        await watcher.poll()
+        source.pollError = nil
+        scope = nil
+        await watcher.poll()
+        scope = "account-a"
+        await watcher.pause(.locked)?.value
+        await watcher.poll()
+        XCTAssertEqual(source.keyRounds, 2, "busy, not a manager, a failed read, signed out, locked")
+
+        watcher.resume(.locked)
+        await watcher.poll()
+        XCTAssertEqual(source.keyRounds, 3)
+    }
+
+    /// A key round that fails is tried again 20 s, 40 s, then every 80 s later, so it logs once and never every
+    /// round, while the inbox keeps its own 10 s. After an unlock it is tried at once.
+    func testAFailingKeyRoundBacksOffAloneWhileTheInboxIsReadEvery10Seconds() async {
+        let watcher = watcher()
+        source.keysError = AstationKeyRotationError.keysMissing
+        var tried: [Int] = []
+        func round(_ number: Int) async {
+            let rounds = source.keyRounds
+            let wait = await watcher.checkInbox()
+            XCTAssertEqual(wait, .seconds(10), "the inbox's pace is its own")
+            if source.keyRounds > rounds { tried.append(number) }
+        }
+        for number in 1...24 {
+            if number == 23 { source.keysError = nil }
+            await round(number)
+        }
+        XCTAssertEqual(tried, [1, 3, 7, 15, 23, 24])
+        XCTAssertEqual(source.polls, 24)
+
+        source.keysError = URLError(.timedOut)
+        await round(25)
+        await watcher.pause(.locked)?.value
+        watcher.resume(.locked)
+        await round(26)
+        XCTAssertEqual(tried, [1, 3, 7, 15, 23, 24, 25, 26])
     }
 
     func testWhenBothFailEachBacksOffAndNoticesStay() async {
