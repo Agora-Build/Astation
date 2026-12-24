@@ -941,7 +941,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       selectServer(environment: selected, station: savedStation(for: selected), reply: reply)
     case "renameDevice":
       guard args["context"] as? String == contextID, let name = args["name"] as? String else {
-        reply(FlutterError(code: "context_changed", message: "Open This device again.", details: nil)); return
+        reply(FlutterError(code: "context_changed", message: "Open This Phone again.", details: nil)); return
       }
       if let failure = renameDevice(name) { reply(failure); return }
       revision += 1
@@ -1480,7 +1480,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "inviteDevice":
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
             args["context"] as? String == contextID else {
-        reply(FlutterError(code: "context_changed", message: "Open Account again to add a trusted device.", details: nil))
+        reply(FlutterError(code: "context_changed", message: "Open Devices and Security again to add a device.", details: nil))
         return
       }
       presentEnrollment(reply, destination: .inviteDevice)

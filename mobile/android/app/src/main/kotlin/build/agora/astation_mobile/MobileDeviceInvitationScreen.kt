@@ -61,7 +61,7 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
                         return@coroutineScope "Access approved. Finish setup on the other device."
                     }
                     is MobileDeviceInvitations.Step.DeviceIdAlreadyUsed -> {
-                        val detail = "Device ID " + step.device + " was used on this list before. Check its access in Account > Trusted devices."
+                        val detail = "Device ID " + step.device + " was used on this list before. Check its access in Account > Devices and Security."
                         if (review("Device ID already used", detail, "Close invitation")) manager.cancel()
                         return@coroutineScope null
                     }

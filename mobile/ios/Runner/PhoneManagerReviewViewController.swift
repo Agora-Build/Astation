@@ -174,7 +174,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
           show("The request expired. On the requesting device, tap Request Manager Access for a new code. Then tap Check again.",
             again: "Check again")
         } else {
-          show("No pending requests. On the other device, open Account > Manager Access and tap Request Manager Access. When it shows a code, tap Check again.",
+          show("No pending requests. On the other device, open Account > Devices and Security, tap Ask to be a manager, then Request Manager Access. When it shows a code, tap Check again.",
             again: "Check again")
         }
         preferred = nil
@@ -298,7 +298,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
         case .approved where entered == nil:
           show("\(review.name) is already a manager of this account, so it wasn't denied.", again: "Check for other requests")
         case .approved:
-          show("Manager added. On \(review.name), open Account and tap Finish Manager Setup.", again: "Check for other requests")
+          show("Manager added. On \(review.name), open Account > Devices and Security and tap Finish Manager Setup.", again: "Check for other requests")
         case .denied: show("Request denied. \(review.name) can request access again from Account.", again: "Check for other requests")
         case .cancelled: show("\(review.name) cancelled its request.", again: "Check for other requests")
         default: show("Check the request's status. Tap Check again for current requests.", again: "Check again")

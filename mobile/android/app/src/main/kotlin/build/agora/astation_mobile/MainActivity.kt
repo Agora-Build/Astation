@@ -614,7 +614,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "renameDevice" -> {
                 val name = call.argument<String>("name")
                 if (call.argument<String>("context") != contextId || name == null) {
-                    result.error("context_changed", "Open This device again.", null); return
+                    result.error("context_changed", "Open This Phone again.", null); return
                 }
                 if (!MobilePhoneName.save(this, name)) {
                     result.error("invalid_name", "Use a shorter name, without tabs, line breaks or other control characters.", null)
@@ -1362,7 +1362,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = call.argument<String>("context")
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             !foreground || !managerSetupAvailable || !deviceInvitationAvailable || managerJob != null) {
-            result.error("context_changed", "Refresh Account to add a trusted device.", null)
+            result.error("context_changed", "Open Devices and Security again to add a device.", null)
             return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
@@ -1474,7 +1474,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun managerRequestName(): String = MobilePhoneName.current(this)
 
     /**
-     * Account > Manager Access on a phone that doesn't manage, or a promoted one finishing setup. A saved answer or an
+     * Devices and Security > Devices on a phone that doesn't manage, or a promoted one finishing setup. A saved answer or an
      * open offer to this phone shows the offer; otherwise, or once an accepted offer's role arrives, the phone's own
      * request and its activation.
      */
@@ -1941,7 +1941,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    /** Account > Trusted devices on a manager phone: offer a device manager access, as the Mac does. */
+    /** Devices and Security > Devices on a manager phone: offer a device manager access, as the Mac does. */
     private fun offerManagerAccess(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
