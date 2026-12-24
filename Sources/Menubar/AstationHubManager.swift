@@ -1244,12 +1244,6 @@ class AstationHubManager: ObservableObject {
                 guard let self else { throw AccountLoginError.signInRequired }
                 return try await self.accountAuth.accessToken(relayURL: relay)
             }
-        },
-        reportedHosts: { [weak self] project in
-            guard let self else { return [] }
-            return self.credentialProjectReports.values.filter { report in
-                report.account == self.e2eDataAccount && report.projects.contains { $0.lowercased() == project }
-            }.map(\.deviceId)
         })
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
     @MainActor private(set) lazy var atemKeys = AtemKeyController(environment: keyEnvironment())
