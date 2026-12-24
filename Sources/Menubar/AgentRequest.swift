@@ -1,0 +1,218 @@
+import Foundation
+
+/// What an agent on a host asks the owner for: access to a credential or a connection it sees by name, or something
+/// that isn't in the list.
+struct AgentRequest: Equatable, Identifiable {
+    enum Kind: Equatable {
+        /// Access to a named value.
+        case credential
+        /// Access to what a connection brings.
+        case connection
+        /// A message to `astation`, for something that has no name yet.
+        case need
+    }
+
+    /// The owner's answer, as Atem writes it.
+    enum Answer: String, CaseIterable {
+        case session, repo, project, host, global, denied
+    }
+
+    /// What the host says of an answer. `ended`: the request already had an answer, or it ended.
+    enum Outcome: Equatable {
+        case recorded, ended
+    }
+
+    /// The request's id, or the message's.
+    let id: String
+    let kind: Kind
+    /// A reference, a service or an App ID, as the agent wrote it. A message has none.
+    var ref = ""
+    /// The agent's reason, or its message.
+    let why: String
+    /// The host it came from.
+    let host: String
+    /// The asking session. None from a terminal.
+    var session: String?
+    /// The session's agent: "Claude Code".
+    var agent: String?
+    /// The session's project and repo, when it has them.
+    var project: String?
+    var repo: String?
+    let createdAt: Date
+    /// A day after it was made. A message has none.
+    var expiresAt: Date?
+
+    /// "Claude Code on Genie". From a terminal, the host alone.
+    func who(hosts: [ProjectHost]) -> String {
+        let host = hosts.first { $0.id == self.host }?.name ?? self.host
+        return agent.map { "\($0) on \(host)" } ?? host
+    }
+
+    /// "Claude Code on Genie asks for NPM_TOKEN", "Claude Code on Truck needs something"
+    func title(hosts: [ProjectHost]) -> String {
+        who(hosts: hosts) + (kind == .need ? " needs something" : " asks for \(ref)")
+    }
+
+    var quote: String { "“\(why)”" }
+
+    /// Where an approval writes the credential's row. This session's is in the asking host's scope and names the
+    /// session. nil for a denial, and for a choice the request carries nothing for.
+    func place(_ answer: Answer) -> ConnectionPlace? {
+        switch answer {
+        case .session: return session == nil ? nil : .host(host)
+        case .repo: return repo.map { .repo($0) }
+        case .project: return project.map { .project($0) }
+        case .host: return .host(host)
+        case .global: return .global
+        case .denied: return nil
+        }
+    }
+}
+
+/// How agents' requests are read and answered.
+struct AgentRequestStore {
+    /// The open requests and messages to Astation on the account's hosts, oldest first, each with its kind.
+    var read: () async throws -> [AgentRequest]
+    /// An approval writes the credential where `request.place(answer)` says, confirmed with one Touch ID that shows
+    /// `reason`, and then tells the host. One the owner doesn't confirm throws `CancellationError`. A denial has no
+    /// reason and no Touch ID.
+    var answer: (_ request: AgentRequest, _ answer: AgentRequest.Answer, _ reason: String?) async throws -> AgentRequest.Outcome
+    /// A message back to the session that said what it needs.
+    var reply: (_ request: AgentRequest, _ text: String) async throws -> Void
+}
+
+/// The open requests, for the two pages that show them and the sidebar's counts.
+@MainActor
+final class AgentRequests: ObservableObject {
+    enum Page {
+        case connections, credentials
+    }
+
+    @Published private(set) var open: [AgentRequest] = []
+    @Published private(set) var busy = false
+    /// Why the last answer didn't go.
+    @Published var failure: String?
+    private let store: AgentRequestStore
+
+    init(store: AgentRequestStore) {
+        self.store = store
+    }
+
+    /// Connections has the requests for a connection, and Credentials the rest.
+    func on(_ page: Page) -> [AgentRequest] {
+        open.filter { ($0.kind == .connection) == (page == .connections) }
+    }
+
+    /// What the sidebar puts on the page's item.
+    func count(on page: Page) -> Int { on(page).count }
+
+    /// A list that can't be read stays as it was.
+    func read() async {
+        if let requests = try? await store.read() { open = requests }
+    }
+
+    /// Approve where `answer` says, or deny.
+    func answer(_ request: AgentRequest, _ answer: AgentRequest.Answer, reason: String?) async {
+        await send(request) { _ = try await self.store.answer(request, answer, reason) }
+    }
+
+    func reply(_ request: AgentRequest, _ text: String) async {
+        await send(request) { try await self.store.reply(request, text) }
+    }
+
+    /// The request leaves the list once its answer went, or the host says it had ended. One the owner doesn't
+    /// confirm stays open.
+    private func send(_ request: AgentRequest, _ answer: () async throws -> Void) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await answer()
+            open.removeAll { $0.id == request.id }
+        } catch is CancellationError {} catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// Review…: where the access applies, or Deny.
+struct AgentRequestReview: Equatable {
+    struct Choice: Equatable, Identifiable {
+        let answer: AgentRequest.Answer
+        let title: String
+        let detail: String
+        /// What Touch ID shows.
+        let reason: String
+        var id: AgentRequest.Answer { answer }
+    }
+
+    static let label = "Choose the scope"
+
+    let title: String
+    /// Who asks. The text starts with it.
+    let who: String
+    let text: String
+    /// Only what the request carries enough for.
+    let choices: [Choice]
+    let hint: String
+
+    /// This session is picked first. A request with no session waits for a choice.
+    var initial: AgentRequest.Answer? { choices.first { $0.answer == .session }?.answer }
+
+    init(_ request: AgentRequest, projects: [AccountProject], hosts: [ProjectHost]) {
+        let who = request.who(hosts: hosts), value = request.kind == .credential
+        let project = projects.first { $0.id == request.project }
+        title = "Let agents use \(request.ref)?"
+        self.who = who
+        text = who + " asks for it" + (project.map { " while working in \($0.name)" } ?? "") + ". In its words: \(request.quote)"
+        hint = (value ? "With access, an agent can also read the value. " : "Agents never see its key. ")
+            + "With any other choice than this session, every agent there can use it until you remove it."
+        choices = AgentRequest.Answer.allCases.compactMap { answer in
+            guard let place = request.place(answer) else { return nil }
+            let name = ScopedList.name(place, projects: projects, hosts: hosts)
+            let detail = ScopedList.who(place, kind: .credential, projects: projects, hosts: hosts)
+            let reason = "let agents use \(request.ref) in \(name)"
+            switch answer {
+            case .session:
+                return Choice(answer: answer, title: "This session", detail: "Only \(who), until it stops",
+                    reason: "let \(who) use \(request.ref) until it stops")
+            case .repo:
+                return Choice(answer: answer, title: "This Git repo: \(name)", detail: value ? detail : "Agents working in this repo",
+                    reason: reason)
+            case .project:
+                // A project this Mac doesn't have can't be named.
+                return project == nil ? nil : Choice(answer: answer, title: "This project: \(name)", detail: detail, reason: reason)
+            case .host: return Choice(answer: answer, title: "This host: \(name)", detail: detail, reason: reason)
+            case .global: return Choice(answer: answer, title: "Every host", detail: detail, reason: reason)
+            case .denied: return nil
+            }
+        }
+    }
+}
+
+/// Reply…, and what Add Credential… says, to an agent that needs something.
+enum AgentReply {
+    static let placeholder = "e.g. Use the GitHub registry instead"
+    static let hint = "It goes to that agent’s chat. Never put a password or key here. Use Add Credential… instead."
+    static let empty = "Write a message first."
+
+    /// "Reply to Claude Code on Truck"
+    static func title(_ request: AgentRequest, hosts: [ProjectHost]) -> String { "Reply to " + request.who(hosts: hosts) }
+
+    /// The message to send. nil when nothing is written.
+    static func text(_ input: String) -> String? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// What the agent is told once the credential it needed is saved: "DOCKER_HUB_TOKEN was added for the project
+    /// truck-genie".
+    static func added(_ item: ScopedItem, projects: [AccountProject], hosts: [ProjectHost]) -> String {
+        let name = ScopedList.name(item.scope, projects: projects, hosts: hosts)
+        switch item.scope {
+        case .repo: return "\(item.name) was added for the Git repo \(name)"
+        case .project: return "\(item.name) was added for the project \(name)"
+        case .host: return "\(item.name) was added for the host \(name)"
+        case .global: return "\(item.name) was added for every host"
+        }
+    }
+}

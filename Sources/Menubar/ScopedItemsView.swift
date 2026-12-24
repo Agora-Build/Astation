@@ -1,0 +1,361 @@
+import SwiftUI
+
+/// Settings › Credentials: every credential on the account, by scope.
+struct AccountCredentialsView: View {
+    let projects: [AccountProject]
+    /// Every paired host.
+    let hosts: [ProjectHost]
+    /// What the Connections page lists, for the rows above the named values.
+    var connections: [AccountConnection] = []
+    let store: ScopedItemStore
+    var requests: AgentRequests?
+    var showConnections: () -> Void = {}
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Credentials").font(.system(size: 20, weight: .semibold))
+                ScopedItemsView(kind: .credential, projects: projects, hosts: hosts, connections: connections, store: store,
+                    requests: requests, showConnections: showConnections)
+            }
+            .padding(.horizontal, 24).padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The one list of credentials, facts or vaults by scope: what a project's agents can use, or with no project
+/// everything on the account.
+struct ScopedItemsView: View {
+    let kind: ScopedItem.Kind
+    var project: AccountProject?
+    let projects: [AccountProject]
+    /// Every paired host.
+    let hosts: [ProjectHost]
+    var connections: [AccountConnection] = []
+    let store: ScopedItemStore
+    /// Agents' requests for a named value or for something new, above the account's list.
+    var requests: AgentRequests?
+    var showConnections: () -> Void = {}
+
+    /// nil until the list is read.
+    @State private var items: [ScopedItem]?
+    @State private var filter: String?
+    @State private var sheet: ScopePick?
+    /// The agent that needs what Add Credential… is open for.
+    @State private var need: AgentRequest?
+    @State private var busy = false
+    /// Why the list couldn't be read.
+    @State private var unread: String?
+    @State private var failure: String?
+
+    var body: some View {
+        let connected = kind == .credential && filter == nil
+            ? ScopedList.connected(connections, in: project, projects: projects, hosts: hosts) : []
+        VStack(alignment: .leading, spacing: 18) {
+            lead
+            if let requests {
+                AgentRequestRows(requests: requests, page: .credentials, projects: projects, hosts: hosts,
+                    addCredential: busy || items == nil ? nil : { request in
+                        sheet = ScopePick(.add(.credential), in: project, projects: projects, hosts: hosts)
+                        need = request
+                    })
+            }
+            if !connected.isEmpty { connectedSection(connected) }
+            VStack(alignment: .leading, spacing: 8) {
+                if !connected.isEmpty { Text(ScopedList.named).font(.headline) }
+                if let unread {
+                    Text(unread).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if let items {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(ScopedList.groups(kind, items, in: project, projects: projects, hosts: hosts, filter: filter),
+                            content: group)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await read() }
+        .task { await requests?.read() }
+        .sheet(item: $sheet, onDismiss: { need = nil }) { pick in ScopedItemSheet(pick: pick, items: items ?? [], save: save) }
+        .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(failure ?? "") }
+    }
+
+    private var lead: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(project.map { kind.lead(project: $0.name) } ?? ScopedList.allCredentials)
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            // The button goes under the filter when one line can't hold both.
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    filterPicker.fixedSize()
+                    Spacer()
+                    addButton
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    filterPicker
+                    addButton
+                }
+            }
+        }
+    }
+
+    private var filterPicker: some View {
+        Picker("Scope", selection: $filter) {
+            ForEach(ScopedList.filters, id: \.label) { Text($0.label).tag($0.scope) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private var addButton: some View {
+        HStack {
+            if busy { ProgressView().controlSize(.small) }
+            Button(kind.addButton) { sheet = ScopePick(.add(kind), in: project, projects: projects, hosts: hosts) }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || items == nil)
+        }
+    }
+
+    private func connectedSection(_ connected: [ScopedList.Connected]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(ScopedList.fromConnections).font(.headline)
+                Spacer()
+                Text(ScopedList.connectionsNote).font(.caption).foregroundStyle(.secondary)
+            }
+            GroupBox {
+                rows(connected) { item in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(item.title).fontWeight(.medium).lineLimit(1)
+                                ForEach(item.pills, id: \.self) { pill($0, accent: $0 == "Default") }
+                            }
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Show Connection", action: showConnections).controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    private func group(_ group: ScopedList.Group) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                pill(ScopedList.label(group.scope), accent: group.scope.scope == "project")
+                Text(group.title).font(.headline).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(group.who).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            GroupBox {
+                if group.rows.isEmpty {
+                    Text(ScopedList.nothing).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(8)
+                } else {
+                    rows(group.rows, row: row)
+                }
+            }
+        }
+    }
+
+    private func row(_ row: ScopedList.Row) -> some View {
+        let item = row.item
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                // A fact's sentence wraps. A credential's name is one word.
+                Text(item.name).fontWeight(.medium).strikethrough(row.unused)
+                    .foregroundStyle(row.unused ? Color.secondary : Color.primary)
+                    .lineLimit(kind == .credential ? 1 : nil).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(row.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let service = item.service { pill(service, accent: false) }
+            if item.isDefault { pill("Default", accent: true) }
+            Menu {
+                Button("Change Scope…") { sheet = ScopePick(.move(item), in: project, projects: projects, hosts: hosts) }
+                Button("Copy To…") { sheet = ScopePick(.copy(item), in: project, projects: projects, hosts: hosts) }
+                if let service = item.service, !item.isDefault {
+                    Button("Make Default for \(service)") { save(.makeDefault(item), ScopedList.defaultReason(item)) }
+                }
+                Divider()
+                Button(kind.deleteButton, role: .destructive) {
+                    save(.delete(item), ScopedList.deleteReason(item, projects: projects, hosts: hosts))
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(busy)
+            .accessibilityLabel("More for \(item.name)")
+        }
+    }
+
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { Divider() }
+                row(item).padding(.vertical, 6).padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func pill(_ text: String, accent: Bool) -> some View {
+        Text(text).font(.caption2.weight(.semibold))
+            .foregroundStyle(accent ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 7).padding(.vertical, 1)
+            .background((accent ? Color.accentColor : Color.secondary).opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+
+    private func read() async {
+        do {
+            items = try await store.read(kind)
+            unread = nil
+        } catch is CancellationError {} catch {
+            unread = error.localizedDescription
+        }
+    }
+
+    /// The sheet closes. A credential waits for the owner's Touch ID; a fact or a vault is saved at once. An agent
+    /// that needed the new credential is told it's there.
+    private func save(_ change: ScopedChange, _ reason: String?) {
+        let need = need
+        sheet = nil
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await store.save(change, reason)
+                if let need, case .add(let item, _) = change {
+                    await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
+                }
+                await read()
+            } catch is CancellationError {} catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Add, Change Scope… and Copy To…: a new item's fields, and one scope to pick.
+struct ScopedItemSheet: View {
+    let pick: ScopePick
+    /// The account's items of the same kind.
+    let items: [ScopedItem]
+    let save: (ScopedChange, String?) -> Void
+    @State private var name = ""
+    @State private var value = ""
+    @State private var description = ""
+    @State private var service = ""
+    /// The row picked.
+    @State private var scope: String?
+    /// Each row's choice.
+    @State private var chosen: [String: ConnectionPlace]
+    @State private var refusal: String?
+
+    init(pick: ScopePick, items: [ScopedItem], save: @escaping (ScopedChange, String?) -> Void) {
+        self.pick = pick
+        self.items = items
+        self.save = save
+        _scope = State(initialValue: pick.initial)
+        _chosen = State(initialValue: Dictionary(uniqueKeysWithValues: pick.rows.compactMap { row in row.initial.map { (row.scope, $0) } }))
+    }
+
+    private var place: ConnectionPlace? { scope.flatMap { chosen[$0] } }
+
+    /// Change Scope… has nothing to save until another scope is picked.
+    private var unchanged: Bool {
+        if case .move(let item) = pick.mode { return item.scope == place }
+        return false
+    }
+
+    var body: some View {
+        ProjectSheet(title: pick.title, text: pick.text, note: pick.note, refusal: refusal) {
+            if case .add(let kind) = pick.mode { fields(kind) }
+            field("Scope") {
+                GroupBox {
+                    VStack(spacing: 0) {
+                        ForEach(Array(pick.rows.enumerated()), id: \.element.id) { index, row in
+                            if index > 0 { Divider() }
+                            scopeRow(row).padding(.vertical, 5).padding(.horizontal, 4)
+                        }
+                    }
+                }
+            }
+        } actions: {
+            Button(pick.button) {
+                guard let place else { return }
+                switch pick.edit(name: name, value: value, description: description, service: service, to: place, among: items) {
+                case .save(let change, let reason): save(change, reason)
+                case .refused(let why): refusal = why
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(place == nil || unchanged)
+        }
+    }
+
+    @ViewBuilder private func fields(_ kind: ScopedItem.Kind) -> some View {
+        switch kind {
+        case .credential:
+            field("Name") { TextField("e.g. FISH_AUDIO_API_KEY", text: $name) }
+            field("Value") { SecureField("", text: $value).accessibilityLabel("Value") }
+            field("Description") { TextField(ConnectionDescription.placeholder, text: $description) }
+            field("Service (optional)") {
+                TextField("e.g. Fish Audio", text: $service)
+                Text(ScopePick.serviceHint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        case .fact:
+            field("Fact") { TextField("One short, lasting fact", text: $name) }
+        case .vault:
+            field("What it’s for") { TextField("e.g. Release notes draft", text: $name) }
+        }
+    }
+
+    private func scopeRow(_ row: ScopePick.Row) -> some View {
+        let picked = scope == row.scope
+        return HStack(spacing: 10) {
+            Button { scope = row.scope } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: picked ? "circle.inset.filled" : "circle")
+                        .foregroundStyle(picked ? Color.accentColor : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text(row.choices.first { $0.place == chosen[row.scope] }?.who ?? row.empty)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            if row.menu, let initial = row.initial {
+                // Choosing from a row's menu picks the row.
+                Picker(row.title, selection: Binding(get: { chosen[row.scope] ?? initial },
+                    set: { chosen[row.scope] = $0; scope = row.scope })) {
+                    ForEach(row.choices) { Text($0.name).tag($0.place) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 190, alignment: .trailing)
+                .fixedSize()
+            }
+        }
+        .disabled(row.choices.isEmpty)
+    }
+
+    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            content()
+        }
+    }
+}
