@@ -3166,11 +3166,12 @@ async fn handle_ws(
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
-                                // Before the link is published, so a read that sees it finds its network.
-                                recovery.record_host_link(&binding, permit.ip()).await;
-                                let exposed = hub
-                                    .publish_host_route(&binding, Some(disposition["verdict"].to_string()))
-                                    .await;
+                                // Beside the publication, never in front of it: a caller that sees the
+                                // binding may open a channel at once.
+                                let (_, exposed) = tokio::join!(
+                                    recovery.record_host_link(&binding, permit.ip()),
+                                    hub.publish_host_route(&binding, Some(disposition["verdict"].to_string())),
+                                );
                                 if let Some(Ok(AtemJoin::Joined { owner, .. })) = exposed {
                                     if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
                                     carrier_a = true;
