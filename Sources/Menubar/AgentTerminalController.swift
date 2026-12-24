@@ -1,31 +1,57 @@
 import AppKit
 import SwiftUI
 
-/// One addressed terminal window. Closing it releases the view, not the agent.
-final class RemoteControlWindowController: NSObject, NSWindowDelegate {
-    private var window: NSWindow?
+/// The terminal, prompts and control lease of the one agent the Agents window has open.
+/// Closing it releases the view and the lease, not the agent.
+final class AgentTerminalController: NSObject, ObservableObject {
+    /// The Chat tab's message field, as the selected session allows it.
+    struct Composer: Equatable {
+        var editable = false
+        var canSend = false
+        var title = "Send"
+        var placeholder = "Message this agent"
+        var receipt = ""
+        var receiptID: String?
+    }
+    /// The agent whose page is open.
+    struct Opened: Equatable {
+        let clientID: String
+        let agentID: String
+        let kind: String
+        let name: String
+    }
+    /// The session Chat and Tasks read, once the host lists it.
+    struct OpenSession: Equatable {
+        let clientID: String
+        let target: AtemSessionTarget
+    }
+
+    @Published private(set) var opened: Opened?
+    @Published private(set) var composer = Composer()
+    @Published private(set) var canStop = false
+    @Published private(set) var session: OpenSession?
+    /// What the Terminal tab shows, kept while an agent is open.
+    @Published private(set) var terminalView: NSView?
+    @Published var prompt = ""
+
     private let hubManager: AstationHubManager
+    private var isOpen = false
+    private var hostName = "Atem"
+    private var agentID: String?
     private var targetClientId: String?
     private var targetAtemId: String?
     private var renderer: RemoteTerminalRenderer?
     private var timeoutTimer: Timer?
-    private let targetLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let modeLabel = NSTextField(labelWithString: "VIEWING")
     private let sessionPicker = NSPopUpButton()
     private var viewButton: NSButton!
     private var controlButton: NSButton!
     private var releaseButton: NSButton!
-    private var activityButton: NSButton!
     private var modelButton: NSPopUpButton!
     private var displayedModels: [String] = []
     private var displayedModel: String?
-    private var activityWindow: NSWindow?
-    private var stopButton: NSButton!
     private var pasteAndGoButton: NSButton!
-    private let promptField = NSTextField()
-    private let receiptLabel = NSTextField(labelWithString: "")
-    private var sendPromptButton: NSButton!
     private var displayedSessions: [RemoteTerminalSession] = []
     private var lastInputEpoch = ""
     private var lastInputEnabled = false
@@ -83,53 +109,37 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func showWindow(clientId: String, agent: AtemAgentInfo?) {
-        closeActivity()
+    /// Opens `agent`'s session on `clientId`, viewing only. With no agent, the host's first terminal.
+    func open(clientId: String, agent: AtemAgentInfo?) {
         sessions.releaseAll()
         terminal.close()
         promptDraft = nil
-        promptField.stringValue = ""
+        prompt = ""
         targetClientId = clientId
         targetAtemId = hubManager.client(withId: clientId)?.atemId
+        agentID = agent?.id
         terminal.sessionClient = sessions
-        targetLabel.stringValue = hubManager.client(withId: clientId)?.label ?? "Atem"
-        if window == nil { createWindow() }
+        hostName = hubManager.client(withId: clientId)?.label ?? "Atem"
+        if terminalView == nil { createTerminalView() }
+        isOpen = true
+        opened = agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }
         sessions.start()
         terminal.open(preferredTerminalId: nil, preferredAgentId: agent?.id)
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        refresh()
     }
 
-    private func createWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Remote Terminal"
-        window.minSize = NSSize(width: 720, height: 420)
-        window.center()
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-        self.window = window
-
+    private func createTerminalView() {
         let content = NSView()
-        window.contentView = content
-        targetLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        targetLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        targetLabel.lineBreakMode = .byTruncatingMiddle
         sessionPicker.target = self
         sessionPicker.action = #selector(selectSession)
-        sessionPicker.toolTip = "Select the original Claude or Codex process on this Atem"
-        sessionPicker.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
-        let refreshButton = button("Refresh", symbol: "arrow.clockwise", action: #selector(refreshSessions))
-        let titleRow = NSStackView(views: [targetLabel, spacer(), sessionPicker, refreshButton])
-        titleRow.orientation = .horizontal
-        titleRow.spacing = 10
+        sessionPicker.controlSize = .small
+        sessionPicker.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        sessionPicker.toolTip = "This agent's processes on the host"
         modeLabel.font = .monospacedSystemFont(ofSize: 10, weight: .semibold)
         modeLabel.textColor = .secondaryLabelColor
         viewButton = button("View", symbol: "eye", action: #selector(viewSession))
         controlButton = button("Take Control", symbol: "keyboard", action: #selector(takeControl))
         releaseButton = button("Release", symbol: "keyboard.badge.ellipsis", action: #selector(releaseControl))
-        activityButton = button("Activity", symbol: "clock", action: #selector(showActivity))
-        activityButton.toolTip = "View this agent's messages, tools, approvals and request outcomes"
         modelButton = NSPopUpButton(frame: .zero, pullsDown: true)
         modelButton.controlSize = .small
         modelButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -138,25 +148,12 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         modelButton.isHidden = true
         pasteAndGoButton = button("Paste & Go", symbol: "arrow.turn.down.left", action: #selector(pasteAndGo))
         pasteAndGoButton.toolTip = "Paste the clipboard into the selected remote terminal and press Enter"
-        stopButton = button("Stop Agent", symbol: "stop.circle", action: #selector(stopAgent))
-        stopButton.toolTip = "Stop this original agent process on the remote machine"
-        let controls = NSStackView(views: [modeLabel, viewButton, controlButton, releaseButton, activityButton, modelButton, spacer(), pasteAndGoButton, stopButton])
+        let controls = NSStackView(views: [modeLabel, viewButton, controlButton, releaseButton, modelButton, sessionPicker, spacer(), pasteAndGoButton])
         controls.orientation = .horizontal
         controls.spacing = 8
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        promptField.placeholderString = "Send a prompt to this agent"
-        promptField.target = self
-        promptField.action = #selector(sendPrompt)
-        promptField.font = .systemFont(ofSize: 13)
-        sendPromptButton = button("Send", symbol: "arrow.up.circle.fill", action: #selector(sendPrompt))
-        let promptRow = NSStackView(views: [promptField, sendPromptButton])
-        promptRow.orientation = .horizontal
-        promptRow.spacing = 8
-        receiptLabel.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        receiptLabel.textColor = .secondaryLabelColor
-        receiptLabel.lineBreakMode = .byTruncatingTail
         let renderer = RemoteTerminalRenderer()
         self.renderer = renderer
         renderer.onAction = { [weak self, weak renderer] action in
@@ -167,30 +164,21 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
             guard let self, let renderer, self.renderer === renderer else { return }
             self.terminal.rendererFailed()
         }
-        for view in [titleRow, controls, renderer.webView, promptRow, receiptLabel, statusLabel] {
+        for view in [controls, renderer.webView, statusLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            titleRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            titleRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            titleRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            controls.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 12),
-            controls.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
-            controls.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
-            renderer.webView.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 14),
+            controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
+            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            renderer.webView.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 10),
             renderer.webView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             renderer.webView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            renderer.webView.bottomAnchor.constraint(equalTo: promptRow.topAnchor, constant: -12),
-            promptRow.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
-            promptRow.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
-            promptRow.bottomAnchor.constraint(equalTo: receiptLabel.topAnchor, constant: -6),
-            receiptLabel.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
-            receiptLabel.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
-            receiptLabel.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -6),
-            statusLabel.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
-            statusLabel.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
-            statusLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12)
+            renderer.webView.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -8),
+            statusLabel.leadingAnchor.constraint(equalTo: controls.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
+            statusLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8)
         ])
         if timeoutTimer == nil { timeoutTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.terminal.connectionChanged()
@@ -199,6 +187,29 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         lastInputEpoch = ""
         lastInputEnabled = false
         renderer.load()
+        terminalView = content
+    }
+
+    /// Leaves the agent: its view and this Mac's lease go, and the agent keeps running.
+    func close() {
+        guard isOpen else { return }
+        isOpen = false
+        opened = nil
+        terminal.close()
+        terminal.render = nil
+        sessions.releaseAll()
+        renderer = nil
+        terminalView = nil
+        displayedSessions = []
+        promptDraft = nil
+        publish(session: nil, composer: Composer(), canStop: false)
+    }
+
+    /// Only a real change reaches SwiftUI: this runs on every terminal and session event.
+    private func publish(session: OpenSession?, composer: Composer, canStop: Bool) {
+        if self.session != session { self.session = session }
+        if self.composer != composer { self.composer = composer }
+        if self.canStop != canStop { self.canStop = canStop }
     }
 
     private func button(_ title: String, symbol: String, action: Selector) -> NSButton {
@@ -222,9 +233,11 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
     }
 
     private func refresh() {
-        guard window != nil else { return }
-        if displayedSessions != terminal.sessions {
-            displayedSessions = terminal.sessions
+        guard isOpen, terminalView != nil else { return }
+        // A process that restarted is the same agent with another generation.
+        let listed = terminal.sessions.filter { agentID == nil || $0.agentId == agentID }
+        if displayedSessions != listed {
+            displayedSessions = listed
             sessionPicker.removeAllItems()
             for session in displayedSessions {
                 let name = session.provider == "claude" ? "Claude Code" : session.provider == "codex" ? "Codex" : session.provider
@@ -236,7 +249,7 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         }
         if let index = displayedSessions.firstIndex(where: { $0.id == terminal.session?.id }) { sessionPicker.selectItem(at: index) }
         else { sessionPicker.select(nil) }
-        sessionPicker.isEnabled = !displayedSessions.isEmpty
+        sessionPicker.isHidden = displayedSessions.count < 2
         let blockReason = targetClientId.flatMap { hubManager.remoteAccessBlockReason(for: $0) }
         let descriptor = terminal.session.flatMap { sessions.registry[$0.terminalId] }
         let signInNeeded = descriptor?.sign_in == "needed" && promptTarget != nil
@@ -250,15 +263,12 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
             && terminal.session.flatMap { sessions.target(sessionId: $0.terminalId, process: $0.generation) } != nil
         controlButton.isEnabled = terminal.canTakeControl
         releaseButton.isEnabled = terminal.canRelease
-        activityButton.isEnabled = promptTarget != nil
         refreshModel(descriptor)
-        stopButton.isEnabled = terminal.canInput
         pasteAndGoButton.isEnabled = terminal.canInput
         let supportsPrompts = terminal.session.flatMap { sessions.registry[$0.terminalId] }?.capabilities.contains("chat-v1") == true
         if let draft = promptDraft, let record = sessions.journal.snapshot.requests.first(where: { $0.requestId == draft.requestID }),
            record.receipt != nil || (record.refusal != nil && record.refusal?.code != "lease_held") {
-            if let receipt = record.receipt, receipt.state != .rejected,
-               promptField.stringValue == draft.text { promptField.stringValue = "" }
+            if let receipt = record.receipt, receipt.state != .rejected, prompt == draft.text { prompt = "" }
             promptDraft = nil
         }
         let refusedHolder = promptDraft.flatMap { draft in
@@ -268,17 +278,23 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         let canSend = supportsPrompts && sessions.canReviewApprovals && promptTarget != nil
             && (holdsControl || sessions.features.contains("chat.send_acquire"))
             && (promptTarget.flatMap { sessions.controlOwner(for: $0) }.map { $0 == "native" } != false)
-        promptField.isEnabled = canSend && promptDraft == nil
-        sendPromptButton.isEnabled = canSend && !confirmingTakeover && (promptDraft == nil || refusedHolder != nil)
-        sendPromptButton.title = refusedHolder != nil ? "Take over & Send" : "Send"
-        promptField.placeholderString = supportsPrompts ? "Send a prompt to this agent" : "Type or paste in this agent's terminal"
+        var composer = Composer(editable: canSend && promptDraft == nil,
+            canSend: canSend && !confirmingTakeover && (promptDraft == nil || refusedHolder != nil),
+            title: refusedHolder != nil ? "Take Over & Send" : "Send",
+            placeholder: supportsPrompts || terminal.session == nil ? "Message this agent"
+                : "This agent takes input in its terminal only",
+            receipt: sessions.status)
         if let receipt = sessions.latestReceipt, receipt.target.session_id == terminal.session?.terminalId,
            receipt.target.process_gen == terminal.session?.generation {
-            receiptLabel.stringValue = receipt.kind.capitalized + " - " + receipt.state.rawValue.replacingOccurrences(of: "_", with: " ")
+            composer.receipt = receipt.kind.capitalized + " - " + receipt.state.rawValue.replacingOccurrences(of: "_", with: " ")
                 + (receipt.detail.map { " - " + $0 } ?? "")
                 + (receipt.result.map { " - replies " + $0.replies + ($0.more ? " (more available)" : "") } ?? "")
-            receiptLabel.toolTip = receipt.request_id
-        } else { receiptLabel.stringValue = sessions.status; receiptLabel.toolTip = nil }
+            composer.receiptID = receipt.request_id
+        }
+        let open = promptTarget.flatMap { target in
+            sessions.context.map { OpenSession(clientID: $0.route.clientId, target: target) }
+        }
+        publish(session: open, composer: composer, canStop: terminal.canInput)
         if renderer?.isReady == true && (lastInputEnabled != terminal.canInput || lastInputEpoch != inputEpoch) {
             lastInputEnabled = terminal.canInput
             lastInputEpoch = inputEpoch
@@ -340,17 +356,17 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         refresh()
     }
 
-    @objc private func refreshSessions() { sessions.refresh(); terminal.refresh() }
-    @objc private func sendPrompt() {
+    /// Sends the Chat tab's message. A session another controller holds asks before taking over.
+    func send() {
         if let draft = promptDraft {
-            guard draft.target == promptTarget, let window,
+            guard draft.target == promptTarget, let window = terminalView?.window,
                   let refusal = sessions.journal.snapshot.requests.first(where: { $0.requestId == draft.requestID })?.refusal,
                   refusal.code == "lease_held", let holder = refusal.controller, !confirmingTakeover else { return }
             let alert = NSAlert()
             alert.messageText = "Take over and send?"
             alert.informativeText = "Controller \(holder.controller_session) currently holds this session (lease \(holder.lease_epoch)). Sending moves control to this Mac."
             alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Take over and Send")
+            alert.addButton(withTitle: "Take Over and Send")
             confirmingTakeover = true
             alert.beginSheetModal(for: window) { [weak self] result in
                 guard let self else { return }
@@ -363,7 +379,7 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
             }
             return
         }
-        let text = promptField.stringValue
+        let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let target = promptTarget else { return }
         let draft = PromptDraft(target: target, requestID: UUID().uuidString.lowercased(), text: text)
         promptDraft = draft
@@ -375,41 +391,18 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         if displayedSessions.indices.contains(index) {
             sessions.releaseAll()
             promptDraft = nil
-            promptField.stringValue = ""
+            prompt = ""
             terminal.select(displayedSessions[index])
         }
     }
     @objc private func viewSession() { terminal.view() }
     @objc private func takeControl() { terminal.takeControl() }
     @objc private func releaseControl() { terminal.release() }
-    @objc private func showActivity() {
-        guard let window, let clientID = sessions.context?.route.clientId, let target = promptTarget else { return }
-        if let activityWindow { activityWindow.makeKeyAndOrderFront(nil); return }
-        let content = AgentActivityView(hub: hubManager, clientID: clientID, target: target,
-            hostName: targetLabel.stringValue, onClose: { [weak self] in self?.closeActivity() })
-        let sheet = NSWindow(contentViewController: NSHostingController(rootView: content))
-        sheet.title = "Activity"
-        sheet.styleMask = [.titled, .resizable]
-        sheet.setContentSize(NSSize(width: 680, height: 600))
-        sheet.minSize = NSSize(width: 560, height: 360)
-        sheet.isReleasedWhenClosed = false
-        activityWindow = sheet
-        window.beginSheet(sheet) { [weak self, weak sheet] _ in
-            if self?.activityWindow === sheet { self?.activityWindow = nil }
-        }
-    }
-
-    private func closeActivity() {
-        guard let activityWindow else { return }
-        activityWindow.sheetParent?.endSheet(activityWindow)
-        activityWindow.orderOut(nil)
-        self.activityWindow = nil
-    }
-    @objc private func releaseForegroundControl() {
+    /// Another app in front, or the window in the Dock: this Mac stops holding the session.
+    @objc func releaseForegroundControl() {
         sessions.releaseAll()
         terminal.sessionStateChanged()
     }
-    func windowDidMiniaturize(_ notification: Notification) { releaseForegroundControl() }
     @objc private func pasteAndGo() { pasteClipboard(submit: true) }
     private func pasteClipboard(submit: Bool) {
         guard terminal.canInput, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
@@ -418,12 +411,13 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         } else { renderer?.paste(text, epoch: inputEpoch, submit: submit) }
     }
 
-    @objc private func stopAgent() {
-        guard terminal.canInput, let window, let session = terminal.session else { return }
+    /// Asks, then stops the agent's process on the host. Needs this Mac in control of its terminal.
+    func stopAgent() {
+        guard terminal.canInput, let window = terminalView?.window, let session = terminal.session else { return }
         let originalStream = terminal.stream
         let alert = NSAlert()
-        alert.messageText = "Stop \(session.provider == "claude" ? "Claude Code" : "Codex") on \(targetLabel.stringValue)?"
-        alert.informativeText = "This stops the original agent process. Closing or releasing this window keeps it running."
+        alert.messageText = "Stop \(session.provider == "claude" ? "Claude Code" : "Codex") on \(hostName)?"
+        alert.informativeText = "This stops the original agent process. Going back or releasing control keeps it running."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Stop Agent")
@@ -431,16 +425,5 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
             guard result == .alertSecondButtonReturn, let self, self.terminal.stream == originalStream else { return }
             self.terminal.stop()
         }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        closeActivity()
-        terminal.close()
-        terminal.render = nil
-        sessions.releaseAll()
-        renderer = nil
-        window = nil
-        displayedSessions = []
-        promptDraft = nil
     }
 }

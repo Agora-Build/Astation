@@ -352,9 +352,9 @@ final class RemoteTerminalController {
             if available.isEmpty {
                 status = "No shared terminal. On this host, run atem agent launch claude or codex."
             } else if session == nil {
-                status = "This agent's original terminal was not reported. Select a terminal explicitly."
+                status = "The host didn't report this agent's terminal. Go back and open the agent again."
             } else if previous != nil && session?.id != previous?.id {
-                status = "The previous process ended or restarted. Choose a terminal and View."
+                status = "The previous process ended or restarted. Choose View for the current one."
             } else { status = "Choose View to open a terminal." }
             if shouldView { view() }
         case .attached(let attached, let streamId):

@@ -1,12 +1,14 @@
 import AstationRemote
 import SwiftUI
 
+/// One agent's chat, or its tasks and request outcomes, as a tab of the agent page.
 struct AgentActivityView: View {
+    enum Part { case chat, tasks }
+
     @ObservedObject var hub: AstationHubManager
     let clientID: String
     let target: AtemSessionTarget
-    let hostName: String
-    let onClose: () -> Void
+    let part: Part
     @State private var work: RemoteHostWork?
     @State private var historyPageID: String?
     @State private var historyBefore: String?
@@ -22,120 +24,18 @@ struct AgentActivityView: View {
         let _ = hub.hostWorkRevision
         let client = self.client
         let snapshot = client?.activitySnapshot(target)
-        let history = historyPageID.flatMap { client?.chatPage(target, pageID: $0) }
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Activity").font(.title2.weight(.semibold))
-                    Text("\(hostName) - \(target.session_id)")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let client {
+                    if part == .chat { chat(client, snapshot) } else { tasks(client) }
+                } else {
+                    Text("This agent's connection is no longer available. Go back and open the agent again.")
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if let client {
-                        if let snapshot {
-                            if let status = snapshot.status {
-                                Label {
-                                    Text(status.detail ?? status.state.capitalized)
-                                        .foregroundStyle(.secondary)
-                                } icon: {
-                                    Image(systemName: "circle.fill")
-                                        .foregroundStyle(status.state == "ready" ? Color.green : Color.secondary)
-                                }
-                                .font(.callout)
-                            }
-                            historyNotice(snapshot)
-                            if !snapshot.loaded && !snapshot.closed {
-                                ProgressView("Loading activity...")
-                            }
-                            if snapshot.loaded, client.features.contains("chat.history"),
-                               let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated,
-                               snapshot.messages.count < 500,
-                               history?.page?.end != true,
-                               !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
-                                Button(history?.error == nil ? "Load Earlier Activity" : "Retry Earlier Activity") {
-                                    if history?.error == nil {
-                                        historyNext = history?.page?.next
-                                        historyBefore = historyNext == nil ? first : nil
-                                    }
-                                    historyPageID = client.chatHistory(target, before: historyBefore, next: historyNext)
-                                }.disabled(history?.pending == true || snapshot.closed)
-                            }
-                            if history?.pending == true { ProgressView().controlSize(.small) }
-                            if let error = history?.error {
-                                Text("Earlier activity is unavailable: \(error.replacingOccurrences(of: "_", with: " ")).")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            ForEach(snapshot.messages, id: \.messageId) { message in
-                                AgentActivityMessageView(message: message).equatable()
-                            }
-                            if snapshot.loaded && snapshot.messages.isEmpty {
-                                Text("No agent activity has been recorded yet.").foregroundStyle(.secondary)
-                            }
-                            if let error = snapshot.error {
-                                Text("Activity: \(error.replacingOccurrences(of: "_", with: " ")).")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text("Chat activity is unavailable for this agent. Available request outcomes are shown below.")
-                                .foregroundStyle(.secondary)
-                        }
-                        if let work {
-                            ForEach(work.currentLaunches.filter {
-                                $0.status?.session_id == target.session_id && $0.status?.process_gen == target.process_gen
-                            }) { launch in
-                                Divider()
-                                Label("Launched with \(launch.profile.label)", systemImage: "play.circle")
-                                Text(launch.requestID).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        let requests = client.activityRequests(target)
-                        if !requests.isEmpty {
-                            Divider()
-                            Text("Requests from this Astation").font(.headline)
-                            ForEach(requests, id: \.requestId) { request in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(request.kind.capitalized).fontWeight(.medium)
-                                        Spacer()
-                                        Text(request.receipt?.state.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
-                                            ?? (request.refusal == nil ? "Awaiting confirmation" : "Refused"))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if let detail = request.receipt?.detail ?? request.refusal?.code {
-                                        Text(detail.replacingOccurrences(of: "_", with: " ")).font(.caption)
-                                    }
-                                    Text(request.requestId).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                }
-                                .textSelection(.enabled)
-                            }
-                        }
-                        Divider()
-                        if let work {
-                            if work.canReviewOutcomes {
-                                AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
-                                Divider()
-                            }
-                            AgentReceiptLookupView(work: work, revision: hub.hostWorkRevision,
-                                reconnect: { client.reconnectForHostWorkRecovery() })
-                        } else {
-                            Text("Receipt lookup is unavailable on this connection.").foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("This agent's connection is no longer available. Reconnect or select its current session in Remote Terminal.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
         }
-        .padding(24)
-        .frame(minWidth: 520, minHeight: 320)
         .task(id: client?.welcome?.attachment_gen) {
             guard let client else { work = nil; return }
             work = hub.hostWorkClient(for: clientID)
@@ -143,6 +43,102 @@ struct AgentActivityView: View {
         }
         .onChange(of: snapshot?.chat_id) { _, _ in
             historyPageID = nil; historyBefore = nil; historyNext = nil
+        }
+    }
+
+    @ViewBuilder
+    private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?) -> some View {
+        let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
+        if let snapshot {
+            if let status = snapshot.status {
+                Label {
+                    Text(status.detail ?? status.state.capitalized)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "circle.fill")
+                        .foregroundStyle(status.state == "ready" ? Color.green : Color.secondary)
+                }
+                .font(.callout)
+            }
+            historyNotice(snapshot)
+            if !snapshot.loaded && !snapshot.closed {
+                ProgressView("Loading messages...")
+            }
+            if snapshot.loaded, client.features.contains("chat.history"),
+               let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated,
+               snapshot.messages.count < 500,
+               history?.page?.end != true,
+               !(historyPageID == nil && snapshot.page?.selector == "newest" && snapshot.page?.end == true) {
+                Button(history?.error == nil ? "Load Earlier Messages" : "Retry Earlier Messages") {
+                    if history?.error == nil {
+                        historyNext = history?.page?.next
+                        historyBefore = historyNext == nil ? first : nil
+                    }
+                    historyPageID = client.chatHistory(target, before: historyBefore, next: historyNext)
+                }.disabled(history?.pending == true || snapshot.closed)
+            }
+            if history?.pending == true { ProgressView().controlSize(.small) }
+            if let error = history?.error {
+                Text("Earlier messages are unavailable: \(error.replacingOccurrences(of: "_", with: " ")).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(snapshot.messages, id: \.messageId) { message in
+                AgentActivityMessageView(message: message).equatable()
+            }
+            if snapshot.loaded && snapshot.messages.isEmpty {
+                Text("No messages yet.").foregroundStyle(.secondary)
+            }
+            if let error = snapshot.error {
+                Text("Chat: \(error.replacingOccurrences(of: "_", with: " ")).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Chat isn't available for this agent. Use its terminal; request outcomes are under Tasks.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func tasks(_ client: AtemSessionClient) -> some View {
+        if let work {
+            ForEach(work.currentLaunches.filter {
+                $0.status?.session_id == target.session_id && $0.status?.process_gen == target.process_gen
+            }) { launch in
+                Label("Launched with \(launch.profile.label)", systemImage: "play.circle")
+                Text(launch.requestID).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        let requests = client.activityRequests(target)
+        if !requests.isEmpty {
+            Text("Requests from this Astation").font(.headline)
+            ForEach(requests, id: \.requestId) { request in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(request.kind.capitalized).fontWeight(.medium)
+                        Spacer()
+                        Text(request.receipt?.state.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
+                            ?? (request.refusal == nil ? "Awaiting confirmation" : "Refused"))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let detail = request.receipt?.detail ?? request.refusal?.code {
+                        Text(detail.replacingOccurrences(of: "_", with: " ")).font(.caption)
+                    }
+                    Text(request.requestId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                .textSelection(.enabled)
+            }
+            Divider()
+        }
+        if let work {
+            if work.canReviewOutcomes {
+                AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
+                Divider()
+            }
+            AgentReceiptLookupView(work: work, revision: hub.hostWorkRevision,
+                reconnect: { client.reconnectForHostWorkRecovery() })
+        } else {
+            Text("Receipt lookup is unavailable on this connection.").foregroundStyle(.secondary)
         }
     }
 

@@ -112,7 +112,7 @@ enum AtemClientListModel {
 
 struct ConnectionsView: View {
     @ObservedObject var hubManager: AstationHubManager
-    let onRemoteControl: (String, AtemAgentInfo?) -> Void
+    @ObservedObject var terminal: AgentTerminalController
     /// Which client's agents are shown on the right panel.
     @State private var selectedClientId: String?
 
@@ -121,14 +121,21 @@ struct ConnectionsView: View {
             ClientListPanel(hubManager: hubManager, selectedClientId: $selectedClientId)
                 .frame(minWidth: 230, maxWidth: 310)
 
-            AgentListPanel(
-                hubManager: hubManager,
-                clientId: selectedClientId,
-                onRemoteControl: onRemoteControl
-            )
-                .frame(minWidth: 340)
+            Group {
+                if let opened = terminal.opened, opened.clientID == selectedClientId {
+                    AgentPageView(hub: hubManager, terminal: terminal, opened: opened)
+                } else {
+                    AgentListPanel(hubManager: hubManager, clientId: selectedClientId,
+                        onOpenAgent: { client, agent in terminal.open(clientId: client, agent: agent) })
+                }
+            }
+                .frame(minWidth: 520)
         }
-        .frame(minWidth: 620, minHeight: 400)
+        .frame(minWidth: 780, minHeight: 400)
+        // The page belongs to its host's row: another row, or none, leaves the agent.
+        .onChange(of: selectedClientId) { _, selected in
+            if terminal.opened?.clientID != selected { terminal.close() }
+        }
         .onAppear {
             hubManager.loadListedHosts()
             hubManager.hostListVisible(true)
@@ -348,7 +355,7 @@ private struct StatusDot: View {
 private struct AgentListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     let clientId: String?
-    let onRemoteControl: (String, AtemAgentInfo?) -> Void
+    let onOpenAgent: (String, AtemAgentInfo) -> Void
     @State private var showingLaunch = false
     @State private var showingOutcomes = false
 
@@ -416,14 +423,6 @@ private struct AgentListPanel: View {
                                 .buttonStyle(.borderless).font(.caption)
                                 .disabled(accessBlockReason != nil || sessionStatus?.phase != .ready)
                         }
-                        Button {
-                            onRemoteControl(id, nil)
-                        } label: {
-                            Label("Terminals", systemImage: "terminal")
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                        .disabled(accessBlockReason != nil)
                         Button("Refresh") { hubManager.requestAgentList(from: id) }
                             .buttonStyle(.borderless)
                             .font(.caption)
@@ -554,13 +553,10 @@ private struct AgentListPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(agents) { agent in
-                            AgentRow(
-                                agent: agent,
-                                onRemoteControl: {
-                                    guard let clientId else { return }
-                                    onRemoteControl(clientId, agent)
-                                }
-                            )
+                            AgentRow(agent: agent, onOpen: {
+                                guard let clientId else { return }
+                                onOpenAgent(clientId, agent)
+                            })
                         }
                     }
                     .padding(.vertical, 8)
@@ -573,7 +569,7 @@ private struct AgentListPanel: View {
             if let id = clientId {
                 AgentLaunchView(hub: hubManager, clientID: id, onAttach: { agent in
                     showingLaunch = false
-                    onRemoteControl(id, agent)
+                    onOpenAgent(id, agent)
                 })
                 .id(id)
             }
@@ -590,7 +586,7 @@ private struct AgentListPanel: View {
 
 private struct AgentRow: View {
     let agent: AtemAgentInfo
-    let onRemoteControl: () -> Void
+    let onOpen: () -> Void
 
     private var statusColor: Color { agent.isRunning ? .green : .red }
 
@@ -623,22 +619,20 @@ private struct AgentRow: View {
                               ? "Atem has no reliable activity report for this agent. Its terminal is still available."
                               : "Activity reported by Atem's agent integration.")
                 }
-
-                HStack(spacing: 14) {
-                    Button(action: onRemoteControl) {
-                        Label("Open Terminal", systemImage: "terminal")
-                    }
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .disabled(!agent.isRunning)
             }
 
             Spacer()
+            Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
         .cornerRadius(8)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, onOpen)
+        .help("Open this agent's chat, tasks and terminal")
     }
 }

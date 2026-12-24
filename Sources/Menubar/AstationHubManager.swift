@@ -3138,7 +3138,7 @@ class AstationHubManager: ObservableObject {
             return true
         }
         remoteInputStatusMessage = clientId.flatMap { remoteAccessBlockReason(for: $0)?.localizedDescription }
-            ?? "Open Terminal and choose Take Control for this agent before sending voice or shortcut input."
+            ?? "Open the agent in the Agents window and choose Take Control in its Terminal before sending voice or shortcut input."
         if clientId == nil { remoteInputStatusMessage = RemoteAccessBlockReason.offline.localizedDescription }
         Log.info("[AgentInput] Rejected input without a session control lease")
         return false
@@ -3235,7 +3235,7 @@ class AstationHubManager: ObservableObject {
     // MARK: - Dev Console Command Dispatch
 
     func sendCommandToClient(_ command: String, action: String, clientId: String) -> Bool {
-        remoteInputStatusMessage = "Remote console commands were removed. Open Terminal, select a session and take control."
+        remoteInputStatusMessage = "Remote console commands were removed. Open the agent in the Agents window and take control in its Terminal."
         return false
     }
 

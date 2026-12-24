@@ -231,13 +231,14 @@ tools cannot all be detected.
 
 ### Remote Agent Control
 
-Open **Tools > Agents**, select a connected Atem and an agent,
-then click **Open Terminal**. The **Terminals** button also opens the session
-chooser without requiring an active agent row. The resizable window shows the
-original Claude/Codex terminal, including live output, colors and prompts.
-It starts in viewing mode; **Take Control** enables typing, control keys,
-multiline paste and resizing. **Release** returns local ownership. Closing the
-window keeps the agent running; **Stop Agent** asks before ending its process.
+Open **Tools > Agents**, select a connected Atem and click an agent. Its page
+has **Chat**, **Tasks** and **Terminal**. Chat shows the agent's messages and
+sends it a prompt. Tasks shows this Mac's requests and their outcomes. Terminal
+shows the original Claude/Codex terminal, including live output, colors and
+prompts. It starts in viewing mode; **Take Control** enables typing, control
+keys, multiline paste and resizing. **Release** returns local ownership. Going
+back or closing the window keeps the agent running; **Stop Agent…** asks before
+ending its process.
 
 Remote Terminal requires an r9-capable Atem host with a pinned device list
 and shared-terminal support. Launch the original CLI with
@@ -249,8 +250,8 @@ queries durable receipts and never resends uncertain input.
 See [remote terminal control](docs/remote-terminal.md) for setup, ownership,
 clipboard, limitations and validation.
 
-The `/agent/` web page offers an offline chat preview. For live access, choose
-**Open Terminal** in Astation. Remote sessions use an authenticated r9 channel.
+The `/agent/` web page offers an offline chat preview. For live access, open
+the agent in Astation. Remote sessions use an authenticated r9 channel.
 If an older verified host has no pinned device list, run `atem pair verify`
 on the host, confirm the matching safety code on both devices, then retry.
 

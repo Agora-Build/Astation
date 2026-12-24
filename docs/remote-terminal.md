@@ -23,21 +23,29 @@ atem agent launch codex
 Agent options can follow the provider, for example
 `atem agent launch codex --profile oss`. Pair/authenticate Atem with Astation
 as usual, then run `atem pair verify` if it is not already verified. Local agent
-launch does not require pairing; remote viewing and control do. The chooser
-addresses each original session separately.
+launch does not require pairing; remote viewing and control do. Each agent's
+page addresses its own original session.
 
 ## Open and control
 
 1. Open **Tools > Agents** and select the online host.
-2. Click **Open Terminal** on its agent, or **Terminals** in the panel header.
-3. Select a session to open its current screen automatically without taking
-   control. Switching releases control of the previous session. **View** retries
-   or reloads the selected terminal when needed.
+2. Click its agent. The agent's page opens in the same window, with **Chat**,
+   **Tasks** and **Terminal**. The back button returns to the host's agents.
+3. Choose **Terminal**. It shows the agent's current screen without taking
+   control. Opening another agent releases control of the previous one.
+   **View** retries or reloads the terminal when needed.
 4. Click **Take Control** to type, paste, send Enter/Escape/Ctrl-C or operate
    the original CLI's approval prompts.
-5. **Release** restores local input ownership. Closing the window detaches
-   the viewer and leaves the agent running. **Stop Agent** requires confirmation
-   and ends that selected original process.
+5. **Release** restores local input ownership. Going back or closing the
+   window detaches the viewer and leaves the agent running. **Stop Agent…**,
+   at the top of the page, requires confirmation and ends that original
+   process; it needs control first.
+
+**Chat** shows the agent's messages, tools and approvals as Atem records them,
+and sends a prompt from the field at the bottom. If another controller holds
+the session, Send asks before taking over. **Tasks** shows the requests this
+Mac sent to the agent with their receipts, tasks that need a decision, and
+receipt lookup by ID. The terminal keeps running behind the other two.
 
 Control expires after 15 seconds without renewal; Astation renews every five
 seconds. Local input on the host takes priority and revokes remote control.
@@ -48,11 +56,11 @@ requires choosing View again.
 Command-C copies the terminal selection and Command-A selects the visible
 screen. Command-V, the standard Edit menu and the terminal's right-click menu
 paste once into the focused input, preserving multiline text and the CLI's
-bracketed-paste mode. Ordinary paste does not submit. When the native prompt
-field has focus, its normal clipboard actions edit that field.
+bracketed-paste mode. Ordinary paste does not submit. In Chat, the message
+field's normal clipboard actions edit that field.
 
-**Paste & Go** explicitly pastes the clipboard into the selected remote
-terminal and sends Enter, even when the native prompt field has focus. It
+**Paste & Go** explicitly pastes the clipboard into the agent's
+terminal and sends Enter. It
 requires control and sends text, bracketed-paste framing and the final Enter
 in one guarded write. Empty, oversized, stale or disabled pastes send nothing,
 including no stray Enter. The toolbar has no separate Copy or Paste buttons.
@@ -79,7 +87,7 @@ more key sequences cannot expose that history in the current stream.
 
 ## Status and recovery
 
-The prompt field sends a scoped submission to the selected session. Voice text,
+Chat's message field sends a scoped submission to the open agent's session. Voice text,
 the scoped interrupt shortcut and Stop Agent use the same authority and durable
 receipt lifecycle. The receipt label distinguishes accepted, executing,
 completed, rejected and outcome unknown. Disconnect never replays a prompt;
@@ -172,7 +180,7 @@ The first protocol shares canonical visible-screen ANSI updates, preserving
 colors, cursor and supported terminal modes. It provides no remote scrollback
 or complete conversation history. The zero-scrollback renderer avoids presenting
 incidental repaint scrolls as a transcript. The capabilities the host advertises
-for each session determine whether Astation enables the prompt field. The
+for each session determine whether Astation enables Chat's message field. The
 historical `/agent/` browser page provides an offline chat preview.
 
 xterm 6.0.0, addon-fit 0.11.0 and Atem's matching Unicode-width provider are
