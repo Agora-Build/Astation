@@ -365,7 +365,8 @@ abstract class AstationGateway {
   );
 
   /// What agents on the account's hosts wait for, oldest first: access to a
-  /// credential or a connection by name, or something new.
+  /// credential or a connection by name, or something new. A request by name
+  /// carries the host's `expires_at`, as `expiresAt`.
   Future<List<AgentRequest>> agentRequests(String context, String account);
 
   /// The owner's answer to a request by name. An approval writes the

@@ -12,21 +12,38 @@ import 'theme.dart';
 
 /// What agents on the account's hosts wait for, for the cards that show it.
 class AgentRequests extends ChangeNotifier {
-  AgentRequests(this.controller, this.reviewed);
+  AgentRequests(this.controller, this.reviewed, {DateTime Function()? now})
+    : _now = now ?? DateTime.now;
   final WorkspaceController controller;
 
   /// The manager's state the requests are read on.
   final WorkspaceSnapshot reviewed;
+  final DateTime Function() _now;
 
   List<AgentRequest> _open = const [];
   List<AccountProject> _projects = const [];
   bool _disposed = false;
 
+  /// The requests answered here. A read begun before an answer still lists
+  /// its request, and must not bring it back.
+  final _closed = <String>{};
+
+  /// The reads begun, so an older one's answer never replaces a newer one's.
+  int _reads = 0;
+
   /// Still the manager and account the requests were read on.
   bool get _current => managesAccount(controller, reviewed);
 
-  /// Oldest first. Only a manager sees them.
-  List<AgentRequest> get open => _current ? _open : const [];
+  /// Oldest first, without those past their expiry. Only a manager sees
+  /// them.
+  List<AgentRequest> get open {
+    if (!_current) return const [];
+    final now = _now();
+    return [
+      for (final request in _open)
+        if (!request.expired(now)) request,
+    ];
+  }
 
   /// The account's projects, which name a request's own.
   List<AccountProject> get projects => _projects;
@@ -40,11 +57,15 @@ class AgentRequests extends ChangeNotifier {
   Future<void> read() async {
     if (!_current) return;
     final gateway = controller.gateway, account = reviewed.account!.id;
+    final read = ++_reads;
     try {
       final open = await gateway.agentRequests(reviewed.context, account);
       final loaded = await gateway.accountProjects(reviewed.context, account);
-      if (_disposed) return;
-      _open = open;
+      if (_disposed || read != _reads) return;
+      _open = [
+        for (final request in open)
+          if (!_closed.contains(request.id)) request,
+      ];
       _projects = loaded.projects;
       notifyListeners();
     } catch (_) {
@@ -53,14 +74,19 @@ class AgentRequests extends ChangeNotifier {
   }
 
   /// Approve where [answer] says, or deny. The request leaves the list once
-  /// the host has the answer, or says it had ended. An answer that didn't go
-  /// throws, and the request stays.
+  /// the host has the answer, or says it had ended. One past its expiry has
+  /// ended, and nothing is written for it. An answer that didn't go throws,
+  /// and the request stays.
   Future<AgentAnswerOutcome> answer(
     AgentRequest request,
     AgentAnswer answer,
     String? reason,
   ) async {
     _check();
+    if (request.expired(_now())) {
+      _close(request);
+      return AgentAnswerOutcome.ended;
+    }
     final outcome = await controller.gateway.answerAgentRequest(
       reviewed.context,
       reviewed.account!.id,
@@ -91,6 +117,7 @@ class AgentRequests extends ChangeNotifier {
   }
 
   void _close(AgentRequest request) {
+    _closed.add(request.id);
     if (_disposed) return;
     _open = [
       for (final row in _open)

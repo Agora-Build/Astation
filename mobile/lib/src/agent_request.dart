@@ -39,6 +39,7 @@ class AgentRequest {
     this.workspace,
     this.project,
     this.repo,
+    this.expiresAt,
   });
 
   final String id;
@@ -62,6 +63,13 @@ class AgentRequest {
 
   /// The session's project and repo, when it has them.
   final String? project, repo;
+
+  /// When the host stops waiting for an answer, a day after it was asked.
+  /// Every request by name has one.
+  final DateTime? expiresAt;
+
+  /// The host no longer takes an answer, so the request isn't offered.
+  bool expired(DateTime now) => expiresAt?.isAfter(now) == false;
 
   /// "Claude Code on Genie". From a terminal, the host alone.
   String who(Map<String, String> hosts) {
@@ -97,6 +105,7 @@ class AgentRequest {
     final why = json['why'], host = json['host'], session = json['session'];
     final agent = json['agent'], workspace = json['workspace'];
     final project = json['project'], repo = json['repo'];
+    final expiresAt = json['expiresAt'];
     if (id is! String ||
         id.isEmpty ||
         kind is! String ||
@@ -111,7 +120,10 @@ class AgentRequest {
         agent is! String? ||
         workspace is! String? ||
         project is! String? ||
-        repo is! String?) {
+        repo is! String? ||
+        expiresAt is! int? ||
+        // A request by name ends a day after it was made.
+        expiresAt == null && kind != AgentRequestKind.need.name) {
       throw _invalid;
     }
     return AgentRequest(
@@ -125,9 +137,13 @@ class AgentRequest {
       workspace: workspace,
       project: project,
       repo: repo,
+      expiresAt: expiresAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(expiresAt, isUtc: true),
     );
   }
 
+  /// `expiresAt` is in milliseconds.
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind.name,
@@ -139,6 +155,7 @@ class AgentRequest {
     'workspace': ?workspace,
     'project': ?project,
     'repo': ?repo,
+    'expiresAt': ?expiresAt?.millisecondsSinceEpoch,
   };
 
   @override
@@ -153,7 +170,8 @@ class AgentRequest {
       other.agent == agent &&
       other.workspace == workspace &&
       other.project == project &&
-      other.repo == repo;
+      other.repo == repo &&
+      other.expiresAt == expiresAt;
 
   @override
   int get hashCode => Object.hash(
@@ -167,6 +185,7 @@ class AgentRequest {
     workspace,
     project,
     repo,
+    expiresAt,
   );
 
   @override
@@ -239,6 +258,16 @@ class AgentRequestReview {
     // A project this phone doesn't have can't be named.
     if (answer == AgentAnswer.project &&
         !projects.any((project) => project.id == place.id)) {
+      return null;
+    }
+    // A repo's credentials go to the hosts of the projects that have it, so
+    // one must have both the repo and the asking host.
+    if (answer == AgentAnswer.repo &&
+        !projects.any(
+          (project) =>
+              project.repos.contains(place.id) &&
+              project.hosts.contains(request.host),
+        )) {
       return null;
     }
     final name = ScopedList.name(place, projects, hosts);
