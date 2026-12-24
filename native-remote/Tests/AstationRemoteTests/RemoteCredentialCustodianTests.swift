@@ -97,6 +97,11 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         }
         XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localProject) }
         XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject) }
+        // A remote that keeps a user name or token gives no key to write in the list of names.
+        for remote in ["user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN"] {
+            XCTAssertThrowsError(try CredScope.repo(remote: remote), remote) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidProject) }
+        }
+        XCTAssertEqual(try CredScope.repo(remote: "https://user:TOKEN@github.com/Org/Repo.git"), .repo("github.com/org/repo"))
         // Two spellings of one reference share a row.
         let references = vectors["references"] as! [String: Any], same = references["same_hmac"] as! [String: Any]
         for spelling in same["spellings"] as! [String] {

@@ -26,11 +26,11 @@ extension CredScope {
     public static func project(_ id: String) -> CredScope { CredScope(kind: .project, id: id) }
     public static func repo(_ key: String) -> CredScope { CredScope(kind: .repo, id: key) }
 
-    /// A repo's scope from a picked or typed Git remote, normalized by the shared core. A `local:` key is never a scope.
+    /// A repo's scope from a picked or typed Git remote, by `RemoteProjectRepo.key`. A `local:` key is never a scope.
     public static func repo(remote: String) throws -> CredScope {
         let text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localProject }
-        guard let key = projectKeyOfRemote(url: text) ?? projectKeyOfRemote(url: "https://" + text),
+        guard let key = RemoteProjectRepo.key(text),
               (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), scope: .repo(key))) != nil else {
             throw RemoteCredentialError.invalidProject
         }
