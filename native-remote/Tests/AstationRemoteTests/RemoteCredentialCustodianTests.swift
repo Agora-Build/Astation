@@ -643,6 +643,34 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(try station.hostValue("TOKEN"), "one")
     }
 
+    func testOverlappingWritesRunOneAtATimeAndBothLand() async throws {
+        let station = try await certified()
+        let storage = CredMemoryStorage()
+        let view = projectView
+        let custodian = custodian(station, storage: storage, view: { _ in view })
+        try await custodian.save("TOKEN", "one")
+        let held = try await custodian.names()
+        let list = CredNamesList(entries: held.entries + [CredListEntry(reference: "GITHUB_TOKEN", service: nil, description: "",
+            scopes: [CredVectors.repo])], defaults: [])
+        let sessions = connection(key: "sk-or-1", sessions: ["ses-abcdefghij23"])
+        // Each adds a scope with a new key. The first commit to reach the Station waits there while the other write is called.
+        station.locked { station.faults = [.slow] }
+        async let repo: Void = custodian.apply([.put(scope: CredVectors.repo, reference: "GITHUB_TOKEN",
+            content: .value(value: "ghp", sessions: [])), .names(list)])
+        async let host: Void = custodian.apply([.put(scope: .host("dev-1"), reference: openRouter, content: sessions)])
+        _ = try await (repo, host)
+
+        XCTAssertEqual(station.directoryStatement?.counter, 3)
+        let keystore = try storage.keystore()
+        XCTAssertNil(keystore.pending)
+        XCTAssertEqual(keystore.directory?.counter, 3)
+        XCTAssertEqual(keystore.scopes.count, 3)
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, .host("dev-1"), CredVectors.repo])
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "ghp")
+        XCTAssertEqual(try station.hostRead(.host("dev-1"), openRouter), sessions)
+    }
+
     func testALostAnswerIsRecognizedAndAnUnappliedCommitResendsTheSameBytes() async throws {
         let station = try await certified()
         let signer = CredTestSigner()

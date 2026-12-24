@@ -198,6 +198,9 @@ public actor RemoteCredentialCustodian {
     private let signing: RemoteCredentialSigning
     private let random: @Sendable (Int) throws -> Data
     private let clock: @Sendable () -> HostClock
+    /// The operations that use the keystore run one at a time: an actor's calls interleave at every await.
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// `listView` is the device list's part that decides who holds which key: its current hosts
     /// and its live projects (by default the current hosts and no project).
@@ -221,6 +224,15 @@ public actor RemoteCredentialCustodian {
         self.clock = clock
     }
 
+    private func enter() async {
+        if busy { await withCheckedContinuation { waiting.append($0) } } else { busy = true }
+    }
+
+    /// Hands the turn to the next waiting operation.
+    private func leave() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+    }
+
     public static func secureRandom(_ count: Int) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
@@ -233,6 +245,8 @@ public actor RemoteCredentialCustodian {
 
     /// The list of names, the scopes with their rows and versions, and each host's grants.
     public func overview() async throws -> RemoteCredentialOverview {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         let hosts = try await hostStates(loaded.log)
         var names = CredNamesList(entries: [], defaults: [])
@@ -296,11 +310,15 @@ public actor RemoteCredentialCustodian {
 
     /// The list of names: global's `atem.names` row, empty when it has none yet.
     public func names() async throws -> CredNamesList {
-        try await names(load())
+        await enter()
+        defer { leave() }
+        return try await names(load())
     }
 
     /// One credential's content, opened with this manager's scope key after the core checks its row.
     public func content(scope: CredScope, reference: String) async throws -> CredContent {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { throw RemoteCredentialError.notFound }
         let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) }
@@ -342,6 +360,12 @@ public actor RemoteCredentialCustodian {
     /// confirmation it asks: a routine one is signed with no prompt, a fresh one asks the owner.
     /// A conflict whose directory moved re-reads, checks against the floor and builds again.
     public func apply(_ changes: [RemoteCredentialChange]) async throws {
+        await enter()
+        defer { leave() }
+        try await write(changes)
+    }
+
+    private func write(_ changes: [RemoteCredentialChange]) async throws {
         for attempt in 0..<Self.maxCommitAttempts {
             let loaded = try await load()
             let draft = try await build(changes, loaded: loaded, retry: attempt > 0)
@@ -420,6 +444,12 @@ public actor RemoteCredentialCustodian {
     /// lacks: the index key, and the key of each scope the list gives that host.
     @discardableResult
     public func grant() async throws -> Int {
+        await enter()
+        defer { leave() }
+        return try await sendGrants()
+    }
+
+    private func sendGrants() async throws -> Int {
         let loaded = try await load()
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return 0 }
         let keystore = loaded.keystore
@@ -462,6 +492,8 @@ public actor RemoteCredentialCustodian {
     /// `indexKey` in the answer asks for a new index key, which this core doesn't build yet.
     @discardableResult
     public func listChanged(before: CredListView, after: CredListView) async throws -> CredKeyChanges {
+        await enter()
+        defer { leave() }
         let loaded = try await load()
         guard case .mine = loaded.base else { return CredKeyChanges(indexKey: false, newKeys: [], deleted: []) }
         let calls = try Self.core {
@@ -473,8 +505,8 @@ public actor RemoteCredentialCustodian {
             let without = Self.removing(calls.deleted, from: list)
             if without != list { changes.append(.names(without)) }
         }
-        if !changes.isEmpty { try await apply(changes) }
-        try await grant()
+        if !changes.isEmpty { try await write(changes) }
+        _ = try await sendGrants()
         return calls
     }
 
