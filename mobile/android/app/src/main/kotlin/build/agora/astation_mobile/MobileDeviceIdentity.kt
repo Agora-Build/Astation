@@ -474,6 +474,14 @@ internal class MobileDeviceIdentity private constructor(
         return sign(input)
     }
 
+    /** The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only). */
+    @Synchronized
+    fun signRowsRequest(input: ByteArray): ByteArray {
+        if (!MobileRowsRequest.isInput(input)) throw MobileDeviceIdentityFailure("invalid_input")
+        checkStorage()
+        return sign(input)
+    }
+
     /** An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. */
     @Synchronized
     override fun signUnlockGrant(request: SignRequest, approval: MobileUnlockGrantApproval): ByteArray {

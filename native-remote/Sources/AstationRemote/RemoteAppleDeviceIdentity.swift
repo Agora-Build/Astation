@@ -592,6 +592,13 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.sign(input, material: material)
     }
 
+    /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).
+    func signRowsRequest(_ input: Data) throws -> Data {
+        guard RemoteRowsRequest.isInput(input) else { throw RemoteChannelError.invalidInput }
+        try checkStorage()
+        return try crypto.sign(input, material: material)
+    }
+
     /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval) throws -> Data {
         try approval.consume(request)

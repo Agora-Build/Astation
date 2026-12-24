@@ -150,6 +150,24 @@ class MobileDeviceIdentityTest {
         assertThrows(Exception::class.java) { restored.sharedSecret(ByteArray(32)) }
     }
 
+    @Test fun rowsRequestsAreSignedRoutinelyAndNothingElseIs() {
+        val identity = open()
+        val genesis = "12".repeat(32)
+        val path = "/api/memory/batch?id=${identity.deviceId}&genesis=$genesis"
+        val body = """{"ops":[]}""".toByteArray()
+        fun input(path: String) = MobileRowsRequest.input(identity.deviceId, genesis, "POST", path, body, 1_798_761_600_000L)
+        val headers = MobileRowsRequest.headers(identity.deviceId, genesis, "POST", path, body, 1_798_761_600_000L,
+            identity::signRowsRequest)
+        assertEquals("1798761600000", headers[MobileRowsRequest.TIME_HEADER])
+        MobileManagerRequest.verify(PublicKeyData(KeyAlg.P256, identity.authPublicKey),
+            headers.getValue(MobileRowsRequest.SIGNATURE_HEADER), input(path))
+        assertThrows("another label", MobileDeviceIdentityFailure::class.java) {
+            identity.signRowsRequest(MobileCustodyRead.input("CQ".repeat(22), identity.deviceId, genesis, "host-a"))
+        }
+        assertThrows(MobileDeviceIdentityFailure::class.java) { identity.signCustodyRead(input(path)) }
+        assertThrows("oversized", MobileDeviceIdentityFailure::class.java) { identity.signRowsRequest(input(path + "a".repeat(4096))) }
+    }
+
     @Test fun channelSignatureRequiresOwnerApprovalAndSDKTranscriptValidation() = runBlocking {
         val identity = open()
         var foreground = true

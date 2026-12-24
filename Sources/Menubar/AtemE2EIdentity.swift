@@ -482,6 +482,15 @@ final class AtemE2EIdentity {
         return try crypto.sign(input, material: record.material)
     }
 
+    /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).
+    func signRowsRequest(_ input: Data, expectedPublicKey: Data) throws -> Data {
+        guard RemoteRowsRequest.isInput(input) else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
+        return try crypto.sign(input, material: record.material)
+    }
+
     /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval, expectedPublicKey: Data) throws -> Data {
         try approval.consume(request)
