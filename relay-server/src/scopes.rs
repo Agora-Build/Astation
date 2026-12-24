@@ -306,8 +306,23 @@ const ROWS_REQUEST: &str = "astation-rows-request-v1";
 const SIGNED_WITHIN_MS: u64 = 120_000;
 const UNSIGNED: &str = "this request isn't signed by a device of this login's device list";
 
+/// The message an app's device signs with a request:
+/// `enc([label, jcs({body_sha256, device_id, genesis_hash, method, path, time})])`.
+fn signed_message(id: &str, genesis: &str, method: &str, path: &str, body: &[u8], time: u64) -> Option<Vec<u8>> {
+    let message = jcs(&serde_json::json!({
+        "body_sha256": sha256_hex(body),
+        "device_id": id,
+        "genesis_hash": genesis,
+        "method": method,
+        "path": path,
+        "time": time,
+    }))
+    .ok()?;
+    Some(enc(&[ROWS_REQUEST.as_bytes(), message.as_bytes()]))
+}
+
 /// Whether the device `id` of `directory` signed this request, within two minutes of now:
-/// `enc([label, jcs({body_sha256, device_id, genesis_hash, method, path, time})])` under its `auth_key`.
+/// [`signed_message`] under its `auth_key`.
 fn signed(directory: &Directory, genesis: &str, id: &str, parts: &Parts, body: &[u8]) -> bool {
     let header = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok());
     let time = header("astation-device-time")
@@ -321,15 +336,9 @@ fn signed(directory: &Directory, genesis: &str, id: &str, parts: &Parts, body: &
     }
     // As sent: a nested router strips its prefix from `parts.uri`.
     let uri = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |original| &original.0);
-    let message = jcs(&serde_json::json!({
-        "body_sha256": sha256_hex(body),
-        "device_id": id,
-        "genesis_hash": genesis,
-        "method": parts.method.as_str(),
-        "path": uri.path_and_query().map_or("", |sent| sent.as_str()),
-        "time": time,
-    }));
-    message.is_ok_and(|message| key.verify_raw(&enc(&[ROWS_REQUEST.as_bytes(), message.as_bytes()]), &signature).is_ok())
+    let path = uri.path_and_query().map_or("", |sent| sent.as_str());
+    signed_message(id, genesis, parts.method.as_str(), path, body, time)
+        .is_some_and(|message| key.verify_raw(&message, &signature).is_ok())
 }
 
 /// A session or login that passed, before the device list judges whose it is.
@@ -606,6 +615,29 @@ mod tests {
                 keys,
             }
         );
+    }
+
+    /// The apps' vector: native-remote, the Mac and Android assert the same bytes.
+    #[test]
+    fn the_signed_message_is_the_apps_vector() {
+        let fixture = include_str!("scopes/fixtures/rows-request-v1.json");
+        assert_eq!(
+            fixture,
+            include_str!("../../native-remote/Tests/AstationRemoteTests/Fixtures/rows-request-v1.json"),
+            "the two copies are one file"
+        );
+        let f: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let text = |name: &str| f[name].as_str().unwrap();
+        let message = signed_message(
+            text("device_id"),
+            text("genesis_hash"),
+            text("method"),
+            text("path"),
+            text("body").as_bytes(),
+            f["time"].as_u64().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(atem_client::encoding::hex(&message), text("message"));
     }
 
     /// Storing a `remove_host` erases the rows in that host's scope, history

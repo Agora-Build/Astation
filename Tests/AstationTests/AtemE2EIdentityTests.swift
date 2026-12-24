@@ -1,3 +1,4 @@
+import AstationRemote
 import AtemClient
 import CryptoKit
 import Security
@@ -362,6 +363,47 @@ final class AtemE2EIdentityTests: XCTestCase {
         let before = storage.data
         XCTAssertThrowsError(try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal, transcript: key.key, expectedSigningKey: keys.signPub, keys: nil))
         XCTAssertEqual(storage.data, before)
+    }
+
+    /// The vector the Station (relay-server/src/scopes.rs), native-remote and Android assert too.
+    func testRowsRequestsAreSignedRoutinelyAndNothingElseIs() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/rows-request-v1.json")
+        let v = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        func text(_ name: String) throws -> String { try XCTUnwrap(v[name] as? String) }
+        let time = try XCTUnwrap(v["time"] as? UInt64)
+        func input(path: String) throws -> Data {
+            try RemoteRowsRequest.input(device: text("device_id"), genesis: text("genesis_hash"), method: text("method"),
+                path: path, body: Data(text("body").utf8), time: time)
+        }
+        let message = try input(path: text("path"))
+        XCTAssertEqual(message.map { String(format: "%02x", $0) }.joined(), try text("message"))
+
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let key = try id.remotePublicKeys().signing
+        var signature = Data()
+        let headers = try RemoteRowsRequest.headers(device: text("device_id"), genesis: text("genesis_hash"),
+            method: text("method"), path: text("path"), body: Data(text("body").utf8), time: time) {
+                signature = try id.signRowsRequest($0, expectedPublicKey: key)
+                return signature
+            }
+        let base64URL = signature.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        XCTAssertEqual(headers, ["Astation-Device-Time": "1798761600000", "Astation-Device-Signature": base64URL])
+        XCTAssertEqual(signature, try AtemE2ECrypto.normalizedP256Signature(signature), "low S")
+        XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: key)
+            .isValidSignature(P256.Signing.ECDSASignature(rawRepresentation: signature), for: message))
+
+        let read = try RemoteCustodyRead.input(challenge: "c", device: text("device_id"), genesis: text("genesis_hash"), host: "host-a")
+        XCTAssertThrowsError(try id.signRowsRequest(read, expectedPublicKey: key), "another label")
+        XCTAssertThrowsError(try id.signCustodyRead(message, expectedPublicKey: key), "a custody read's signer takes no rows request")
+        let room = 4096 - message.count
+        XCTAssertNoThrow(try id.signRowsRequest(input(path: text("path") + String(repeating: "a", count: room)), expectedPublicKey: key))
+        XCTAssertThrowsError(try id.signRowsRequest(input(path: text("path") + String(repeating: "a", count: room + 1)),
+            expectedPublicKey: key), "oversized")
+        XCTAssertThrowsError(try id.signRowsRequest(message, expectedPublicKey: Data(key.reversed())), "another identity's key")
+        XCTAssertEqual(crypto.signingCalls, 2, "a refused input reaches no key")
     }
 
     func testKeychainAccessibilityAndAddOnlyCreation() throws {
