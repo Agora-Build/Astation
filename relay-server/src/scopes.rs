@@ -1,16 +1,23 @@
 //! Who calls the memory, skill, vault and repos-document routes, and what each
 //! caller is sent (Atem's v0.20.0 contracts: scopes.md, projects.md section 3).
 //! A host calls with its pairing session and `?id=<atem_id>`, an app with its
-//! account login and `?id=<device id>&genesis=<its device list>`. Both are
-//! judged at the Station's device-list head, at each call.
+//! account login, `?id=<device id>&genesis=<its device list>` and that device's
+//! signature over the request. The session or login is checked before a body is
+//! read (`authenticate`); then both are judged at the Station's device-list
+//! head, at each call (`caller`).
 
 use crate::account_store::VerifyError;
+use crate::identity_store::BoundSession;
 use crate::vault_routes::{err, ErrResp};
 use crate::AppState;
+use atem_client::canonical::{jcs, sha256_hex};
+use atem_client::encoding::{b64u_decode_array, enc};
 use atem_client::membership::{MemberStatus, Membership};
-use axum::http::{HeaderMap, StatusCode};
+use atem_client::PublicKey;
+use axum::extract::OriginalUri;
+use axum::http::{request::Parts, StatusCode};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A row's four scope fields, all in the clear (scopes.md, "The scope on a row").
 /// Two rows are in the same scope when all four are equal.
@@ -106,6 +113,8 @@ pub(crate) struct Directory {
     pub managers: BTreeSet<String>,
     /// Native members in effect that don't.
     pub members: BTreeSet<String>,
+    /// The `auth_key` of each native member in effect.
+    pub keys: BTreeMap<String, PublicKey>,
 }
 
 impl Directory {
@@ -119,11 +128,18 @@ impl Directory {
             .filter(native)
             .map(str::to_owned)
             .partition(|id| log.current_manager_key(id).is_some());
+        let keys = log
+            .members()
+            .into_iter()
+            .filter(native)
+            .filter_map(|id| Some((id.to_owned(), log.member(id)?.member.auth_key.clone())))
+            .collect();
         Self {
             account: log.account_id().to_owned(),
             hosts: log.hosts().map(|host| host.host_id.clone()).collect(),
             managers,
             members,
+            keys,
         }
     }
 
@@ -213,27 +229,94 @@ fn forbidden(words: &str) -> ErrResp {
     err(StatusCode::FORBIDDEN, words)
 }
 
-/// The caller of a request, or its refusal: 401 without a session or login, 400
-/// without `?id=`, 403 when the device list doesn't name the caller, 503 when a
-/// store is down. Nothing is read or written before this passes.
-pub(crate) async fn caller(
-    state: &AppState,
-    headers: &HeaderMap,
-    id: Option<&str>,
-    genesis: Option<&str>,
-) -> Result<Caller, ErrResp> {
-    let auth = headers.get("authorization").and_then(|h| h.to_str().ok()).unwrap_or("");
+/// The label of the message an app's device signs with a request (README, "Calls from an app").
+const ROWS_REQUEST: &str = "astation-rows-request-v1";
+/// How far a signed request's time may be from the Station's clock.
+const SIGNED_WITHIN_MS: u64 = 120_000;
+const UNSIGNED: &str = "this request isn't signed by a device of this login's device list";
+
+/// Whether the device `id` of `directory` signed this request, within two minutes of now:
+/// `enc([label, jcs({body_sha256, device_id, genesis_hash, method, path, time})])` under its `auth_key`.
+fn signed(directory: &Directory, genesis: &str, id: &str, parts: &Parts, body: &[u8]) -> bool {
+    let header = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok());
+    let time = header("astation-device-time")
+        .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok());
+    let signature = header("astation-device-signature").and_then(|text| b64u_decode_array::<64>(text).ok());
+    let (Some(time), Some(signature), Some(key)) = (time, signature, directory.keys.get(id)) else { return false };
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    if now.abs_diff(time) > SIGNED_WITHIN_MS {
+        return false;
+    }
+    // As sent: a nested router strips its prefix from `parts.uri`.
+    let uri = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |original| &original.0);
+    let message = jcs(&serde_json::json!({
+        "body_sha256": sha256_hex(body),
+        "device_id": id,
+        "genesis_hash": genesis,
+        "method": parts.method.as_str(),
+        "path": uri.path_and_query().map_or("", |sent| sent.as_str()),
+        "time": time,
+    }));
+    message.is_ok_and(|message| key.verify_raw(&enc(&[ROWS_REQUEST.as_bytes(), message.as_bytes()]), &signature).is_ok())
+}
+
+/// A session or login that passed, before the device list judges whose it is.
+pub(crate) enum Credential {
+    /// A host's pairing session, as it was bound.
+    Session(BoundSession),
+    /// An app's account login: its subject.
+    Login(String),
+}
+
+/// The request's session or login: 401 without one that passes, 503 when a store
+/// is down. It needs no body, so a caller refused here never has its body read.
+pub(crate) async fn authenticate(state: &AppState, parts: &Parts) -> Result<Credential, ErrResp> {
+    let auth = parts.headers.get("authorization").and_then(|h| h.to_str().ok()).unwrap_or("");
     let session =
         auth.strip_prefix("session ").or_else(|| auth.strip_prefix("Session ")).map(str::trim).filter(|s| !s.is_empty());
     let login = auth.strip_prefix("Bearer ").filter(|s| !s.is_empty());
-    if session.is_none() && login.is_none() {
-        return Err(err(StatusCode::UNAUTHORIZED, "missing session authorization"));
-    }
-    let id = id.filter(|s| !s.is_empty()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing ?id=<client_id>"))?.to_string();
     match (session, login) {
-        (Some(session), _) => host(state, session, id).await,
-        (None, Some(token)) => app(state, token, id, genesis).await,
+        (Some(session), _) => state
+            .identity
+            .resolve_session(session, chrono::Utc::now().timestamp())
+            .await
+            .map_err(|e| {
+                tracing::error!("Identity store error resolving a session: {}", e);
+                unavailable()
+            })?
+            .map(Credential::Session)
+            .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "invalid or unbound session")),
+        (None, Some(token)) => {
+            state.accounts.verify_access_token(token).await.map(|a| Credential::Login(a.subject)).map_err(|e| match e {
+                VerifyError::Rejected | VerifyError::MissingBearer | VerifyError::MalformedBearer => {
+                    err(StatusCode::UNAUTHORIZED, "account login required")
+                }
+                VerifyError::InsufficientScope => forbidden("this login lacks the scope"),
+                _ => unavailable(),
+            })
+        }
         (None, None) => Err(err(StatusCode::UNAUTHORIZED, "missing session authorization")),
+    }
+}
+
+/// The caller the device list names for `who`, or its refusal: 400 without
+/// `?id=`, 403 when the list doesn't name the caller, 503 when a store is down.
+/// Nothing is read or written before this passes. `signed_body` is the body as
+/// received, which an app's device must have signed with the request; `None`
+/// asks an app for no signature.
+pub(crate) async fn caller(
+    state: &AppState,
+    who: Credential,
+    parts: &Parts,
+    signed_body: Option<&[u8]>,
+    id: Option<&str>,
+    genesis: Option<&str>,
+) -> Result<Caller, ErrResp> {
+    let id = id.filter(|s| !s.is_empty()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing ?id=<client_id>"))?.to_string();
+    match who {
+        Credential::Session(bound) => host(state, bound, id).await,
+        Credential::Login(subject) => app(state, &subject, id, genesis, signed_body.map(|body| (parts, body))).await,
     }
 }
 
@@ -244,16 +327,7 @@ async fn data_account(state: &AppState, device: &str) -> Result<String, ErrResp>
     })
 }
 
-async fn host(state: &AppState, session: &str, id: String) -> Result<Caller, ErrResp> {
-    let bound = state
-        .identity
-        .resolve_session(session, chrono::Utc::now().timestamp())
-        .await
-        .map_err(|e| {
-            tracing::error!("Identity store error resolving a session: {}", e);
-            unavailable()
-        })?
-        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "invalid or unbound session"))?;
+async fn host(state: &AppState, bound: BoundSession, id: String) -> Result<Caller, ErrResp> {
     if bound.host.host != id {
         return Err(forbidden("?id= isn't this session's host"));
     }
@@ -270,15 +344,17 @@ async fn host(state: &AppState, session: &str, id: String) -> Result<Caller, Err
     }
 }
 
-/// An app names its device list: its login owns that list, and the list names the device.
-async fn app(state: &AppState, token: &str, id: String, genesis: Option<&str>) -> Result<Caller, ErrResp> {
-    let subject = state.accounts.verify_access_token(token).await.map(|a| a.subject).map_err(|e| match e {
-        VerifyError::Rejected | VerifyError::MissingBearer | VerifyError::MalformedBearer => {
-            err(StatusCode::UNAUTHORIZED, "account login required")
-        }
-        VerifyError::InsufficientScope => forbidden("this login lacks the scope"),
-        _ => unavailable(),
-    })?;
+/// An app names its device list: its login owns that list, the list names the
+/// device, and (when `asked`) the device signed the request. One refusal covers a
+/// missing or malformed header, a time too far off, a device the list doesn't
+/// name and a signature that doesn't verify.
+async fn app(
+    state: &AppState,
+    subject: &str,
+    id: String,
+    genesis: Option<&str>,
+    asked: Option<(&Parts, &[u8])>,
+) -> Result<Caller, ErrResp> {
     let genesis = genesis
         .filter(|s| !s.is_empty())
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing ?genesis=<device list>"))?;
@@ -293,29 +369,118 @@ async fn app(state: &AppState, token: &str, id: String, genesis: Option<&str>) -
             directory.members.contains(&id).then_some(Role::Member)
         }
     };
+    let refusal = if asked.is_some() { UNSIGNED } else { "this login's device list doesn't name this device" };
     match listed {
-        Some((owner, directory)) if owner == subject => match role(&directory) {
-            Some(role) => Ok(Caller { account: directory.account.clone(), id, role, directory }),
-            None => Err(forbidden("this login's device list doesn't name this device")),
-        },
-        _ => Err(forbidden("this login's device list doesn't name this device")),
+        Some((owner, directory))
+            if owner == subject && asked.is_none_or(|(parts, body)| signed(&directory, genesis, &id, parts, body)) =>
+        {
+            match role(&directory) {
+                Some(role) => Ok(Caller { account: directory.account.clone(), id, role, directory }),
+                None => Err(forbidden(refusal)),
+            }
+        }
+        _ => Err(forbidden(refusal)),
     }
 }
 
 /// Other devices, services and browser grants have no access to these rows.
+/// `body` is the request's body as received (empty for a GET).
 pub(crate) async fn rows_caller(
     state: &AppState,
-    headers: &HeaderMap,
+    who: Credential,
+    parts: &Parts,
+    body: &[u8],
     id: Option<&str>,
     genesis: Option<&str>,
 ) -> Result<RowsCaller, ErrResp> {
-    let caller = caller(state, headers, id, genesis).await?;
+    let caller = caller(state, who, parts, Some(body), id, genesis).await?;
     let reach = match caller.role {
         Role::Host => Reach::Host(caller.id.clone()),
         Role::Manager => Reach::Manager,
         Role::Member => return Err(forbidden("only a host or a manager's app reads and writes these rows")),
     };
     Ok(RowsCaller { account: caller.account, id: caller.id, reach, directory: caller.directory })
+}
+
+/// What an app's device sends with a call, for the tests of the routes it calls.
+#[cfg(test)]
+pub(crate) mod signing {
+    use super::*;
+    use atem_client::encoding::{b64u, hex_decode_array};
+    use atem_client::{KeyId, KeyProvider, SoftwareKeys};
+    use axum::body::Body;
+    use axum::http::{request::Builder, Method, Request};
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    /// A test device's P-256 secret. `phone` is the manager of the signed fixture
+    /// lists (`push_ingress::tests::Fixture`), which fix its key.
+    pub(crate) fn secret(device: &str) -> [u8; 32] {
+        if device == "phone" {
+            return [1; 32];
+        }
+        hex_decode_array(&sha256_hex(device.as_bytes())).unwrap()
+    }
+
+    /// The `auth_key` a test list holds for `device`.
+    pub(crate) fn key(device: &str) -> PublicKey {
+        let (mut keys, id) = (SoftwareKeys::new(), KeyId::new(device));
+        keys.insert_p256(id.clone(), &secret(device)).unwrap();
+        keys.public_key(&id).unwrap()
+    }
+
+    pub(crate) fn now() -> u64 {
+        chrono::Utc::now().timestamp_millis() as u64
+    }
+
+    /// The two headers of `device`'s signature, made with `secret` at `time`.
+    pub(crate) fn headers(
+        secret: &[u8; 32],
+        device: &str,
+        genesis: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        time: u64,
+    ) -> [(&'static str, String); 2] {
+        let message = jcs(&serde_json::json!({
+            "body_sha256": sha256_hex(body),
+            "device_id": device,
+            "genesis_hash": genesis,
+            "method": method,
+            "path": path,
+            "time": time,
+        }))
+        .unwrap();
+        let signature: Signature =
+            SigningKey::from_slice(secret).unwrap().sign(&enc(&[ROWS_REQUEST.as_bytes(), message.as_bytes()]));
+        let low = signature.normalize_s().unwrap_or(signature);
+        [("astation-device-time", time.to_string()), ("astation-device-signature", b64u(&low.to_bytes()))]
+    }
+
+    /// `request` with `body`. One with an account login is signed now by the device
+    /// its `?id=` names, as an honest app's is.
+    pub(crate) fn request(mut request: Builder, body: impl Into<Vec<u8>>) -> Request<Body> {
+        let body = body.into();
+        let login = request
+            .headers_ref()
+            .and_then(|headers| headers.get("authorization"))
+            .is_some_and(|value| value.as_bytes().starts_with(b"Bearer "));
+        if let (Some(uri), true) = (request.uri_ref().cloned(), login) {
+            let field = |name: &str| {
+                let pairs = uri.query().unwrap_or("").split('&');
+                pairs.filter_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).next().unwrap_or("").to_owned()
+            };
+            let (id, genesis) = (field("id"), field("genesis"));
+            let method = request.method_ref().cloned().unwrap_or_default();
+            // A GET's body isn't read, so it is signed as empty.
+            let signed: &[u8] = if method == Method::GET { b"" } else { &body };
+            let path = uri.path_and_query().unwrap().as_str();
+            for (name, value) in headers(&secret(&id), &id, &genesis, method.as_str(), path, signed, now()) {
+                request = request.header(name, value);
+            }
+        }
+        request.body(Body::from(body)).unwrap()
+    }
 }
 
 #[cfg(test)]
@@ -344,6 +509,11 @@ mod tests {
         let genesis = Hash32::from_hex(f["genesis_hash"].as_str().unwrap()).unwrap();
         let log = Membership::verify_chain(f["account_id"].as_str().unwrap(), &genesis, &entries, &now).unwrap().membership;
         let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        // Each native member in effect has its own `auth_key`; mgr-old and svc-1 have none here.
+        let keys = ["mgr-1", "mgr-ed", "viewer-1"]
+            .iter()
+            .map(|id| (id.to_string(), log.member(id).unwrap().member.auth_key.clone()))
+            .collect();
         assert_eq!(
             Directory::of(&log),
             Directory {
@@ -351,6 +521,7 @@ mod tests {
                 hosts: set(&["dev-1"]),
                 managers: set(&["mgr-1", "mgr-ed"]),
                 members: set(&["viewer-1"]),
+                keys,
             }
         );
     }

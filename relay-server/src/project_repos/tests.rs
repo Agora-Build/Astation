@@ -2,7 +2,7 @@ use super::*;
 use crate::identity_store::SessionHost;
 use crate::remote_api::push_ingress::tests::Fixture;
 use crate::remote_api::recovery::{tests::TestAccountVerifier, RecoveryStore};
-use crate::scopes::Directory;
+use crate::scopes::{signing, Directory};
 use atem_client::membership::{sign_entry, Action, Head};
 use atem_client::{Hash32, KeyId};
 use axum::http::Request;
@@ -44,6 +44,7 @@ fn listed() -> AppState {
             hosts: ["host-1".to_string()].into(),
             managers: ["mac-1".to_string()].into(),
             members: Default::default(),
+            keys: [("mac-1".to_string(), signing::key("mac-1"))].into(),
         },
     );
     state
@@ -80,13 +81,13 @@ async fn call(state: &AppState, method: &str, uri: &str, auth: Option<&str>, bod
     if let Some(auth) = auth {
         request = request.header("authorization", auth);
     }
-    let response = app(state).oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+    let response = app(state).oneshot(signing::request(request, body)).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
-/// An app names its list; a host's session already does.
+/// An app names its list and its device signs the call; a host's session already names its list.
 fn uri(id: &str) -> String {
     format!("/api/project-repos/{DIGEST}?id={id}&genesis={GENESIS}")
 }
@@ -118,13 +119,58 @@ async fn only_a_managers_app_stores() {
 
     // An app's device that the list names without `manage` reads and can't store.
     let state = self::state(RecoveryStore::disabled());
-    let member = Directory { account: "phone-2".into(), members: ["phone-2".to_string()].into(), ..Default::default() };
+    let member = Directory {
+        account: "phone-2".into(),
+        members: ["phone-2".to_string()].into(),
+        keys: [("phone-2".to_string(), signing::key("phone-2"))].into(),
+        ..Default::default()
+    };
     state.recovery.set_directory(GENESIS, "alice", member);
     state.vault.put_project_repos("phone-2", DIGEST, &sealed(0)).await.unwrap();
     assert_eq!(call(&state, "GET", &uri("phone-2"), Some("Bearer alice"), "").await, (StatusCode::OK, sealed(0)));
     let (status, body) = call(&state, "PUT", &uri("phone-2"), Some("Bearer alice"), &sealed(0)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("only a manager's app stores a repos document"), "{body}");
+}
+
+/// The manager's device signs a PUT; a read by an app of the account asks for no signature.
+#[tokio::test]
+async fn a_put_is_signed_by_the_managers_device() {
+    let state = listed();
+    let text = sealed(0);
+    let put = |sent: Vec<(&'static str, String)>| {
+        let mut request = Request::builder().method("PUT").uri(uri("mac-1")).header("authorization", "Bearer alice");
+        for (name, value) in sent {
+            request = request.header(name, value);
+        }
+        let (app, request) = (app(&state), request.body(Body::from(text.clone())).unwrap());
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+    let sign = |signer: &str, body: &str| {
+        signing::headers(&signing::secret(signer), "mac-1", GENESIS, "PUT", &uri("mac-1"), body.as_bytes(), signing::now())
+            .to_vec()
+    };
+    // No signature, another device's key, another body.
+    for sent in [vec![], sign("phone-7", &text), sign("mac-1", "e1.0a1b2c3d.AAAA")] {
+        let (status, body) = put(sent).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("isn't signed by a device of this login's device list"), "{body}");
+    }
+    let unsigned = Request::builder().uri(uri("mac-1")).header("authorization", "Bearer alice");
+    let read = |request: axum::http::request::Builder| {
+        let app = app(&state);
+        async move { app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status() }
+    };
+    assert_eq!(read(unsigned).await, StatusCode::NOT_FOUND);
+
+    assert_eq!(put(sign("mac-1", &text)).await.0, StatusCode::NO_CONTENT);
+    let unsigned = Request::builder().uri(uri("mac-1")).header("authorization", "Bearer alice");
+    assert_eq!(read(unsigned).await, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -159,6 +205,7 @@ async fn a_copy_is_kept_per_account() {
             hosts: ["host-9".to_string()].into(),
             managers: ["mac-9".to_string()].into(),
             members: Default::default(),
+            keys: [("mac-9".to_string(), signing::key("mac-9"))].into(),
         },
     );
     assert_eq!(call(&state, "PUT", &uri("mac-1"), Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
@@ -204,6 +251,10 @@ async fn callers_the_device_list_does_not_name_are_refused() {
         let (status, body) = call(&state, "GET", &uri, Some(&format!("Bearer {login}")), "").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{login} {uri}");
         assert!(body.contains("device list doesn't name this device"), "{body}");
+        // A PUT gives the one answer of a call that isn't signed by a listed device.
+        let (status, body) = call(&state, "PUT", &uri, Some(&format!("Bearer {login}")), &sealed(0)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{login} {uri}");
+        assert!(body.contains("isn't signed by a device of this login's device list"), "{body}");
     }
     let unnamed = format!("/api/project-repos/{DIGEST}?id=mac-1");
     assert_eq!(call(&state, "GET", &unnamed, Some("Bearer alice"), "").await.0, StatusCode::BAD_REQUEST);
@@ -226,6 +277,9 @@ async fn a_signed_list_admits_its_current_host_and_refuses_it_once_removed() {
     assert_eq!(call(&state, "GET", &uri("host-a"), Some(&host), "").await, (StatusCode::OK, sealed(0)));
     // The list's manager is `phone`; a host's session never stores.
     assert_eq!(call(&state, "PUT", &uri("host-a"), Some(&host), &sealed(0)).await.0, StatusCode::FORBIDDEN);
+    // `phone` signs with the `auth_key` its genesis entry gave it.
+    let phone = format!("/api/project-repos/{}?id=phone&genesis={genesis}", "0".repeat(64));
+    assert_eq!(call(&state, "PUT", &phone, Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);
 
     let action = Action::RemoveHost { host_id: "host-a".into() };
     let removal = sign_entry(&f.keys, &KeyId::new("manager"), f.log.draft("phone", f.created, &action)).unwrap();

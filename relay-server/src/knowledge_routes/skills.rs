@@ -100,12 +100,14 @@ fn encode_row(row: &mut Value) {
 
 pub async fn batch_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(query): Query<AuthQuery>,
     body: Body,
 ) -> Result<Json<Value>, ErrResp> {
-    let caller = rows_caller(&state, &headers, query.id.as_deref(), query.genesis.as_deref()).await?;
-    let ops: Vec<Value> = read_batch(body, SKILLS_BATCH_BODY_LIMIT, SKILLS_BATCH_MAX_OPS).await?;
+    let who = authenticate(&state, &parts).await?;
+    let bytes = read_body(body, SKILLS_BATCH_BODY_LIMIT).await?;
+    let caller = rows_caller(&state, who, &parts, &bytes, query.id.as_deref(), query.genesis.as_deref()).await?;
+    let ops: Vec<Value> = parse_batch(&bytes, SKILLS_BATCH_MAX_OPS)?;
     // Validate the entire transport before applying any operation.
     let ops = normalize_ops(ops)?;
     let encryption = encryption_state(&state, &caller.account).await?;
@@ -118,10 +120,10 @@ pub async fn batch_handler(
 
 pub async fn pull_handler(
     state: State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     query: Query<PullQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let Json(mut body) = skills_pull_handler(state, headers, query).await?;
+    let Json(mut body) = skills_pull_handler(state, parts, query).await?;
     for row in body["skills"].as_array_mut().unwrap() {
         encode_row(row);
     }
@@ -130,10 +132,10 @@ pub async fn pull_handler(
 
 pub async fn version_handler(
     state: State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     query: Query<SkillKeyQuery>,
 ) -> Result<Json<Value>, ErrResp> {
-    let Json(mut body) = skill_version_handler(state, headers, query).await?;
+    let Json(mut body) = skill_version_handler(state, parts, query).await?;
     encode_row(&mut body["skill"]);
     Ok(Json(body))
 }
