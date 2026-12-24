@@ -32,7 +32,8 @@
     "atem-client-0.1.0-2f132528d07a-r9-vectors-resigned-copy.json": "f5db02a96fa6adbd67e2bb4d4d052fa908f5621aca3fb00b5de47544dad96fa2",
     "atem-client-0.1.0-2f132528d07a-r9-control-ack-late-start.json": "f81c62be259ae3d3307b1b81fa6a670ea0aef343e857e6e2ed5096de0b6f3beb",
     "atem-client-0.1.0-2f132528d07a-custody-v1.json": "2c015aa5605450943463361b6220ff301efe412ccf0d675f0edf2f32365a5644",
-    "atem-client-0.1.0-2f132528d07a-session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999"
+    "atem-client-0.1.0-2f132528d07a-session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999",
+    "atem-client-0.1.0-2f132528d07a-host-work-items-v1.json": "2d37059d6710ed700875025c0c751ddfe488be23b11ff2e0d837d6a18a4e8e83"
   },
   "fixture": {
     "path": "designs/protocol/fixtures/r9-vectors-pairing.json",
@@ -84,6 +85,7 @@
     "native-remote/Tests/AstationRemoteTests/Fixtures/custody-v1.json": "2c015aa5605450943463361b6220ff301efe412ccf0d675f0edf2f32365a5644",
     "native-remote/Tests/AstationRemoteTests/Fixtures/session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999",
     "native-remote/Tests/AstationRemoteTests/Fixtures/keys-v1.json": "c4b5559a569306e453ecfeacd58039a556a03a346f5dea3775800756620d7bb5",
-    "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json": "185ce27cfa2712e233e5cf834a00fcc32d8a2bf143fdf6dd13ca0bc828d59178"
+    "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json": "185ce27cfa2712e233e5cf834a00fcc32d8a2bf143fdf6dd13ca0bc828d59178",
+    "native-remote/Tests/AstationRemoteTests/Fixtures/host-work-items-v1.json": "2d37059d6710ed700875025c0c751ddfe488be23b11ff2e0d837d6a18a4e8e83"
   }
 }
