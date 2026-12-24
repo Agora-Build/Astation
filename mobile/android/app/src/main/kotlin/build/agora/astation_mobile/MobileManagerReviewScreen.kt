@@ -166,7 +166,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
         val outcome = try { reviewer.handOff(target) } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         return when (outcome) {
-            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "On $name, open Account > Devices and Security and tap Finish Manager Setup."
+            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "$name takes the account keys by itself while Astation is open on it."
             MobileHandoffOutcome.NO_KEYS -> "$name is now a manager, but this phone doesn't hold the current account keys. " +
                 "Open Review Manager Requests on another manager to send them."
             null -> "$name is now a manager, but its account keys weren't sent. Open Review Manager Requests again to send them."

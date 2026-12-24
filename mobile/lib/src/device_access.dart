@@ -18,6 +18,12 @@ const lostManagersHelp =
     'sign in there and choose Restore from Recovery Kit.';
 const managerOnlyHelp =
     'Only a manager can add devices, pair hosts or approve changes.';
+const _managerKeysHelp =
+    'If it keeps waiting, open Devices and Security on your Mac, or Review Manager Requests on a manager phone.';
+const managerKeysWaitingHelp =
+    'This phone takes them by itself once another manager sends them. $_managerKeysHelp';
+const managerKeysChangedHelp =
+    'The account keys changed. This phone takes the new ones by itself once another manager sends them. $_managerKeysHelp';
 
 class RemovedDeviceCard extends StatelessWidget {
   const RemovedDeviceCard({super.key, required this.controller});

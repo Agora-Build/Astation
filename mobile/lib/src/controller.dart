@@ -81,6 +81,8 @@ class WorkspaceController extends ChangeNotifier {
   bool loading = true;
   bool busy = false;
   bool foreground = true;
+  int _keysWait = 0;
+  bool _takingKeys = false;
   bool _disposed = false;
   int _generation = 0;
   int _revision = -1;
@@ -206,6 +208,7 @@ class WorkspaceController extends ChangeNotifier {
     _showOpenTarget();
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
+      _takeManagerKeys();
       if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
@@ -498,10 +501,43 @@ class WorkspaceController extends ChangeNotifier {
         state.deviceId != reviewed.deviceId ||
         state.deviceListGenesis != reviewed.deviceListGenesis ||
         !state.enrolled ||
-        !(state.managerRequestAvailable || state.managerSetupPending)) {
+        !state.managerRequestAvailable) {
       return;
     }
     await _perform(() => gateway.requestManagerAccess(state.context, owner));
+  }
+
+  /// A manager phone without the account keys takes them by itself: when it
+  /// is opened, and every ten seconds while it still waits in front.
+  void _takeManagerKeys() {
+    final state = snapshot;
+    if (state == null || !state.managerSetupPending) {
+      _keysWait = 0;
+      return;
+    }
+    if (_keysWait > 0) {
+      _keysWait--;
+      return;
+    }
+    final owner = state.account?.id;
+    if (_takingKeys ||
+        owner == null ||
+        !foreground ||
+        busy ||
+        state.nativeScreen) {
+      return;
+    }
+    _keysWait = 10;
+    _takingKeys = true;
+    unawaited(() async {
+      try {
+        await gateway.takeManagerKeys(state.context, owner);
+      } catch (_) {
+        // The next try is its own.
+      } finally {
+        _takingKeys = false;
+      }
+    }());
   }
 
   Future<void> reviewManagerRequests(
@@ -1845,6 +1881,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setForeground(bool value) async {
     foreground = value;
+    if (value) _keysWait = 0;
     _owesReconnect = value;
     _reconnectWaits = false;
     if (!value) _generation++;

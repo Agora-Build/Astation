@@ -298,7 +298,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
         case .approved where entered == nil:
           show("\(review.name) is already a manager of this account, so it wasn't denied.", again: "Check for other requests")
         case .approved:
-          show("Manager added. On \(review.name), open Account > Devices and Security and tap Finish Manager Setup.", again: "Check for other requests")
+          show("Manager added. \(review.name) takes the account keys by itself while Astation is open on it.", again: "Check for other requests")
         case .denied: show("Request denied. \(review.name) can request access again from Account.", again: "Check for other requests")
         case .cancelled: show("\(review.name) cancelled its request.", again: "Check for other requests")
         default: show("Check the request's status. Tap Check again for current requests.", again: "Check again")

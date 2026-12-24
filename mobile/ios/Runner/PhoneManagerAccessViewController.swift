@@ -20,6 +20,9 @@ final class PhoneManagerAccessViewController: UIViewController {
   private var expiryTimer: Timer?
   private var pollTimer: Timer?
   private var generation = UUID()
+  /// The owner confirmed asking for, or accepting, manager access on this screen, so taking the keys that follow
+  /// doesn't ask again.
+  private var confirmed = false
   var onActivation: (() -> Void)?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
@@ -214,8 +217,10 @@ final class PhoneManagerAccessViewController: UIViewController {
           guard active() else { return false }
           let auth = LAContext()
           self.authentication = auth
-          return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-            localizedReason: "Accept manager access offered by \(name).")) == true && active()
+          guard (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Accept manager access offered by \(name).")) == true, active() else { return false }
+          self.confirmed = true
+          return true
         }
         guard active() else { return }
         render(value)
@@ -238,8 +243,10 @@ final class PhoneManagerAccessViewController: UIViewController {
           guard active() else { return false }
           let auth = LAContext()
           self.authentication = auth
-          return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-            localizedReason: "Request manager access for this device.")) == true && active()
+          guard (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Request manager access for this device.")) == true, active() else { return false }
+          self.confirmed = true
+          return true
         }
         guard active() else { return }
         switch value {
@@ -254,6 +261,7 @@ final class PhoneManagerAccessViewController: UIViewController {
         guard value == .approved else { return }
         let activation = try await applicant.activateManager(current: active) { _ in
           guard active() else { return false }
+          if self.confirmed { return true }
           let auth = LAContext()
           self.authentication = auth
           return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
