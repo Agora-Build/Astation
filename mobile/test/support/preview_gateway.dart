@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
@@ -446,6 +447,124 @@ class PreviewGateway implements AstationGateway {
     requestReplies.add((id: request.id, text: text));
     _requestClosed(request);
   }
+
+  /// Each host's lock, by its ID. A host with none has reported nothing.
+  Map<String, HostLock> hostLocks = {};
+
+  /// Each change to a lock, in order, with the device check's reason: null
+  /// where there is no check.
+  final lockChanges = <({String host, String change, String? reason})>[];
+
+  /// What the next change to a lock fails with, as a declined check does.
+  String? lockFailure;
+
+  /// What a read of a lock fails with.
+  String? lockReadFailure;
+
+  void _lockChange(
+    String host,
+    String change,
+    String? reason,
+    HostLock Function(HostLock lock) next,
+  ) {
+    final failure = lockFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    lockChanges.add((host: host, change: change, reason: reason));
+    hostLocks[host] = next(hostLocks[host] ?? const HostLock());
+  }
+
+  /// The host's next report, with no request left open. A host that has
+  /// reported nothing isn't there to change.
+  HostLock _reports(
+    HostLock lock,
+    HostLockMode state,
+    HostLockCause cause, [
+    List<HostLockSession> sessions = const [],
+  ]) => lock.state == null
+      ? lock
+      : HostLock(
+          state: HostLockState(
+            state: state,
+            since: clock,
+            cause: cause,
+            sessions: sessions,
+          ),
+          automatic: lock.automatic,
+        );
+
+  @override
+  Future<HostLock> hostLock(String context, String account, String host) async {
+    final failure = lockReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return hostLocks[host] ?? const HostLock();
+  }
+
+  @override
+  Future<void> lockHost(String context, String account, String host) async =>
+      _lockChange(
+        host,
+        'lock',
+        null,
+        (lock) => _reports(lock, HostLockMode.locked, HostLockCause.manager),
+      );
+
+  @override
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  ) async => _lockChange(
+    host,
+    session == null ? 'unlock' : 'unlock $session',
+    reason,
+    (lock) {
+      if (session == null) {
+        return _reports(lock, HostLockMode.unlocked, HostLockCause.grant);
+      }
+      final asking = lock.request?.session;
+      return _reports(lock, HostLockMode.session, HostLockCause.grant, [
+        asking?.id == session
+            ? asking!
+            : HostLockSession(id: session, name: session),
+      ]);
+    },
+  );
+
+  @override
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  ) async => _lockChange(host, 'deny $request', null, (lock) => lock.answered);
+
+  @override
+  Future<void> endHostSessions(
+    String context,
+    String account,
+    String host,
+  ) async => _lockChange(
+    host,
+    'end',
+    null,
+    (lock) => _reports(lock, HostLockMode.locked, HostLockCause.sessionEnd),
+  );
+
+  @override
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String? reason,
+  ) async => _lockChange(
+    host,
+    'automatic ${on ? 'on' : 'off'}',
+    reason,
+    (lock) => HostLock(state: lock.state, automatic: on, request: lock.request),
+  );
 
   @override
   Future<HostSendingAccess> hostSenders(String context, String account) async =>
