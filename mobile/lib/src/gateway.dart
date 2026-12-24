@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'account_connection.dart';
+import 'account_project.dart';
 import 'models.dart';
+import 'scoped_item.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
@@ -262,6 +265,61 @@ abstract class AstationGateway {
     required bool markTasks,
   });
   Future<MessagingProjects> messagingProjects(String context, String account);
+
+  /// The account's projects, from the signed device list.
+  Future<AccountProjects> accountProjects(String context, String account);
+
+  /// `project_set`: a new project, or the live one with the same ID replaced.
+  /// One signed change, made once the device's check showing [reason] passes.
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+  );
+
+  /// `project_remove`, confirmed the same way.
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+  );
+
+  /// The account's connections, each with what it brings and what was chosen
+  /// for it.
+  Future<List<AccountConnection>> accountConnections(
+    String context,
+    String account,
+  );
+
+  /// Every key row and the list of names in one write, made once the device's
+  /// check showing [reason] passes. [connections] are the choices to keep,
+  /// each item's ID finding its key; [names] is what hosts read of them.
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+  );
+
+  /// Every credential, fact or vault on the account, in every scope.
+  Future<List<ScopedItem>> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  );
+
+  /// One change to the scoped lists. A credential's is made once the device's
+  /// check showing [reason] passes. A fact's or a vault's has no reason and
+  /// is saved at once.
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
     String integration,
@@ -647,6 +705,120 @@ class NativeGateway implements AstationGateway {
             ),
     );
   }
+
+  @override
+  Future<AccountProjects> accountProjects(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('accountProjects', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open Projects again.');
+    }
+    return (
+      projects: [
+        for (final row in (data['projects'] as List).cast<Map>())
+          AccountProject.fromJson(Map<String, Object?>.from(row)),
+      ],
+      keys: (data['keys'] as List).cast<String>().toSet(),
+      repos: (data['repos'] as List).cast<String>(),
+    );
+  }
+
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+  ) => _invoke<void>('setAccountProject', {
+    'context': context,
+    'account': account,
+    'project': project.toJson(),
+    'reason': reason,
+  });
+
+  @override
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+  ) => _invoke<void>('removeAccountProject', {
+    'context': context,
+    'account': account,
+    'id': project,
+    'reason': reason,
+  });
+
+  @override
+  Future<List<AccountConnection>> accountConnections(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('accountConnections', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open Connections again.');
+    }
+    return [
+      for (final row in (data['connections'] as List).cast<Map>())
+        AccountConnection.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+  ) => _invoke<void>('saveAccountConnections', {
+    'context': context,
+    'account': account,
+    'connections': [for (final connection in connections) connection.toJson()],
+    'names': names.toJson(),
+    'reason': reason,
+  });
+
+  @override
+  Future<List<ScopedItem>> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  ) async {
+    final data = await _invoke<Map>('scopedItems', {
+      'context': context,
+      'account': account,
+      'kind': kind.name,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open the page again.');
+    }
+    return [
+      for (final row in (data['items'] as List).cast<Map>())
+        ScopedItem.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  ) => _invoke<void>('saveScopedItem', {
+    'context': context,
+    'account': account,
+    'change': change.toJson(),
+    'reason': ?reason,
+  });
 
   @override
   Future<void> changeMessagingProject(
