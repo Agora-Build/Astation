@@ -1047,14 +1047,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /**
-     * Changes the account key by rule, with no prompt, when at the refreshed list it is due or a saved rotation waits:
-     * the next `k_backup` lists a new random key, then the listed kids up to the newest one in [on], at most 8. The key
-     * is saved before anything is signed, so a restart finishes or drops that exact key; a saved rotation is finished
-     * whatever the rule says. Once it commits, [markCommitted] (genesis, kid) is on disk before the ring takes exactly
-     * the listed keys and the saved rotation is cleared. The new kid, or null when nothing was wanted; the caller then
-     * announces it.
+     * Changes the account key by rule, with no prompt, when at the refreshed list it is due or a saved rotation waits;
+     * or whenever the owner asks, once they [confirm]. The next `k_backup` lists a new random key, then the listed kids
+     * up to the newest one in [on], at most 8. The key is saved before anything is signed, so a restart finishes or
+     * drops that exact key; a saved rotation is finished whatever the rule says. Once it commits, [markCommitted]
+     * (genesis, kid) is on disk before the ring takes exactly the listed keys and the saved rotation is cleared. The
+     * new kid, or null when nothing was wanted; the caller then announces it.
      */
-    suspend fun rotateKey(on: Set<String>, current: () -> Boolean, markCommitted: (String, String) -> Unit): String? {
+    suspend fun rotateKey(on: Set<String>, current: () -> Boolean, confirm: (suspend () -> Boolean)? = null,
+        markCommitted: (String, String) -> Unit): String? {
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -1065,9 +1066,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val saved = MobileKeyRing.pending(state, genesis) ?: run {
                 val backup = log.kBackup()
                 if (backup == null || backup.kids.isEmpty()) return@withList null
-                if (!dueOrPending(state, log)) return@withList null
+                if (confirm == null && !dueOrPending(state, log)) return@withList null
                 if (!backup.recoveryKey.raw.contentEquals(log.recoveryKey().raw) || lacking(state, log)) {
                     throw MobileKeyRotationError.KeysMissing()
+                }
+                if (confirm != null) {
+                    if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                    check()
                 }
                 val key = ByteArray(32).also(SecureRandom()::nextBytes)
                 try {

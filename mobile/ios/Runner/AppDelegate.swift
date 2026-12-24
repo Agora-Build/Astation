@@ -1361,6 +1361,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
       }
       reply(custody.keys.leaveRowsBehind(kid: kid))
+    // The owner's own key change: the rotation a removal starts, once they confirm.
+    case "changeAccountKey":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open Devices and Security again and retry.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login && selected === login
+            && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        try await device.changeKey(current: current) {
+          await self.confirmManagerAction("Change the account key", current: current)
+        }
+        return nil
+      }
     case "offerManagerAccess", "checkManagerOffer", "withdrawManagerOffer":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,

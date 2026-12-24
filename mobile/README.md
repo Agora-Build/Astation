@@ -136,7 +136,10 @@ separate **Show Recovery Kit** action recovers the signed device list.
 
 The key changes on its own, with no prompt, after a manager removes a device or
 a host, or takes manager access away. A manager phone does this right after the
-removal, and any manager that finds a change due finishes it. While Astation is
+removal, and any manager that finds a change due finishes it. To change it
+yourself, tap **Change** beside **Change the key** on the Encryption tab and
+confirm with your device credential; the button shows while no change is in
+progress. While Astation is
 open, a manager phone also answers a host that asks for the current key, with
 no notification.
 If setup is interrupted at the first device confirmation, **Continue setup**
