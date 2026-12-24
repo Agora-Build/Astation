@@ -14,7 +14,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
     private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
-    private lazy var connectionsWindowController = ConnectionsWindowController(hubManager: hubManager, androidDeviceManager: androidDeviceManager)
+    private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager)
+    private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager
     let dictationManager: VoiceDictationManager
@@ -390,18 +391,22 @@ class StatusBarController: NSObject, NSMenuDelegate {
         tokenTools.target = self
         statusMenu.addItem(tokenTools)
 
-        // Show Clients & Agents
+        // Agents
         let onlineCount = hubManager.supportedAtemClients.count
-        let clientsTitle = onlineCount > 0
-            ? "🔌 Connections (\(onlineCount) Atem online)"
-            : "🔌 Connections"
-        let showClientsItem = NSMenuItem(
-            title: clientsTitle,
-            action: #selector(showClientsAndAgents),
+        let agentsTitle = onlineCount > 0
+            ? "🤖 Agents (\(onlineCount) Atem online)"
+            : "🤖 Agents"
+        let showAgentsItem = NSMenuItem(
+            title: agentsTitle,
+            action: #selector(showAgents),
             keyEquivalent: "k"
         )
-        showClientsItem.target = self
-        statusMenu.addItem(showClientsItem)
+        showAgentsItem.target = self
+        statusMenu.addItem(showAgentsItem)
+
+        let deviceSharingItem = NSMenuItem(title: "📱 Device Sharing...", action: #selector(showDeviceSharing), keyEquivalent: "")
+        deviceSharingItem.target = self
+        statusMenu.addItem(deviceSharingItem)
 
         // Pair Host
         let pairRemoteItem = NSMenuItem(
@@ -485,9 +490,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
         projectsWindowController.showWindow()
     }
 
-    @objc private func showClientsAndAgents() {
-        Log.info(" Show clients & agents requested from status bar")
-        connectionsWindowController.showAndFocus()
+    @objc private func showAgents() {
+        Log.info(" Show agents requested from status bar")
+        agentsWindowController.showAndFocus()
+    }
+
+    @objc private func showDeviceSharing() {
+        deviceSharingWindowController.showAndFocus()
     }
 
     @objc private func openTokenTools() {

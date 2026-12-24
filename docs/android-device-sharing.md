@@ -22,7 +22,7 @@ supported in this version.
 
 ```text
 Development machine                  Mac running Astation
-                                     Android Devices UI
+                                     Device Sharing window
 Build APK
 ADB client -- reachable IPv4/TCP ---> Sharing listener: selected IP + port
                                               |
@@ -61,7 +61,7 @@ clients' access to the remaining devices.
 
 1. Install Android SDK Platform-Tools on the Mac and development machine. Use
    matching Platform-Tools across different machines.
-2. On the Mac, open **Connections > Android Devices**. Astation searches common
+2. On the Mac, open **Tools > Device Sharing**. Astation searches common
    SDK/Homebrew locations for ADB; **Choose ADB** selects an executable explicitly.
 3. Connect the phone and enable debugging. For USB, unlock the phone and accept
    its USB debugging authorization prompt.
@@ -217,8 +217,8 @@ All feature code lives in `Sources/Menubar` and uses existing SwiftNIO dependenc
 | `AndroidSharingServer.swift` | NIO TCP listeners/proxy, all-or-nothing startup, backpressure, shared connection limit, half-close/shutdown, direct ADB server version probe |
 | `AndroidNetworkInterfaces.swift` | Enumerate active non-loopback IPv4 addresses and validate IPv4 text |
 | `AndroidDevicesView.swift` | Native device list, network/port selection, copy actions, wireless pairing sheet |
-| `ConnectionsWindowController.swift` | Wrap existing Clients & Agents view and Android Devices view in tabs |
-| `StatusBarController.swift` | Connections menu entry and manager injection |
+| `DeviceSharingWindowController.swift` | The Device Sharing window |
+| `StatusBarController.swift` | Device Sharing menu entry and manager injection |
 | `AstationApp.swift` | Own the manager and shut it down at app quit |
 | `Tests/AstationTests/AndroidDeviceTests.swift` | Device/command parsing, saved configuration, and process execution checks |
 | `Tests/AstationTests/AndroidSharingServerTests.swift` | TCP integration, backend probing, and address-loss lifecycle checks |
@@ -285,7 +285,7 @@ recorded results, not evidence of physical device or remote network testing.
 | Configuration | Automated configurable-port validation and persistence checks pass; sharing remains off for a new manager |
 | TCP proxy | Concurrent 2 MB byte-for-byte transfers and half-close tests pass; stop/restart, port conflicts, and wildcard rejection pass |
 | Backend and address loss | Fragmented version replies, missing backend, and selected-address-loss tests pass; stop preserves the backend |
-| Existing Connections view | Client selection and session-model regression tests pass |
+| Agents window | Client selection and session-model regression tests pass |
 | Physical USB phone | Pending: authorization, unplug/reconnect, APK install/launch, logcat, and push/pull from the development machine |
 | Wireless phone | Pending: real pairing, different pairing/debugging ports, USB unplug, reconnection, and remote APK/log workflows |
 | VPN or other remote network | Pending: actual reachability/access rules, network loss, and sustained transfers between machines |

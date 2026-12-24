@@ -81,7 +81,7 @@ third_party/
 ### Key Components
 
 **Android Device Sharing** (`AndroidDeviceManager.swift`, `AndroidSharingServer.swift`,
-`AndroidDevicesView.swift`): The Connections window includes an Android Devices tab.
+`AndroidDevicesView.swift`): Tools > Device Sharing opens it in its own window.
 The manager discovers the local ADB executable, polls devices, handles wireless
 pairing, and owns sharing configuration. The NIO proxy forwards a selected local
 IPv4 address/configurable port (default 5038) to `127.0.0.1:5037`. Remote development
