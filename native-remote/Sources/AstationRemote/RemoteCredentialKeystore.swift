@@ -4,15 +4,24 @@ import Foundation
 public struct RemoteCredentialKey: Codable, Equatable, Sendable {
     public let kid: String
     public let key: Data
+
+    var cred: CredKey { CredKey(kid: kid, key: key) }
 }
 
-/// A scope this manager holds the key of, and the hosts the owner ticked for it.
+/// A scope this manager holds the key of.
 public struct RemoteCredentialScopeRecord: Codable, Equatable, Sendable {
-    /// The project's lowercase canonical key; nil for global.
-    public let project: String?
-    public let label: String?
+    /// `global`, `host`, `project` or `repo`.
+    public let kind: String
+    public let id: String?
     public let key: RemoteCredentialKey
-    public var hosts: [String]
+
+    init(_ scope: CredScope, key: RemoteCredentialKey) {
+        kind = scope.kindName
+        id = scope.id
+        self.key = key
+    }
+
+    var scope: CredScope? { CredScope(kindName: kind, id: id) }
 }
 
 /// `(counter, statement hash)` of the newest statement signed or verified.
@@ -43,9 +52,9 @@ public struct RemoteCredentialPendingCommit: Codable, Equatable, Sendable {
 }
 
 /// The custodian's keystore for one account and genesis: its keys, its own durable
-/// floor, counters that never restart, and the exact bytes of an unconfirmed commit.
+/// floor, the kids it used, and the exact bytes of an unconfirmed commit.
 public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
-    public static let format = 1
+    public static let format = 2
     public var format = RemoteCredentialKeystore.format
     public let account: String
     public let genesis: String
@@ -56,10 +65,6 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
     public var usedKids: [String] = []
     public var directory: RemoteCredentialFloorRecord?
     public var manifests: [String: RemoteCredentialFloorRecord] = [:]
-    public var highestDirectory: UInt64 = 0
-    public var highestManifest: [String: UInt64] = [:]
-    /// `scope_hmac` → `name_hmac` → the highest version used, kept after a delete.
-    public var versions: [String: [String: UInt64]] = [:]
     public var grants: [RemoteCredentialIssuedGrant] = []
     public var pending: RemoteCredentialPendingCommit?
 
@@ -71,11 +76,9 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
 
     func checked(account: String, genesis: String, signer: String) throws -> Self {
         guard format == Self.format, self.account == account, self.genesis == genesis, self.signer == signer,
-              highestDirectory <= RemoteCredentialCustodian.counterMax,
-              directory.map({ $0.counter <= highestDirectory && RemoteRecoveryKit.validHash($0.hash) }) ?? true,
-              index.map(Self.validKey) ?? true, scopes.values.allSatisfy({ Self.validKey($0.key) }),
-              scopes.keys.allSatisfy(RemoteRecoveryKit.validHash),
-              manifests.allSatisfy({ $0.value.counter <= (highestManifest[$0.key] ?? 0) }) else {
+              directory.map({ RemoteRecoveryKit.validHash($0.hash) }) ?? true,
+              index.map(Self.validKey) ?? true, scopes.values.allSatisfy({ Self.validKey($0.key) && $0.scope != nil }),
+              scopes.keys.allSatisfy(RemoteRecoveryKit.validHash) else {
             throw RemoteCredentialError.keystoreUnreadable
         }
         return self

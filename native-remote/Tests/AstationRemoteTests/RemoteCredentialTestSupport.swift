@@ -4,14 +4,16 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-/// The shared core's credential vectors (relay-server/src/credentials/fixtures): account
-/// acct-1 whose P-256 manager mgr-1 signs, and dev-1 the current host.
+/// The pinned core's credential vectors (Fixtures/credentials-v1.json and its device list):
+/// account acct-1 whose P-256 manager mgr-1 signs, and dev-1 the current host.
 enum CredVectors {
-    static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    /// Where the relay's PostgreSQL suite reads Astation's writes from.
+    static let relayFixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("relay-server/src/credentials/fixtures")
 
     static func json(_ name: String) throws -> [String: Any] {
-        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent(name))) as? [String: Any])
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
     }
 
     static func hex(_ text: String) -> Data {
@@ -30,10 +32,12 @@ enum CredVectors {
     static let removedManagerSecret = Data(repeating: 0x56, count: 32)
     static let viewerSecret = Data(repeating: 0x58, count: 32)
     static let deviceSecret = Data(repeating: 0x11, count: 32)
-    static let project = "github.com/agora-build/dialf"
+    static let repo = CredScope.repo("github.com/agora-build/dialf")
+    static let projectID = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    static let project = CredScope.project(projectID)
 
     static func list() throws -> (log: MembershipLog, genesis: String, now: HostClock) {
-        let file = try json("device-list-v1.json")
+        let file = try json("credentials-device-list-v1")
         let entries = try (file["entries"] as! [[String: Any]]).map {
             String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
         }
@@ -45,19 +49,46 @@ enum CredVectors {
         return (log, genesis, clock)
     }
 
+    /// One more current host, added by mgr-1.
+    static func addHost(_ id: String, to log: MembershipLog, now: HostClock) throws {
+        let action: [String: Any] = ["action": "add_host", "host": ["host_id": id, "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 0x33, count: 32))]]]
+        let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs,
+            actionJson: String(decoding: JSONSerialization.data(withJSONObject: action), as: UTF8.self)).utf8))
+        func entry(_ signature: Data) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: ["body": body, "sig": RemoteRecoveryKit.base64URL(signature)]),
+                as: UTF8.self)
+        }
+        let input = try signedObjectInfo(json: entry(Data(repeating: 0, count: 64))).signingInput
+        XCTAssertEqual(try log.extend(entries: [entry(sign(input))], now: now).appended, 1)
+    }
+
     static func devicePub() throws -> Data {
-        hex(try json("credentials-v1.json")["derived"].flatMap { ($0 as? [String: Any])?["device_pub"] as? String } ?? "")
+        hex(try json("credentials-v1")["derived"].flatMap { ($0 as? [String: Any])?["device_pub"] as? String } ?? "")
+    }
+
+    /// A vector's scope, `{"scope": kind, "id": id}`.
+    static func scope(_ value: Any?) throws -> CredScope {
+        let object = try XCTUnwrap(value as? [String: Any])
+        return try XCTUnwrap(CredScope(kindName: object["scope"] as? String ?? "", id: object["id"] as? String))
+    }
+
+    /// A vector's content, read by the core as the sealed JSON it is.
+    static func content(_ value: Any?) throws -> CredContent {
+        var object = try XCTUnwrap(value as? [String: Any])
+        object["v"] = 1
+        return try credContentParse(json: String(decoding: JSONSerialization.data(withJSONObject: object), as: UTF8.self))
     }
 
     static func sign(_ message: Data, secret: Data = managerSecret) throws -> Data {
         try RemoteP256Signature.normalize(P256.Signing.PrivateKey(rawRepresentation: secret).signature(for: message).rawRepresentation)
     }
 
-    /// dev-1's `atem-device-verified-v1` as the Mac makes it at `atem pair verify`.
+    /// A host's `atem-device-verified-v1` as the Mac makes it at `atem pair verify` (dev-1's by default).
     static func certificate(log: MembershipLog, device: String = "dev-1", devicePub: Data? = nil, channel: Data? = nil,
         trustGen: UInt64? = nil, nonceS: Data = Data(repeating: 0x5e, count: 32), signer: Data = managerSecret,
-        account: String = account) throws -> RemoteCredentialCertificate {
-        let host = try XCTUnwrap(log.host(hostId: "dev-1"))
+        account: String = account, host: String = "dev-1") throws -> RemoteCredentialCertificate {
+        let host = try XCTUnwrap(log.host(hostId: host))
         let devicePub = try devicePub ?? self.devicePub()
         let channel = channel ?? host.hostKey.raw
         let nonceA = Data(repeating: 0xa1, count: 32)
@@ -73,10 +104,12 @@ enum CredVectors {
     }
 }
 
+/// Signs as mgr-1. `summaries` are the owner's confirmations; `routine` counts the statements signed with none.
 final class CredTestSigner: RemoteCredentialSigning, @unchecked Sendable {
     private let lock = NSLock()
     private var _summaries: [RemoteCredentialSummary] = []
     private var _signed = 0
+    private var _routine = 0
     var cancel = false
     let secret: Data
     let keyID: String
@@ -88,18 +121,57 @@ final class CredTestSigner: RemoteCredentialSigning, @unchecked Sendable {
 
     var summaries: [RemoteCredentialSummary] { lock.withLock { _summaries } }
     var signed: Int { lock.withLock { _signed } }
+    var routine: Int { lock.withLock { _routine } }
 
-    func sign(_ requests: [CredStatementRequest], summary: RemoteCredentialSummary) async throws -> [Data] {
+    func sign(_ requests: [SignRequest], summary: RemoteCredentialSummary) async throws -> [Data] {
         lock.withLock { _summaries.append(summary) }
         if cancel { throw RemoteCredentialError.cancelled }
-        return try requests.map { request in
-            let ask = request.signRequest()
-            guard ask.purpose == .credentials, ask.freshConfirmation, ask.keyId == keyID, ask.input == request.statementBytes() else {
+        return try requests.map { ask in
+            guard ask.purpose == .credentials, ask.freshConfirmation, ask.keyId == keyID, ask.bodyJson == nil else {
                 throw RemoteCredentialError.refused("an unexpected sign request")
             }
             lock.withLock { _signed += 1 }
             return try CredVectors.sign(ask.input, secret: secret)
         }
+    }
+
+    func signRoutine(_ requests: [SignRequest]) async throws -> [Data] {
+        try requests.map { ask in
+            guard ask.purpose == .credentialsRoutine, !ask.freshConfirmation, ask.keyId == keyID, ask.bodyJson == nil else {
+                throw RemoteCredentialError.refused("an unexpected routine sign request")
+            }
+            lock.withLock { _routine += 1 }
+            return try CredVectors.sign(ask.input, secret: secret)
+        }
+    }
+}
+
+/// What an app composes for the custodian: a credential's rows with the list of names that describes them.
+extension RemoteCredentialCustodian {
+    /// A named value in one scope, the list naming it there (its own entry: Copy To).
+    func save(_ name: String, _ value: String, in scope: CredScope = .global) async throws {
+        var list = try await names()
+        let put = RemoteCredentialChange.put(scope: scope, reference: name, content: .value(value: value, sessions: []))
+        if try credNamesEntry(list: list, reference: name, scope: scope) != nil { return try await apply([put]) }
+        list.entries.append(CredListEntry(reference: name, service: nil, description: "", scopes: [scope]))
+        try await apply([put, .names(list)])
+    }
+
+    /// A named value deleted from its scope and from the list.
+    func remove(_ name: String, from scope: CredScope = .global) async throws {
+        var list = try await names()
+        list.entries.removeAll { $0.reference == name && $0.scopes == [scope] }
+        try await apply([.delete(scope: scope, reference: name), .names(list)])
+    }
+
+    /// A connection in every scope of its one entry, with one content.
+    func connect(_ reference: String, _ content: CredContent, in scopes: [CredScope]) async throws {
+        var list = try await names()
+        let puts = scopes.map { RemoteCredentialChange.put(scope: $0, reference: reference, content: content) }
+        if list.entries.contains(where: { $0.reference == reference && $0.scopes == scopes }) { return try await apply(puts) }
+        list.entries.removeAll { $0.reference == reference }
+        list.entries.append(CredListEntry(reference: reference, service: nil, description: "", scopes: scopes))
+        try await apply(puts + [.names(list)])
     }
 }
 
@@ -335,9 +407,15 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
         }
     }
 
+    /// A named value as dev-1 reads it.
+    func hostValue(_ name: String, in scope: CredScope = .global) throws -> String {
+        guard case .value(let value, _) = try hostRead(scope, name) else { throw CredHostReadError(code: "not_a_value") }
+        return value
+    }
+
     /// What `atem cred get` does on dev-1: the shared core's `check_read` over the
-    /// Station's answers, the grants opened with the device secret, then the value.
-    func hostRead(project: String?, name: String, device: String = "dev-1") throws -> String {
+    /// Station's answers, the grants opened with the device secret, then the content.
+    func hostRead(_ scope: CredScope, _ reference: String, device: String = "dev-1") throws -> CredContent {
         try locked {
             guard let directory, case .directory(let held) = try credStatementParse(kind: .directory, statement: directory.statement) else {
                 throw CredHostReadError(code: "no_directory")
@@ -356,8 +434,9 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
             }
             guard let indexGrant = current.first(where: { $0.grant.grantType == .index }) else { throw CredHostReadError(code: "no_index_grant") }
             let index = try open(indexGrant)
-            let scope = try credScopeHmac(indexKey: index, projectKey: project)
-            let nameHmac = try credNameHmac(indexKey: index, scopeHmac: scope, name: name)
+            let place = scope
+            let scope = try credScopeHmac(indexKey: index, scope: place)
+            let nameHmac = try credNameHmac(indexKey: index, scopeHmac: scope, reference: reference)
             guard let manifest = manifests[scope], let row = rows[scope]?[nameHmac], let value = row.value else {
                 throw CredHostReadError(code: "not_found")
             }
@@ -369,11 +448,12 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
                 throw CredHostReadError(code: "no_scope_grant")
             }
             let key = try open(scopeGrant)
-            let text = try credOpen(kind: .value, scopeKey: key, binding: CredTextBinding(account: checked.account,
-                scopeHmac: scope, kid: checked.kid, nameHmac: nameHmac, version: checked.version), text: value)
+            let content = try credOpenValue(scopeKey: key, binding: CredTextBinding(account: checked.account,
+                scopeHmac: scope, kid: checked.kid, nameHmac: nameHmac, version: checked.version), reference: reference,
+                scope: place, text: value)
             fetchLog.append(RemoteCredentialFetch(seq: UInt64(fetchLog.count + 1), deviceID: device, scopeHmac: scope,
                 nameHmac: nameHmac, version: checked.version, firstAt: 1_800_000_000_000, lastAt: 1_800_000_000_000 + UInt64(fetchLog.count), count: 1))
-            return text
+            return content
         }
     }
 }
