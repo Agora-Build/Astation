@@ -11,7 +11,7 @@ shared-terminal support. Run `atem --version` and `atem status` on the host to
 check the runtime's protocol and device list. If a verified host has no pinned
 list, run `atem pair verify` on that host. Compare the safety codes, confirm on
 the host, and approve on the paired Mac. If the session does not reconnect,
-select the host in **Tools > Agents** and click **Retry Session Connection**.
+select the host in **Tools > Agents** and click **Try Again**.
 
 Launch the agent on the serving machine with the same Atem binary.
 
@@ -109,8 +109,9 @@ If an acknowledgment is lost or times out, the outcome is unknown. Astation
 does not retry typing. Open a fresh View, inspect the screen, then decide whether
 to take control and submit something again.
 
-Refresh requests the shared session-v1 registry. The Agents and terminal
-windows reuse one client, so opening a window never sends a second hello. A missing response can mean an old
+The host's agents update by themselves; **Refresh Agents**, in a host row's
+context menu, requests the shared session-v1 registry again. The window
+reuses one client, so opening it never sends a second hello. A missing response can mean an old
 Atem build or a connection problem. No shared terminals means the host must
 launch an agent through Atem. Unsupported versions/width profiles, malformed
 frames and restore failures disable input and show an actionable status.
@@ -137,10 +138,13 @@ account/device values, host-error text, prompt content or other session payloads
 - **Connected**: this app has the host's encrypted session open.
 - **Connecting…**: this app is opening it, including the Touch ID or Face ID step.
 - **Disconnected**: the host is reachable, but this app's attempt failed or its
-  session ended with an error. The agents panel gives the reason.
+  session ended with an error. On the Mac, the host's page gives the reason and
+  **Try Again**.
 - **Available**: the host is connected to Station, or directly to this Mac, and
-  isn't open in this app. A cancelled Touch ID or Face ID returns here.
-- **Offline**: the host isn't connected to Station or to this Mac.
+  isn't open in this app. A cancelled Touch ID or Face ID returns here. On the
+  Mac, the host's page offers **Connect**.
+- **Offline**: the host isn't connected to Station or to this Mac. Its page has
+  no button; **Connect** returns when Station reaches the host again.
 
 Station's presence answer (`GET /api/remote/v1/hosts/presence?genesis=…`) tells
 Available from Offline. Apps ask every 15 seconds while a host list is on screen.
@@ -167,6 +171,18 @@ On the Mac, each listed host also reads "Paired on" and the name Station's devic
 list gives the Astation that last paired it (the signer of its newest `add_host`).
 This Mac falls back to its own name. A device Station doesn't list reads
 "another device".
+
+**Host page.** Selecting a host in **Tools > Agents** shows its page: the host's
+name, its status and "Paired on", **New Agent…**, its agents, and a ⋯ menu with
+**Copy Host ID** and **Revoke Host from Account…**.
+
+**Revoke Host from Account…** removes the host from your account on all your
+devices (the device list's `remove_host`) and replaces the account key, also
+while the host is offline. Run `atem pair` on the host to use it again. Astation
+asks first, then for Touch ID or the Mac password. Only a manager can revoke. If
+the removal doesn't finish, or Touch ID is cancelled, Astation says why and
+offers **Retry**, **Cancel Removal** or **Later**, as it does after Deny and
+Revoke.
 
 This Mac's name is the computer's own until you choose another: in Settings >
 Security, click **Rename…** beside This Mac. Your phones and other Macs then show

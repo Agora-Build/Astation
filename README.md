@@ -70,7 +70,8 @@ Astation runs as a macOS menubar app with direct and relay WebSocket transports.
 ### Agents
 
 Open **Tools > Agents** from the menubar popout to view connected Atems,
-their agents, and the active routing target. The Agents entry shows the
+their agents, and the active routing target. A host's page shows its status and
+who paired it, connects to it, and can revoke it from your account. The Agents entry shows the
 online Atem count; the popout does not repeat the client list or a separate
 "Status: ... clients connected" row.
 

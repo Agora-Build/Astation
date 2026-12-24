@@ -120,7 +120,10 @@ than 7 days also needs **Release Old Key** after the warning text. The grant
 goes out only after the release is logged. **Deny** answers `owner_denied`.
 **Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
 host from the account (`remove_host`) after its own confirmation; the removal
-is the revocation, since other custodians release only to listed hosts. Host
+is the revocation, since other custodians release only to listed hosts.
+**Revoke Host from Account…**, on a host's page in the Agents window, publishes
+the same removal for a host the owner picks, at the generation the committed
+list holds. Host
 pins on this Mac follow the committed device list rather than any one removal:
 after each committed list and account operation, and when Astation starts, a
 pin whose host the list no longer holds goes, whoever removed it and however

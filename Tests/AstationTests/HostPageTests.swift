@@ -1,0 +1,81 @@
+import AstationRemote
+import XCTest
+@testable import Menubar
+
+@MainActor
+final class HostPageTests: XCTestCase {
+    private func session(_ phase: AtemSessionClient.Phase, message: String = "", snapshot: Bool = false,
+        canReconnect: Bool = false, confirmation: Bool = false) -> AtemSessionClient.ConnectionStatus {
+        AtemSessionClient.ConnectionStatus(phase: phase, message: message, hasRegistrySnapshot: snapshot,
+            canReconnect: canReconnect, unsupportedVersion: false, confirmationIncomplete: confirmation)
+    }
+
+    private func notice(_ status: RemoteHostStatus?, session: AtemSessionClient.ConnectionStatus? = nil, opened: Bool = true,
+        station: Bool = false, stationNotice: String? = nil, blocked: RemoteAccessBlockReason? = nil) -> HostPageNotice? {
+        HostPage.notice(status: status, session: session, opened: opened, station: station, stationNotice: stationNotice,
+            blocked: blocked)
+    }
+
+    func testAnAvailableHostOffersConnectAndAnOfflineOneNoButton() throws {
+        let available = try XCTUnwrap(notice(.available, opened: false, station: true))
+        XCTAssertEqual(available.title, "Online, and not open on this Mac")
+        XCTAssertEqual(available.text, "Connect to see its agents and terminals.")
+        XCTAssertEqual(available.action?.rawValue, "Connect")
+
+        let offline = try XCTUnwrap(notice(.offline, opened: false, station: true, stationNotice: "An old refusal."))
+        XCTAssertEqual(offline.title, "Station can’t reach this host")
+        XCTAssertEqual(offline.text, "Check that the machine is on and connected.")
+        XCTAssertNil(offline.action)
+
+        let unknown = try XCTUnwrap(notice(nil, opened: false, station: true))
+        XCTAssertEqual(unknown, HostPageNotice(title: "", text: ""), "a spinner until Station first answers")
+    }
+
+    func testADisconnectedHostGivesTheReasonAndTryAgain() throws {
+        let failed = try XCTUnwrap(notice(.disconnected, session: session(.failed, message: "The channel closed.", canReconnect: true)))
+        XCTAssertEqual(failed.title, "The connection failed")
+        XCTAssertEqual(failed.text, "The channel closed. The host is online.")
+        XCTAssertEqual(failed.action?.rawValue, "Try Again")
+        XCTAssertNil(notice(.disconnected, session: session(.failed, message: "The journal didn't load."))?.action,
+            "no button when trying again can't help")
+
+        let refused = try XCTUnwrap(notice(.available, opened: false, station: true, stationNotice: "This Mac isn't on the list."))
+        XCTAssertEqual(refused, HostPageNotice(symbol: "exclamationmark.triangle", title: "The connection failed",
+            text: "This Mac isn't on the list.", action: .tryAgain))
+
+        let away = try XCTUnwrap(notice(.offline, session: session(.failed, message: "The channel closed.", canReconnect: true),
+            station: true))
+        XCTAssertEqual(away.title, "Station can’t reach this host")
+        XCTAssertEqual(away.text, "The channel closed. Check that the machine is on and connected.")
+        XCTAssertNil(away.action)
+    }
+
+    func testACancelledConfirmationLeavesConnect() throws {
+        let cancelled = try XCTUnwrap(notice(.available,
+            session: session(.failed, message: "Confirmation wasn't completed.", canReconnect: true, confirmation: true)))
+        XCTAssertEqual(cancelled.title, "Online, and not open on this Mac")
+        XCTAssertEqual(cancelled.action, .connect)
+    }
+
+    func testConnectingShowsNoButtonAndAnOpenSessionShowsTheAgents() throws {
+        for phase in [AtemSessionClient.Phase.connecting, .reconnecting, .ready] {
+            let opening = try XCTUnwrap(notice(phase == .ready ? .connected : .connecting, session: session(phase)))
+            XCTAssertEqual(opening, HostPageNotice(title: "Connecting…", text: "Opening a secure session."))
+        }
+        XCTAssertNil(notice(.connected, session: session(.ready, snapshot: true)))
+    }
+
+    func testABlockedHostSaysWhyBeforeAnySessionState() throws {
+        let unverified = try XCTUnwrap(notice(.available, session: session(.failed, canReconnect: true), blocked: .verificationRequired))
+        XCTAssertEqual(unverified.title, "Verify this Atem")
+        XCTAssertEqual(unverified.text, RemoteAccessBlockReason.verificationRequired.localizedDescription)
+        XCTAssertNil(unverified.action)
+    }
+
+    func testTheRevokeQuestionSaysWhatItDoes() {
+        XCTAssertEqual(HostRevoke.title("Genie"), "Revoke Genie from your account?")
+        for part in ["lost, sold", "all your devices", "account key is replaced", "pair it again"] {
+            XCTAssertTrue(HostRevoke.text.contains(part), part)
+        }
+    }
+}

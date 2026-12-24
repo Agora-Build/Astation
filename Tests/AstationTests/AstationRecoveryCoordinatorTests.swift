@@ -2697,6 +2697,29 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     }
 
     /// Another manager's change that ends this Mac's manage role: removing it, or keeping it without manage.
+    func testRevokeHostFromAccountAsksAboutTheListedPairingAndRefusesWhatItCannotRevoke() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        try await pairHost("host-a", generation: 3, harness: h, coordinator: coordinator)
+        let log = try coordinator.custodyMembership()
+        func decision(_ host: String, _ log: MembershipLog?, account: String = "account-a", mac: String = "manager-a") -> HostRevoke {
+            HostRevoke.decision(host: host, log: log, account: account, thisMac: mac)
+        }
+        XCTAssertEqual(decision("host-a", log), .ready(generation: 3), "the generation is the list's")
+        XCTAssertEqual(decision("host-b", log), .refused(HostRevoke.notListed))
+        XCTAssertEqual(decision("host-a", nil), .refused(HostRevoke.listUnavailable))
+        XCTAssertEqual(decision("host-a", log, account: "account-b"), .refused(HostRevoke.listUnavailable))
+        XCTAssertEqual(decision("host-a", log, mac: "manager-x"), .refused(HostRevoke.notManager))
+
+        for change in endsThisMacsManagement {
+            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+            try await pairHost("host-a", harness: h, coordinator: coordinator)
+            let other = try await addSecondManager(harness: h)
+            try await append(change, harness: h, signer: "manager-b", identity: other)
+            let latest = try await coordinator.refreshCustodyMembership()
+            XCTAssertEqual(decision("host-a", latest), .refused(HostRevoke.notManager), "\(change)")
+        }
+    }
+
     private let endsThisMacsManagement: [[String: Any]] = [
         ["action": "remove", "device_id": "manager-a"],
         ["action": "set_roles", "device_id": "manager-a", "roles": ["control", "view"]]
