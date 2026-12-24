@@ -6,9 +6,8 @@ use crate::identity_store::{IdentityStore, PgIdentityStore, SessionHost};
 use crate::remote_api::recovery::RecoveryStore;
 use crate::test_database::TestDatabase;
 use atem_client::credentials::read::{check_read, ReadInput, Signed as ReadSigned};
-use atem_client::credentials::value::open as open_text;
 use atem_client::credentials::verify::verify_grant;
-use atem_client::credentials::{grant::open_grant_with_secret, Floor, SealedGrant};
+use atem_client::credentials::{grant::open_grant_with_secret, open_value, Floor, SealedGrant};
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, Method, Request},
@@ -119,10 +118,20 @@ fn wire_bytes(signed: &Value) -> ReadSigned {
     ReadSigned { statement: base64(s(&signed["statement"])).unwrap(), signature: base64(s(&signed["signature"])).unwrap() }
 }
 
+/// What a host asks for. It knows the scope and the reference; the Station sees
+/// only their hmacs.
+struct Asked {
+    scope: Scope,
+    scope_hmac: Hash32,
+    reference: String,
+    name_hmac: Hash32,
+}
+
 /// The host's own read (the shared core's `check_read`) over the Station's
-/// answers, then the scope grant opened with the device's secret and the value
-/// opened under its scope key: the plain value.
-fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, scope: Hash32, name: Hash32) -> String {
+/// answers, then the scope grant opened with the device's secret and the sealed
+/// value opened under its scope key: a named value's plain value.
+fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, asked: &Asked) -> String {
+    let (scope, name) = (asked.scope_hmac, asked.name_hmac);
     let v = vectors();
     let list = device_list();
     let me = Device { device_id: "dev-1".into(), device_pub: unhex32(s(&v["derived"]["device_pub"])) };
@@ -160,7 +169,11 @@ fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, scope: Hash3
     };
     let key = open_grant_with_secret(&grant.0, &sealed, &unhex32(s(&v["inputs"]["device_x25519_secret"]))).unwrap();
     let binding = TextBinding { account: "acct-1".into(), scope_hmac: scope, kid: read.kid.clone(), name_hmac: name, version: read.version };
-    open_text(CredText::Value, &key, &binding, s(&row["value"])).unwrap().to_string()
+    let reference = Reference::parse(&asked.reference).unwrap();
+    match open_value(&key, &binding, &reference, &asked.scope, s(&row["value"])).unwrap() {
+        Content::Value(named) => named.value().expose().to_string(),
+        other => panic!("not a named value: {:?}", other.kind()),
+    }
 }
 
 /// Astation's own writes (native-remote `RemoteCredentialRelayFixtureTests`), in order:
@@ -210,8 +223,14 @@ async fn postgres_a_host_reads_what_astation_writes() {
         let value = read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": scope, "name": name})).await;
         assert_eq!(value.status, StatusCode::OK, "{}", value.body);
         let row = &value.body["rows"][s(&name)];
-        let plain = host_reads(&answer.body, &manifests.body["manifests"][s(&scope)], row,
-            Hash32::from_hex(s(&scope)).unwrap(), Hash32::from_hex(s(&name)).unwrap());
+        let asked = Asked {
+            // `project` is the file's word for the repo's key; null is the global scope.
+            scope: wanted["project"].as_str().map_or(Scope::Global, |key| Scope::repo(key).unwrap()),
+            scope_hmac: Hash32::from_hex(s(&scope)).unwrap(),
+            reference: s(&wanted["name"]).into(),
+            name_hmac: Hash32::from_hex(s(&name)).unwrap(),
+        };
+        let plain = host_reads(&answer.body, &manifests.body["manifests"][s(&scope)], row, &asked);
         assert_eq!(plain, s(&wanted["value"]));
     }
     let fetches = manage(&manager, &genesis, Method::GET, "/fetches", None).await;
@@ -227,14 +246,14 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     let manager = replica(database.pool.clone());
     let host = replica(database.reconnect(4).await);
     let v = vectors();
-    let project = v["derived"]["scope_hmac_project"].clone();
+    let repo = v["derived"]["scope_hmac_repo"].clone();
     let global = v["derived"]["scope_hmac_global"].clone();
 
     // Before the first directory: null and no grants, never a 404.
     let first = device(&host, HOST, "dev-1").await;
     assert_eq!((first.status, first.body.clone()), (StatusCode::OK, json!({"v": 1, "directory": null, "grants": [], "lock": null})));
     assert_eq!(first.headers[CACHE_CONTROL], "no-store");
-    assert_eq!(read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
+    assert_eq!(read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo]})).await.body, json!({"v": 1}));
 
     // Grants need the host's certificate on this Station first.
     let refused = manage(&manager, &genesis, Method::POST, "/commit", Some(vectors_commit(&v))).await;
@@ -257,30 +276,34 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
 
     // POST read in its three forms; what isn't served is left out.
     let unknown = "ff".repeat(32);
-    let manifests = read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project, global, unknown]})).await;
+    let manifests = read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo, global, unknown]})).await;
     assert_eq!(manifests.status, StatusCode::OK);
     assert_eq!(manifests.body["manifests"][s(&global)], signed_hex(&v["manifests"][0]));
-    assert_eq!(manifests.body["manifests"][s(&project)], signed_hex(&v["manifests"][1]));
+    assert_eq!(manifests.body["manifests"][s(&repo)], signed_hex(&v["manifests"][1]));
     assert_eq!(hexs(&manifests.body, "manifests").len(), 2);
     let ask = &v["reads"][0];
-    let names = read(&host, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": project,
+    let names = read(&host, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": repo,
         "names": [ask["name_hmac"], v["rows"][3]["name_hmac"], unknown]})).await;
     assert_eq!(hexs(&names.body, "rows").len(), 2);
     assert!(names.body["rows"].as_object().unwrap().values().all(|r| r.get("value").is_none()));
-    let value = read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]})).await;
+    let value = read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": repo, "name": ask["name_hmac"]})).await;
     let row = &value.body["rows"][s(&ask["name_hmac"])];
     assert_eq!(*row, row_hex(&v["rows"][2]));
-    let scope = Hash32::from_hex(s(&project)).unwrap();
-    let name = Hash32::from_hex(s(&ask["name_hmac"])).unwrap();
-    let manifest = &manifests.body["manifests"][s(&project)];
-    assert_eq!(host_reads(&answer.body, manifest, row, scope, name), "sk-ant-test-dialf");
+    let asked = Asked {
+        scope: repo_scope(&v),
+        scope_hmac: Hash32::from_hex(s(&repo)).unwrap(),
+        reference: "ANTHROPIC_API_KEY".into(),
+        name_hmac: Hash32::from_hex(s(&ask["name_hmac"])).unwrap(),
+    };
+    let manifest = &manifests.body["manifests"][s(&repo)];
+    assert_eq!(host_reads(&answer.body, manifest, row, &asked), "sk-ant-test-dialf");
 
     // One fetch logged, for the value read only, visible from the other replica.
     let log = manage(&manager, &genesis, Method::GET, "/fetches", None).await;
     let fetches = log.body["fetches"].as_array().unwrap();
     assert_eq!(fetches.len(), 1);
     assert_eq!((fetches[0]["device_id"].clone(), fetches[0]["scope"].clone(), fetches[0]["name"].clone(), fetches[0]["version"].clone()),
-        (json!("dev-1"), project.clone(), ask["name_hmac"].clone(), json!(3)));
+        (json!("dev-1"), repo.clone(), ask["name_hmac"].clone(), json!(3)));
     assert_eq!((fetches[0]["count"].clone(), fetches[0]["first_at"].clone()), (json!(1), fetches[0]["last_at"].clone()));
     let first_seq = fetches[0]["seq"].clone();
     let after = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={first_seq}"), None).await;
@@ -293,7 +316,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     sqlx::query("SELECT 1 FROM remote_recovery_roots WHERE genesis_hash=$1 FOR UPDATE").bind(&genesis).execute(&mut *update).await.unwrap();
     let during = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]})),
+        read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": repo, "name": ask["name_hmac"]})),
     )
     .await
     .expect("a value read waited on a list update");
@@ -304,7 +327,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     let again = logged.body["fetches"].as_array().unwrap();
     assert_eq!((again.len(), again[0]["count"].clone(), again[0]["first_at"].clone()), (1, json!(2), fetches[0]["first_at"].clone()));
     // Concurrent reads of one value through both replicas each count in its one entry.
-    let ask_value = json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]});
+    let ask_value = json!({"v": 1, "form": "value", "scope": repo, "name": ask["name_hmac"]});
     let concurrent = futures_util::future::join_all((0..8).map(|i| {
         let app = if i % 2 == 0 { &host } else { &manager };
         read(app, HOST, "dev-1", ask_value.clone())
@@ -319,7 +342,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     assert_eq!(state.body["directory"], signed_hex(&v["directory"]));
     assert_eq!(hexs(&state.body, "manifests").len(), 2);
     let rows = manage(&manager, &genesis, Method::POST, "/read",
-        Some(json!({"v": 1, "form": "values", "scope": project, "names": [ask["name_hmac"]]}))).await;
+        Some(json!({"v": 1, "form": "values", "scope": repo, "names": [ask["name_hmac"]]}))).await;
     assert_eq!(rows.body["rows"][s(&ask["name_hmac"])], row_hex(&v["rows"][2]));
 
     // The host's refusals.
@@ -337,7 +360,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
         let r = refusal(&device(&host, session, id).await);
         assert_eq!((r.0, r.1.as_str()), (StatusCode::FORBIDDEN, "forbidden"), "{id}: {}", r.2);
     }
-    let body = serde_json::to_vec(&json!({"v": 1, "form": "manifests", "scopes": [project]})).unwrap();
+    let body = serde_json::to_vec(&json!({"v": 1, "form": "manifests", "scopes": [repo]})).unwrap();
     let auth = format!("session {HOST}");
     let plain = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("text/plain"), body.clone()).await;
     assert_eq!(refusal(&plain).1, "invalid_request");
@@ -345,7 +368,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     assert_eq!(charset.status, StatusCode::OK);
     let large = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("application/json"), vec![b' '; (256 << 10) + 1]).await;
     assert_eq!(refusal(&large), (StatusCode::PAYLOAD_TOO_LARGE, "too_large".into(), String::new()));
-    let duplicate = format!(r#"{{"v":1,"form":"manifests","scopes":[{project}],"scopes":[{project}]}}"#);
+    let duplicate = format!(r#"{{"v":1,"form":"manifests","scopes":[{repo}],"scopes":[{repo}]}}"#);
     let dup = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("application/json"), duplicate.into_bytes()).await;
     assert_eq!(refusal(&dup).1, "invalid_request");
 
@@ -389,16 +412,16 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
     let won = if one.status == StatusCode::OK { one } else { two };
     let counter = won.body["counter"].as_u64().unwrap();
 
-    // A kid rotation: the project's rows sealed again under its next key, its
+    // A kid rotation: the repo's rows sealed again under its next key, its
     // manifest and the directory pinning the next kid, in one commit. The grant at
     // the next kid (uploaded with the vectors) is served from now on; the old one goes.
-    let project = w.scope("project");
-    let next = &v["inputs"]["next_project_scope_key"];
+    let repo = w.scope("repo");
+    let next = &v["inputs"]["next_repo_scope_key"];
     let (kid, key) = (s(&next["kid"]).to_string(), unhex32(s(&next["key"])));
-    let (anthropic, e1) = w.row(project, &kid, &key, "ANTHROPIC_API_KEY", 4, "sk-ant-rotated");
-    let (base_url, e2) = w.row(project, &kid, &key, "ANTHROPIC_BASE_URL", 2, "https://gateway.example.com/anthropic");
-    let rotated = w.manifest(project, &kid, 6, vec![e1.clone(), e2]);
-    let mut pins2: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    let (anthropic, e1) = w.row(&repo_scope(&v), &kid, &key, "ANTHROPIC_API_KEY", 4, "sk-ant-rotated");
+    let (base_url, e2) = w.row(&repo_scope(&v), &kid, &key, "ANTHROPIC_BASE_URL", 2, "https://gateway.example.com/anthropic");
+    let rotated = w.manifest(repo, &kid, 6, vec![e1.clone(), e2]);
+    let mut pins2: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != repo).cloned().collect();
     pins2.push(Writer::pin(&rotated));
     let rotation = json!({"v": 1, "base": won.body["hash"], "directory": w.directory(counter + 1, pins2.clone()),
         "manifests": [rotated], "rows": [anthropic, base_url]});
@@ -415,36 +438,37 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_grants WHERE kid='3c4d5e6f'").fetch_one(&database.pool).await.unwrap();
     assert_eq!(stored, 0, "a grant rotated away stays");
     let name = e1.name_hmac;
-    let manifest = read(&a, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project.to_hex()]})).await;
-    let value = read(&a, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project.to_hex(), "name": name.to_hex()})).await;
+    let manifest = read(&a, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo.to_hex()]})).await;
+    let value = read(&a, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": repo.to_hex(), "name": name.to_hex()})).await;
     let row = &value.body["rows"][name.to_hex()];
-    assert_eq!(host_reads(&answer.body, &manifest.body["manifests"][project.to_hex()], row, project, name), "sk-ant-rotated");
+    let asked = Asked { scope: repo_scope(&v), scope_hmac: repo, reference: "ANTHROPIC_API_KEY".into(), name_hmac: name };
+    assert_eq!(host_reads(&answer.body, &manifest.body["manifests"][repo.to_hex()], row, &asked), "sk-ant-rotated");
 
     // A delete: the manifest stops listing a name, and its row goes with it.
-    let fewer = w.manifest(project, &kid, 7, vec![e1]);
+    let fewer = w.manifest(repo, &kid, 7, vec![e1]);
     let fewer_pin = Writer::pin(&fewer);
-    let mut pins3: Vec<DirectoryPin> = pins2.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    let mut pins3: Vec<DirectoryPin> = pins2.iter().filter(|p| p.scope_hmac != repo).cloned().collect();
     pins3.push(fewer_pin.clone());
     let deleted = manage(&a, &genesis, Method::POST, "/commit",
         Some(json!({"v": 1, "base": done.body["hash"], "directory": w.directory(counter + 2, pins3), "manifests": [fewer]}))).await;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
-    let gone = read(&b, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": project.to_hex(), "names": [v["rows"][3]["name_hmac"]]})).await;
+    let gone = read(&b, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": repo.to_hex(), "names": [v["rows"][3]["name_hmac"]]})).await;
     assert_eq!(gone.body, json!({"v": 1}));
 
-    // The project scope removed: its rows go, its manifest stays as the counter's mark.
-    let global_only: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    // The repo scope removed: its rows go, its manifest stays as the counter's mark.
+    let global_only: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != repo).cloned().collect();
     let removed = manage(&a, &genesis, Method::POST, "/commit",
         Some(json!({"v": 1, "base": deleted.body["hash"], "directory": w.directory(counter + 3, global_only.clone())}))).await;
     assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_rows WHERE scope_hmac=$1")
-        .bind(project.0.to_vec())
+        .bind(repo.0.to_vec())
         .fetch_one(&database.pool)
         .await
         .unwrap();
     assert_eq!(rows, 0);
     let state = manage(&a, &genesis, Method::GET, "", None).await;
     assert_eq!(hexs(&state.body, "manifests").len(), 2);
-    assert_eq!(read(&b, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project.to_hex()]})).await.body, json!({"v": 1}));
+    assert_eq!(read(&b, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo.to_hex()]})).await.body, json!({"v": 1}));
     // Its last manifest pinned again without being sent: refused, as its rows are gone.
     let mut repinned = global_only.clone();
     repinned.push(fewer_pin);
@@ -453,14 +477,14 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
     assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
     assert!(stale.body["detail"].as_str().unwrap().contains("doesn't hold"), "{}", stale.body);
     // Made again, its manifest counter goes on from the last one.
-    let (again, entry) = w.row(project, &kid, &key, "ANTHROPIC_API_KEY", 5, "sk-ant-again");
-    let restart = w.manifest(project, &kid, 7, vec![entry.clone()]);
+    let (again, entry) = w.row(&repo_scope(&v), &kid, &key, "ANTHROPIC_API_KEY", 5, "sk-ant-again");
+    let restart = w.manifest(repo, &kid, 7, vec![entry.clone()]);
     let mut pins4 = global_only.clone();
     pins4.push(Writer::pin(&restart));
     let refused = manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": removed.body["hash"],
         "directory": w.directory(counter + 4, pins4), "manifests": [restart], "rows": [again.clone()]}))).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-    let resumed = w.manifest(project, &kid, 8, vec![entry]);
+    let resumed = w.manifest(repo, &kid, 8, vec![entry]);
     let mut pins5 = global_only;
     pins5.push(Writer::pin(&resumed));
     let accepted = manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": removed.body["hash"],
@@ -492,10 +516,10 @@ async fn postgres_grants_follow_the_hosts_certificate() {
     assert_eq!(committed.status, StatusCode::OK, "{}", committed.body);
     assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
     // Without a grant at its kid, a scope's manifest and rows aren't served, and nothing is logged.
-    let project = v["derived"]["scope_hmac_project"].clone();
+    let repo = v["derived"]["scope_hmac_repo"].clone();
     let name = v["rows"][2]["name_hmac"].clone();
-    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
-    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": name})).await.body, json!({"v": 1}));
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo]})).await.body, json!({"v": 1}));
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": repo, "name": name})).await.body, json!({"v": 1}));
     assert_eq!(manage(&app, &genesis, Method::GET, "/fetches", None).await.body["fetches"], json!([]));
     // A backfill of the same certificate keeps grants; uploads add them, never lower.
     let all: Vec<Value> = v["grants"].as_array().unwrap().iter().map(grant_hex).collect();
@@ -506,7 +530,7 @@ async fn postgres_grants_follow_the_hosts_certificate() {
     // added again): no grants until it is verified again.
     sqlx::query("UPDATE cred_devices SET host_trust_gen = host_trust_gen + 1 WHERE device_id='dev-1'").execute(&database.pool).await.unwrap();
     assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
-    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [repo]})).await.body, json!({"v": 1}));
     assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(ceremony.upload())).await.status, StatusCode::OK);
     assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 3);
     // Grants sealed to a device key other than the certificate's are never served.
