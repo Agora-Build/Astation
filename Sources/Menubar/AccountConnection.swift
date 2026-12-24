@@ -28,6 +28,17 @@ enum ConnectionPlace: Hashable {
         case .global: return nil
         }
     }
+
+    /// Whether the place still exists: a current project, a paired host, a repo of a live project, or global. A
+    /// repo reaches hosts only through a project that holds it.
+    func isLive(projects: [AccountProject], hosts: [ProjectHost]) -> Bool {
+        switch self {
+        case .repo(let repo): return projects.contains { $0.repos.contains(repo) }
+        case .project(let id): return projects.contains { $0.id == id }
+        case .host(let id): return hosts.contains { $0.id == id }
+        case .global: return true
+        }
+    }
 }
 
 /// A service you sign in to on Agora.Build, whose API hands over the key, with what it brings: for Agora Console,
@@ -61,11 +72,17 @@ struct AccountConnection: Equatable, Identifiable {
     var account: String?
     var seen: Seen = .only([])
     var items: [Item]
+    /// What its store read the saved choices at, passed back with a change so that one made elsewhere since isn't
+    /// overwritten. nil until something is saved.
+    var revision: String?
 
     /// Atem's rule for a service's name: 1 to 32 letters, digits, spaces, `.`, `_` or `-`, with a letter or digit at each end.
     static func isService(_ name: String) -> Bool {
         name.wholeMatch(of: #/[A-Za-z0-9]([A-Za-z0-9 ._\-]{0,30}[A-Za-z0-9])?/#) != nil
     }
+
+    /// Service names that differ only in ASCII case are one to Atem, as references are.
+    static func sameService(_ one: String, _ other: String) -> Bool { one.lowercased() == other.lowercased() }
 
     /// Atem's reference to an item, `Service:name`. nil when the service or the item's name can't be part of one.
     func ref(_ item: Item) -> String? {
@@ -142,6 +159,17 @@ struct AccountConnection: Equatable, Identifiable {
         if let index = items.firstIndex(where: { $0.id == id }) { change(&items[index]) }
     }
 
+    /// The connection without what was saved for a place that is gone: a deleted project, an unpaired host, or a
+    /// repo no project holds any more.
+    func live(projects: [AccountProject], hosts: [ProjectHost]) -> AccountConnection {
+        var connection = self
+        for index in connection.items.indices {
+            connection.items[index].places.removeAll { !$0.isLive(projects: projects, hosts: hosts) }
+            connection.items[index].defaultIn.removeAll { id in !projects.contains { $0.id == id } }
+        }
+        return connection
+    }
+
     /// Agora Console's connection: every Agora project is an item, carrying what was saved for it. A project that
     /// is new since then starts with no description, access or default.
     static func agora(projects: [AgoraProject], account: String?, saved: AccountConnection?) -> AccountConnection {
@@ -151,12 +179,12 @@ struct AccountConnection: Equatable, Identifiable {
                 let old = saved?.items.first { $0.id == project.id }
                 return Item(id: project.id, name: project.name, description: old?.description ?? "", places: old?.places ?? [],
                     isDefault: old?.isDefault ?? false, defaultIn: old?.defaultIn ?? [])
-            })
+            }, revision: saved?.revision)
     }
 }
 
 /// What hosts read of the connections, in the shape of Atem's list of names: an entry for each item Atem can see,
-/// and the defaults. An item Atem can't see has no entry.
+/// and the defaults. An item Atem can't see has no entry, and a place or a project that is gone isn't named.
 struct ConnectionNames: Equatable {
     struct Entry: Equatable {
         let ref: String
@@ -175,12 +203,13 @@ struct ConnectionNames: Equatable {
     let entries: [Entry]
     let defaults: [Default]
 
-    init(_ connections: [AccountConnection]) {
+    init(_ connections: [AccountConnection], projects: [AccountProject], hosts: [ProjectHost]) {
         var entries: [Entry] = [], defaults: [Default] = []
-        for connection in connections {
+        for connection in connections.map({ $0.live(projects: projects, hosts: hosts) }) {
             for item in connection.shown {
                 guard let ref = connection.ref(item) else { continue }
-                entries.append(Entry(ref: ref, description: item.description, scopes: item.places))
+                // A description may come from the service as it is, so it is cleaned here too.
+                entries.append(Entry(ref: ref, description: ConnectionDescription.listed(item.description), scopes: item.places))
                 if item.isDefault { defaults.append(Default(service: connection.service, ref: ref, projectID: nil)) }
                 defaults += item.defaultIn.map { Default(service: connection.service, ref: ref, projectID: $0) }
             }
@@ -191,10 +220,13 @@ struct ConnectionNames: Equatable {
 }
 
 /// How a change is saved: every key row and the list of names in one write, confirmed with one Touch ID that shows
-/// `reason`. One the owner doesn't confirm throws `CancellationError`.
+/// `reason`. One the owner doesn't confirm throws `CancellationError`, and one whose connection changed since its
+/// `revision` throws `StaleRevision`.
 struct ConnectionSaving {
     /// `connections` are the choices to keep, each item's `id` finding its key. `names` is what hosts read of them.
     var save: (_ connections: [AccountConnection], _ names: ConnectionNames, _ reason: String) async throws -> Void
+    /// Reads what was saved again.
+    var refresh: () async throws -> Void
 }
 
 enum ConnectionPage {
@@ -219,8 +251,7 @@ enum ConnectionPage {
             + item.defaultIn.compactMap { id in projects.first { $0.id == id }.map { "Default in \($0.name)" } }
     }
 
-    /// The item's places by scope: Git repos, projects, hosts, then every host. One whose project was deleted or
-    /// whose host is no longer paired is left out.
+    /// The item's places by scope: Git repos, projects, hosts, then every host. One that is gone is left out.
     static func chips(_ item: AccountConnection.Item, projects: [AccountProject], hosts: [ProjectHost]) -> [Chip] {
         func chip(_ place: ConnectionPlace) -> (rank: Int, chip: Chip)? {
             switch place {
@@ -230,7 +261,7 @@ enum ConnectionPage {
             case .global: return (3, Chip(scope: everyScope, name: "Every host"))
             }
         }
-        let chips = item.places.compactMap(chip)
+        let chips = item.places.filter { $0.isLive(projects: projects, hosts: hosts) }.compactMap(chip)
         return (0...3).flatMap { rank in chips.filter { $0.rank == rank }.map(\.chip) }
     }
 
@@ -245,10 +276,9 @@ enum ConnectionPage {
         return ids.isEmpty ? "\(noHosts): add the repo to a project" : ProjectPage.names(ids, in: hosts)
     }
 
-    /// The repos an item can be given to: every project's, and any it already has.
-    static func repos(_ item: AccountConnection.Item, projects: [AccountProject]) -> [String] {
-        let own = item.places.compactMap { place -> String? in if case .repo(let repo) = place { return repo } else { return nil } }
-        return Set(projects.flatMap(\.repos) + own).sorted()
+    /// The repos an item can be given to: every project's.
+    static func repos(projects: [AccountProject]) -> [String] {
+        Set(projects.flatMap(\.repos)).sorted()
     }
 }
 
@@ -285,7 +315,7 @@ struct ConnectionPick: Equatable {
     /// Ticking a whole connection ticks everything in it, and new ones later.
     func say(_ connection: AccountConnection) -> String {
         let count = ticked(connection).count
-        return count == 0 ? "Hidden from Atem" : count == connection.nameable.count ? "All of it, and new ones later"
+        return count == 0 ? "Hidden from Atem" : seen(connection) == .all ? "All of it, and new ones later"
             : "\(count) of \(connection.items.count). New ones stay hidden"
     }
 
@@ -309,12 +339,16 @@ struct ConnectionPick: Equatable {
         return lines.joined(separator: " ")
     }
 
-    /// What to save for each connection. One with nothing to tick yet keeps what it had.
+    /// What to save for a connection. Ticks left as they were keep what it had, so a list that happens to cover
+    /// everything doesn't become "and new ones later". One with nothing to tick yet keeps what it had too.
+    private func seen(_ connection: AccountConnection) -> AccountConnection.Seen {
+        let kept = ticked(connection), all = connection.nameable
+        if all.isEmpty || kept == Set(connection.shown.map(\.id)) { return connection.seen }
+        return kept.count == all.count ? .all : .only(kept)
+    }
+
     func seen(_ connections: [AccountConnection]) -> [String: AccountConnection.Seen] {
-        Dictionary(uniqueKeysWithValues: connections.map { connection in
-            let kept = ticked(connection), all = connection.nameable
-            return (connection.id, all.isEmpty ? connection.seen : kept.count == all.count ? .all : .only(kept))
-        })
+        Dictionary(uniqueKeysWithValues: connections.map { ($0.id, seen($0)) })
     }
 }
 
@@ -323,6 +357,9 @@ struct ConnectionAccess: Equatable {
     static let text = "Tick every place where agents can use it."
     static let nowhere = "No agent will be able to use it."
     static let everywhere = "Every host already covers the rest."
+    /// Atem's bound for the scopes of one entry in the list of names.
+    static let maxPlaces = 64
+    static let tooMany = "Tick 64 places at most, or tick Every host."
 
     struct Row: Equatable, Identifiable {
         let place: ConnectionPlace
@@ -350,7 +387,7 @@ struct ConnectionAccess: Equatable {
                 Row(place: .project($0.id), title: $0.name, detail: ConnectionPage.who(project: $0, hosts: hosts))
             }),
             Group(title: "Hosts", rows: hosts.map { Row(place: .host($0.id), title: $0.label, detail: "All agents on this host") }),
-            Group(title: "Git repos", rows: ConnectionPage.repos(item, projects: projects).map {
+            Group(title: "Git repos", rows: ConnectionPage.repos(projects: projects).map {
                 Row(place: .repo($0), title: AccountProject.shortName(repo: $0),
                     detail: ConnectionPage.who(repo: $0, projects: projects, hosts: hosts))
             }),
@@ -364,6 +401,11 @@ struct ConnectionAccess: Equatable {
 
     static func note(_ ticked: Set<ConnectionPlace>) -> String {
         ticked.isEmpty ? nowhere : ticked.contains(.global) ? everywhere : ""
+    }
+
+    /// Why the ticks can't be saved. nil when they can.
+    func refusal(_ ticked: Set<ConnectionPlace>) -> String? {
+        places(ticked).count > Self.maxPlaces ? Self.tooMany : nil
     }
 
     /// What to save, in the list's order. Every host covers the rest, so it is saved alone.
@@ -416,13 +458,22 @@ enum ConnectionDescription {
         "change the description of \(connection.fullName(item))"
     }
 
-    /// One line of at most 120 characters and 256 bytes, with no control or format character.
-    static func saved(_ input: String) -> String {
+    /// What the sheet saves: one line of at most 120 characters and 256 bytes, with no control or format character.
+    static func saved(_ input: String) -> String { cut(String(line(input).prefix(limit))) }
+
+    /// A description as the list of names takes it, wherever it came from: one line of at most 256 bytes, with no
+    /// control or format character.
+    static func listed(_ input: String) -> String { cut(line(input)) }
+
+    private static func line(_ input: String) -> String {
         let line = input.split { $0.isNewline || $0 == "\t" }.joined(separator: " ")
-        let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter {
+        return String(String.UnicodeScalarView(line.unicodeScalars.filter {
             $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
-        }))
-        var text = String(clean.trimmingCharacters(in: .whitespaces).prefix(limit))
+        })).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func cut(_ line: String) -> String {
+        var text = line
         while text.utf8.count > bytes { text.removeLast() }
         return text
     }

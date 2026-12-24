@@ -77,7 +77,9 @@ struct ScopedItemsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task { await read() }
         .task { await requests?.read() }
-        .sheet(item: $sheet, onDismiss: { need = nil }) { pick in ScopedItemSheet(pick: pick, items: items ?? [], save: save) }
+        .sheet(item: $sheet, onDismiss: { need = nil }) { pick in
+            ScopedItemSheet(pick: pick, items: items ?? [], connections: connections, save: save)
+        }
         .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(failure ?? "") }
@@ -214,11 +216,13 @@ struct ScopedItemsView: View {
             .fixedSize()
     }
 
+    /// A list that can't be read takes the one shown with it, so nothing is added or changed from stale items.
     private func read() async {
         do {
             items = try await store.read(kind)
             unread = nil
         } catch is CancellationError {} catch {
+            items = nil
             unread = error.localizedDescription
         }
     }
@@ -249,6 +253,7 @@ struct ScopedItemSheet: View {
     let pick: ScopePick
     /// The account's items of the same kind.
     let items: [ScopedItem]
+    var connections: [AccountConnection] = []
     let save: (ScopedChange, String?) -> Void
     @State private var name = ""
     @State private var value = ""
@@ -260,9 +265,10 @@ struct ScopedItemSheet: View {
     @State private var chosen: [String: ConnectionPlace]
     @State private var refusal: String?
 
-    init(pick: ScopePick, items: [ScopedItem], save: @escaping (ScopedChange, String?) -> Void) {
+    init(pick: ScopePick, items: [ScopedItem], connections: [AccountConnection] = [], save: @escaping (ScopedChange, String?) -> Void) {
         self.pick = pick
         self.items = items
+        self.connections = connections
         self.save = save
         _scope = State(initialValue: pick.initial)
         _chosen = State(initialValue: Dictionary(uniqueKeysWithValues: pick.rows.compactMap { row in row.initial.map { (row.scope, $0) } }))
@@ -292,7 +298,8 @@ struct ScopedItemSheet: View {
         } actions: {
             Button(pick.button) {
                 guard let place else { return }
-                switch pick.edit(name: name, value: value, description: description, service: service, to: place, among: items) {
+                switch pick.edit(name: name, value: value, description: description, service: service, to: place, among: items,
+                    connections: connections) {
                 case .save(let change, let reason): save(change, reason)
                 case .refused(let why): refusal = why
                 }

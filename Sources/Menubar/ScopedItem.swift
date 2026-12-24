@@ -154,7 +154,7 @@ enum ScopedList {
     /// agents. A repo or a host with nothing is left out until the filter asks for its scope.
     static func groups(_ kind: ScopedItem.Kind, _ items: [ScopedItem], in project: AccountProject?, projects: [AccountProject],
         hosts: [ProjectHost], filter: String? = nil) -> [Group] {
-        let all = items.filter { item in project.map { item.scope.applies(to: $0) } ?? true }
+        let all = items.filter { item in !isRepoDirectory(item) && (project.map { item.scope.applies(to: $0) } ?? true) }
         var repos = project?.repos ?? []
         if project == nil {
             for case .repo(let repo) in all.map(\.scope) where !repos.contains(repo) { repos.append(repo) }
@@ -174,22 +174,37 @@ enum ScopedList {
         }
     }
 
-    /// What a closer scope does to a credential in a project, where one of the same name is used instead. nil when
-    /// the project's agents always get this one.
+    /// The vault Atem keeps its directory of repo names in. The apps read it for the names and never list it.
+    static func isRepoDirectory(_ item: ScopedItem) -> Bool { item.kind == .vault && item.name == ScopePick.reservedVault }
+
+    /// What closer scopes do to a credential in a project, where one of the same name is used instead: every
+    /// scope that has its own, in the lookup's order (Git repo, project, host). nil when the project's agents
+    /// always get this one.
     static func hidden(_ item: ScopedItem, among items: [ScopedItem], in project: AccountProject, hosts: [ProjectHost]) -> String? {
         guard item.kind == .credential else { return nil }
-        let closer = items.filter {
-            $0.id != item.id && $0.kind == .credential && sameName($0.name, item.name) && $0.scope.applies(to: project)
-        }.map(\.scope)
-        if item.scope.scope == "host" || item.scope == .global, closer.contains(where: { $0.scope == "project" }) {
-            return "Not used here: \(project.name) has its own"
+        let order = ["repo", "project", "host", "global"]
+        func own(_ scope: String) -> [String] {
+            // Only a scope the lookup reaches before the item's has its own instead.
+            guard let rank = order.firstIndex(of: scope), rank < order.firstIndex(of: item.scope.scope) ?? 0 else { return [] }
+            return items.filter {
+                $0.id != item.id && $0.kind == .credential && sameName($0.name, item.name) && $0.scope.scope == scope
+                    && $0.scope.applies(to: project)
+            }.compactMap(\.scope.id)
         }
-        if item.scope.scope != "repo" {
-            let repos = closer.filter { $0.scope == "repo" }.compactMap(\.id).map { AccountProject.shortName(repo: $0) }
-            if !repos.isEmpty { return "Except in \(repos.joined(separator: " and ")): the repo has its own" }
+        let repos = own("repo").map { AccountProject.shortName(repo: $0) }
+        let onHosts = own("host").map { id in hosts.first { $0.id == id }?.name ?? id }
+        // The project's own goes to every agent in the project, so this one is never used here.
+        if !own("project").isEmpty {
+            let names = repos + [project.name] + onHosts
+            return "Not used here: \(ProjectPage.names(names)) \(names.count == 1 ? "has its" : "have their") own"
         }
-        let own = item.scope == .global ? closer.filter { $0.scope == "host" }.compactMap(\.id) : []
-        return own.isEmpty ? nil : "Except on \(ProjectPage.names(own, in: hosts)): the host has its own"
+        switch (repos.isEmpty, onHosts.isEmpty) {
+        case (true, true): return nil
+        case (false, true): return "Except in \(repos.joined(separator: " and ")): the repo has its own"
+        case (true, false): return "Except on \(ProjectPage.names(onHosts)): the host has its own"
+        case (false, false):
+            return "Except in \(repos.joined(separator: " and ")) and on \(ProjectPage.names(onHosts)): each has its own"
+        }
     }
 
     /// Atem compares credential names ignoring ASCII case.
@@ -265,6 +280,11 @@ struct ScopePick: Equatable, Identifiable {
     static let sameScope = "It’s already in this scope. Pick another."
     static let reservedName = "atem.names"
     static let nameReserved = "Atem keeps its list of names under that name. Pick another."
+    static let reservedVault = "atem.repos"
+    static let vaultReserved = "Atem keeps its list of repo names under that name. Pick another."
+    /// Atem's bound for a credential as it is sealed.
+    static let sealedBytes = 65_536
+    static let valueTooLong = "That value is too long. Atem keeps at most 65,536 bytes, counting what it adds to store it."
     static let badService = "Use a service name of 1 to 32 letters, digits, spaces, '.', '_' or '-', starting and ending "
         + "with a letter or digit."
     static let serviceHint = "Groups several keys for one service, so you can pick between them, for example in a voice "
@@ -339,9 +359,17 @@ struct ScopePick: Equatable, Identifiable {
         }
     }
 
-    /// Save or Copy, with what the sheet's fields hold for a new item. `items` are the account's, of the same kind.
+    /// A named value as Atem seals it: `{"v":1,"kind":"value","value":"…"}` in canonical JSON. The bound is on
+    /// this, not on the value.
+    static func sealed(value: String) -> String? {
+        (try? JSONSerialization.data(withJSONObject: ["v": 1, "kind": "value", "value": value]))
+            .flatMap { String(data: $0, encoding: .utf8) }.flatMap { try? canonicalJson(json: $0) }
+    }
+
+    /// Save or Copy, with what the sheet's fields hold for a new item. `items` are the account's, of the same kind,
+    /// and `connections` the account's, whose keys count towards a service's.
     func edit(name: String = "", value: String = "", description: String = "", service: String = "", to place: ConnectionPlace,
-        among items: [ScopedItem]) -> ScopedEdit {
+        among items: [ScopedItem], connections: [AccountConnection] = []) -> ScopedEdit {
         let scope = rows.flatMap(\.choices).first { $0.place == place }?.name ?? ""
         func taken(_ name: String, except id: String?) -> Bool {
             items.contains { $0.kind == .credential && $0.id != id && $0.scope == place && ScopedList.sameName($0.name, name) }
@@ -350,18 +378,26 @@ struct ScopePick: Equatable, Identifiable {
         case .add(let kind):
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return .refused(kind == .credential ? Self.noName : Self.noText) }
-            guard kind == .credential else { return .save(.add(ScopedItem(kind: kind, name: name, scope: place), value: nil), reason: nil) }
+            guard kind == .credential else {
+                guard kind != .vault || name.lowercased() != Self.reservedVault else { return .refused(Self.vaultReserved) }
+                return .save(.add(ScopedItem(kind: kind, name: name, scope: place), value: nil), reason: nil)
+            }
             guard credNameValid(name: name) else { return .refused(RemoteCredentialError.invalidName.errorDescription ?? "") }
             guard name.lowercased() != Self.reservedName else { return .refused(Self.nameReserved) }
-            guard (1...65_536).contains(value.utf8.count), !value.utf8.contains(0) else {
+            // A value is saved as typed, line breaks included.
+            guard !value.isEmpty, !value.utf8.contains(0) else {
                 return .refused(RemoteCredentialError.invalidValue.errorDescription ?? "")
             }
+            guard let sealed = Self.sealed(value: value), sealed.utf8.count <= Self.sealedBytes else { return .refused(Self.valueTooLong) }
             let service = service.trimmingCharacters(in: .whitespacesAndNewlines)
             guard service.isEmpty || AccountConnection.isService(service) else { return .refused(Self.badService) }
             guard !taken(name, except: nil) else { return .refused(Self.nameTaken) }
-            // The first key saved for a service is its default.
+            // The first key saved for a service is its default: a service has one for the account, whether its
+            // keys were added by hand or come from a connection Atem sees.
+            let first = !items.contains { $0.service.map { AccountConnection.sameService($0, service) } ?? false }
+                && !connections.contains { AccountConnection.sameService($0.service, service) && !$0.shown.isEmpty }
             let item = ScopedItem(kind: kind, name: name, description: ConnectionDescription.saved(description), scope: place,
-                service: service.isEmpty ? nil : service, isDefault: !service.isEmpty && !items.contains { $0.service == service })
+                service: service.isEmpty ? nil : service, isDefault: !service.isEmpty && first)
             return .save(.add(item, value: value), reason: "save \(name) for \(scope)")
         case .move(let item):
             guard !taken(item.name, except: item.id) else { return .refused(Self.nameTaken) }
