@@ -1,0 +1,424 @@
+import AtemClient
+import Foundation
+
+/// A place where agents can use something a connection brings: one of Atem's four scopes.
+enum ConnectionPlace: Hashable {
+    /// A repo key.
+    case repo(String)
+    /// A project's id.
+    case project(String)
+    /// A host's id.
+    case host(String)
+    /// Every host.
+    case global
+
+    /// The scope's kind, as Atem writes it.
+    var scope: String {
+        switch self {
+        case .repo: return "repo"
+        case .project: return "project"
+        case .host: return "host"
+        case .global: return "global"
+        }
+    }
+
+    var id: String? {
+        switch self {
+        case .repo(let id), .project(let id), .host(let id): return id
+        case .global: return nil
+        }
+    }
+}
+
+/// A service you sign in to on Agora.Build, whose API hands over the key, with what it brings: for Agora Console,
+/// the Agora projects. A host learns of an item only once Atem can see it, and seeing one never gives its key.
+struct AccountConnection: Equatable, Identifiable {
+    /// What Atem can see of a connection. A new connection starts with nothing.
+    enum Seen: Equatable {
+        /// Everything in it, and new ones later.
+        case all
+        /// Only these. New ones stay hidden.
+        case only(Set<String>)
+    }
+
+    struct Item: Equatable, Identifiable {
+        let id: String
+        let name: String
+        var description = ""
+        var places: [ConnectionPlace] = []
+        /// Its service's default for the account.
+        var isDefault = false
+        /// Projects where it is the default instead.
+        var defaultIn: [String] = []
+    }
+
+    let id: String
+    /// Where you sign in: "Agora Console".
+    let source: String
+    /// What agents ask for: "Agora".
+    let service: String
+    /// The account signed in there, when it gives a name.
+    var account: String?
+    var seen: Seen = .only([])
+    var items: [Item]
+
+    /// Atem's reference to an item, `Service:name`. nil when the service or the item's name can't be part of one.
+    func ref(_ item: Item) -> String? {
+        guard service.wholeMatch(of: #/[A-Za-z0-9]([A-Za-z0-9 ._\-]{0,30}[A-Za-z0-9])?/#) != nil,
+              let name = displayNameCheck(input: item.name.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
+        else { return nil }
+        return "\(service):\(name)"
+    }
+
+    /// The items Atem can refer to. References that differ only in ASCII case are one to Atem, so the first keeps it.
+    var nameable: Set<String> {
+        var taken: Set<String> = []
+        return Set(items.filter { item in
+            ref(item).map { taken.insert(String($0.map { $0.isASCII ? Character($0.lowercased()) : $0 })).inserted } ?? false
+        }.map(\.id))
+    }
+
+    /// What Atem can see: what is ticked, of the items it can refer to.
+    private var visible: Set<String> {
+        switch seen {
+        case .all: return nameable
+        case .only(let ids): return nameable.intersection(ids)
+        }
+    }
+
+    func sees(_ item: Item) -> Bool { visible.contains(item.id) }
+
+    var shown: [Item] {
+        let ids = visible
+        return items.filter { ids.contains($0.id) }
+    }
+
+    var hidden: [Item] {
+        let ids = visible
+        return items.filter { !ids.contains($0.id) }
+    }
+
+    /// "Agora: Astation dev"
+    func fullName(_ item: Item) -> String { "\(service): \(item.name)" }
+
+    /// "Signed in to Agora Console · Example Inc"
+    var signedIn: String { "Signed in to \(source)" + (account.map { " · \($0)" } ?? "") }
+
+    /// "Hidden from Atem: Billing, Sandbox", when something is.
+    var hiddenLine: String? {
+        hidden.isEmpty ? nil : "Hidden from Atem: " + hidden.map(\.name).joined(separator: ", ")
+    }
+
+    /// Choose What Atem Sees…: an item that becomes hidden loses its access and its defaults.
+    mutating func see(_ seen: Seen) {
+        self.seen = seen
+        let ids = visible
+        for index in items.indices where !ids.contains(items[index].id) {
+            items[index].places = []
+            items[index].isDefault = false
+            items[index].defaultIn = []
+        }
+    }
+
+    /// Make Default…: the service has one default everywhere, and one in each project.
+    mutating func makeDefault(_ id: String, in project: String?) {
+        for index in items.indices {
+            let chosen = items[index].id == id
+            if let project {
+                items[index].defaultIn.removeAll { $0 == project }
+                if chosen { items[index].defaultIn.append(project) }
+            } else {
+                items[index].isDefault = chosen
+            }
+        }
+    }
+
+    mutating func update(_ id: String, _ change: (inout Item) -> Void) {
+        if let index = items.firstIndex(where: { $0.id == id }) { change(&items[index]) }
+    }
+
+    /// Agora Console's connection: every Agora project is an item, carrying what was saved for it. A project that
+    /// is new since then starts with no description, access or default.
+    static func agora(projects: [AgoraProject], account: String?, saved: AccountConnection?) -> AccountConnection {
+        AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: account,
+            seen: saved?.seen ?? .only([]),
+            items: projects.map { project in
+                let old = saved?.items.first { $0.id == project.id }
+                return Item(id: project.id, name: project.name, description: old?.description ?? "", places: old?.places ?? [],
+                    isDefault: old?.isDefault ?? false, defaultIn: old?.defaultIn ?? [])
+            })
+    }
+}
+
+/// What hosts read of the connections, in the shape of Atem's list of names: an entry for each item Atem can see,
+/// and the defaults. An item Atem can't see has no entry.
+struct ConnectionNames: Equatable {
+    struct Entry: Equatable {
+        let ref: String
+        let description: String
+        /// Where agents can use it: one row of its key for each.
+        let scopes: [ConnectionPlace]
+    }
+
+    struct Default: Equatable {
+        let service: String
+        let ref: String
+        /// nil for everywhere.
+        let projectID: String?
+    }
+
+    let entries: [Entry]
+    let defaults: [Default]
+
+    init(_ connections: [AccountConnection]) {
+        var entries: [Entry] = [], defaults: [Default] = []
+        for connection in connections {
+            for item in connection.shown {
+                guard let ref = connection.ref(item) else { continue }
+                entries.append(Entry(ref: ref, description: item.description, scopes: item.places))
+                if item.isDefault { defaults.append(Default(service: connection.service, ref: ref, projectID: nil)) }
+                defaults += item.defaultIn.map { Default(service: connection.service, ref: ref, projectID: $0) }
+            }
+        }
+        self.entries = entries
+        self.defaults = defaults
+    }
+}
+
+/// How a change is saved: every key row and the list of names in one write, confirmed with one Touch ID that shows
+/// `reason`. One the owner doesn't confirm throws `CancellationError`.
+struct ConnectionSaving {
+    /// `connections` are the choices to keep, each item's `id` finding its key. `names` is what hosts read of them.
+    var save: (_ connections: [AccountConnection], _ names: ConnectionNames, _ reason: String) async throws -> Void
+}
+
+enum ConnectionPage {
+    static let lead = "Services you sign in to on Agora.Build. Each one brings its own keys and keeps them up to date. "
+        + "Atem sees only what you tick, and never a key."
+    static let empty = "No connections yet."
+    static let noDescription = "No description. Agents see only the name."
+    static let noAccess = "No access yet. Agents see it and can ask."
+    static let noHosts = "No hosts yet"
+    static let everyScope = "Global"
+
+    /// A place as the page writes it: "Project" and "truck-genie".
+    struct Chip: Equatable, Identifiable {
+        let scope: String
+        let name: String
+        var id: String { scope + " " + name }
+    }
+
+    /// "Default", "Default in truck-genie"
+    static func pills(_ item: AccountConnection.Item, projects: [AccountProject]) -> [String] {
+        (item.isDefault ? ["Default"] : [])
+            + item.defaultIn.compactMap { id in projects.first { $0.id == id }.map { "Default in \($0.name)" } }
+    }
+
+    /// The item's places by scope: Git repos, projects, hosts, then every host. One whose project was deleted or
+    /// whose host is no longer paired is left out.
+    static func chips(_ item: AccountConnection.Item, projects: [AccountProject], hosts: [ProjectHost]) -> [Chip] {
+        func chip(_ place: ConnectionPlace) -> (rank: Int, chip: Chip)? {
+            switch place {
+            case .repo(let repo): return (0, Chip(scope: "Git repo", name: AccountProject.shortName(repo: repo)))
+            case .project(let id): return projects.first { $0.id == id }.map { (1, Chip(scope: "Project", name: $0.name)) }
+            case .host(let id): return hosts.first { $0.id == id }.map { (2, Chip(scope: "Host", name: $0.name)) }
+            case .global: return (3, Chip(scope: everyScope, name: "Every host"))
+            }
+        }
+        let chips = item.places.compactMap(chip)
+        return (0...3).flatMap { rank in chips.filter { $0.rank == rank }.map(\.chip) }
+    }
+
+    /// The hosts a project's agents run on: "Truck and Genie".
+    static func who(project: AccountProject, hosts: [ProjectHost]) -> String {
+        project.hosts.isEmpty ? noHosts : ProjectPage.names(project.hosts, in: hosts)
+    }
+
+    /// The hosts of every project that has the repo.
+    static func who(repo: String, projects: [AccountProject], hosts: [ProjectHost]) -> String {
+        let ids = hosts.map(\.id).filter { id in projects.contains { $0.repos.contains(repo) && $0.hosts.contains(id) } }
+        return ids.isEmpty ? "\(noHosts): add the repo to a project" : ProjectPage.names(ids, in: hosts)
+    }
+
+    /// The repos an item can be given to: every project's, and any it already has.
+    static func repos(_ item: AccountConnection.Item, projects: [AccountProject]) -> [String] {
+        let own = item.places.compactMap { place -> String? in if case .repo(let repo) = place { return repo } else { return nil } }
+        return Set(projects.flatMap(\.repos) + own).sorted()
+    }
+}
+
+/// Choose What Atem Sees…: every connection with what it brings, ticked or not, saved with one Touch ID.
+struct ConnectionPick: Equatable {
+    static let title = "Choose what Atem can see"
+    static let text = "Every host sees the name and description of what you tick, never the value. Anything else stays in "
+        + "Astation, and hosts don’t know it exists."
+    static let reason = "change what Atem can see"
+
+    struct Tick: Equatable, Identifiable {
+        let id: String
+        var on: Bool
+    }
+
+    struct Group: Equatable, Identifiable {
+        let id: String
+        var ticks: [Tick]
+    }
+
+    var groups: [Group]
+
+    init(_ connections: [AccountConnection]) {
+        groups = connections.map { connection in
+            Group(id: connection.id, ticks: connection.items.map { Tick(id: $0.id, on: connection.sees($0)) })
+        }
+    }
+
+    /// A tick counts only on an item Atem can refer to.
+    private func ticked(_ connection: AccountConnection) -> Set<String> {
+        connection.nameable.intersection(groups.first { $0.id == connection.id }?.ticks.filter(\.on).map(\.id) ?? [])
+    }
+
+    /// Ticking a whole connection ticks everything in it, and new ones later.
+    func say(_ connection: AccountConnection) -> String {
+        let count = ticked(connection).count
+        return count == 0 ? "Hidden from Atem" : count == connection.nameable.count ? "All of it, and new ones later"
+            : "\(count) of \(connection.items.count). New ones stay hidden"
+    }
+
+    /// "Used in truck-genie, every host", else its description.
+    static func detail(_ item: AccountConnection.Item, projects: [AccountProject], hosts: [ProjectHost]) -> String {
+        let chips = ConnectionPage.chips(item, projects: projects, hosts: hosts)
+        if chips.isEmpty { return item.description.isEmpty ? "No description" : item.description }
+        return "Used in " + chips.map { $0.scope == ConnectionPage.everyScope ? "every host" : $0.name }.joined(separator: ", ")
+    }
+
+    /// What unticking takes away: "Agents lose Agora: Playground. Agora will have no default."
+    func note(_ connections: [AccountConnection], projects: [AccountProject], hosts: [ProjectHost]) -> String {
+        var lines: [String] = []
+        for connection in connections {
+            let kept = ticked(connection)
+            let lost = connection.shown.filter { !kept.contains($0.id) }
+            lines += lost.filter { !ConnectionPage.chips($0, projects: projects, hosts: hosts).isEmpty }
+                .map { "Agents lose \(connection.fullName($0))." }
+            if !kept.isEmpty, lost.contains(where: \.isDefault) { lines.append("\(connection.service) will have no default.") }
+        }
+        return lines.joined(separator: " ")
+    }
+
+    /// What to save for each connection. One with nothing to tick yet keeps what it had.
+    func seen(_ connections: [AccountConnection]) -> [String: AccountConnection.Seen] {
+        Dictionary(uniqueKeysWithValues: connections.map { connection in
+            let kept = ticked(connection), all = connection.nameable
+            return (connection.id, all.isEmpty ? connection.seen : kept.count == all.count ? .all : .only(kept))
+        })
+    }
+}
+
+/// Change Access…: one list to tick, with every host, the projects, the hosts and the Git repos.
+struct ConnectionAccess: Equatable {
+    static let text = "Tick every place where agents can use it."
+    static let nowhere = "No agent will be able to use it."
+    static let everywhere = "Every host already covers the rest."
+
+    struct Row: Equatable, Identifiable {
+        let place: ConnectionPlace
+        let title: String
+        let detail: String
+        var id: ConnectionPlace { place }
+    }
+
+    struct Group: Equatable, Identifiable {
+        let title: String
+        let rows: [Row]
+        var id: String { title }
+    }
+
+    let title: String
+    let reason: String
+    let groups: [Group]
+
+    init(_ item: AccountConnection.Item, of connection: AccountConnection, projects: [AccountProject], hosts: [ProjectHost]) {
+        title = "Access for \(connection.fullName(item))"
+        reason = "change where agents can use \(connection.service)"
+        groups = [
+            Group(title: "Global", rows: [Row(place: .global, title: "Every host", detail: "All agents on your account")]),
+            Group(title: "Projects", rows: projects.map {
+                Row(place: .project($0.id), title: $0.name, detail: ConnectionPage.who(project: $0, hosts: hosts))
+            }),
+            Group(title: "Hosts", rows: hosts.map { Row(place: .host($0.id), title: $0.label, detail: "All agents on this host") }),
+            Group(title: "Git repos", rows: ConnectionPage.repos(item, projects: projects).map {
+                Row(place: .repo($0), title: AccountProject.shortName(repo: $0),
+                    detail: ConnectionPage.who(repo: $0, projects: projects, hosts: hosts))
+            }),
+        ].filter { !$0.rows.isEmpty }
+    }
+
+    /// The places ticked that the list still offers.
+    func ticked(_ item: AccountConnection.Item) -> Set<ConnectionPlace> {
+        Set(item.places).intersection(groups.flatMap(\.rows).map(\.place))
+    }
+
+    static func note(_ ticked: Set<ConnectionPlace>) -> String {
+        ticked.isEmpty ? nowhere : ticked.contains(.global) ? everywhere : ""
+    }
+
+    /// What to save, in the list's order. Every host covers the rest, so it is saved alone.
+    func places(_ ticked: Set<ConnectionPlace>) -> [ConnectionPlace] {
+        ticked.contains(.global) ? [.global] : groups.flatMap(\.rows).map(\.place).filter(ticked.contains)
+    }
+}
+
+/// Make Default…: everywhere, or only in one project.
+struct ConnectionDefault: Equatable {
+    struct Row: Equatable, Identifiable {
+        /// nil for everywhere.
+        let project: String?
+        let title: String
+        let detail: String
+        /// What Touch ID shows.
+        let reason: String
+        var id: String { project ?? "" }
+    }
+
+    let title: String
+    let text: String
+    let rows: [Row]
+
+    init(_ item: AccountConnection.Item, of connection: AccountConnection, projects: [AccountProject], hosts: [ProjectHost]) {
+        title = "Make \(item.name) the default \(connection.service)?"
+        text = "Agents that ask for \(connection.service) without a name get the default. They still need access to it."
+        let reason = "make \(item.name) the default \(connection.service)"
+        rows = [Row(project: nil, title: "Everywhere", detail: "Unless a project has its own", reason: reason)] + projects.map {
+            Row(project: $0.id, title: "Only in \($0.name)", detail: ConnectionPage.who(project: $0, hosts: hosts),
+                reason: "\(reason) in \($0.name)")
+        }
+    }
+}
+
+/// Edit Description…
+enum ConnectionDescription {
+    static let text = "Agents read this to pick the right one."
+    static let placeholder = "What agents should use it for"
+    static let hint = "Don’t put a password or key here. Every host can read it."
+    static let limit = 120
+    /// Atem's bound for a description in the list of names, in UTF-8.
+    static let bytes = 256
+
+    static func title(_ item: AccountConnection.Item, of connection: AccountConnection) -> String {
+        "Describe \(connection.fullName(item))"
+    }
+
+    static func reason(_ item: AccountConnection.Item, of connection: AccountConnection) -> String {
+        "change the description of \(connection.fullName(item))"
+    }
+
+    /// One line of at most 120 characters and 256 bytes, with no control or format character.
+    static func saved(_ input: String) -> String {
+        let line = input.split { $0.isNewline || $0 == "\t" }.joined(separator: " ")
+        let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+        }))
+        var text = String(clean.trimmingCharacters(in: .whitespaces).prefix(limit))
+        while text.utf8.count > bytes { text.removeLast() }
+        return text
+    }
+}
