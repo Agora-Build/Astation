@@ -885,7 +885,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     func showRecordingSettings() { settingsWindowController.showRecording() }
     @objc private func openRecordingSettings() { showRecordingSettings() }
-    @objc private func openSecuritySettings() { settingsWindowController.showSecurity() }
+    @objc private func openSecuritySettings() { settingsWindowController.showSecurity(.thisMac) }
     @MainActor func showManagerRequests() { settingsWindowController.openManagerRequests() }
     @objc private func openDictationSettings() { settingsWindowController.showDictation() }
     @objc private func toggleFloatingCaptions() { recordingManager.transcription.toggleFloatingCaptions() }

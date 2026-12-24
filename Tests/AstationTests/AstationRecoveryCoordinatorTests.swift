@@ -2642,7 +2642,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { try await coordinator.removeTrustedDevice("phone-c", current: { true }) { XCTFail("pending") }; XCTFail("blocked") }
         catch {
             XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b"))
-            XCTAssertTrue(error.localizedDescription.contains("Finish Removing manager-b..."))
+            XCTAssertTrue(error.localizedDescription.contains("Open Settings > Devices and Security to finish it first."))
         }
         _ = try await coordinator.credentialLog()
         XCTAssertNil(try coordinator.pendingDeviceRemoval())
@@ -2830,7 +2830,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { _ = try await coordinator.removableDevices(current: { true }); XCTFail("removed") }
         catch {
             XCTAssertEqual(error as? DeviceRemovalError, .notManager)
-            XCTAssertTrue(error.localizedDescription.contains("Restore Account… with your Recovery Kit"))
+            XCTAssertTrue(error.localizedDescription.contains("Settings > Devices and Security > Recovery"))
         }
     }
 
@@ -3352,7 +3352,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
             portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
         XCTAssertFalse(approve.isEnabled)
-        XCTAssertTrue(shows("Open Security > Manage Host Senders"))
+        XCTAssertTrue(shows("Open Devices and Security > This Mac > Manage Host Senders"))
         XCTAssertTrue(load.isEnabled)
         try coordinator.cancelUnsignedService(hosted)
         try await coordinator.prepareService(approval)
@@ -9198,7 +9198,8 @@ extension AstationRecoveryCoordinatorTests {
         let reported = try await coordinator.reportManagerPresence(active: true, current: { true })
         XCTAssertTrue(reported)
         let poll = try await coordinator.managerRequestPoll(current: { true })
-        XCTAssertEqual(poll, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let asking = ManagerRequestNotice(id: id, name: "Test phone", device: phone.id)
+        XCTAssertEqual(poll, .inbox(due: [asking], listed: [id], open: [asking]))
         let request = try await review(coordinator, id: id)
         try await coordinator.reportManagerSeen(request, current: { true })
         XCTAssertEqual(h.ownerRequests.count, prompts)
@@ -9264,7 +9265,8 @@ extension AstationRecoveryCoordinatorTests {
         for _ in 0..<500 where !confirming { try await Task.sleep(nanoseconds: 2_000_000) }
         XCTAssertTrue(confirming)
         let current = try await coordinator.managerRequestPoll(current: { true })
-        XCTAssertEqual(current, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let asking = ManagerRequestNotice(id: id, name: "Test phone", device: phone.id)
+        XCTAssertEqual(current, .inbox(due: [asking], listed: [id], open: [asking]))
         let presence = try await coordinator.reportManagerPresence(active: true, current: { true })
         XCTAssertTrue(presence)
 

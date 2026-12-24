@@ -261,6 +261,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
             notifier: ManagerRequestNotices(open: { [weak self] in self?.statusBarController.showManagerRequests() }),
             pauses: ManagerRequestWatcher.sessionPauses)
         hubManager.accountWillClear = { [weak watcher] in await watcher?.finish(within: .seconds(3)) }
+        watcher.openRequestsChanged = { [weak hubManager] in hubManager?.managerRequests = $0 }
         watcher.observeSession()
         watcher.start()
         managerRequestWatcher = watcher

@@ -34,7 +34,8 @@ Implementation: `Sources/Menubar/RelayIdentityKey.swift`.
   includes `.privateKeyUsage`.
 - Generate a new key only when the Keychain item does not exist. Read errors,
   an unavailable Secure Enclave for an existing key, and undecodable material
-  leave the stored item untouched. Settings > Security can repair an unusable
+  leave the stored item untouched. Settings > Devices and Security > This Mac
+  can repair an unusable
   key after device-owner authentication and confirmation, using an atomic
   update that refuses to replace a key that has become readable.
 - Preload off the main queue before answering challenges. The challenge path
@@ -123,8 +124,9 @@ Recovery saves a pause before replacing or resetting trust in the local key.
 It survives relaunch, remains active after rejection, and clears only after
 `registered` or `verified` for that recovery operation.
 
-Settings > Security provides removal of another offline device registered
-under the same Agora account. Relay removal revokes its signing identity and
+Settings > Devices and Security > Devices provides removal of another offline
+device registered under the same Agora account that is not on the signed device
+list: **Remove Device…** in its menu. Relay removal revokes its signing identity and
 sessions, announces the key change to replicas, and disconnects its socket.
 This differs from a recovery reset: removal prevents TOFU re-registration.
 

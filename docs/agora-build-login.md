@@ -2,7 +2,8 @@
 
 Astation's account login uses agora.build OIDC, not the Agora Console OAuth
 flow. Settings > Account contains one sign-in and account identity.
-Recovery Kit and restore actions live under Settings > Security.
+Recovery Kit and restore actions live under Settings > Devices and Security >
+Recovery.
 Agora Projects contains the linked Agora connection status, **Manage Agora
 Connection...** (or **Connect Agora Account...**) and **Refresh Projects**.
 **Refresh Projects** follows **Generate Token...** in the top row. The bottom

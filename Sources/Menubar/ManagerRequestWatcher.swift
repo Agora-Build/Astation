@@ -15,12 +15,16 @@ enum ManagerRequestPoll: Equatable {
     case notManager
     /// A foreground operation holds the list. The next poll tries again.
     case busy
-    /// `listed` are the open requests that verified; `due` those whose desktop notice is due.
-    case inbox(due: [ManagerRequestNotice], listed: Set<String>)
+    /// `listed` are the open requests that verified, `open` the same requests by name; `due` those whose desktop
+    /// notice is due.
+    case inbox(due: [ManagerRequestNotice], listed: Set<String>, open: [ManagerRequestNotice] = [])
 
     init(_ inbox: RemoteManagerInbox) {
-        self = .inbox(due: inbox.due(desktop: true).map { ManagerRequestNotice(id: $0.id, name: $0.name, device: $0.target) },
-                      listed: Set(inbox.requests.map(\.id)))
+        let notice = { (review: RemoteManagerAccessReview) in
+            ManagerRequestNotice(id: review.id, name: review.name, device: review.target)
+        }
+        self = .inbox(due: inbox.due(desktop: true).map(notice), listed: Set(inbox.requests.map(\.id)),
+                      open: inbox.requests.map(notice))
     }
 }
 
@@ -98,6 +102,9 @@ final class ManagerRequestWatcher {
     private var presenceBackoff = Backoff("Manager presence reports")
     private var inboxBackoff = Backoff("Manager request checks")
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// The open requests, for the line Devices and Security shows; empty once this Mac can't review them.
+    var openRequestsChanged: (([ManagerRequestNotice]) -> Void)?
+    private var open: [ManagerRequestNotice] = []
 
     var isPresent: Bool { present != nil }
 
@@ -216,7 +223,8 @@ final class ManagerRequestWatcher {
             switch try await context.source.managerRequestPoll(current: current) {
             case .busy: break
             case .notManager: if current() { closeAll() }
-            case .inbox(let due, let listed): if current() { update(due: due, listed: listed) }
+            case .inbox(let due, let listed, let open):
+                if current() { update(due: due, listed: listed); publish(open) }
             }
             return current() ? inboxBackoff.succeeded() : Self.interval
         } catch where current() {
@@ -320,7 +328,14 @@ final class ManagerRequestWatcher {
         }
     }
 
+    private func publish(_ requests: [ManagerRequestNotice]) {
+        guard requests != open else { return }
+        open = requests
+        openRequestsChanged?(requests)
+    }
+
     private func closeAll() {
+        publish([])
         guard !notified.isEmpty else { return }
         notified = []
         notifier.removeAll()

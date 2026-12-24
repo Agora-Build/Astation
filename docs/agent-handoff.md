@@ -64,7 +64,8 @@ deployment limitations are recorded in [DEPLOY.md](../DEPLOY.md).
 Keychain and signing failures retain their types. Temporary access failures
 have bounded, noninteractive retries; denied, cancelled, and permanent failures
 require an explicit action. The UI accurately reports unavailable relay access.
-Settings > Security provides authenticated repair of an unusable signing key
+Settings > Devices and Security > This Mac provides authenticated repair of an
+unusable signing key
 and recovery of relay trust without replacing a readable key. A saved recovery
 pause survives relaunch and clears only after successful relay verification.
 The administrator still performs the relay reset manually; no production

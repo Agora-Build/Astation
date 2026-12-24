@@ -345,7 +345,7 @@ host-sender Readmit is not implemented by the service-stop UI.
 
 ## Native host-sender reviews and verifier authorization
 
-The Security page now opens a separate Host Sending Access window. Its rows come
+Devices and Security > This Mac opens a separate Host Sending Access window. Its rows come
 from the locally anchored shared device list, including the sending state and
 projects of removed hosts. Removing or replacing a host's key does not readmit it.
 Revoke reviews the exact host and interruption choice (off by default); Readmit
@@ -532,7 +532,8 @@ signing UI, account-wide re-sign/application alerts or VII.A.
 
 ### Control activity and signer alerts
 
-Settings -> Security -> Review Control Activity lists this Mac's retained
+Settings -> Devices and Security -> This Mac -> Review Control Activity lists
+this Mac's retained
 service and host stops for the selected Station, including unsigned reviews and
 already-stored records. Each row identifies its exact record ID, principal and
 signer. The protected journal survives restart; a storage receipt never removes

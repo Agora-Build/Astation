@@ -162,6 +162,25 @@ final class ManagerRequestWatcherTests: XCTestCase {
         XCTAssertEqual(notifier.removedAll, 0)
     }
 
+    /// Devices and Security's line: every open request, whether or not its notice is due, and none once this
+    /// Mac can't review them.
+    func testOpenRequestsArePublishedWhenTheyChangeAndClearedWhenThisMacStopsManaging() async {
+        let watcher = watcher()
+        var published: [[ManagerRequestNotice]] = []
+        watcher.openRequestsChanged = { published.append($0) }
+        source.next = .inbox(due: [], listed: [phone.id], open: [phone])
+        await watcher.poll()
+        XCTAssertEqual(published, [[phone]], "listed before its desktop notice is due")
+        await watcher.poll()
+        XCTAssertEqual(published, [[phone]], "nothing is published while the requests are the same")
+        source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id], open: [phone, tablet])
+        await watcher.poll()
+        XCTAssertEqual(published, [[phone], [phone, tablet]])
+        source.manager = false
+        await watcher.poll()
+        XCTAssertEqual(published, [[phone], [phone, tablet], []])
+    }
+
     func testLockEndsPresenceOnceAndStopsPollingUntilUnlock() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id])

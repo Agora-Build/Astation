@@ -110,8 +110,9 @@ attempt that didn't rotate waits 60 seconds before the next. The new list is
 `[K′]` plus the listed kids up to the newest kid with a known `on`, at most
 eight. It commits through the backup flow; if another manager's `k_backup` lands
 first this Mac stops. After the commit it signs `enabling`, stores it at the
-Station, then sends `key_get` to every ready host. Settings > Security >
-**Rotate Key…** uses the same path and asks the owner to approve the backup.
+Station, then sends `key_get` to every ready host. Settings > Devices and
+Security > Encryption > **Change Key…** uses the same path and asks the owner to
+approve the backup.
 
 Work a crash or a failed write left is finished first, due or not: a key whose
 `k_backup` committed but which isn't installed, or a rotation by rule not yet

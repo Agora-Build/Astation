@@ -49,33 +49,33 @@ extension RelayIdentityKeyError: LocalizedError {
         case .undecodableStoredKey: return "Stored relay device key needs repair"
         case .secureEnclaveUnavailable: return "Secure Enclave device key is unavailable"
         case .keychain(errSecInteractionNotAllowed), .keychain(errSecNotAvailable):
-            return "Relay device key access is restricted; retry in Security settings"
+            return "Relay device key access is restricted; retry in Devices and Security"
         case .keychain(errSecAuthFailed), .keychain(errSecUserCanceled):
-            return "Relay device key access was denied; retry in Security settings"
-        default: return "Relay device key needs attention in Security settings"
+            return "Relay device key access was denied; retry in Devices and Security"
+        default: return "Relay device key needs attention in Devices and Security"
         }
     }
 
     var errorDescription: String? {
         switch self {
         case .keychain(errSecInteractionNotAllowed):
-            return "Device key access is restricted. Retrying automatically; use Retry Key Access in Settings > Security to allow a Keychain prompt. Relay access is unavailable."
+            return "Device key access is restricted. Retrying automatically; use Retry Key Access in Settings > Devices and Security > This Mac to allow a Keychain prompt. Relay access is unavailable."
         case .keychain(errSecNotAvailable):
             return "Keychain is temporarily unavailable. Retrying automatically. Relay access is unavailable."
         case .keychain(errSecAuthFailed), .keychain(errSecUserCanceled):
-            return "Device key access was denied or cancelled. Use Retry Key Access in Settings > Security. Relay access is unavailable."
+            return "Device key access was denied or cancelled. Use Retry Key Access in Settings > Devices and Security > This Mac. Relay access is unavailable."
         case .keychain(let status):
-            return "Device key access failed (Keychain error \(status)). Use Retry Key Access in Settings > Security. Relay access is unavailable."
+            return "Device key access failed (Keychain error \(status)). Use Retry Key Access in Settings > Devices and Security > This Mac. Relay access is unavailable."
         case .undecodableStoredKey:
-            return "The stored device key cannot be decoded. Repair it in Settings > Security. Relay access is unavailable."
+            return "The stored device key cannot be decoded. Repair it in Settings > Devices and Security > This Mac. Relay access is unavailable."
         case .secureEnclaveUnavailable:
-            return "This Mac cannot use the stored Secure Enclave key. Repair it in Settings > Security. Relay access is unavailable."
+            return "This Mac cannot use the stored Secure Enclave key. Repair it in Settings > Devices and Security > This Mac. Relay access is unavailable."
         case .accessControlUnavailable:
-            return "Device key access control is unavailable. Retry key access in Settings > Security."
+            return "Device key access control is unavailable. Retry key access in Settings > Devices and Security > This Mac."
         case .unexpected(let domain, let code):
-            return "Device key access failed (\(domain), \(code)). Retry key access in Settings > Security. Relay access is unavailable."
+            return "Device key access failed (\(domain), \(code)). Retry key access in Settings > Devices and Security > This Mac. Relay access is unavailable."
         case .repairNotNeeded:
-            return "The device key changed or is readable again. It was not replaced. Retry key access in Settings > Security."
+            return "The device key changed or is readable again. It was not replaced. Retry key access in Settings > Devices and Security > This Mac."
         case .repairStateUnavailable:
             return "The recovery pause could not be saved. The device key was not changed. Check this Mac's available storage and try again."
         }
@@ -416,7 +416,7 @@ enum RelayIdentityProtocol {
     static let statusRegistered = "registered"
     static let statusVerified = "verified"
     static let statusRejected = "rejected"
-    static let rejectedMenuMessage = "The relay rejected this Mac's device key. Relay access is unavailable; see Settings > Security."
+    static let rejectedMenuMessage = "The relay rejected this Mac's device key. Relay access is unavailable; see Settings > Devices and Security > This Mac."
 
     /// Parse a raw identity-socket frame as a relay control frame.
     /// Returns nil for Atem envelopes and anything unrecognised, so existing

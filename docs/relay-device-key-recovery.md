@@ -7,8 +7,9 @@ and account data.
 
 ## Access failures
 
-Settings > Security > Relay Device Key shows the reason verification is
-unavailable. The warning in the menubar opens that section.
+Settings > Devices and Security > This Mac shows the reason verification is
+unavailable. The warning in the menubar opens that tab. A repair button shows
+there only while its repair is needed.
 
 - Restricted or temporarily unavailable Keychain access retries after 30,
   60, 120, and 240 seconds, then at most once every five minutes.
@@ -23,7 +24,7 @@ that legacy relaying remains available for a registered identity.
 
 ## Repair an unusable stored key
 
-1. Choose **Repair Device Key** in Settings > Security.
+1. Choose **Repair Device Key** in Settings > Devices and Security > This Mac.
 2. Authenticate with Touch ID or the Mac password, then confirm replacement.
 3. Ask the relay administrator to run the reset command shown by Astation,
    in a container serving the displayed relay:

@@ -427,15 +427,23 @@ provisioned Astation build for protected storage; the ad hoc development app
 does not provide the required Keychain access. See
 [personal-team local signing](docs/atem-device-verification.md#personal-team-local-signing).
 
-Settings > Security > End-to-End Encryption shows the account key's status.
-The first key is On from the account's first backup. After a device or host is
-removed, Astation rotates the key in the background and each connected host
-moves to it. This setting does not change Atem credentials.
-See [account key](docs/credentials.md#account-key).
+Settings > Devices and Security has four tabs:
 
-Settings > Security also lists the Astations on your account. **Rename…** beside
-This Mac sets the name your phones and other Macs show for it; an empty name goes
-back to the computer's own.
+- **Devices** lists the Macs, phones and tablets on your account, each with its
+  role and when it was last seen. **Add Phone or Tablet…** adds one. A device's
+  ⋯ menu holds what you can do to it: **Make Manager…**, **Merge…**,
+  **Remove Device…** and, on this Mac's row, **Rename This Mac…**. A device
+  that asks to be a manager shows a line at the top with **Review…**. Opening
+  Devices also sends the account keys again to a manager that lacks them.
+- **Encryption** shows the account key's status. The first key is On from the
+  account's first backup. After a device or host is removed, Astation changes
+  the key in the background and each connected host moves to it. This does not
+  change Atem credentials. See [account key](docs/credentials.md#account-key).
+- **Recovery** has the Recovery Kit, the encryption recovery key and both
+  restores.
+- **This Mac** has **Rename…**, which sets the name your phones and other Macs
+  show for it (an empty name goes back to the computer's own), the Station
+  check, and a repair button only when a repair is needed.
 
 Sign in through Astation's menu or Settings. The app opens a browser for
 Agora.Build sign-in and keeps the session in the Keychain. See

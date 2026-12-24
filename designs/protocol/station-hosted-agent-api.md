@@ -66,7 +66,8 @@ See [the public command result](https://github.com/Agora-Build/Portal/issues/21#
    waits for account registration on the selected Station before recovery
    storage requests. Selecting another Station reconnects its relay socket.
    If account security has not been set up, the request selector still loads;
-   **Set Up Account Security** opens Settings > Security for explicit owner
+   **Set Up Account Security** opens Settings > Devices and Security > Recovery
+   for explicit owner
    confirmation and Recovery Kit saving. Return and reload requests afterward.
 3. Select the owned request, allowed hosts and optional session/project
    restrictions. At least one verified host must be explicitly selected before
