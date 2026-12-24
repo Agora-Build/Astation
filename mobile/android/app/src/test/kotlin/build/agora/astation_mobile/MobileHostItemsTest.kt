@@ -26,7 +26,7 @@ import uniffi.atem_client_ffi.Outgoing
  * the core's own sends and readers need a device. `seal` and `read` stand for them as the vectors show them.
  */
 class MobileHostItemsTest {
-    private val root = JSONObject(javaClass.classLoader!!.getResourceAsStream("atem/host-work-items-v1.json")!!.bufferedReader().use { it.readText() })
+    private val root = JSONObject(javaClass.classLoader!!.getResourceAsStream("host-work-items-v1.json")!!.bufferedReader().use { it.readText() })
     private val task = "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a"
     private val message = "2c3d4e5f-6a7b-4c8d-a9e0-f1a2b3c4d5e6"
     private val project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
@@ -227,9 +227,9 @@ class MobileHostItemsTest {
         val items = items()
         assertEquals("disconnected", refused({ items.decide(task, "done") }) { items.disconnect() })
         assertEquals("busy" to "Atem refused the request (busy).", MobileHostItems.failure(HostWorkRefused("busy")))
-        assertEquals("activity_unavailable" to "The host didn’t answer. Try again.", MobileHostItems.failure(HostWorkRefused("disconnected")))
+        assertEquals("request_unavailable" to "The host didn’t answer. Try again.", MobileHostItems.failure(HostWorkRefused("disconnected")))
         for (unsent in listOf(HostWorkRefused("changed"), IllegalArgumentException(), IllegalStateException())) {
-            assertEquals("activity_unavailable" to "The request wasn’t sent. Try again.", MobileHostItems.failure(unsent))
+            assertEquals("request_unavailable" to "The request wasn’t sent. Try again.", MobileHostItems.failure(unsent))
         }
         assertThrows(IllegalArgumentException::class.java) { runBlocking { items.decide(task, "complete") } }
         assertEquals("an unknown decision seals nothing", 1, sealed.size)

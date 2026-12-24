@@ -68,6 +68,6 @@
     "native-remote/Tests/AstationRemoteTests/Fixtures/session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999",
     "native-remote/Tests/AstationRemoteTests/Fixtures/keys-v1.json": "c4b5559a569306e453ecfeacd58039a556a03a346f5dea3775800756620d7bb5",
     "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json": "185ce27cfa2712e233e5cf834a00fcc32d8a2bf143fdf6dd13ca0bc828d59178",
-    "mobile/android/app/src/test/resources/atem/host-work-items-v1.json": "2d37059d6710ed700875025c0c751ddfe488be23b11ff2e0d837d6a18a4e8e83"
+    "native-remote/Tests/AstationRemoteTests/Fixtures/host-work-items-v1.json": "2d37059d6710ed700875025c0c751ddfe488be23b11ff2e0d837d6a18a4e8e83"
   }
 }

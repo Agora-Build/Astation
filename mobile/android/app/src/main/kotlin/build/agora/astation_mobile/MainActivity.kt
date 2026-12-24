@@ -761,10 +761,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
                 val workspace = agentWorkspace
-                fun current() = workspace != null && agentWorkspace === workspace && foreground && workspace.online &&
-                    call.argument<String>("context") == contextId && account?.subject == workspace.owner &&
-                    workspace.owner == call.argument<String>("account") && workspace.host == call.argument<String>("host") &&
+                fun page() = foreground && call.argument<String>("context") == contextId &&
+                    account?.subject == call.argument<String>("account")
+                fun current() = page() && workspace != null && agentWorkspace === workspace && workspace.online &&
+                    account?.subject == workspace.owner && workspace.host == call.argument<String>("host") &&
                     hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead
+                if (!page()) {
+                    result.error("context_changed", "Open the page again.", null); return@launch
+                }
                 try {
                     require(current())
                     val answer = if (call.method == "projectActivity") {

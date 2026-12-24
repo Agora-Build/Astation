@@ -109,9 +109,9 @@ internal class MobileHostItems(
             val reason = (error as? HostWorkRefused)?.reason
             return when {
                 reason == "disconnected" || error is TimeoutCancellationException ->
-                    "activity_unavailable" to "The host didn’t answer. Try again."
+                    "request_unavailable" to "The host didn’t answer. Try again."
                 reason != null && reason != "changed" -> reason to "Atem refused the request ($reason)."
-                else -> "activity_unavailable" to "The request wasn’t sent. Try again."
+                else -> "request_unavailable" to "The request wasn’t sent. Try again."
             }
         }
     }
