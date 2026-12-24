@@ -110,15 +110,15 @@ The phone connects to the Mac by USB or Android wireless debugging.
 1. Install Android SDK Platform-Tools on both computers. Use matching
    Platform-Tools across different machines.
 2. On the Mac, open Astation's **Tools > Device Sharing**. Astation finds ADB
-   in common SDK/Homebrew locations, or use **Choose ADB** to select it.
+   in common SDK/Homebrew locations, or open **Advanced** and use **Choose…** beside adb.
 3. Connect and authorize the phone. For USB, enable USB debugging and accept the
    authorization prompt on the unlocked phone.
-4. Select **this Mac's IPv4 address** on the network your development machine can
-   reach. Set a sharing port between **1024 and 65535**: **5038 is only the
-   default**; your edited port is saved.
+4. Choose the network your development machine can reach. The sharing port is
+   **5038** unless you change it under **Advanced** (**1024 to 65535**); your
+   edited port is saved.
 5. Allow only trusted development machines to reach that port through your VPN or
-   firewall rules, then click **Start Sharing**. Copy the shell setup to a terminal
-   on your development machine.
+   firewall rules, then click **Start Sharing**. The commands for your development
+   machine appear, each with **Copy**.
 
 For example, with the Mac at `100.80.1.2` and a chosen sharing port of `6107`, run
 these commands on your development machine:
@@ -142,8 +142,9 @@ Astation binds only the selected IPv4 address and forwards to the Mac's local AD
 at `127.0.0.1:5037`. Sharing exposes **all devices and emulators** on that server,
 including server-level ADB commands. This TCP endpoint does not use Atem pairing
 or provide its own client authentication or encryption. Use a trusted network or
-a VPN that provides encryption and peer access control. The interface list shows
-assigned addresses; it does not identify VPN providers or configure their rules.
+a VPN that provides encryption and peer access control. The network list names each
+assigned address (Wi-Fi, Ethernet, or VPN for a tunnel); it does not identify VPN
+providers or configure their rules.
 
 **Stop Sharing** and app quit close remote connections while leaving local ADB
 running. Sharing starts off after each app launch. If the selected interface
@@ -157,21 +158,21 @@ restarting an existing ADB server.
 debugging and choose **Pair device with pairing code**. Enter that pairing
 IPv4/port and code, then separately enter the debugging IPv4/port from the main
 Wireless debugging screen. These ports may differ. For an already-paired phone,
-disable **Pair this phone first**. The Mac must be able to reach the phone over
+untick **This Mac hasn’t paired with the phone yet**. The Mac must be able to reach the phone over
 Wi-Fi; the development machine continues using the Mac's sharing address and
 does not need a direct route to the phone. The device serial can change when switching
 from USB to wireless, so select the new serial from `adb devices -l`.
 
 Command-line APK installation, shell, file transfers, and logcat use this remote
-server arrangement directly. For **scrcpy without SSH**, add a mapping under
-**Forwarded Ports (scrcpy)** before starting sharing. The default suggestion is
-shared port **27183** to local port **27183**. Start sharing, then choose
-**Copy scrcpy Command** beside an authorized device and select its port mapping.
+server arrangement directly. For **scrcpy without SSH**, the **Screen mirroring
+port** is set up from the start: shared port **27183** to port **27183** on this
+Mac. Change either under **Advanced** before you start sharing. Start sharing, then
+choose **Copy scrcpy Command** beside an authorized phone.
 Run the copied command on the development machine, where scrcpy must be installed.
 Both the ADB sharing port and the shared scrcpy port must be reachable.
 
-For example, with ADB sharing on `100.80.1.2:6107` and a mapping from shared port
-`31000` to local port `27183`, the command is:
+For example, with ADB sharing on `100.80.1.2:6107` and shared port `31000` going to
+port `27183` on this Mac, the command is:
 
 ```bash
 ADB_SERVER_SOCKET='tcp:100.80.1.2:6107' scrcpy --serial 'DEVICE_SERIAL' \
@@ -179,12 +180,11 @@ ADB_SERVER_SOCKET='tcp:100.80.1.2:6107' scrcpy --serial 'DEVICE_SERIAL' \
   --tunnel-host=100.80.1.2 --tunnel-port=31000
 ```
 
-Mappings are saved but remain off until **Start Sharing**. All configured ports
-start together; a conflict rolls back the start. **Stop Sharing**, app quit, or
+The ports are saved but stay closed until **Start Sharing**. Both start together;
+a conflict rolls back the start. **Stop Sharing**, app quit, or
 loss of the selected network address closes all shared listeners and streams.
-Use separate local ports for simultaneous scrcpy sessions. Full Android Studio
-Run/Debug support still requires validation: forwarded debugger ports can use
-these mappings, but `adb reverse` destinations are still on the Mac and may need
+One screen mirroring port carries one scrcpy session at a time. Full Android Studio
+Run/Debug support still requires validation: `adb reverse` destinations are still on the Mac and may need
 additional tunnels to reach the development machine. Real phone/network validation
 is separate from the automated local TCP tests.
 

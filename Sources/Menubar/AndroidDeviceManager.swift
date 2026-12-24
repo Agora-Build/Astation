@@ -11,9 +11,10 @@ final class AndroidDeviceManager: ObservableObject {
     @Published var portText: String {
         didSet { defaults.set(portText, forKey: "androidSharing.port") }
     }
-    @Published var portForwards: [AndroidPortForward] {
+    /// The one forwarded port, for scrcpy. Set up from the start; saved as a list.
+    @Published var mirroring: AndroidPortForward {
         didSet {
-            if let data = try? JSONEncoder().encode(portForwards) {
+            if let data = try? JSONEncoder().encode([mirroring]) {
                 defaults.set(data, forKey: "androidSharing.portForwards")
             }
         }
@@ -56,8 +57,8 @@ final class AndroidDeviceManager: ObservableObject {
         self.addressProvider = addressProvider
         selectedAddressID = defaults.string(forKey: "androidSharing.address") ?? ""
         portText = defaults.string(forKey: "androidSharing.port") ?? "5038"
-        portForwards = defaults.data(forKey: "androidSharing.portForwards")
-            .flatMap { try? JSONDecoder().decode([AndroidPortForward].self, from: $0) } ?? []
+        mirroring = defaults.data(forKey: "androidSharing.portForwards")
+            .flatMap { try? JSONDecoder().decode([AndroidPortForward].self, from: $0) }?.first ?? AndroidPortForward()
         adbPath = ADBClient.discover(saved: defaults.string(forKey: "androidSharing.adbPath"))
     }
 
@@ -166,21 +167,14 @@ final class AndroidDeviceManager: ObservableObject {
         retry()
     }
 
-    func addPortForward() {
-        guard !isSharing, !isBusy, portForwards.count < AndroidForwardedPort.maximumCount else { return }
-        let used = Set(portForwards.flatMap { [Int($0.sharedPort), Int($0.localPort)].compactMap { $0 } } + [Int(portText)].compactMap { $0 })
-        let port = (27183...65535).first { !used.contains($0) } ?? 27183
-        portForwards.append(AndroidPortForward(sharedPort: String(port), localPort: String(port)))
+    func deviceCommand(for device: AndroidDevice) -> String? {
+        guard device.isAuthorized, let boundAddress, let boundPort else { return nil }
+        return AndroidCommands.deviceCommand(address: boundAddress, port: boundPort, serial: device.serial)
     }
 
-    func removePortForward(id: UUID) {
-        guard !isSharing, !isBusy else { return }
-        portForwards.removeAll { $0.id == id }
-    }
-
-    func scrcpyCommand(for device: AndroidDevice, forward: AndroidForwardedPort) -> String? {
+    func scrcpyCommand(for device: AndroidDevice) -> String? {
         guard device.isAuthorized, !isBusy, let boundAddress, let boundPort,
-              boundForwardedPorts.contains(forward) else { return nil }
+              let forward = boundForwardedPorts.first else { return nil }
         return AndroidCommands.scrcpyCommand(address: boundAddress, port: boundPort, serial: device.serial, forward: forward)
     }
 
@@ -192,11 +186,11 @@ final class AndroidDeviceManager: ObservableObject {
                 guard let port = AndroidCommands.port(self.portText) else {
                     throw AndroidSharingError.message("Enter a sharing port between 1024 and 65535.")
                 }
-                let forwards = try self.portForwards.map { try $0.validated() }
+                let forwards = [try self.mirroring.validated()]
                 try AndroidForwardedPort.validate(forwards, sharingPort: port)
                 let currentAddresses = self.addressProvider()
                 guard let address = currentAddresses.first(where: { $0.id == self.selectedAddressID }) else {
-                    throw AndroidSharingError.message("Choose an IPv4 address assigned to this Mac that your development machine can reach.")
+                    throw AndroidSharingError.message("Choose a network your development machine can reach.")
                 }
                 try await self.refresh(allowStart: true)
                 let boundPort = try await self.server.start(address: address.address, port: port, forwardedPorts: forwards)
@@ -232,7 +226,7 @@ final class AndroidDeviceManager: ObservableObject {
     func connectWireless(pairingEndpoint: String, code: String, connectionEndpoint: String, pairFirst: Bool) {
         guard AndroidCommands.wirelessEndpoint(connectionEndpoint),
               !pairFirst || (AndroidCommands.wirelessEndpoint(pairingEndpoint) && code.count == 6 && code.allSatisfy({ $0.isASCII && $0.isNumber })) else {
-            wirelessMessage = "Enter IPv4:port for each endpoint and a six-digit pairing code."
+            wirelessMessage = "Enter each address as IPv4:port, and a six-digit pairing code."
             return
         }
         wirelessMessage = nil
@@ -255,7 +249,7 @@ final class AndroidDeviceManager: ObservableObject {
                     throw AndroidSharingError.message("Could not connect. Use the debugging port on the phone's Wireless debugging screen, which may differ from its pairing port.")
                 }
                 try await self.refresh(allowStart: false)
-                self.wirelessMessage = "Connection requested. Check that the phone appears as Authorized in the device list."
+                self.wirelessMessage = "Connection requested. Check that the phone appears in the list."
             } catch {
                 // Pairing output can contain the temporary secret; never surface raw output here.
                 self.wirelessMessage = error.localizedDescription.replacingOccurrences(of: code.isEmpty ? "\u{0}" : code, with: "[redacted]")

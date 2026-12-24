@@ -10,11 +10,13 @@ struct AndroidDevice: Identifiable, Equatable {
     var status: String {
         switch state {
         case "device": return "Authorized"
-        case "unauthorized": return "Unlock phone and allow USB debugging"
+        case "unauthorized": return "Unlock the phone and allow USB debugging"
         case "offline": return "Offline"
         default: return state
         }
     }
+    /// The row's second line: how it's connected, then its serial, or what to do when it can't be used yet.
+    var line: String { "\(transport) · \(isAuthorized ? serial : status)" }
 
     static func parse(_ output: String) -> [AndroidDevice] {
         var devices: [String: AndroidDevice] = [:]

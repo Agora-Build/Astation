@@ -1,14 +1,33 @@
 import Foundation
 import Darwin
+import SystemConfiguration
 
 struct AndroidNetworkAddress: Identifiable, Equatable {
     let interface: String
     let address: String
     var id: String { "\(interface)|\(address)" }
-    var label: String { "\(address) (\(interface))" }
+    var label: String { "\(AndroidNetworkInterfaces.kind(interface)) · \(address)" }
 }
 
 enum AndroidNetworkInterfaces {
+    /// The Mac's own names for its network ports, read once: "en0" is "Wi-Fi".
+    static let portNames: [String: String] = {
+        var names: [String: String] = [:]
+        for port in SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? [] {
+            guard let bsd = SCNetworkInterfaceGetBSDName(port) as String?,
+                  let name = SCNetworkInterfaceGetLocalizedDisplayName(port) as String? else { continue }
+            names[bsd] = name
+        }
+        return names
+    }()
+
+    /// What the address picker calls an interface: the Mac's port name, VPN for a tunnel, else the interface.
+    static func kind(_ interface: String, ports: [String: String] = portNames) -> String {
+        if let name = ports[interface] { return name }
+        if ["utun", "ipsec", "ppp"].contains(where: interface.hasPrefix) { return "VPN" }
+        return interface
+    }
+
     static func isIPv4(_ address: String) -> Bool {
         var value = in_addr()
         return address.withCString { inet_pton(AF_INET, $0, &value) } == 1

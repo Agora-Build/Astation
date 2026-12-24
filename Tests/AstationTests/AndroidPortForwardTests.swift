@@ -31,26 +31,34 @@ final class AndroidPortForwardTests: XCTestCase {
     }
 
     @MainActor
-    func testMappingsPersistWithoutOpeningPortsAndDefaultSuggestionsAvoidCollisions() {
+    func testTheScreenMirroringPortIsSetUpFromTheStartAndPersistsWithoutOpeningIt() throws {
         let suite = "android-ports-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = AndroidDeviceManager(defaults: defaults)
-        XCTAssertTrue(first.portForwards.isEmpty)
-        first.portText = "27183"
-        first.addPortForward()
-        first.addPortForward()
-        XCTAssertEqual(first.portForwards.map(\.sharedPort), ["27184", "27185"])
-        first.portForwards[0].localPort = "31000"
-        first.removePortForward(id: first.portForwards[1].id)
-        let saved = first.portForwards
+        XCTAssertEqual(try first.mirroring.validated(), AndroidForwardedPort(sharedPort: 27183, localPort: 27183))
+        first.mirroring.sharedPort = "31000"
+        let saved = first.mirroring
         first.shutdown()
         let restored = AndroidDeviceManager(defaults: defaults)
         defer { restored.shutdown() }
-        XCTAssertEqual(restored.portForwards, saved)
+        XCTAssertEqual(restored.mirroring, saved)
         XCTAssertFalse(restored.isSharing)
         XCTAssertTrue(restored.boundForwardedPorts.isEmpty)
         let device = AndroidDevice(serial: "phone", state: "device", model: "Phone", transport: "USB")
-        XCTAssertNil(restored.scrcpyCommand(for: device, forward: .init(sharedPort: 27184, localPort: 31000)))
+        XCTAssertNil(restored.scrcpyCommand(for: device))
+        XCTAssertNil(restored.deviceCommand(for: device))
+    }
+
+    @MainActor
+    func testOnlyTheFirstSavedPortIsKept() throws {
+        let suite = "android-ports-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = [AndroidPortForward(sharedPort: "31000", localPort: "27184"), AndroidPortForward(sharedPort: "31001")]
+        defaults.set(try JSONEncoder().encode(old), forKey: "androidSharing.portForwards")
+        let manager = AndroidDeviceManager(defaults: defaults)
+        defer { manager.shutdown() }
+        XCTAssertEqual(manager.mirroring, old[0])
     }
 }
