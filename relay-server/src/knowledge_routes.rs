@@ -357,6 +357,11 @@ async fn apply_memory_op(
                 }
             }
             let r = store.add_memory(account, memory).await;
+            // The id is a row's the caller isn't sent: nothing was stored under
+            // it. Answered as an id another account holds.
+            if r.as_ref().is_ok_and(|o| !caller.sent(&o.scope)) {
+                return Ok(op_err(KnowledgeError::IdConflict.to_string()));
+            }
             if let Ok(o) = &r {
                 if let Some(cid) = &o.canonical_id {
                     canon.insert(o.id.clone(), cid.clone());
@@ -2637,6 +2642,17 @@ mod tests {
             let not_sent = s.op("h1", "memory", named("m-two")).await;
             let missing = s.op("h1", "memory", named("m-none")).await;
             assert_eq!(not_sent.to_string().replace("m-two", "m-none"), missing.to_string(), "{op}");
+        }
+
+        // An `add` under its id can't be stored and isn't answered `ok`: the
+        // refusal is the one for an id another account holds.
+        let conflict = json!({"ok": false, "error": "id conflict"});
+        for (scope, of) in [("host", "host-1"), ("global", "")] {
+            assert_eq!(s.op("h1", "memory", scoped_memory("m-two", scope, of)).await, conflict, "{scope}");
+        }
+        // Host-2 and a manager are sent the row: for them the `add` is the one already stored.
+        for who in ["h2", "manager"] {
+            assert_eq!(s.op(who, "memory", scoped_memory("m-two", "host", "host-2")).await["ok"], true, "{who}");
         }
 
         // Skills: named by host-2's scope fields, which host-1 isn't sent.

@@ -88,6 +88,9 @@ pub struct MemoryAddOutcome {
     pub id: String,
     pub canonical_id: Option<String>,
     pub seq: i64,
+    /// The scope of the row that holds the id. One stored before keeps its own,
+    /// which the caller may not be sent.
+    pub scope: Scope,
 }
 
 /// Result of `push_skill` / `delete_skill`.
@@ -374,6 +377,7 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
                 id: row.id.clone(),
                 canonical_id: None,
                 seq: row.seq,
+                scope: row.scope.clone(),
             });
         }
         if let Some((_, row)) = st.memories.iter().find(|(acct, r)| {
@@ -387,10 +391,11 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
                 id: m.id,
                 canonical_id: Some(row.id.clone()),
                 seq: row.seq,
+                scope: m.scope,
             });
         }
         let seq = st.next_seq();
-        let id = m.id.clone();
+        let (id, scope) = (m.id.clone(), m.scope.clone());
         st.memories.push((
             account.to_string(),
             MemoryRow {
@@ -406,6 +411,7 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
             id,
             canonical_id: None,
             seq,
+            scope,
         })
     }
 
@@ -1089,13 +1095,13 @@ async fn existing_memory_outcome(
     account: &str,
     m: &MemoryRow,
 ) -> Result<Option<MemoryAddOutcome>, KnowledgeError> {
-    let by_id: Option<(String, i64)> =
-        sqlx::query_as("SELECT account_id, seq FROM memories WHERE id = $1")
+    let by_id: Option<(String, i64, String, String, String, String)> =
+        sqlx::query_as("SELECT account_id, seq, scope, host, project, repo FROM memories WHERE id = $1")
             .bind(&m.id)
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
-    if let Some((owner, seq)) = by_id {
+    if let Some((owner, seq, scope, host, project, repo)) = by_id {
         if owner != account {
             return Err(KnowledgeError::IdConflict);
         }
@@ -1103,6 +1109,7 @@ async fn existing_memory_outcome(
             id: m.id.clone(),
             canonical_id: None,
             seq,
+            scope: Scope { scope, host, project, repo },
         }));
     }
     let dup: Option<(String, i64)> = sqlx::query_as(
@@ -1123,6 +1130,7 @@ async fn existing_memory_outcome(
         id: m.id.clone(),
         canonical_id: Some(cid),
         seq,
+        scope: m.scope.clone(),
     }))
 }
 
@@ -1227,6 +1235,7 @@ impl KnowledgeStore for PgKnowledgeStore {
                     id: m.id,
                     canonical_id: None,
                     seq,
+                    scope: m.scope,
                 })
             }
             // Lost a race: a concurrent insert of the same id (primary key,
@@ -1719,7 +1728,8 @@ mod tests {
                 MemoryAddOutcome {
                     id: "mem_1".into(),
                     canonical_id: None,
-                    seq: d
+                    seq: d,
+                    scope: o1.scope.clone(),
                 }
             );
             let rows = s.pull_memories(A, ALL, 0, 100).await.unwrap();

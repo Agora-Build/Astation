@@ -332,6 +332,13 @@ async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() 
         assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), sent, "{reach:?} {limit}");
     }
 
+    let stored = knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap();
+    // An `add` under another host's id stores nothing and says whose scope
+    // holds it, which the route answers `id conflict`.
+    let taken = knowledge.add_memory(ACCOUNT, memory("z-1", &Scope::host("host-a"))).await.unwrap();
+    assert_eq!((taken.scope.clone(), a.sent(&taken.scope)), (Scope::host("host-z"), false));
+    assert_eq!(knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap(), stored);
+
     // A rewrite is a key migration's: the account is `enabling`.
     sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ($1, 'enabling', '0123abcd', 1)")
         .bind(ACCOUNT)
@@ -340,7 +347,6 @@ async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() 
         .unwrap();
     let sealed = format!("e1.0123abcd.{}", "QUFB".repeat(14));
     let hash = format!("h1.0123abcd.{}", "b".repeat(64));
-    let stored = knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap();
     for id in ["z-1", "z-2", "p-1"] {
         assert_eq!(knowledge.delete_memory(ACCOUNT, &a, id).await.unwrap(), 0, "{id}");
         assert_eq!(knowledge.invalidate_memory(ACCOUNT, &a, id, 1_700_000_100, None).await.unwrap(), 0, "{id}");

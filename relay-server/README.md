@@ -364,7 +364,8 @@ acks them), so they are only ever input problems:
   name/scope fields/source/hash or a file relpath → `invalid skill`;
 - a scope the caller isn't sent, or whose host or project isn't live → `out of scope`;
 - skill file bytes that aren't canonical standard base64 → `invalid base64`;
-- a memory id owned by another account → `id conflict`.
+- a memory id owned by another account, or held by a row the caller isn't
+  sent → `id conflict`. Nothing is stored under it.
 
 Skill files are sent base64-encoded in the request body and decoded
 server-side (no `base64` crate — a small hand-rolled RFC 4648 decoder in
