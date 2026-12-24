@@ -2885,6 +2885,30 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(after, appends, "nothing is sent")
     }
 
+    func testAStoredAccessChangeThatAnotherManagerReplacedIsReportedAsNotChanged() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let other = try await addSecondManager(harness: h)
+        _ = try await addNativeMember("phone-c", roles: ["control", "view"], harness: h)
+        await h.relay.dropNextAppendReply()
+        do { try await coordinator.changeDeviceAccess("phone-c", control: false, current: { true }) {}; XCTFail("reply lost") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        // The Station stored it, and another manager then gave the phone its control back.
+        try await append(["action": "set_roles", "device_id": "phone-c", "roles": ["control", "view"]], harness: h,
+            signer: "manager-b", identity: other)
+        let appends = await h.relay.appends.count
+
+        let listed = try await coordinator.removableDevices(current: { true })
+        XCTAssertEqual(listed.access?.device, "phone-c")
+        XCTAssertEqual(listed.access?.changed, false, "the list shows the other manager's choice")
+        XCTAssertNil(try coordinator.pendingDeviceAccess())
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+        XCTAssertNil(try checkpoint(h.store)["deviceRemoval"])
+        XCTAssertEqual(try coordinator.custodyMembership().member(deviceId: "phone-c")?.roles.sorted(), ["control", "view"])
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, appends, "nothing is sent")
+    }
+
     func testARemovalStoredWithALostReplyIsReportedAfterThisMacStopsManaging() async throws {
         for change in endsThisMacsManagement {
             let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
