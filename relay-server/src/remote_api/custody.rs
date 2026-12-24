@@ -371,6 +371,13 @@ impl RecoveryStore {
         self.device_hints(genesis, owner, "key_hints_unavailable", |push, now| push.key_hints(device, now)).await
     }
 
+    pub(crate) async fn astation_message_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
+        self.device_hints(genesis, owner, "message_hints_unavailable", |push, now| {
+            push.astation_message_hints(device, now)
+        })
+        .await
+    }
+
     /// The owner's own root's hints for one device, `{"hints": [r9_hint text, …]}`.
     async fn device_hints(
         &self,
@@ -458,6 +465,23 @@ pub(crate) async fn keys(
         return invalid_custody();
     }
     state.recovery.key_hints(&genesis, &owner, &device).await
+}
+
+/// A manager device's `astation_message` hints (Atem messages.md §4.3), read
+/// while its app is open. They are sealed to that device's `enc_key`.
+pub(crate) async fn messages(
+    State(state): State<AppState>,
+    Path((genesis, device)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match subject(&state, &headers).await {
+        Ok(owner) => owner,
+        Err(reply) => return reply.into_response(),
+    };
+    if !delegated_recovery::canonical_genesis(&genesis) || !id_ok(&device) {
+        return invalid_custody();
+    }
+    state.recovery.astation_message_hints(&genesis, &owner, &device).await
 }
 
 pub(super) fn custody_error(status: StatusCode, code: &'static str) -> Response {
