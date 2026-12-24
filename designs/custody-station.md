@@ -117,6 +117,18 @@ answer over the host's channel with `key_get` and `key_put`. The hint is
 silent: no notification and no provider push, ever. Errors as above, with 503
 `key_hints_unavailable`.
 
+`GET /logs/{genesis_hash}/message-hints/{device_id}`
+
+The same reply for the `astation_message` hints of messages a host sends to
+`astation` (Atem messages.md §4.3): every accepted hint addressed to
+`device_id`, until its `expires_at` + 300 s, oldest `created_at` first. A
+message has one hint per `hint_id` and device; nothing follows or replaces it.
+Verify each with `verify_astation_message_hint` as the client, check the
+recipient and `enc_kid` are this device's, and open it to
+`{message_id, from_session?, text}`. The hint is a nudge: the activity list
+and `message_query` stay the authority. No provider push is sent for it.
+Errors as above, with 503 `message_hints_unavailable`.
+
 ### Provider delivery
 
 None in this release: a custodian sees unlock hints only by polling the route
