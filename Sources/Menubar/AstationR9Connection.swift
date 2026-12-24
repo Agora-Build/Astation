@@ -63,6 +63,9 @@ final class AstationR9Connection {
     private var unlockOperations = UnlockOperations()
     private let keyEvent: (KeyEvent) -> Void
     private var keyOperations = UnlockOperations()
+    /// The host's messages and tasks, from its welcome until the channel closes.
+    private(set) var items: RemoteHostItems?
+    private let activityChanged: (AtemClient.ActivityEntry) -> Void
     private let verifierGate: RemoteVerifierSigningGate?
     private let signedHostControls: ((MembershipLog) throws -> [String])?
 
@@ -79,6 +82,7 @@ final class AstationR9Connection {
          hostWorkEvent: @escaping (String) -> Bool = { _ in false },
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          keyEvent: @escaping (KeyEvent) -> Void = { _ in },
+         activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
          verifierGate: RemoteVerifierSigningGate? = nil,
          signedHostControls: ((MembershipLog) throws -> [String])? = nil,
          transport: RemoteChannelTransport? = nil,
@@ -95,6 +99,7 @@ final class AstationR9Connection {
         self.hostWorkEvent = hostWorkEvent
         self.unlockEvent = unlockEvent
         self.keyEvent = keyEvent
+        self.activityChanged = activityChanged
         self.verifierGate = verifierGate
         self.signedHostControls = signedHostControls
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
@@ -222,6 +227,9 @@ final class AstationR9Connection {
         controlCarriage?.refresh()
     }
 
+    /// Ends the item requests the host hasn't answered.
+    func tick() { items?.tick() }
+
     func disconnect(sendClose: Bool = true) {
         guard !closed else { return }
         closed = true
@@ -229,6 +237,7 @@ final class AstationR9Connection {
         if let pending = keyRequest { finishKeyRequest(pending.id, .failure(RemoteChannelError.staleLink)) }
         preparation?.cancel(); preparation = nil
         controlCarriage?.disconnect(); controlCarriage = nil
+        items?.disconnected(); items = nil
         let wasWelcomed = welcomeReceivedAt != nil
         welcomeReceivedAt = nil
         if !sendClose { queue.drain() }
@@ -262,6 +271,13 @@ final class AstationR9Connection {
             guard let membershipLog else { finish("Account membership is unavailable."); return }
             Log.info("[R9] Encrypted channel to \(context.device) ready; local membership seq \(membershipLog.head().seq), host seq \(info.head.seq)")
             welcomeReceivedAt = Date()
+            let items = RemoteHostItems(host: RemoteWorkHost(account: info.accountId, device: info.atemDeviceId, trust: info.hostTrustGen)) {
+                [weak self] operation in
+                guard let self, !closed, current(), let channel else { throw RemoteChannelError.staleLink }
+                return try channel.perform(operation)
+            }
+            items.onChanged = activityChanged
+            self.items = items
             welcomed(.authenticatedWelcome(info))
             NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             if !closed, current() {
@@ -279,6 +295,7 @@ final class AstationR9Connection {
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
         case .update(let update):
             if controlCarriage?.receiveVerified(update) == true { return }
+            if items?.receive(update) == true { return }
             switch update {
             case .family(let family, let op, let json) where family == "session" && op == "host_work_result":
                 _ = hostWorkEvent(json)

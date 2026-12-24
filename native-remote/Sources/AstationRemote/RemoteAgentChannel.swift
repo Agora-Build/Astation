@@ -56,6 +56,13 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case keyGet
     /// `host.keys`: a custodian's state and grants, answered by `key_put_result`.
     case keyPut(state: KeySignedState?, grants: [KeyGrantWire])
+    /// `host.activity`: the host's activity entries after `after`, of one project or of all, answered by a
+    /// `host_work_result`. The host then sends this channel `activity_changed`.
+    case activityList(project: String?, after: UInt64)
+    /// `host.work`: one more attempt at a task Paused with its turn over. `request` again changes nothing more.
+    case workResume(task: String, request: String)
+    /// `host.work`: a task Paused with its turn over is done as it stands.
+    case workDone(task: String, request: String)
 }
 
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
@@ -357,6 +364,9 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         case .keyGet: return try connection.sendKeyGet(nowMs: now)
         case let .keyPut(state, grants): return try connection.sendKeyPut(state: state, grants: grants, nowMs: now)
+        case let .activityList(project, after): return try connection.sendActivityList(projectId: project, after: after, nowMs: now)
+        case let .workResume(task, request): return try connection.sendWorkResume(taskId: task, requestId: request, nowMs: now)
+        case let .workDone(task, request): return try connection.sendWorkDone(taskId: task, requestId: request, nowMs: now)
         }
     }
 }

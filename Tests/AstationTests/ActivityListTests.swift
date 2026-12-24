@@ -1,30 +1,58 @@
+import AstationRemote
+import AtemClient
 import XCTest
 @testable import Menubar
 
+/// The app's entry. The shared core's is `AtemClient.ActivityEntry`.
+private typealias ActivityEntry = Menubar.ActivityEntry
+
 final class ActivityListTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-    private let names = ["host:truck": "Truck", "host:genie": "Genie", "member:mac-1": "Studio Mac"]
+    private let names = ["host:truck": "Truck", "host:genie": "Genie", "member:mac-1": "Studio Mac", "host:host-b": "Wraith"]
 
     private func name(_ principal: String) -> String { names[principal] ?? principal }
 
+    /// `reason` is read beside `status`, as the shared core reads an entry's.
     private func entry(_ id: String = "b19e04d7", kind: MessageKind = .task, status: MessageStatus = .sent, reason: String? = nil,
         n: UInt64 = 0, from: String = "host:truck", to host: String? = "genie", seq: UInt64 = 1, minutes: Double = 0) -> ActivityEntry {
-        ActivityEntry(seq: seq, id: id, kind: kind, from: from, host: host, status: status, reason: reason, n: n,
-            createdAt: t0.addingTimeInterval(minutes * 60))
+        ActivityEntry(seq: seq, id: id, kind: kind, from: from, host: host, status: status,
+            reason: reason.flatMap { itemReasonRead(status: status, text: $0) }, n: n, createdAt: t0.addingTimeInterval(minutes * 60))
+    }
+
+    /// Atem's released vectors for messages and tasks.
+    private func vectors(_ name: String) throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/host-work-items-v1.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return try XCTUnwrap(root[name] as? [[String: Any]])
+    }
+
+    private func vector(_ list: String, _ name: String) throws -> [String: Any] {
+        try XCTUnwrap(vectors(list).first { $0["name"] as? String == name }, name)
+    }
+
+    private func json(_ value: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
     }
 
     // MARK: - Statuses, reasons and decisions
 
-    func testAStatusIsItsLowercaseNameOnTheWire() {
-        XCTAssertEqual(MessageStatus.allCases.map(\.rawValue),
-            ["sent", "relayed", "delivered", "consumed", "working", "paused", "completed", "cancelled"])
-        XCTAssertEqual(MessageStatus.allCases.map(\.label),
+    func testAStatusIsItsLowercaseNameOnTheWire() throws {
+        let wire = try vectors("statuses").compactMap { $0["status"] as? String }
+        XCTAssertEqual(wire, ["sent", "relayed", "delivered", "consumed", "working", "paused", "completed", "cancelled"])
+        XCTAssertEqual(wire.map { itemStatusRead(name: $0) }, MessageStatus.lifecycle, "The contract's order")
+        XCTAssertEqual(MessageStatus.lifecycle.map(\.label),
             ["Sent", "Relayed", "Delivered", "Consumed", "Working", "Paused", "Completed", "Cancelled"])
-        XCTAssertEqual(MessageStatus(rawValue: "paused"), .paused)
-        XCTAssertNil(MessageStatus(rawValue: "Paused"))
-        XCTAssertNil(MessageStatus(rawValue: "failed"), "There is no Failed status")
-        XCTAssertEqual(MessageKind(rawValue: "task"), .task)
-        XCTAssertEqual(MessageKind(rawValue: "message"), .message)
+        XCTAssertNil(itemStatusRead(name: "Paused"))
+        XCTAssertNil(itemStatusRead(name: "failed"), "There is no Failed status")
+    }
+
+    func testAnItemIsFinishedWhenTheSharedCoreSaysSo() throws {
+        for item in try vectors("statuses") {
+            let status = try XCTUnwrap(itemStatusRead(name: XCTUnwrap(item["status"] as? String)))
+            XCTAssertEqual(entry(kind: .message, status: status).isFinal, item["finished_message"] as? Bool, status.label)
+            XCTAssertEqual(entry(status: status).isFinal, item["finished_task"] as? Bool, status.label)
+        }
     }
 
     func testAMessageEndsAtConsumedAndCompletedAndCancelledEndEitherKind() {
@@ -65,6 +93,33 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(entry(status: .delivered, reason: "failed", n: 1).actions, [.cancel], "Only a paused task waits for a decision")
     }
 
+    func testTheSharedCoreSaysWhetherAPausedTasksTurnIsOver() throws {
+        var over = 0
+        for item in try vectors("reasons") where item["status"] as? String == "paused" {
+            let text = try XCTUnwrap(item["text"] as? String)
+            let turnOver = try XCTUnwrap((item["reason"] as? [String: Any])?["turn_over"] as? Bool, text)
+            let actions = entry(status: .paused, reason: text, n: 4).actions
+            XCTAssertEqual(actions, !turnOver ? [.cancel] : text == "failed" ? [.tryAgain, .cancel] : [.resume, .markDone, .cancel], text)
+            if turnOver { over += 1 }
+        }
+        XCTAssertEqual(over, 4)
+    }
+
+    func testAReasonTheContractDoesntHoldIsShownAsItIs() throws {
+        for item in try vectors("reasons_unknown") {
+            let status = try XCTUnwrap(itemStatusRead(name: XCTUnwrap(item["status"] as? String)))
+            let text = try XCTUnwrap(item["text"] as? String)
+            let unknown = entry(status: status, reason: text, n: 2)
+            XCTAssertEqual(unknown.line, "\(status.label) · \(text)")
+            XCTAssertEqual(unknown.shownReason(name: name), text)
+            XCTAssertEqual(unknown.actions, unknown.isFinal ? [] : [.cancel], text)
+        }
+        for item in try vectors("reasons_refused") {
+            let text = try XCTUnwrap(item["text"] as? String)
+            XCTAssertEqual(entry(status: .delivered, reason: text, n: 1).line, "Delivered", "No reason at all: \(item["name"] ?? "")")
+        }
+    }
+
     func testADecisionIsItsChannelRequest() {
         XCTAssertEqual(MessageAction.cancel.request("t1"), .cancel(taskID: "t1"))
         XCTAssertEqual(MessageAction.resume.request("t1", requestID: "r1"), .resume(taskID: "t1", requestID: "r1"))
@@ -101,6 +156,10 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(entry(status: .cancelled, reason: "several agents match: ses-a, ses-b").shownReason(name: name),
             "several agents match: ses-a, ses-b")
         XCTAssertNil(entry(status: .relayed).shownReason(name: name))
+        XCTAssertEqual(entry(status: .delivered, reason: "genie is offline", n: 1).shownReason(name: name), "genie is offline",
+            "Only a Relayed item's host is offline")
+        XCTAssertEqual(entry(status: .relayed, reason: "host b is offline").shownReason(name: name), "host b is offline",
+            "No host ID: the text is shown as it is")
     }
 
     func testTheRouteNamesTheSenderAndTheTarget() {
@@ -430,5 +489,285 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(model.failure?.title, "Couldn’t Cancel")
         XCTAssertEqual(model.failure?.text, "Genie is offline.")
         XCTAssertTrue(model.acting.isEmpty)
+    }
+
+    // MARK: - Entries as the shared core reads them
+
+    func testAnEntryIsTheHostsAsTheSharedCoreReadsIt() throws {
+        var lines: [String] = []
+        for item in try vectors("entries") {
+            let wire = try XCTUnwrap(item["entry"] as? [String: Any]), name = item["name"] as? String ?? ""
+            let read = ActivityEntry(try activityEntryRead(entryJson: json(wire)))
+            XCTAssertEqual(read.seq, wire["seq"] as? UInt64, name)
+            XCTAssertEqual(read.id, wire["id"] as? String, name)
+            XCTAssertEqual(read.kind == .task ? "task" : "message", wire["kind"] as? String, name)
+            XCTAssertEqual(read.from, (wire["from"] as? [String: Any])?["sender"] as? String, name)
+            XCTAssertEqual(read.host, (wire["to"] as? [String: Any])?["host_id"] as? String, name)
+            XCTAssertEqual(read.status, itemStatusRead(name: try XCTUnwrap(wire["status"] as? String)), name)
+            XCTAssertEqual(read.reason?.text, wire["reason"] as? String, name)
+            XCTAssertEqual(read.n, wire["n"] as? UInt64, name)
+            XCTAssertEqual(read.createdAt, Date(timeIntervalSince1970: 1_793_264_005), name)
+            lines.append(read.line)
+        }
+        XCTAssertEqual(lines, ["Working", "Delivered · taken by 1 of 3 agents", "Sent", "Relayed · host-b is offline", "Consumed",
+            "Delivered · agent working", "Paused · needs a decision", "Cancelled · by sender", "Completed", "Cancelled · expired",
+            "Delivered · queued behind a backup"])
+
+        let offline = ActivityEntry(try activityEntryRead(entryJson: json(vector("entries", "a task this host sent, its target offline")["entry"]!)))
+        XCTAssertEqual(offline.shownReason(name: name), "Wraith is offline")
+        XCTAssertEqual(offline.route(name: name), "host:host-a → Wraith")
+        XCTAssertEqual(offline.actions, [.cancel])
+
+        let toPeople = ActivityEntry(try activityEntryRead(entryJson: json(vector("entries", "a message to the people in Astation, read")["entry"]!)))
+        XCTAssertNil(toPeople.host)
+        XCTAssertEqual(toPeople.row, "aaaaaaaa-0000-4000-8000-000000000005 astation")
+        XCTAssertTrue(toPeople.isFinal)
+
+        let undecided = ActivityEntry(try activityEntryRead(entryJson: json(vector("entries", "a service's task that needs a decision")["entry"]!)))
+        XCTAssertEqual(undecided.actions, [.resume, .markDone, .cancel])
+        XCTAssertEqual(undecided.tone, .waiting)
+    }
+
+    func testAPageIsItsEntriesCursorAndWhetherMoreFollow() throws {
+        let wire = try json(["type": "session", "data": vector("results", "the first page, more to come")["result"]!])
+        guard case .activity(let page) = try itemResultRead(messageJson: wire).result else { return XCTFail("Expected a page") }
+        let answer = ActivityAnswer(page)
+        XCTAssertEqual(answer.entries.map(\.seq), [1, 2, 3, 4])
+        XCTAssertEqual(answer.entries, page.entries.map(ActivityEntry.init))
+        XCTAssertEqual(answer.next, 4)
+        XCTAssertTrue(answer.more)
+    }
+
+    // MARK: - Reading and deciding over the hosts' channels
+
+    private let project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
+    private let task = "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a"
+    private let decision = "22222222-2222-4222-8222-222222222222"
+
+    /// Each host's channel, with the test in the host's place.
+    @MainActor
+    private final class Channels {
+        private(set) var items: [String: RemoteHostItems] = [:]
+        var sent: [(host: String, operation: RemoteAgentOperation)] = []
+        var time: UInt64 = 1_793_264_000_000
+        /// The `id` of each host's last request.
+        private var asked: [String: String] = [:]
+
+        var reading: ActivityReading { .hosts { self.items[$0] } }
+
+        func connect(_ host: String) {
+            items[host] = RemoteHostItems(host: RemoteWorkHost(account: "acct-test-1", device: host, trust: 1), clock: { self.time }) { operation in
+                self.sent.append((host, operation))
+                // A typed request is named by the channel, a host-work message by its own `id`.
+                guard case .message(let wire) = operation else {
+                    let id = UUID().uuidString.lowercased()
+                    self.asked[host] = id
+                    return id
+                }
+                let root = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any]
+                self.asked[host] = (root?["data"] as? [String: Any])?["id"] as? String
+                return ""
+            }
+        }
+
+        func disconnect(_ host: String) { items.removeValue(forKey: host)?.disconnected() }
+
+        func sent(_ count: Int) async { while sent.count < count { await Task.yield() } }
+
+        /// The host answers its last request with a vector's `host_work_result`.
+        func answer(_ host: String, _ result: Any?) throws {
+            var data = try XCTUnwrap(result as? [String: Any])
+            data["re"] = try XCTUnwrap(asked[host])
+            let wire = String(decoding: try JSONSerialization.data(withJSONObject: ["type": "session", "data": data]), as: UTF8.self)
+            XCTAssertEqual(items[host]?.receive(.family(family: "session", op: "host_work_result", json: wire)), true)
+        }
+
+        func refuse(_ host: String, _ code: String) throws {
+            XCTAssertEqual(items[host]?.receive(.error(code: code, re: try XCTUnwrap(asked[host]), detail: nil, json: "{}")), true)
+        }
+    }
+
+    private func failure(_ work: Task<some Sendable, Error>) async -> Error? {
+        do { _ = try await work.value; return nil } catch { return error }
+    }
+
+    @MainActor
+    func testAHostsPagesAreReadOverItsChannel() async throws {
+        let channels = Channels()
+        channels.connect("host-a")
+        let reading = channels.reading
+
+        let first = Task { try await reading.list("host-a", self.project, 0) }
+        await channels.sent(1)
+        XCTAssertEqual(channels.sent[0].operation, .activityList(project: project, after: 0))
+        try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
+        let page = try await first.value
+        XCTAssertEqual(page.entries.map(\.line), ["Working", "Delivered · taken by 1 of 3 agents", "Sent", "Relayed · host-b is offline"])
+        XCTAssertEqual(page.next, 4)
+        XCTAssertTrue(page.more)
+
+        let last = Task { try await reading.list("host-a", self.project, 4) }
+        await channels.sent(2)
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 4))
+        try channels.answer("host-a", vector("results", "the last page")["result"])
+        let rest = try await last.value
+        XCTAssertEqual(rest.entries.map(\.seq), [5, 6, 7, 8, 9])
+        XCTAssertEqual(rest.next, 9)
+        XCTAssertFalse(rest.more)
+    }
+
+    @MainActor
+    func testAReadThatGetsNoPageSaysWhy() async throws {
+        let channels = Channels()
+        channels.connect("host-a")
+        let reading = channels.reading
+
+        let stale = Task { try await reading.list("host-a", self.project, 99) }
+        await channels.sent(1)
+        try channels.refuse("host-a", "stale_target")
+        guard case ActivityReadError.staleTarget? = await failure(stale) else { return XCTFail("A cursor beyond the host's last seq reads from 0") }
+
+        let refused = Task { try await reading.list("host-a", self.project, 0) }
+        await channels.sent(2)
+        try channels.refuse("host-a", "forbidden")
+        let forbidden = await failure(refused)
+        XCTAssertEqual(forbidden as? ActivityFailure, .refused("forbidden"))
+
+        let unanswered = Task { try await reading.list("host-a", self.project, 0) }
+        await channels.sent(3)
+        channels.time += 15_000
+        channels.items["host-a"]?.tick()
+        let late = await failure(unanswered)
+        XCTAssertEqual(late as? ActivityFailure, .noAnswer)
+
+        let cut = Task { try await reading.list("host-a", self.project, 0) }
+        await channels.sent(4)
+        channels.disconnect("host-a")
+        let closed = await failure(cut)
+        XCTAssertEqual(closed as? ActivityFailure, .noAnswer)
+        let unsent = await failure(Task { try await reading.list("host-a", self.project, 0) })
+        XCTAssertEqual(unsent as? ActivityFailure, .notSent, "This Mac has no channel to the host")
+    }
+
+    @MainActor
+    func testTheListReadsItsHostsChannelsAndTakesWhatTheyPush() async throws {
+        let channels = Channels()
+        channels.connect("host-a")
+        let model = ActivityModel(project: project, hosts: ["host-a", "host-b"], reading: channels.reading)
+        channels.items["host-a"]?.onChanged = { model.take(ActivityEntry($0), from: "host-a") }
+
+        let load = Task { await model.load() }
+        await channels.sent(1)
+        try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
+        await channels.sent(2)
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 4))
+        try channels.answer("host-a", vector("results", "the last page")["result"])
+        await load.value
+        XCTAssertEqual(channels.sent.map(\.host), ["host-a", "host-a"], "A host with no channel isn't asked")
+        XCTAssertTrue(model.read)
+        XCTAssertFalse(model.unread)
+        XCTAssertEqual(model.list.entries.count, 9)
+        let working = try XCTUnwrap(model.list.entries.first { $0.id == task })
+        XCTAssertEqual(working.line, "Working")
+
+        var changed = try XCTUnwrap(vector("activity_changed", "a task's change")["message"] as? [String: Any])
+        var data = try XCTUnwrap(changed["data"] as? [String: Any]), pushed = try XCTUnwrap(data["entry"] as? [String: Any])
+        pushed["seq"] = 10; pushed["n"] = 5; pushed["status"] = "paused"; pushed["reason"] = "needs a decision"
+        data["entry"] = pushed; changed["data"] = data
+        XCTAssertEqual(channels.items["host-a"]?.receive(.family(family: "session", op: "activity_changed", json: try json(changed))), true)
+        let paused = try XCTUnwrap(model.list.entries.first { $0.id == task })
+        XCTAssertEqual(paused.line, "Paused · needs a decision")
+        XCTAssertEqual(model.list.entries.count, 9)
+
+        let done = Task { await model.perform(.markDone, on: paused) }
+        await channels.sent(3)
+        guard case .workDone(task: task, request: let request) = channels.sent[2].operation else { return XCTFail("Expected work_done") }
+        XCTAssertEqual(UUID(uuidString: request)?.uuidString.lowercased(), request)
+        XCTAssertEqual(model.acting, [paused.row])
+        try channels.answer("host-a", vector("results", "a task done as it stands")["result"])
+        await done.value
+        XCTAssertNil(model.failure)
+        XCTAssertTrue(model.acting.isEmpty)
+
+        let reload = Task { await model.load() }
+        await channels.sent(4)
+        XCTAssertEqual(channels.sent[3].operation, .activityList(project: project, after: 10), "A pushed entry moved the cursor")
+        try channels.answer("host-a", vector("results", "nothing new")["result"])
+        await reload.value
+    }
+
+    @MainActor
+    func testACancelledReadOverAChannelSaysNothing() async throws {
+        let channels = Channels()
+        channels.connect("host-a")
+        let model = ActivityModel(project: project, hosts: ["host-a"], reading: channels.reading)
+        let load = Task { await model.load() }
+        await channels.sent(1)
+        load.cancel()
+        try channels.answer("host-a", vector("results", "the last page")["result"])
+        await load.value
+        XCTAssertFalse(model.read)
+        XCTAssertFalse(model.unread)
+        XCTAssertTrue(model.list.entries.isEmpty)
+
+        let again = Task { await model.load() }
+        await channels.sent(2)
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 0), "The cursor stayed where it was")
+        try channels.answer("host-a", vector("results", "the last page")["result"])
+        await again.value
+        XCTAssertEqual(model.list.entries.count, 5)
+    }
+
+    @MainActor
+    func testADecisionGoesToTheTargetHostOrElseTheSendingOne() async throws {
+        let channels = Channels()
+        channels.connect("host-a")
+        channels.connect("host-b")
+        let reading = channels.reading
+        let paused = entry(task, status: .paused, reason: "needs a decision", n: 5, from: "host:host-a", to: "host-b")
+
+        let resume = Task { try await reading.send(.resume(taskID: self.task, requestID: self.decision), paused) }
+        await channels.sent(1)
+        XCTAssertEqual(channels.sent[0].host, "host-b", "The target host acts at once")
+        XCTAssertEqual(channels.sent[0].operation, .workResume(task: task, request: decision))
+        try channels.answer("host-b", vector("results", "a resumed task, delivered to its agent again")["result"])
+        try await resume.value
+
+        channels.disconnect("host-b")
+        let done = Task { try await reading.send(.done(taskID: self.task, requestID: self.decision), paused) }
+        await channels.sent(2)
+        XCTAssertEqual(channels.sent[1].host, "host-a", "Without the target's channel the sending host passes it on")
+        XCTAssertEqual(channels.sent[1].operation, .workDone(task: task, request: decision))
+        try channels.answer("host-a", vector("results", "a task done as it stands")["result"])
+        try await done.value
+
+        let message = "2c3d4e5f-6a7b-4c8d-a9e0-f1a2b3c4d5e6"
+        let toPeople = entry(message, kind: .message, from: "host:host-a", to: nil)
+        let cancel = Task { try await reading.send(.cancel(taskID: message), toPeople) }
+        await channels.sent(3)
+        XCTAssertEqual(channels.sent[2].host, "host-a", "A message to the people in Astation stays on its sending host")
+        guard case .message(let wire) = channels.sent[2].operation else { return XCTFail("Expected a host-work message") }
+        let request = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["data"] as? [String: Any])
+        XCTAssertEqual(request["op"] as? String, "work_cancel")
+        XCTAssertEqual(request["task_id"] as? String, message)
+        var cancelled = try XCTUnwrap(vector("results", "a task done as it stands")["result"] as? [String: Any])
+        cancelled["result"] = try vector("items", "a message cancelled")["result"]
+        try channels.answer("host-a", cancelled)
+        try await cancel.value
+
+        let refused = Task { try await reading.send(.resume(taskID: self.task, requestID: self.decision), paused) }
+        await channels.sent(4)
+        try channels.refuse("host-a", "busy")
+        let busy = await failure(refused)
+        XCTAssertEqual(busy as? ActivityFailure, .refused("busy"))
+        XCTAssertEqual(busy?.localizedDescription, "Atem refused the request (busy).")
+
+        channels.disconnect("host-a")
+        let model = ActivityModel(project: project, hosts: [], reading: reading)
+        await model.perform(.cancel, on: entry(task, status: .working, n: 4, from: "member:mac-1", to: "host-a"))
+        XCTAssertEqual(channels.sent.count, 4)
+        XCTAssertEqual(model.failure?.title, "Couldn’t Cancel")
+        XCTAssertEqual(model.failure?.text, "The request wasn’t sent. Try again.")
+        XCTAssertEqual(ActivityFailure.noAnswer.localizedDescription, "The host didn’t answer. Try again.")
     }
 }

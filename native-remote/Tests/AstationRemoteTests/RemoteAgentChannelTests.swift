@@ -110,7 +110,10 @@ final class RemoteAgentChannelTests: XCTestCase {
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
-            .hostSendersStatus
+            .hostSendersStatus,
+            .activityList(project: "project", after: 41),
+            .workResume(task: "task", request: "decision"),
+            .workDone(task: "task", request: "decision")
         ]
         for (index, operation) in operations.enumerated() {
             XCTAssertEqual(try h.channel.perform(operation), "request-\(index + 1)")

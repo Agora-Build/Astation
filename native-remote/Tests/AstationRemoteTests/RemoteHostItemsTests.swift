@@ -1,0 +1,240 @@
+import AtemClient
+import Foundation
+import XCTest
+@testable import AstationRemote
+
+@MainActor
+private final class ItemsFixture {
+    /// The host of the vectors' requests and results.
+    let host = RemoteWorkHost(account: "acct-test-1", device: "host-a", trust: 1)
+    var sent: [RemoteAgentOperation] = []
+    var time: UInt64 = 1_793_264_000_000
+    var failSend = false
+    /// The `id` the channel gives the next typed request, and the next `work_cancel`'s own.
+    var nextID = "11111111-1111-4111-8111-111111111111"
+    var changed: [ActivityEntry] = []
+    lazy var items: RemoteHostItems = {
+        let items = RemoteHostItems(host: host, clock: { self.time }, makeID: { self.nextID }) { operation in
+            if self.failSend { throw RemoteChannelError.notReady }
+            self.sent.append(operation)
+            // The channel names only its typed requests.
+            if case .message = operation { return "" }
+            return self.nextID
+        }
+        items.onChanged = { self.changed.append($0) }
+        return items
+    }()
+
+    /// Sends the request a vector holds, as the app would.
+    func ask(_ request: [String: Any], page: @escaping RemoteHostItems.Answer<ActivityPage> = { _ in },
+             item: @escaping RemoteHostItems.Answer<ItemInfo> = { _ in }) throws {
+        let data = try XCTUnwrap(request["data"] as? [String: Any])
+        nextID = try XCTUnwrap(data["id"] as? String)
+        let task = data["task_id"] as? String ?? "", decision = data["request_id"] as? String ?? ""
+        switch data["op"] as? String {
+        case "activity_list":
+            items.list(project: data["project_id"] as? String, after: try XCTUnwrap(data["after"] as? UInt64), completion: page)
+        case "work_resume": items.resume(taskID: task, requestID: decision, completion: item)
+        case "work_done": items.done(taskID: task, requestID: decision, completion: item)
+        default: XCTFail("No such request")
+        }
+    }
+}
+
+final class RemoteHostItemsTests: XCTestCase {
+    private let task = "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a"
+    private let decision = "22222222-2222-4222-8222-222222222222"
+
+    private func cases(_ name: String) throws -> [[String: Any]] {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "host-work-items-v1", withExtension: "json", subdirectory: "Fixtures"))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return try XCTUnwrap(root[name] as? [[String: Any]])
+    }
+
+    private func json(_ value: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+    }
+
+    /// A `host_work_result`'s `data`, as the channel hands it over.
+    private func answer(_ data: Any) throws -> (wire: String, event: ClientEvent) {
+        let wire = try json(["type": "session", "data": data])
+        return (wire, .family(family: "session", op: "host_work_result", json: wire))
+    }
+
+    private func refusal(_ code: String, re: String?) -> ClientEvent {
+        .error(code: code, re: re, detail: nil, json: "{}")
+    }
+
+    @MainActor
+    func testEachRequestGoesOutAsItsOperation() throws {
+        let f = ItemsFixture()
+        f.items.list(project: nil, after: 0) { _ in }
+        f.items.list(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41) { _ in }
+        f.items.resume(taskID: task, requestID: decision) { _ in }
+        f.items.done(taskID: task, requestID: decision) { _ in }
+        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0),
+            .activityList(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41),
+            .workResume(task: task, request: decision), .workDone(task: task, request: decision)])
+
+        f.nextID = "33333333-3333-4333-8333-333333333333"
+        f.items.cancel(id: task) { _ in }
+        guard case .message(let wire)? = f.sent.last else { return XCTFail("A cancel goes as a host-work message") }
+        XCTAssertTrue(hostWorkRequestValid(messageJson: wire))
+        XCTAssertTrue(hostWorkRequestAvailable(messageJson: wire, features: ["host.work"]))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
+        XCTAssertEqual(root["type"] as? String, "session")
+        let data = try XCTUnwrap(root["data"] as? [String: Any])
+        XCTAssertEqual(Set(data.keys), ["v", "op", "id", "host", "task_id"])
+        XCTAssertEqual(data["op"] as? String, "work_cancel")
+        XCTAssertEqual(data["id"] as? String, "33333333-3333-4333-8333-333333333333")
+        XCTAssertEqual(data["task_id"] as? String, task)
+        let host = try XCTUnwrap(data["host"] as? [String: Any])
+        XCTAssertEqual(Set(host.keys), ["account_id", "atem_device_id", "host_trust_gen"])
+        XCTAssertEqual(host["account_id"] as? String, "acct-test-1")
+        XCTAssertEqual(host["atem_device_id"] as? String, "host-a")
+        XCTAssertEqual(host["host_trust_gen"] as? Int, 1)
+    }
+
+    @MainActor
+    func testAnAnswerInTheVectorsReachesItsRequest() throws {
+        var read = 0
+        for item in try cases("answers") where item["answers"] as? Bool == true {
+            let name = try XCTUnwrap(item["name"] as? String)
+            let f = ItemsFixture()
+            var page: Result<ActivityPage, RemoteHostRouteError>?, status: Result<ItemInfo, RemoteHostRouteError>?
+            try f.ask(XCTUnwrap(item["request"] as? [String: Any]), page: { page = $0 }, item: { status = $0 })
+            let (wire, event) = try answer(XCTUnwrap(item["result"]))
+            XCTAssertTrue(itemResultAnswers(requestJson: try json(XCTUnwrap(item["request"])), resultJson: wire), name)
+
+            XCTAssertTrue(f.items.receive(event), name)
+            switch try itemResultRead(messageJson: wire).result {
+            case .activity(let expected): XCTAssertEqual(try page?.get(), expected, name)
+            case .item(let expected): XCTAssertEqual(try status?.get(), expected, name)
+            }
+            XCTAssertFalse(f.items.receive(event), "An answer is taken once: \(name)")
+            read += 1
+        }
+        XCTAssertEqual(read, 9)
+    }
+
+    /// The connection closes the channel on a result that doesn't answer its request, so these never arrive. One
+    /// with another `re`, kind or item is still not handed to the request.
+    @MainActor
+    func testAResultThatDoesntAnswerIsNotHandedOver() throws {
+        var waiting: [String] = [], failed: [String] = []
+        for item in try cases("answers") where item["answers"] as? Bool == false {
+            let name = try XCTUnwrap(item["name"] as? String)
+            let f = ItemsFixture()
+            var failure: RemoteHostRouteError?, answered = false
+            try f.ask(XCTUnwrap(item["request"] as? [String: Any]), page: {
+                answered = true
+                if case .failure(let error) = $0 { failure = error }
+            }, item: {
+                answered = true
+                if case .failure(let error) = $0 { failure = error }
+            })
+            let (wire, event) = try answer(XCTUnwrap(item["result"]))
+            XCTAssertFalse(itemResultAnswers(requestJson: try json(XCTUnwrap(item["request"])), resultJson: wire), name)
+            XCTAssertEqual(f.items.receive(event), answered, name)
+            if !answered { waiting.append(name) }
+            if let failure {
+                XCTAssertEqual(failure, .unavailable, name)
+                failed.append(name)
+            }
+        }
+        XCTAssertEqual(waiting, ["another request's answer"])
+        XCTAssertEqual(failed, ["another task's status", "a page for a decision", "a status for the list"])
+    }
+
+    @MainActor
+    func testACancelIsAnsweredByTheItemsStatus() throws {
+        let cancelled = try XCTUnwrap(cases("items").first { $0["name"] as? String == "a task cancelled" }?["result"])
+        var result = try XCTUnwrap(cases("results").first?["result"] as? [String: Any])
+        result["result"] = cancelled
+
+        let f = ItemsFixture()
+        f.nextID = "55555555-5555-4555-8555-555555555555"
+        var status: Result<ItemInfo, RemoteHostRouteError>?
+        f.items.cancel(id: task) { status = $0 }
+        XCTAssertFalse(f.items.receive(try answer(result).event), "Its own id names the request, not the one the channel returns")
+        result["re"] = "55555555-5555-4555-8555-555555555555"
+        XCTAssertTrue(f.items.receive(try answer(result).event))
+        let item = try XCTUnwrap(status).get()
+        XCTAssertEqual(item.id, task)
+        XCTAssertEqual(item.status, .cancelled)
+        XCTAssertEqual(item.reason?.kind, .bySender)
+
+        var other: Result<ItemInfo, RemoteHostRouteError>?
+        f.items.cancel(id: "2c3d4e5f-6a7b-4c8d-a9e0-f1a2b3c4d5e6") { other = $0 }
+        XCTAssertTrue(f.items.receive(try answer(result).event))
+        XCTAssertEqual(other, .failure(.unavailable), "Another item's status doesn't answer it")
+    }
+
+    @MainActor
+    func testARefusalComesBackWithItsCode() {
+        let f = ItemsFixture()
+        var page: Result<ActivityPage, RemoteHostRouteError>?, status: Result<ItemInfo, RemoteHostRouteError>?
+        f.items.list(project: nil, after: 99) { page = $0 }
+        XCTAssertFalse(f.items.receive(refusal("stale_target", re: "22222222-2222-4222-8222-222222222222")), "Another request's refusal")
+        XCTAssertFalse(f.items.receive(refusal("stale_target", re: nil)))
+        XCTAssertNil(page)
+        XCTAssertTrue(f.items.receive(refusal("stale_target", re: f.nextID)))
+        XCTAssertEqual(page, .failure(.refused("stale_target")))
+
+        f.nextID = "44444444-4444-4444-8444-444444444444"
+        f.items.resume(taskID: task, requestID: decision) { status = $0 }
+        XCTAssertTrue(f.items.receive(refusal("busy", re: f.nextID)))
+        XCTAssertEqual(status, .failure(.refused("busy")))
+        XCTAssertFalse(f.items.receive(refusal("busy", re: f.nextID)), "A refusal ends its request")
+    }
+
+    @MainActor
+    func testAnUnsentUnansweredOrCutOffRequestFailsOnce() throws {
+        let f = ItemsFixture()
+        var outcomes: [Result<ItemInfo, RemoteHostRouteError>] = []
+        f.failSend = true
+        f.items.done(taskID: task, requestID: decision) { outcomes.append($0) }
+        XCTAssertEqual(outcomes, [.failure(.unavailable)])
+        let resumed = try answer(XCTUnwrap(cases("results").first?["result"]))
+        XCTAssertFalse(f.items.receive(resumed.event), "Nothing waits for an answer")
+
+        f.failSend = false
+        f.items.resume(taskID: task, requestID: decision) { outcomes.append($0) }
+        f.time += 14_999; f.items.tick()
+        XCTAssertEqual(outcomes.count, 1)
+        f.time += 1; f.items.tick(); f.items.tick()
+        XCTAssertEqual(outcomes, [.failure(.unavailable), .failure(.timedOut)])
+        XCTAssertFalse(f.items.receive(resumed.event), "A late answer is no longer this request's")
+
+        var page: Result<ActivityPage, RemoteHostRouteError>?
+        f.items.list(project: nil, after: 0) { page = $0 }
+        f.nextID = "66666666-6666-4666-8666-666666666666"
+        f.items.cancel(id: task) { outcomes.append($0) }
+        f.items.disconnected(); f.items.disconnected()
+        XCTAssertEqual(page, .failure(.disconnected))
+        XCTAssertEqual(outcomes, [.failure(.unavailable), .failure(.timedOut), .failure(.disconnected)])
+        f.time += 60_000; f.items.tick()
+        XCTAssertEqual(outcomes.count, 3)
+    }
+
+    @MainActor
+    func testAnActivityChangedIsHandedOver() throws {
+        let f = ItemsFixture()
+        var expected: [ActivityEntry] = []
+        for item in try cases("activity_changed") {
+            let wire = try json(XCTUnwrap(item["message"]))
+            expected.append(try activityChangedRead(messageJson: wire).entry)
+            XCTAssertTrue(f.items.receive(.family(family: "session", op: "activity_changed", json: wire)), item["name"] as? String ?? "")
+        }
+        XCTAssertEqual(f.changed, expected)
+        XCTAssertEqual(f.changed.map(\.seq), [1, 5, 6])
+        XCTAssertEqual(f.changed[1].to, .astation)
+
+        // The connection reads each one first, so one that doesn't read never arrives. It is dropped all the same.
+        let unread = try json(XCTUnwrap(cases("activity_changed_refused").first?["message"]))
+        XCTAssertTrue(f.items.receive(.family(family: "session", op: "activity_changed", json: unread)))
+        XCTAssertEqual(f.changed.count, 3)
+        XCTAssertFalse(f.items.receive(.family(family: "session", op: "sessions", json: "{}")), "Another message is not this client's")
+        XCTAssertFalse(f.items.receive(.family(family: "agentChat", op: "activity_changed", json: unread)))
+    }
+}

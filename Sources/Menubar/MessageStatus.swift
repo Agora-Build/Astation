@@ -1,28 +1,25 @@
+import AstationRemote
+import AtemClient
 import Foundation
 
-/// A task asks for a result, a message doesn't. The raw values are the wire's.
-enum MessageKind: String, Equatable {
-    case message, task
-}
+/// A task asks for a result, a message doesn't.
+typealias MessageKind = ItemKind
 
-/// The one lifecycle messages and tasks share, in order (Atem's messages-and-tasks contract, section 5). On the
-/// wire a status is its raw value.
-enum MessageStatus: String, Equatable, CaseIterable {
-    case sent, relayed, delivered, consumed, working, paused, completed, cancelled
+/// The one lifecycle messages and tasks share (Atem's messages-and-tasks contract, section 5). The statuses, the
+/// reasons beside them (section 6) and what they mean for an item are the shared core's, as the hosts read them.
+typealias MessageStatus = ItemStatus
 
-    var label: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+extension ItemStatus {
+    /// The eight, in the contract's order.
+    static let lifecycle: [ItemStatus] = [.sent, .relayed, .delivered, .consumed, .working, .paused, .completed, .cancelled]
 
-    fileprivate var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-}
+    /// "Delivered": the wire name, with a capital.
+    var label: String {
+        let name = itemStatusInfo(status: self).name
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
 
-/// A reason is a contract text, matched exactly (section 6). These are the ones a row acts on.
-enum MessageReason {
-    static let failed = "failed"
-    /// A task Paused with one of these has its turn over, and a person decides. Paused with any other, its turn
-    /// waits for an answer in the agent's chat and goes on by itself.
-    static let turnOver: Set<String> = ["interrupted", failed, "needs a decision", "answer not read"]
-    /// `<host> is offline`, the host named by its ID.
-    static let offline = " is offline"
+    fileprivate var order: Int { Self.lifecycle.firstIndex(of: self) ?? 0 }
 }
 
 /// What the owner can do to an item.
@@ -70,7 +67,8 @@ struct ActivityEntry: Equatable {
     /// The target host's ID; nil when the item is for the people in Astation.
     let host: String?
     let status: MessageStatus
-    var reason: String?
+    /// The reason as the shared core reads it beside the status.
+    var reason: ItemReason?
     /// The target host's counter for the item; 0 before its first receipt.
     let n: UInt64
     let createdAt: Date
@@ -79,10 +77,10 @@ struct ActivityEntry: Equatable {
     var row: String { "\(id) \(host ?? "astation")" }
 
     /// A message ends at Consumed. Completed and Cancelled end either kind.
-    var isFinal: Bool { status == .completed || status == .cancelled || (kind == .message && status == .consumed) }
+    var isFinal: Bool { itemFinished(kind: kind, status: status) }
 
     /// "Delivered · agent not ready"
-    var line: String { reason.map { "\(status.label) · \($0)" } ?? status.label }
+    var line: String { reason.map { "\(status.label) · \($0.text)" } ?? status.label }
 
     /// The ID as a row shows it. A host's `atem message` commands take 8 or more of an ID's first characters.
     var shortID: String { String(id.prefix(8)) }
@@ -94,8 +92,8 @@ struct ActivityEntry: Equatable {
 
     /// The reason as a row shows it: `<host> is offline` names the host.
     func shownReason(name: (String) -> String) -> String? {
-        guard let reason, status == .relayed, reason.hasSuffix(MessageReason.offline) else { return reason }
-        return name("host:" + reason.dropLast(MessageReason.offline.count)) + MessageReason.offline
+        guard let reason, reason.kind == .hostOffline, let host = reason.host else { return reason?.text }
+        return name("host:" + host) + " is offline"
     }
 
     /// The steps the status bar draws: a message's four, or a task's six with Paused in Working's place while
@@ -114,17 +112,18 @@ struct ActivityEntry: Equatable {
         case .cancelled: return .bad
         case .completed: return .good
         case .consumed where kind == .message: return .good
-        case .paused: return reason == MessageReason.failed ? .bad : .waiting
+        case .paused: return reason?.kind == .failed ? .bad : .waiting
         default: return reason == nil ? .plain : .waiting
         }
     }
 
     /// Cancel until Consumed for a message and until Completed for a task. A task Paused with its turn over
-    /// waits for a decision: Try Again when it failed, otherwise Resume or Mark Done.
+    /// waits for a decision: Try Again when it failed, otherwise Resume or Mark Done. Paused with its turn alive,
+    /// it waits for an answer in the agent's chat and goes on by itself.
     var actions: [MessageAction] {
         guard !isFinal else { return [] }
-        guard status == .paused, let reason, MessageReason.turnOver.contains(reason) else { return [.cancel] }
-        return reason == MessageReason.failed ? [.tryAgain, .cancel] : [.resume, .markDone, .cancel]
+        guard let reason, reason.turnOver == true else { return [.cancel] }
+        return reason.kind == .failed ? [.tryAgain, .cancel] : [.resume, .markDone, .cancel]
     }
 
     /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it. A reader
@@ -133,9 +132,19 @@ struct ActivityEntry: Equatable {
     /// has something newer, its reason: `itsHostsLater` says this entry is that host's, with a later `seq`.
     func replaces(_ listed: ActivityEntry, itsHostsLater: Bool = false) -> Bool {
         guard row == listed.row, kind == listed.kind else { return false }
-        if n != listed.n { return n > listed.n }
+        if n != listed.n { return itemReplaces(n: n, heldN: listed.n) }
         if status != listed.status { return status.order > listed.status.order }
         return itsHostsLater
+    }
+}
+
+extension ActivityEntry {
+    /// An entry as the shared core read it from a host's page or its `activity_changed`.
+    init(_ entry: AtemClient.ActivityEntry) {
+        var host: String?
+        if case .host(let id, _) = entry.to { host = id }
+        self.init(seq: entry.seq, id: entry.id, kind: entry.kind, from: entry.from.sender, host: host, status: entry.status,
+            reason: entry.reason, n: entry.n, createdAt: Date(timeIntervalSince1970: TimeInterval(entry.createdAt) / 1000))
     }
 }
 
@@ -147,9 +156,36 @@ struct ActivityAnswer: Equatable {
     var more: Bool
 }
 
+extension ActivityAnswer {
+    init(_ page: ActivityPage) {
+        self.init(entries: page.entries.map(ActivityEntry.init), next: page.next, more: page.more)
+    }
+}
+
 enum ActivityReadError: Error {
     /// `stale_target`: `after` is beyond the host's last `seq`, so the read starts again from 0.
     case staleTarget
+}
+
+/// Why a read or a decision didn't go through, as its alert says it.
+enum ActivityFailure: LocalizedError, Equatable {
+    case notSent, noAnswer, refused(String)
+
+    init(_ error: RemoteHostRouteError) {
+        switch error {
+        case .unavailable: self = .notSent
+        case .disconnected, .timedOut: self = .noAnswer
+        case .refused(let code): self = .refused(code)
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .notSent: return "The request wasn’t sent. Try again."
+        case .noAnswer: return "The host didn’t answer. Try again."
+        case .refused(let code): return "Atem refused the request (\(code))."
+        }
+    }
 }
 
 /// How the Activity list reads and acts. Each host lists its own items, sent and received, so either host of a
@@ -160,6 +196,41 @@ struct ActivityReading {
     var list: (_ host: String, _ project: String, _ after: UInt64) async throws -> ActivityAnswer
     /// A decision on the entry's item.
     var send: (_ request: WorkRequest, _ entry: ActivityEntry) async throws -> Void
+}
+
+extension ActivityReading {
+    /// Reads and decides over the hosts' channels. `items` gives a host's ready channel, nil while this Mac has
+    /// none.
+    static func hosts(_ items: @escaping @MainActor (_ host: String) -> RemoteHostItems?) -> ActivityReading {
+        ActivityReading(
+            list: { @MainActor host, project, after in
+                guard let channel = items(host) else { throw ActivityFailure.notSent }
+                let page: ActivityPage = try await withCheckedThrowingContinuation { reply in
+                    channel.list(project: project, after: after) { answer in
+                        reply.resume(with: answer.mapError { error -> Error in
+                            error == .refused("stale_target") ? ActivityReadError.staleTarget : ActivityFailure(error)
+                        })
+                    }
+                }
+                // A read cancelled meanwhile says nothing, and its cursor stays where it was.
+                try Task.checkCancellation()
+                return ActivityAnswer(page)
+            },
+            send: { @MainActor request, entry in
+                // The target host acts at once. Without its channel the sending host passes the decision on
+                // (section 9).
+                let sender = entry.from.hasPrefix("host:") ? String(entry.from.dropFirst("host:".count)) : nil
+                guard let channel = entry.host.flatMap(items) ?? sender.flatMap(items) else { throw ActivityFailure.notSent }
+                let _: ItemInfo = try await withCheckedThrowingContinuation { reply in
+                    let answer: RemoteHostItems.Answer<ItemInfo> = { reply.resume(with: $0.mapError(ActivityFailure.init)) }
+                    switch request {
+                    case .cancel(let id): channel.cancel(id: id, completion: answer)
+                    case .resume(let id, let requestID): channel.resume(taskID: id, requestID: requestID, completion: answer)
+                    case .done(let id, let requestID): channel.done(taskID: id, requestID: requestID, completion: answer)
+                    }
+                }
+            })
+    }
 }
 
 /// A project's messages and tasks, newest first, with one row for an item on each of its targets.
