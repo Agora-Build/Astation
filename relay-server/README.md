@@ -351,6 +351,26 @@ and `GET /hosts/presence` lists the host in `"copies":[…]` beside `connected`.
 An ordinary reconnect leaves the earlier link gone or silent, so it marks
 nothing. Storing a later statement with `locked` clear ends the mark.
 
+### Messages to Astation (Atem v0.20.0)
+Atem's `messages.md` (section 4.3) is the contract: a host sends one sealed
+`astation_message` push hint per manager device when a message to `astation`
+is recorded. Station carries it as it carries a `task_status` hint: `push_hint`
+on the host's link, checked by the shared core's `AstationMessageHint` as the
+relay, kept in the list's push state (no migration) and acknowledged in
+`push_ack` with a task hint's eight fields under `"kind":"astation_message"`.
+A message has one hint per `hint_id` and device: the same bytes again are
+`idempotent`, any other hint for that pair is a `duplicate` and the first stays.
+
+- `GET /logs/:genesis/message-hints/:device` → `{"hints": ["<signed hint JSON text>", …]}` - The accepted hints addressed to `device`, until each one's `expires_at` + 300 s, oldest `created_at` first
+
+Under `/api/remote/v1`, beside `task-hints` and with its caller rules:
+`Authorization: Bearer <access token>` of the login that owns the list.
+`400 invalid_custody_request`, `401 account_login_required`,
+`403 insufficient_scope`, `404 recovery_record_not_found` and
+`503 message_hints_unavailable`. The app checks each text with the shared core
+as the client and opens it to `{message_id, from_session?, text}`. As for a
+task hint, Station sends no provider push: the app reads the route while it runs.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as

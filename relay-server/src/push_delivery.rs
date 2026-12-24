@@ -14,8 +14,9 @@ use crate::push_tokens::{PushPlatform, RegisteredPushToken};
 use atem_client::{
     membership::Membership,
     push::{
-        guard, AlertHint, Hint, HintState, Identity, KeyHint, KeyHintState, Reported, TaskHint,
-        UnlockHint, UnlockHintState, Verifier, CLIENT_SKEW_MS, KEY_KIND, TASK_KIND, UNLOCK_KIND,
+        guard, AlertHint, AstationMessageHint, Hint, HintState, Identity, KeyHint, KeyHintState,
+        Reported, TaskHint, UnlockHint, UnlockHintState, Verifier, ASTATION_MESSAGE_KIND,
+        CLIENT_SKEW_MS, KEY_KIND, TASK_KIND, UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -30,6 +31,8 @@ pub enum PushNotice {
     /// Silent (owner, 2026-12-20): never sent to a provider. Custodians read
     /// it from the Station while the app runs.
     Key(KeyHint),
+    /// One per manager device of a message, all under the message's `hint_id`.
+    AstationMessage(AstationMessageHint),
 }
 
 impl PushNotice {
@@ -48,6 +51,10 @@ impl PushNotice {
             Some(kind) if kind == KEY_KIND => {
                 KeyHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Key)
             }
+            Some(kind) if kind == ASTATION_MESSAGE_KIND => {
+                AstationMessageHint::verify_reporting(object, log, now_ms, Verifier::Relay)
+                    .map(Self::AstationMessage)
+            }
             Some(_) => AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome),
             None => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
         }
@@ -60,6 +67,7 @@ impl PushNotice {
             Self::Unlock(hint) => hint.identity(),
             Self::Task(hint) => hint.identity(),
             Self::Key(hint) => hint.identity(),
+            Self::AstationMessage(hint) => hint.identity(),
         }
     }
 
@@ -71,6 +79,7 @@ impl PushNotice {
             Self::Task(hint) => hint.key().hint_id.clone(),
             // Never delivered: `valid` refuses key notices (`key_needed` is silent).
             Self::Key(hint) => hint.key().need_id.clone(),
+            Self::AstationMessage(hint) => hint.key().hint_id.clone(),
         }
     }
 
@@ -81,6 +90,7 @@ impl PushNotice {
             Self::Unlock(hint) => hint.object(),
             Self::Task(hint) => hint.object(),
             Self::Key(hint) => hint.object(),
+            Self::AstationMessage(hint) => hint.object(),
         }
     }
 
@@ -100,6 +110,7 @@ impl PushNotice {
                 KeyHintState::Open { device_id, .. } => device_id == device,
                 KeyHintState::Resolved { .. } => true,
             },
+            Self::AstationMessage(hint) => hint.device_id() == device,
         }
     }
 
@@ -111,6 +122,7 @@ impl PushNotice {
             Self::Outcome(hint) => hint.check_sealed(),
             Self::Unlock(hint) => hint.check_sealed(),
             Self::Task(hint) => hint.check_sealed(),
+            Self::AstationMessage(hint) => hint.check_sealed(),
             Self::Key(_) => return false,
         };
         uuid::Uuid::parse_str(&id).is_ok() && id.len() == 36 && sealed.is_ok()
@@ -132,6 +144,7 @@ impl PushNotice {
             Self::Task(hint) => guard(hint.expires_at()),
             Self::Key(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Key(hint) => guard(hint.expires_at()),
+            Self::AstationMessage(hint) => guard(hint.expires_at()),
         };
         (end / 1000).min(i64::MAX as u64) as i64
     }
@@ -139,7 +152,7 @@ impl PushNotice {
     fn resolved(&self) -> bool {
         match self {
             Self::Approval(hint) => matches!(hint.state(), HintState::Resolved { .. }),
-            Self::Outcome(_) | Self::Task(_) => false,
+            Self::Outcome(_) | Self::Task(_) | Self::AstationMessage(_) => false,
             Self::Unlock(hint) => matches!(hint.state(), UnlockHintState::Resolved { .. }),
             Self::Key(hint) => matches!(hint.state(), KeyHintState::Resolved { .. }),
         }
@@ -152,6 +165,7 @@ impl PushNotice {
             Self::Unlock(_) => json!({"title":"Host unlock requested", "body":"Open Astation to review this request."}),
             Self::Task(_) => json!({"title":"Task updated", "body":"Open Astation to see your task."}),
             Self::Key(_) => json!({"title":"Host needs a key", "body":"Open Astation to answer this host."}),
+            Self::AstationMessage(_) => json!({"title":"New message", "body":"Open Astation to read this message."}),
         }
     }
 
@@ -1115,6 +1129,26 @@ mod tests {
         // The sealed task, state and detail never reach a provider in the clear.
         assert!(!payload.to_string().contains("66666666-6666-4666-8666-666666666666"));
         assert!(AlertHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
+    }
+
+    #[test]
+    fn astation_message_notices_go_to_their_recipient_and_collapse_on_the_hint() {
+        use crate::remote_api::push_ingress::tests::messages::{MESSAGE, MESSAGE_HINT};
+        let f = Fixture::new(700_000);
+        let hint = f.astation_message(MESSAGE_HINT, "phone", f.created);
+        let notice = PushNotice::verify_reporting(&hint, &f.log, f.created).unwrap();
+        assert!(matches!(notice, PushNotice::AstationMessage(_)) && notice.valid());
+        assert!(notice.addressed_to("phone") && !notice.addressed_to("tablet"));
+        assert_eq!(notice.collapse_id(), MESSAGE_HINT);
+        assert!(!notice.resolved());
+        assert_eq!(notice.expiration(), ((f.created + 900_000 - 15_000) / 1000) as i64);
+        let payload = notice.apns_payload();
+        assert_eq!(payload["aps"]["alert"]["title"], "New message");
+        assert!(payload["aps"].get("category").is_none());
+        assert_eq!(notice.fcm_payload("device-token", 700)["message"]["android"]["notification"]["tag"], notice.collapse_id());
+        // The sealed message id, session and text never reach a provider in the clear.
+        assert!(!payload.to_string().contains(MESSAGE) && !payload.to_string().contains("The build is ready"));
+        assert!(TaskHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
     }
 
     #[tokio::test]

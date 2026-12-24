@@ -3,8 +3,8 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, KEY_KIND, PENDING_SEEN_MS,
-        TASK_KIND, UNLOCK_KIND,
+        Identity, Refusal, RelayLedger, Seen, Verdict, ASTATION_MESSAGE_KIND, CLIENT_SKEW_MS,
+        KEY_KIND, PENDING_SEEN_MS, TASK_KIND, UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -237,6 +237,29 @@ impl PushState {
         hints.into_iter().map(|e| e.object.to_string()).collect()
     }
 
+    /// The accepted `astation_message` hints addressed to `device`, one per
+    /// message (nothing follows or replaces a message's hint), until
+    /// `expires_at` + 300 s, oldest first, as `r9_hint` texts.
+    pub(super) fn astation_message_hints(&self, device: &str, now: u64) -> Vec<String> {
+        let mut hints: Vec<&Event> = self
+            .events
+            .iter()
+            .filter(|e| {
+                e.accepted
+                    && e.code == "accepted"
+                    && e.ack["kind"] == ASTATION_MESSAGE_KIND
+                    && e.ack["device_id"] == device
+            })
+            .filter(|e| {
+                e.object["body"]["expires_at"]
+                    .as_u64()
+                    .is_some_and(|end| end.saturating_add(CLIENT_SKEW_MS) > now)
+            })
+            .collect();
+        hints.sort_by_key(|e| e.ack["created_at"].as_u64());
+        hints.into_iter().map(|e| e.object.to_string()).collect()
+    }
+
     /// Whether an accepted task hint (by its ack) has a later accepted hint
     /// of the same task and device.
     fn task_superseded(&self, ack: &Value) -> bool {
@@ -270,6 +293,11 @@ impl PushState {
         if identity.task_key().is_some() {
             // Its identity carries created_at: a task's admission and settling
             // hints are two identities, and the ledger orders them (readings 1, 2).
+            return true;
+        }
+        if matches!(identity, Identity::AstationMessage { .. }) {
+            // Its identity carries created_at too; the ledger keeps one hint per
+            // message and device and refuses any other as a duplicate.
             return true;
         }
         if let Some(key) = identity.unlock_key() {
