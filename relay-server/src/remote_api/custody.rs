@@ -483,15 +483,26 @@ pub(crate) struct Read {
 
 impl Read {
     /// The call's path and its two headers, or `None` when one is malformed.
-    pub(super) fn parse(genesis: &str, host: String, device: String, headers: &HeaderMap) -> Option<Self> {
+    pub(super) fn parse(
+        genesis: &str,
+        host: String,
+        device: String,
+        headers: &HeaderMap,
+    ) -> Option<Self> {
         let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
         let challenge = header("astation-custody-challenge")
             .filter(|c| b64u_decode_array::<32>(c).is_ok_and(|raw| b64u(&raw) == *c))?;
-        let signature = header("astation-custody-signature").and_then(|s| b64u_decode_array::<64>(s).ok())?;
+        let signature =
+            header("astation-custody-signature").and_then(|s| b64u_decode_array::<64>(s).ok())?;
         if !delegated_recovery::canonical_genesis(genesis) || !id_ok(&host) || !id_ok(&device) {
             return None;
         }
-        Some(Read { host, device, challenge: challenge.to_owned(), signature })
+        Some(Read {
+            host,
+            device,
+            challenge: challenge.to_owned(),
+            signature,
+        })
     }
 
     /// `enc([label, jcs({challenge, device_id, genesis_hash, host_id})])`.
@@ -566,7 +577,9 @@ pub(crate) async fn read(
         Ok(owner) => owner,
         Err(reply) => return reply.into_response(),
     };
-    let Some(read) = Read::parse(&genesis, host, device, &headers) else { return invalid_custody() };
+    let Some(read) = Read::parse(&genesis, host, device, &headers) else {
+        return invalid_custody();
+    };
     state.recovery.custody_read(&genesis, &owner, read).await
 }
 

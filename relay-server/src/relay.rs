@@ -28,7 +28,7 @@ use crate::cluster::directory::{
 use crate::cluster::health::{ClusterHealth, SingleInstance};
 use crate::cluster::keys::KeyCache;
 use crate::cluster::limits::{client_ip, WsConnLimiter, WsPermit, DEFAULT_WS_MAX_PER_IP};
-use crate::cluster::local::{LocalSockets, SocketOutbox, SocketRole};
+use crate::cluster::local::{LocalSockets, SocketOutbox, SocketRole, PROBE_PING};
 use crate::cluster::ratelimit::{NoopRateLimiter, SharedRateLimiter};
 use crate::cluster::{ConnRef, StoreError, SINGLE_REPLICA_ID};
 use crate::account_store::{
@@ -60,6 +60,9 @@ const CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /// Keeps idle connections alive across NAT firewalls without high bandwidth overhead.
 /// At 100k connections, 60s pings produce ~1700 tiny frames/sec (~10KB/s total) — negligible.
 const WS_PING_INTERVAL_SECS: u64 = 60;
+/// How long a replaced host link has to answer the ping that tells a second
+/// copy from an ordinary reconnect.
+pub(crate) const HOST_COPY_PROBE_WAIT: Duration = Duration::from_secs(2);
 
 // Atem retires an unanswered route proof after 35s, then waits 30s before
 // answering a new challenge on the same owner-present relay connection.
@@ -797,6 +800,39 @@ impl RelayHub {
         }
     }
 
+    /// A new link of its host replaced the proved link `earlier`, wherever it
+    /// is. An ordinary reconnect leaves the earlier link gone or silent; one
+    /// that still answers a ping is a second copy of the host, and marks it.
+    pub(crate) async fn retire_host_link(&self, earlier: &ConnRef) {
+        if earlier.replica == self.inner.replica_id {
+            tokio::spawn(self.clone().retire_local_host_link(earlier.conn.clone()));
+            return;
+        }
+        let message = InboxMessage::RetireHostLink {
+            connection_id: earlier.conn.clone(),
+        };
+        if let Err(error) = self.inner.bus.send_inbox(&earlier.replica, message).await {
+            tracing::warn!(
+                "Could not retire a replaced host link on replica {}: {}",
+                earlier.replica,
+                error
+            );
+        }
+    }
+
+    async fn retire_local_host_link(self, connection_id: String) {
+        // Only a socket that proved to be a host is a link of it.
+        if let Some(link) = self.host_binding(&connection_id) {
+            let local = &self.inner.local;
+            if local.answers(&connection_id, HOST_COPY_PROBE_WAIT).await {
+                if let Some(store) = self.inner.recovery.get() {
+                    store.mark_copy(&link.genesis, &link.host).await;
+                }
+            }
+        }
+        self.inner.local.evict(&connection_id);
+    }
+
     /// A room's directory entry changed: other replicas drop cached copies.
     pub(crate) async fn room_changed(&self, code: &str) {
         self.invalidate_room(code);
@@ -944,6 +980,10 @@ impl RelayHub {
                     }
                     BusEvent::Inbox(InboxMessage::CloseUnproved { connection_id }) => {
                         if hub.host_binding(&connection_id).is_none() { hub.local().evict(&connection_id); }
+                    }
+                    BusEvent::Inbox(InboxMessage::RetireHostLink { connection_id }) => {
+                        // On its own task: the wait for the pong must not hold the dispatcher.
+                        tokio::spawn(hub.clone().retire_local_host_link(connection_id));
                     }
                     BusEvent::Inbox(message) => apply_inbox(hub.local(), message),
                     BusEvent::Broadcast(BroadcastMessage::RoomChanged { code }) => {
@@ -2730,6 +2770,7 @@ where
     let mut ping_interval = tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
     ping_interval.tick().await; // skip the immediate first tick
     let mut watch_close = true;
+    let probe = outbox.probe.clone();
     loop {
         tokio::select! {
             biased;
@@ -2791,6 +2832,11 @@ where
                     }
                 }
             }
+            _ = probe.ask.notified() => {
+                if ws_sink.send(Message::Ping(PROBE_PING.to_vec())).await.is_err() {
+                    break;
+                }
+            }
             _ = ping_interval.tick() => {
                 if ws_sink.send(Message::Ping(Vec::new())).await.is_err() {
                     tracing::debug!("WS ping failed for {} — removing dead connection", mask_code(&code));
@@ -2836,6 +2882,7 @@ async fn handle_ws(
     let local = hub.local().clone();
     let outbox = local.register(&connection_id, &code, socket_role);
     let mut reader_close = outbox.close.clone();
+    let probe = outbox.probe.clone();
 
     // An Astation gets a challenge; it must prove the key first when one is
     // registered for this room code (decided from the key cache, no I/O).
@@ -3151,7 +3198,7 @@ async fn handle_ws(
                                     >(disposition["replaced"].clone())
                                     {
                                         if previous.connection != binding.connection {
-                                            hub.close_connection(&previous.connection, None).await;
+                                            hub.retire_host_link(&previous.connection).await;
                                         }
                                     }
                                 } else {
@@ -3423,6 +3470,7 @@ async fn handle_ws(
                 _ => {}
             },
             Ok(Message::Close(_)) => break,
+            Ok(Message::Pong(payload)) if payload == PROBE_PING => probe.answered(),
             Ok(Message::Pong(_)) => {} // expected response to our Ping
             Err(e) => {
                 tracing::debug!("WS read error for {} {}: {}", role, mask_code(&code), e);

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 // Tokio's clock, so paused-time tests drive the stall timer.
 use tokio::time::Instant;
 
@@ -64,6 +64,26 @@ pub enum SocketRole {
 /// A request to close with this code and reason, sent to the writer.
 pub type CloseRequest = Option<(u16, String)>;
 
+/// The payload of a ping asked of a socket outside its keepalive.
+pub const PROBE_PING: &[u8] = b"probe";
+
+/// One socket's ping on request: `ask` wakes its writer to send the ping, and
+/// its reader calls `answered` on the pong.
+#[derive(Default)]
+pub struct Probe {
+    pub ask: Notify,
+    waiting: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl Probe {
+    pub fn answered(&self) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiting) = waiting.take() {
+            let _ = waiting.send(());
+        }
+    }
+}
+
 struct LocalConn {
     tx: mpsc::Sender<SocketFrame>,
     queued_bytes: Arc<AtomicUsize>,
@@ -73,6 +93,7 @@ struct LocalConn {
     /// has made progress since).
     stall: Option<Stall>,
     close: watch::Sender<CloseRequest>,
+    probe: Arc<Probe>,
     code: String,
     role: SocketRole,
 }
@@ -90,6 +111,7 @@ struct Stall {
 pub struct SocketOutbox {
     pub frames: mpsc::Receiver<SocketFrame>,
     pub close: watch::Receiver<CloseRequest>,
+    pub probe: Arc<Probe>,
     pub queued_bytes: Arc<AtomicUsize>,
     sent_frames: Arc<AtomicU64>,
 }
@@ -165,6 +187,7 @@ impl LocalSockets {
         let (close, close_rx) = watch::channel(None);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let sent_frames = Arc::new(AtomicU64::new(0));
+        let probe = Arc::new(Probe::default());
         self.lock().insert(
             connection_id.to_string(),
             LocalConn {
@@ -173,6 +196,7 @@ impl LocalSockets {
                 sent_frames: sent_frames.clone(),
                 stall: None,
                 close,
+                probe: probe.clone(),
                 code: code.to_string(),
                 role,
             },
@@ -180,9 +204,24 @@ impl LocalSockets {
         SocketOutbox {
             frames,
             close: close_rx,
+            probe,
             queued_bytes,
             sent_frames,
         }
+    }
+
+    /// Whether the connection answers a ping within `wait`: it is still here,
+    /// and its client still reads and writes. A pong that came before the ask
+    /// doesn't count.
+    pub async fn answers(&self, connection_id: &str, wait: Duration) -> bool {
+        let probe = self.lock().get(connection_id).map(|c| c.probe.clone());
+        let Some(probe) = probe else {
+            return false;
+        };
+        let (waiting, answered) = oneshot::channel();
+        *probe.waiting.lock().unwrap_or_else(|e| e.into_inner()) = Some(waiting);
+        probe.ask.notify_one();
+        matches!(tokio::time::timeout(wait, answered).await, Ok(Ok(())))
     }
 
     /// Queue a frame without waiting. False when the connection is not (or
@@ -401,6 +440,28 @@ mod tests {
         assert!(local.send("c1", "hello".into()));
         assert!(!local.send("c2", "nobody".into()));
         assert_eq!(outbox.frames.recv().await.as_deref(), Some("hello"));
+    }
+
+    #[tokio::test]
+    async fn answers_only_a_ping_asked_of_it_while_it_is_here() {
+        let local = LocalSockets::new();
+        let outbox = local.register("a", "room", SocketRole::HostCandidate);
+        let wait = Duration::from_millis(50);
+        // A silent client, and a pong that came before the ask.
+        outbox.probe.answered();
+        assert!(!local.answers("a", wait).await);
+        // The writer sends the ping it is asked for, and the reader reports the pong.
+        let probe = outbox.probe.clone();
+        let client = tokio::spawn(async move {
+            loop {
+                probe.ask.notified().await;
+                probe.answered();
+            }
+        });
+        assert!(local.answers("a", wait).await);
+        local.evict("a");
+        assert!(!local.answers("a", wait).await);
+        client.abort();
     }
 
     #[tokio::test]

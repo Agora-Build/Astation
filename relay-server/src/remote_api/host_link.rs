@@ -115,6 +115,38 @@ impl RecoveryStore {
         }
     }
 
+    /// The mark of a second copy: an earlier link of the host still answered
+    /// Station's ping when a new one proved. It stays until a later lock
+    /// statement of the host with `locked` clear is stored.
+    pub(crate) async fn mark_copy(&self, genesis: &str, host: &str) {
+        let Some(pool) = &self.pool else { return };
+        let marked = sqlx::query(
+            "INSERT INTO station_host_links (genesis_hash, host_id, copies) VALUES ($1,$2,true)
+             ON CONFLICT (genesis_hash, host_id) DO UPDATE SET copies=true",
+        )
+        .bind(genesis)
+        .bind(host)
+        .execute(pool)
+        .await;
+        match marked {
+            Ok(_) => tracing::warn!(%host, "a second copy of a host is connected: host marked"),
+            Err(error) => tracing::warn!(%error, "second copy of a host not marked"),
+        }
+    }
+
+    /// The marked hosts of a list, current or not.
+    pub(super) async fn marked_hosts(&self, genesis: &str) -> Result<Vec<String>, sqlx::Error> {
+        let Some(pool) = &self.pool else {
+            return Ok(Vec::new());
+        };
+        sqlx::query_scalar(
+            "SELECT host_id FROM station_host_links WHERE genesis_hash=$1 AND copies",
+        )
+        .bind(genesis)
+        .fetch_all(pool)
+        .await
+    }
+
     /// A custodian's report of an unlock the host accepted: the network of the
     /// host's link now becomes the recorded one.
     async fn host_unlocked(

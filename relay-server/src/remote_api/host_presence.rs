@@ -1,6 +1,7 @@
 //! `GET /api/remote/v1/hosts/presence`: the account's own listed hosts that a
-//! channel opened now would reach. It grants nothing (every channel still
-//! resolves and fences its own route), so it reads without locks or writes.
+//! channel opened now would reach, and those marked for a second copy. It
+//! grants nothing (every channel still resolves and fences its own route), so
+//! it reads without locks or writes.
 use super::*;
 use crate::cluster::{
     directory::RoomInfo,
@@ -70,8 +71,22 @@ pub(crate) async fn presence(
         Ok(listed) => listed,
         Err(reply) => return reply.into_response(),
     };
+    // The hosts marked for a second copy (host-lock-station.md), current ones only.
+    let copies: BTreeSet<String> = match state.recovery.marked_hosts(&query.genesis).await {
+        Ok(marked) => marked
+            .into_iter()
+            .filter(|host| listed.iter().any(|l| l.host == *host))
+            .collect(),
+        Err(e) => {
+            tracing::error!("host presence: marks read failed: {}", e);
+            return unavailable().into_response();
+        }
+    };
     match connected(&state.relay, &listed).await {
-        Ok(hosts) => (StatusCode::OK, Json(json!({"connected": hosts}))).into_response(),
+        Ok(hosts) => {
+            let answer = json!({"connected": hosts, "copies": copies});
+            (StatusCode::OK, Json(answer)).into_response()
+        }
         Err(e) => {
             tracing::warn!("host presence: relay state unavailable: {}", e);
             error(StatusCode::SERVICE_UNAVAILABLE, "relay_state_unavailable").into_response()

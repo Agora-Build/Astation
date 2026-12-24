@@ -22,6 +22,9 @@ pub const BUS_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub enum InboxMessage {
     /// Carrier A replacement cannot evict an independently proved connection.
     CloseUnproved { connection_id: String },
+    /// A new link of its host replaced this proved one: its replica pings it
+    /// once, marks the host if it still answers, then evicts it.
+    RetireHostLink { connection_id: String },
     /// Owner-bound verification completion, checked again on the host replica.
     VerificationDeliver { room: String, connection_id: String, owner: super::ConnRef, frame: String },
     /// r9 ciphertext cannot be silently dropped. Acknowledge queue admission or fail the route.
@@ -79,7 +82,8 @@ pub fn drop_if_oversize(replica_id: &str, message: &InboxMessage, payload_len: u
         InboxMessage::Deliver { connection_ids, .. } => {
             connection_ids.iter().map(|id| crate::relay::mask_code(id)).collect()
         }
-        InboxMessage::Close { connection_id, .. } | InboxMessage::CloseUnproved { connection_id } => vec![crate::relay::mask_code(connection_id)],
+        InboxMessage::Close { connection_id, .. } | InboxMessage::CloseUnproved { connection_id }
+        | InboxMessage::RetireHostLink { connection_id } => vec![crate::relay::mask_code(connection_id)],
     };
     tracing::warn!(
         "Dropped a {}-byte frame for connection(s) {} on replica {}: over the {}-byte bus limit",
@@ -106,7 +110,8 @@ pub fn apply_inbox(local: &LocalSockets, message: InboxMessage) {
                 local.send(&connection_id, frame.clone());
             }
         }
-        InboxMessage::Close { connection_id, code: None, .. } => {
+        // Without the hub there is no ping: the link goes as a replaced socket does.
+        InboxMessage::Close { connection_id, code: None, .. } | InboxMessage::RetireHostLink { connection_id } => {
             local.evict(&connection_id);
         }
         InboxMessage::Close { connection_id, code: Some(code), reason } => {
@@ -211,6 +216,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(BroadcastMessage::RoomChanged { code: "X".into() }).unwrap(),
             json!({"type":"room-changed","code":"X"})
+        );
+        assert_eq!(
+            serde_json::to_value(InboxMessage::RetireHostLink { connection_id: "c1".into() }).unwrap(),
+            json!({"type":"retire-host-link","connection_id":"c1"})
         );
         let parsed: InboxMessage = serde_json::from_value(serde_json::to_value(&deliver).unwrap()).unwrap();
         assert_eq!(parsed, deliver);

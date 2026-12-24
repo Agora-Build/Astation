@@ -301,6 +301,13 @@ address: of each host's link when it proves, and of the link at its last
 reported unlock. The key is 32 random bytes in `station_link_key`, made on
 first use and read by both replicas.
 
+A second copy: when a link proves to be a host, the replica that holds the
+proved link it replaces pings that link once before evicting it. If the pong
+comes within 2 s, Station marks the host: `copies` is `true` in the link read,
+and `GET /hosts/presence` lists the host in `"copies":[…]` beside `connected`.
+An ordinary reconnect leaves the earlier link gone or silent, so it marks
+nothing. Storing a later statement with `locked` clear ends the mark.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as

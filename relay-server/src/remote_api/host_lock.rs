@@ -219,6 +219,16 @@ impl RecoveryStore {
             .bind(&signature)
             .execute(&mut *tx)
             .await?;
+            if !checked.locked {
+                // Signed under the owner's confirmation: the mark of a second copy ends.
+                sqlx::query(
+                    "UPDATE station_host_links SET copies=false WHERE genesis_hash=$1 AND host_id=$2",
+                )
+                .bind(genesis)
+                .bind(host)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await
         };
         match written.await {

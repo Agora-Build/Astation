@@ -1,8 +1,15 @@
 use super::host_lock::tests::{call, code, fake_check, state, statement, ENV};
 use super::*;
 use crate::{
-    cluster::ConnRef,
-    relay::tests::{spawn_relay, TestSocket},
+    cluster::{
+        bus::{BroadcastMessage, BusEvent, InboxMessage, ReplicaBus},
+        directory::InMemoryRoomDirectory,
+        ConnRef, StoreError,
+    },
+    relay::{
+        tests::{spawn_relay, TestSocket},
+        HubParts, HOST_COPY_PROBE_WAIT,
+    },
     remote_api::{
         host_route_tests::{proof, prove},
         push_ingress::tests::Fixture,
@@ -16,6 +23,8 @@ use atem_client::{
     membership::Role,
 };
 use axum::{http::Method, Router};
+use futures_util::StreamExt;
+use tokio::{sync::mpsc, task::JoinHandle};
 
 const ORIGIN: &str = "https://station-dev.agora.build";
 const CUSTODY_READ: &str = "astation-custody-read-v1";
@@ -113,6 +122,10 @@ struct Station {
 async fn station() -> Station {
     let db = TestDatabase::migrated(ENV, 8).await;
     let state = replica(db.pool.clone()).await;
+    station_on(db, state).await
+}
+
+async fn station_on(db: TestDatabase, state: AppState) -> Station {
     let mut f = Fixture::new(now().wall_ms);
     f.add_native("viewer", &VIEWER, &[Role::View]);
     f.add_native(
@@ -223,10 +236,73 @@ impl Station {
             .flatten()
     }
 
+    /// A lock statement of `host-a` by the phone, stored.
+    async fn lock(&self, counter: u64, locked: bool) {
+        let lock = statement("account-test", "phone", "host-a", counter, locked, true);
+        let uri = format!("/api/remote/v1/logs/{}/hosts/host-a/lock", self.genesis);
+        let alice = Some("Bearer alice");
+        let put = call(&self.app, Method::PUT, &uri, alice, &[], Some(&lock)).await;
+        assert_eq!(put, (StatusCode::OK, json!({"counter": counter})));
+    }
+
+    /// A socket of `host-a` from `address` that proved to be the host.
+    async fn proved(&self, base: &str, address: &str) -> TestSocket {
+        let mut socket = connect_from(base, Some(address)).await;
+        prove(
+            &mut socket,
+            &self.f.keys,
+            &self.f.host_key,
+            &self.f.log,
+            "host-a",
+        )
+        .await;
+        socket
+    }
+
+    /// The relay's sockets end first, so none is still writing to the schema as it goes.
     async fn done(self) {
+        self.state.relay.drain(Duration::from_secs(5)).await;
         drop((self.app, self.state));
         self.db.cleanup().await;
     }
+}
+
+/// `copies` in the link read and in presence, which must agree.
+async fn marked(app: &Router, genesis: &str) -> bool {
+    let (status, link) = read(app, genesis, "alice", "host-a").await;
+    assert_eq!(status, StatusCode::OK, "{link}");
+    let uri = format!("/api/remote/v1/hosts/presence?genesis={genesis}");
+    let alice = Some("Bearer alice");
+    let (status, presence) = call(app, Method::GET, &uri, alice, &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{presence}");
+    let listed = presence["copies"] == json!(["host-a"]);
+    assert!(listed || presence["copies"] == json!([]), "{presence}");
+    assert_eq!(link["copies"], listed, "{link} {presence}");
+    listed
+}
+
+/// Waits for the mark. Presence is limited per login, so only the link read polls.
+async fn becomes_marked(app: &Router, genesis: &str) {
+    let seen = tokio::time::timeout(HOST_COPY_PROBE_WAIT * 2, async {
+        while read(app, genesis, "alice", "host-a").await.1["copies"] != true {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "the host was never marked");
+    assert!(marked(app, genesis).await);
+}
+
+/// A host process on its link: it reads, so it answers pings, until the link closes.
+fn running(mut socket: TestSocket) -> JoinHandle<()> {
+    tokio::spawn(async move { while let Some(Ok(_)) = socket.next().await {} })
+}
+
+async fn closes(link: JoinHandle<()>) {
+    tokio::time::timeout(Duration::from_secs(3), link)
+        .await
+        .expect("Station left the earlier link open")
+        .unwrap();
 }
 
 async fn send(
@@ -688,6 +764,158 @@ async fn postgres_host_link_records_the_network_a_proving_socket_comes_from() {
     prove(&mut local, &s.f.keys, &s.f.host_key, &s.f.log, "host-a").await;
     assert_eq!(s.network().await, "unknown");
     assert_eq!(s.report("phone", &PHONE).await, not_connected());
-    server.abort();
     s.done().await;
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_copy_marks_a_host_whose_earlier_link_still_answers_until_a_lock_is_cleared()
+{
+    let s = station().await;
+    let (base, server) = spawn_relay(s.state.clone()).await;
+    let (app, list) = (&s.app, s.genesis.as_str());
+    let first = running(s.proved(&base, "203.0.113.7").await);
+    assert!(!marked(app, list).await);
+
+    // The same host proves on a second link while the first still answers.
+    let second = running(s.proved(&base, "198.51.100.9").await);
+    becomes_marked(app, list).await;
+    closes(first).await;
+
+    // A statement with `locked` set leaves the mark; one with it clear ends it.
+    s.lock(1, true).await;
+    assert!(marked(app, list).await);
+    s.lock(2, false).await;
+    assert!(!marked(app, list).await);
+
+    // A later copy marks again, and the stored bytes sent again are no later statement.
+    let third = running(s.proved(&base, "203.0.113.7").await);
+    becomes_marked(app, list).await;
+    closes(second).await;
+    s.lock(2, false).await;
+    assert!(marked(app, list).await);
+
+    // Presence lists current hosts only; the link read has no removed host.
+    let (removed, head) = (s.f.remove_host(), s.f.log.head());
+    let appended = s
+        .state
+        .recovery
+        .append_test_entry(list, "alice", removed, head)
+        .await;
+    assert_eq!(appended, StatusCode::OK);
+    let uri = format!("/api/remote/v1/hosts/presence?genesis={list}");
+    let alice = Some("Bearer alice");
+    let (_, presence) = call(app, Method::GET, &uri, alice, &[], None).await;
+    assert_eq!(presence, json!({"connected": [], "copies": []}));
+    s.done().await;
+    closes(third).await;
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_copy_an_ordinary_reconnect_does_not_mark_the_host() {
+    let s = station().await;
+    let (base, server) = spawn_relay(s.state.clone()).await;
+    let (app, list) = (&s.app, s.genesis.as_str());
+
+    // The earlier link is gone: the host closed it before it came back.
+    let mut gone = s.proved(&base, "203.0.113.7").await;
+    gone.close(None).await.unwrap();
+    while s.read().await["connected"] == true {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The earlier link is silent: still open at Station, with nobody behind it.
+    let mut silent = s.proved(&base, "203.0.113.7").await;
+    let current = running(s.proved(&base, "198.51.100.9").await);
+    tokio::time::sleep(HOST_COPY_PROBE_WAIT + Duration::from_millis(500)).await;
+    assert!(!marked(app, list).await);
+    assert_eq!(s.read().await["connected"], true);
+    // Station closed the silent link once its ping went unanswered.
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(_)) = silent.next().await {}
+    })
+    .await;
+    assert!(closed.is_ok(), "Station left the silent link open");
+    assert!(!marked(app, list).await);
+    s.done().await;
+    closes(current).await;
+    server.abort();
+}
+
+/// Both replicas' inboxes, read by the production dispatcher.
+#[derive(Default)]
+struct TestBus(std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<BusEvent>>>);
+
+#[async_trait::async_trait]
+impl ReplicaBus for TestBus {
+    fn backend_name(&self) -> &'static str {
+        "test"
+    }
+    async fn send_inbox(&self, replica: &str, message: InboxMessage) -> Result<(), StoreError> {
+        // Serialized, as it crosses between replicas.
+        let message = serde_json::from_str(&serde_json::to_string(&message).unwrap()).unwrap();
+        let _ = self.0.lock().unwrap()[replica].send(BusEvent::Inbox(message));
+        Ok(())
+    }
+    async fn broadcast(&self, message: BroadcastMessage) -> Result<(), StoreError> {
+        for inbox in self.0.lock().unwrap().values() {
+            let _ = inbox.send(BusEvent::Broadcast(message.clone()));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_copy_two_replicas_mark_a_host_whose_links_are_on_each() {
+    let db = TestDatabase::migrated(ENV, 8).await;
+    let pool = db.reconnect(8).await;
+    let bus = Arc::new(TestBus::default());
+    let directory = InMemoryRoomDirectory::new();
+    let mut replicas = Vec::new();
+    let mut tasks = Vec::new();
+    for (id, pool) in [("one", db.pool.clone()), ("two", pool.clone())] {
+        let mut state = replica(pool).await;
+        let (inbox, events) = mpsc::unbounded_channel();
+        bus.0.lock().unwrap().insert(id.into(), inbox);
+        state.relay = RelayHub::from_parts(HubParts {
+            replica_id: id.into(),
+            bus: bus.clone(),
+            ..HubParts::single_instance(directory.clone(), Duration::from_secs(2))
+        });
+        tasks.push(
+            state
+                .relay
+                .spawn_bus_dispatcher(state.identity.clone(), events),
+        );
+        replicas.push(state);
+    }
+    let other = replicas.remove(1);
+    let s = station_on(db, replicas.remove(0)).await;
+    let (other_app, list) = (router(&other), s.genesis.as_str());
+    let (one, server_one) = spawn_relay(s.state.clone()).await;
+    let (two, server_two) = spawn_relay(other.clone()).await;
+
+    // The first link is on one replica; the second proves on the other, which
+    // asks the first link's replica to ping it.
+    let first = running(s.proved(&one, "203.0.113.7").await);
+    let second = running(s.proved(&two, "198.51.100.9").await);
+    becomes_marked(&other_app, list).await;
+    assert!(marked(&s.app, list).await);
+    closes(first).await;
+    assert_eq!(s.read().await["connected"], true);
+
+    // Either replica stores the statement that ends the mark for both.
+    s.lock(1, false).await;
+    assert!(!marked(&other_app, list).await);
+    other.relay.drain(Duration::from_secs(5)).await;
+    closes(second).await;
+    drop((other_app, other));
+    pool.close().await;
+    s.done().await;
+    for task in tasks.into_iter().chain([server_one, server_two]) {
+        task.abort();
+    }
 }
