@@ -271,6 +271,22 @@ app with `Authorization: Bearer <access token>` and
 `?id=<device id>&genesis=<its device list>`. Both are judged against the device
 list at the Station's head: `403` when it doesn't name the caller.
 
+### Host lock (Atem v0.20.0)
+[`host-lock-station.md`](../designs/projects/host-lock-station.md) is the contract
+(migration 0067). Under `/api/remote/v1`, with `Authorization: Bearer <access token>`
+of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
+
+- `PUT /logs/:genesis/hosts/:host/lock {statement, signature}` → `{counter}` - Store a host's `atem-host-lock-v1` statement, signed by a current P-256 manager, with a counter one above the stored one (or 1). The stored bytes sent again are `200` too
+- `GET /logs/:genesis/hosts/:host/lock` → `{lock}` - The newest statement as it was given, or `null`
+
+`400 invalid_lock`, `403 lock_refused`, `404 host_not_found`, `409 lock_conflict`
+(the reply carries the stored `lock`) and `503 lock_unavailable`. A removed host
+keeps its statement and takes no new one until its id is a current host again.
+The host reads the same `lock` member in `GET /api/cred/v1/device`.
+
+The statement is checked by the shared core's `verify_host_lock`. Until the SDK
+pin that brings it, every `PUT` is `503 lock_unavailable` and nothing is stored.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
