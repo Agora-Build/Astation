@@ -26,13 +26,15 @@ logs that data is not durable. A configured database failure does not silently
 switch the server to temporary storage.
 
 `GET /health` checks the configured store and identifies its backend. The schema
-is defined in [0001_vault.sql](../relay-server/migrations/0001_vault.sql).
+is defined in [0001_vault.sql](../relay-server/migrations/0001_vault.sql); the
+scope fields come with [0066_scopes.sql](../relay-server/migrations/0066_scopes.sql),
+which starts the vault tables empty.
 
 ## Data model and read semantics
 
 | Record | Purpose |
 | --- | --- |
-| `vaults` | Vault ID, mutable summary, owning work session, creator, past content writers, and next entry number |
+| `vaults` | Vault ID, mutable summary, owning work session, scope (`scope`, `host`, `project`, `repo`), creator, past content writers, and next entry number |
 | `vault_entries` | Versioned content with sequence, entry number, version, kind, writer, content, and timestamp |
 
 A vault's `work_session_id` is the Astation identity to which the caller's session
@@ -69,26 +71,24 @@ operation. These details matter when adding stronger write atomicity or retries.
 
 ## Caller resolution and access rules
 
-Requests currently carry `Authorization: session <session_id>` and
-`?id=<client_id>`. The relay resolves a granted session's bound Astation identity,
-or falls back to the cross-service session verification cache. Invalid or unbound
-sessions are rejected. The client ID remains a request-supplied identifier in this
-API; do not describe it as cryptographically bound to the requester.
+From v0.20.0 a vault has a scope (`global`, `host`, `project` or `repo`), and
+only two kinds of caller reach the API. The exact rules, headers and answers are
+in the [relay README](../relay-server/README.md#scopes-on-memory-skills-and-vaults-atem-v0200);
+Atem's `designs/memory-and-vault-scopes.md` is the contract.
 
-| Caller relationship | Read | Write content | Update summary |
-| --- | --- | --- | --- |
-| Same work session as the vault | Yes | Yes | Yes |
-| Any other work session | No | No | No |
+| Caller | How it is known | What it is sent |
+| --- | --- | --- |
+| A current host | `Authorization: session <session_id>` and `?id=<atem_id>`: the host the session is bound to, current in the session's device list | `global` and `repo` vaults, its own `host` vaults, and the `project` vaults of projects it is in |
+| A manager's app | The account login, `?id=<device id>&genesis=<its device list>`, and the device's signature on the request | Every vault of the account |
 
-Because the client ID is self-reported, it only labels who wrote an entry
-(`writer_list`, `writer_id`) and never grants access. Earlier versions let a
-recorded past writer from another work session read the vault; that let any
-valid session read another account's vaults by claiming a writer's ID, so it
-was removed. Cross-account sharing needs a verifiable atem identity first.
+Everything is judged against the device list at the Station's head at each
+call. A vault the caller isn't sent is answered as one that doesn't exist, and a
+write outside what the caller is sent changes nothing. When the Station stores a
+`remove_host`, it deletes the vaults in that host's scope.
 
-Vault HTTP authentication still needs the authenticated-device-session work
-listed in [Device Authentication v2](specs/2026-07-21-device-authentication-v2.md#remaining-production-blockers).
-WebSocket HMAC authentication does not automatically secure these HTTP endpoints.
+A request-supplied ID alone never grants access: a host's ID must be the one its
+session is bound to, and an app's ID must be the device whose listed key signed
+the request.
 
 ## Source and verification
 
