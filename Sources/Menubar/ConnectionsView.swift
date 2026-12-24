@@ -59,9 +59,17 @@ enum AtemClientListModel {
         let status: RemoteHostStatus?
         /// "Paired on …"; nil for a host linked to this Mac but not on the device list.
         var pairing: String? = nil
+        /// Running agents, and how many of them wait for an answer.
+        var agents = 0
+        var waiting = 0
         var id: String { clientID }
         var route: HostRoute { .of(clientID: clientID) }
         var detail: String { [status?.label, pairing].compactMap { $0 }.joined(separator: " · ") }
+        /// What needs the owner comes before the plain count.
+        var count: String? {
+            if waiting > 0 { return "\(waiting) need\(waiting == 1 ? "s" : "") you" }
+            return agents > 0 ? "\(agents) agent\(agents == 1 ? "" : "s")" : nil
+        }
     }
 
     /// Hosts linked to this Mac and the device list's other hosts, best status first.
@@ -70,10 +78,18 @@ enum AtemClientListModel {
         listed: [String],
         displayName: (String) -> String? = { _ in nil },
         pairedOn: (String) -> String? = { _ in nil },
+        agents: (String) -> (running: Int, waiting: Int) = { _ in (0, 0) },
         status: (String) -> RemoteHostStatus?
     ) -> [HostRow] {
         let onList = Set(listed)
         func pairing(_ host: String) -> String? { onList.contains(host) ? pairedOn(host) : nil }
+        // Only an open session says what a host's agents are doing now.
+        func counted(_ row: HostRow) -> HostRow {
+            guard row.status == .connected else { return row }
+            var row = row
+            (row.agents, row.waiting) = agents(row.clientID)
+            return row
+        }
         var rows = online.map { client in
             HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
                 label: Self.displayName(displayName: client.displayName, atemId: client.atemId, fallbackId: client.id),
@@ -85,6 +101,7 @@ enum AtemClientListModel {
                 label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id),
                 pairing: pairing(host))
         }
+        rows = rows.map(counted)
         return rows.sorted {
             // A host whose status isn't known yet sorts with the offline ones.
             let ranks = [$0, $1].map { $0.status?.rank ?? RemoteHostStatus.offline.rank }
@@ -113,17 +130,19 @@ enum AtemClientListModel {
 struct ConnectionsView: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
+    var onPairHost: () -> Void = {}
     /// Which client's agents are shown on the right panel.
     @State private var selectedClientId: String?
 
     var body: some View {
         HSplitView {
-            ClientListPanel(hubManager: hubManager, selectedClientId: $selectedClientId)
+            ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox,
+                selectedClientId: $selectedClientId, onPairHost: onPairHost)
                 .frame(minWidth: 230, maxWidth: 310)
 
             Group {
                 if let opened = terminal.opened, opened.clientID == selectedClientId {
-                    AgentPageView(hub: hubManager, terminal: terminal, opened: opened)
+                    AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, opened: opened)
                 } else {
                     AgentListPanel(hubManager: hubManager, clientId: selectedClientId,
                         onOpenAgent: { client, agent in terminal.open(clientId: client, agent: agent) })
@@ -181,7 +200,9 @@ struct ConnectionsView: View {
 
 private struct ClientListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var inbox: ApprovalInbox
     @Binding var selectedClientId: String?
+    let onPairHost: () -> Void
 
     private var rows: [AtemClientListModel.HostRow] {
         AtemClientListModel.hostRows(
@@ -189,6 +210,9 @@ private struct ClientListPanel: View {
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName,
             pairedOn: hubManager.pairedOnLabel(host:),
+            agents: { id in
+                ((hubManager.agentsByClientId[id] ?? []).filter(\.isRunning).count, inbox.waitingAgents(sourceID: id).count)
+            },
             status: hubManager.hostStatus(clientID:))
     }
 
@@ -240,6 +264,13 @@ private struct ClientListPanel: View {
                     .padding(.vertical, 4)
                 }
             }
+
+            Divider()
+            Button(action: onPairHost) {
+                Label("Pair Host…", systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .padding(10)
+            .help("Enter the code that atem pair shows on the host")
         }
         .background(Color(NSColor.windowBackgroundColor))
     }
@@ -301,13 +332,25 @@ private struct HostRowView: View {
                             .background(Color.accentColor.opacity(0.15))
                             .cornerRadius(3)
                     }
+                    if let count = row.count {
+                        // On the name's line, so the status under it keeps the row's width.
+                        Spacer(minLength: 4)
+                        let tint: Color = row.waiting > 0 ? .orange : .secondary
+                        Text(count)
+                            .font(.caption2)
+                            .fontWeight(row.waiting > 0 ? .semibold : .regular)
+                            .foregroundColor(tint)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(tint.opacity(0.14), in: Capsule())
+                            .fixedSize()
+                            .help(row.waiting > 0 ? "An agent on this host waits for your approval" : "Agents running on this host")
+                    }
                 }
                 Text(row.detail)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onTogglePin {
                 Button(action: onTogglePin) {

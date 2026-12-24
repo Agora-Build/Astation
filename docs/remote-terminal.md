@@ -28,7 +28,9 @@ page addresses its own original session.
 
 ## Open and control
 
-1. Open **Tools > Agents** and select the online host.
+1. Open **Tools > Agents** and select the online host. A connected host's row
+   shows how many agents it runs, or that one needs you. **Pair Host…**, under
+   the list, adds a host.
 2. Click its agent. The agent's page opens in the same window, with **Chat**,
    **Tasks** and **Terminal**. The back button returns to the host's agents.
 3. Choose **Terminal**. It shows the agent's current screen without taking
@@ -46,6 +48,12 @@ and sends a prompt from the field at the bottom. If another controller holds
 the session, Send asks before taking over. **Tasks** shows the requests this
 Mac sent to the agent with their receipts, tasks that need a decision, and
 receipt lookup by ID. The terminal keeps running behind the other two.
+
+When the agent asks to use a tool, the request appears in its Chat, above the
+message field, with **Allow Once**, **Always Allow for This Agent** (when the
+agent offers a rule) and **Deny**. Answering needs no control of the terminal.
+Approval Notifications still lists every request, with the saved rules and a
+reason for a denial.
 
 Control expires after 15 seconds without renewal; Astation renews every five
 seconds. Local input on the host takes priority and revokes remote control.

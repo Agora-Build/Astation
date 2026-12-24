@@ -9,8 +9,14 @@ struct AgentPageView: View {
 
     @ObservedObject var hub: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
+    @ObservedObject var inbox: ApprovalInbox
     let opened: AgentTerminalController.Opened
     @State private var tab = Tab.chat
+
+    /// What this agent asks the owner to allow, oldest first.
+    private var approvals: [ApprovalInboxEntry] {
+        terminal.session.map { inbox.pending(sourceID: $0.clientID, target: $0.target) } ?? []
+    }
 
     /// The agent as the host lists it now; nil once the host no longer does.
     private var agent: AtemAgentInfo? {
@@ -42,6 +48,14 @@ struct AgentPageView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
                         if tab == .chat {
+                            let approvals = approvals
+                            if !approvals.isEmpty {
+                                VStack(spacing: 8) {
+                                    ForEach(approvals) { ApprovalRequestCard(entry: $0, inbox: inbox, inChat: true) }
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 10)
+                            }
                             Divider()
                             composer
                         }

@@ -7,9 +7,10 @@ class AgentsWindowController: NSWindowController {
     private var terminal: AgentTerminalController?
     private weak var hubManager: AstationHubManager?
 
-    convenience init(hubManager: AstationHubManager) {
+    convenience init(hubManager: AstationHubManager, pairHost: @escaping @MainActor () -> Void = {}) {
         let terminal = AgentTerminalController(hubManager: hubManager)
-        let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal))
+        let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal,
+            onPairHost: { MainActor.assumeIsolated(pairHost) }))
 
         let window = NSWindow(contentViewController: host)
         window.title = "Agents"

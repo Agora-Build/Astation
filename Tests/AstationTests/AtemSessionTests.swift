@@ -646,6 +646,32 @@ final class AtemApprovalTests: XCTestCase {
         XCTAssertEqual(alerts, 1)
     }
 
+    func testAnAgentsChatListsOnlyItsOwnWaitingRequests() throws {
+        let f = SessionFixture(); try f.ready()
+        let inbox = ApprovalInbox()
+        let request = try f.approval()
+        inbox.sync(sourceID: "host", client: f.client, host: "Genie")
+        XCTAssertEqual(inbox.pending(sourceID: "host", target: f.target).map(\.request), [request])
+        XCTAssertEqual(inbox.waitingAgents(sourceID: "host"), [sessionID])
+        XCTAssertTrue(inbox.pending(sourceID: "other", target: f.target).isEmpty, "another host's agent")
+        XCTAssertTrue(inbox.waitingAgents(sourceID: "other").isEmpty)
+        let restarted = AtemSessionTarget(account_id: f.target.account_id, atem_device_id: f.target.atem_device_id,
+            host_trust_gen: f.target.host_trust_gen, session_id: sessionID, process_gen: "99999999-9999-4999-8999-999999999999")
+        XCTAssertTrue(inbox.pending(sourceID: "host", target: restarted).isEmpty, "the same agent's next process")
+
+        try f.closeApproval(request.approval_id)
+        inbox.sync(sourceID: "host", client: f.client, host: "Genie")
+        XCTAssertTrue(inbox.pending(sourceID: "host", target: f.target).isEmpty, "an answered request leaves the chat")
+        XCTAssertTrue(inbox.waitingAgents(sourceID: "host").isEmpty)
+    }
+
+    func testAlwaysAllowIsCalledThisAgentsOnlyForARuleThatEndsWithIt() {
+        let rule = AtemApprovalRule(rule_id: "rule-1", label: "npm test", scope: "session")
+        XCTAssertEqual(ApprovalRequestCard.alwaysTitle([rule]), "Always Allow for This Agent")
+        XCTAssertEqual(ApprovalRequestCard.alwaysTitle([rule, AtemApprovalRule(rule_id: "rule-2", label: "npm", scope: "project")]),
+            "Always Allow…")
+    }
+
     func testResolvedBeforeOpenAndViewOnlyAndWrongProcessNeverCreateActionableRequests() throws {
         let closed = SessionFixture(); try closed.ready()
         try closed.closeApproval(id)

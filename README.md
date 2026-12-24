@@ -11,7 +11,8 @@ need Developer ID signing, an authorized distribution profile and notarization.
 See [release readiness and setup](docs/releases.md); personal-team local signing
 is available for local verification.
 
-The approval inbox reads pending requests from the authenticated r9 session.
+An agent's approval requests show in its Chat in the Agents window and in
+Approval Notifications; both read them from the authenticated r9 session.
 For offline push delivery and provider setup, see
 [notification provisioning and current limits](docs/push-notifications.md).
 

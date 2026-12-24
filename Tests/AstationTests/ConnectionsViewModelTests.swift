@@ -108,6 +108,25 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(AtemClientListModel.summary([]), "no hosts")
     }
 
+    func testAConnectedHostCountsItsAgentsAndPutsWhatNeedsTheOwnerFirst() {
+        let statuses: [String: RemoteHostStatus] = ["station-busy": .connected, "station-asks": .connected,
+            "station-idle": .connected, "station-away": .available]
+        let counts: [String: (running: Int, waiting: Int)] = ["station-busy": (2, 0), "station-asks": (3, 1),
+            "station-idle": (0, 0), "station-away": (4, 2)]
+        let rows = AtemClientListModel.hostRows(online: [], listed: ["busy", "asks", "idle", "away"],
+            agents: { counts[$0] ?? (0, 0) }, status: { statuses[$0] })
+        let count = Dictionary(uniqueKeysWithValues: rows.map { ($0.atemId, $0.count) })
+        XCTAssertEqual(count["busy"], "2 agents")
+        XCTAssertEqual(count["asks"], "1 needs you")
+        XCTAssertEqual(count["idle"], .some(nil), "no agents, no count")
+        XCTAssertEqual(count["away"], .some(nil), "a host with no open session says nothing about its agents")
+        var row = AtemClientListModel.HostRow(atemId: "a", clientID: "a", label: "A", status: .connected)
+        row.agents = 1
+        XCTAssertEqual(row.count, "1 agent")
+        row.waiting = 2
+        XCTAssertEqual(row.count, "2 need you")
+    }
+
     func testAHostNotOnTheListIsShownOnlyWhileLinked() {
         let rows = AtemClientListModel.hostRows(online: [], listed: [], status: { _ in .available })
         XCTAssertTrue(rows.isEmpty, "Old pairings off the device list aren't shown")

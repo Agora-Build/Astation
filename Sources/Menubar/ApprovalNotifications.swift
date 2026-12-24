@@ -7,7 +7,7 @@ import UserNotifications
 /// OS delivery and registration only. Opening a hint hands off to authenticated
 /// host catch-up; this delegate has no operation that can acquire or approve.
 final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
-    let inbox = ApprovalInbox()
+    let inbox: ApprovalInbox
     @Published private(set) var inAppEnabled: Bool
     @Published private(set) var pushEnabled: Bool
     @Published private(set) var pushStatus: String
@@ -41,11 +41,13 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     var openManagerRequests: (() -> Void)?
     var supportsPush: Bool { pushPlatform != nil }
 
-    init(defaults: UserDefaults = .standard, platform: ApprovalPushPlatform? = ApprovalNotifications.platform,
+    init(inbox: ApprovalInbox = ApprovalInbox(), defaults: UserDefaults = .standard,
+         platform: ApprovalPushPlatform? = ApprovalNotifications.platform,
          register: @escaping (ApprovalPushRegistration) -> Void,
          unregister: @escaping (ApprovalPushPlatform) -> Void, open: @escaping (ApprovalPushHint) -> Void,
          verifyPush: @escaping @MainActor ([AnyHashable: Any], Bool) -> ApprovalPushHint? = { _, _ in nil },
          outcomePush: @escaping @MainActor ([AnyHashable: Any], Bool) -> Bool = { _, _ in false }) {
+        self.inbox = inbox
         self.defaults = defaults
         pushPlatform = platform
         inAppEnabled = defaults.object(forKey: inAppKey) as? Bool ?? true

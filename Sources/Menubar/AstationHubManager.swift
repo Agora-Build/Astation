@@ -1228,6 +1228,8 @@ class AstationHubManager: ObservableObject {
     var sessionMessageHandler: ((AtemSessionMessage, RemoteTerminalConnection) -> Void)?
     var sessionStateDidChange: ((String) -> Void)?
     var approvalSessionDidChange: ((String, AtemSessionClient, String) -> Void)?
+    /// Approval requests from the hosts' agents: the Agents window and Approval Notifications both read it.
+    let approvalInbox = ApprovalInbox()
     private var approvalPushRegistration: ApprovalPushRegistration?
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
