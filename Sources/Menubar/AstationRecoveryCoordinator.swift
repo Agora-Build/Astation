@@ -2481,7 +2481,8 @@ final class AstationRecoveryCoordinator {
     }
 
     /// Sends the saved removal or access change and settles its draft. Signs only a draft the owner confirmed in this
-    /// call. True once the list shows the change; false when the signed draft lost its place, kept as evidence.
+    /// call. True once the list shows the change; false when the signed draft lost its place, kept as evidence,
+    /// or when the list no longer shows the access it gave.
     private func sendDeviceRemoval(_ removal: DeviceRemoval, confirmedAt: UInt64?, current: () -> Bool) async throws -> Bool {
         guard let checkpoint = saved.publication, removal.stationOrigin == relayURL,
               try removal.genesisHash == currentKit()?.genesisHash else { throw RemoteRecoveryError.requiresReview }
@@ -2494,7 +2495,8 @@ final class AstationRecoveryCoordinator {
         guard current() else { throw RemoteChannelError.staleLink }
         if try Self.holds(latest, removal.bodyJSON) || removal.done(in: latest) {
             try clearDeviceRemoval(removal, settled: latest)
-            return true
+            // A stored access change can be replaced by another manager's before this Mac reads the list again.
+            return removal.roles == nil || removal.done(in: latest)
         }
         // Settled above even if this Mac stopped managing meanwhile; only a write needs the role.
         try requireRemovingManager(latest, access: removal.roles != nil)
