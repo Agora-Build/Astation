@@ -207,28 +207,6 @@ class SessionStore {
         }
     }
 
-    /// Remove every local pairing before changing this Mac to another
-    /// Astation identity. This is synchronous so quitting cannot leave old
-    /// bearer tokens on disk under the restored account.
-    func deleteAll() throws {
-        let removedIds = try queue.sync(flags: .barrier) { () throws -> [String] in
-            let previous = sessions
-            let ids = Array(previous.keys)
-            sessions.removeAll()
-            do {
-                try persistToDisk()
-                return ids
-            } catch {
-                sessions = previous
-                throw error
-            }
-        }
-        if !removedIds.isEmpty {
-            Log.info("🗑️ Deleted all \(removedIds.count) paired device session(s)")
-            notifyRemoved(removedIds)
-        }
-    }
-
     /// Get session info if valid.
     func get(sessionId: String) -> SessionInfo? {
         return queue.sync {

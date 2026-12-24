@@ -506,7 +506,6 @@ mod tests {
             bus.replicas.lock().unwrap().insert(replica.into(), tx);
             tasks.push(hub.spawn_bus_dispatcher(
                 identity.clone(),
-                crate::voice_session::ReplyWaiters::default(),
                 rx,
             ));
             hubs.push(hub);
@@ -572,7 +571,6 @@ mod tests {
             bus.replicas.lock().unwrap().insert(replica.into(), tx);
             tasks.push(hub.spawn_bus_dispatcher(
                 Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
-                crate::voice_session::ReplyWaiters::default(),
                 rx,
             ));
             hubs.push(hub);

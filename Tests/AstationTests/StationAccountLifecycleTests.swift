@@ -127,7 +127,6 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         let sessions = SessionStore(storageURL: directory.appendingPathComponent("sessions"))
         _ = sessions.createTest(id: "retained-pairing", hostname: "test", lastActivity: Date())
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso")),
             relayIdentityKeyManager: keyManager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()),
             makeIdentityRelayTask: { [weak self] url in
@@ -328,7 +327,6 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         let socket = try await connected(fixture)
         socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
         try await fixture.hub.prepareAccountSecurityAccess()
-        XCTAssertNil(fixture.hub.sessionStore.load(), "Only Agora.Build login is present")
         var agentTargets: [String] = []
         fixture.hub.sendHandler = { _, clientID in agentTargets.append(clientID) }
         fixture.hub.connectToRelay(code: "ABCD-2345")

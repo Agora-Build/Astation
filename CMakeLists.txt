@@ -239,7 +239,7 @@ if(BUILD_TESTING)
     add_test(NAME astation_core_token_tests COMMAND astation_core_token_tests)
 
     add_executable(astation_core_screen_capture_tests
-        core/tests/screen_capture_selection_test.cpp
+        core/tests/screen_capture_test.cpp
     )
     target_link_libraries(astation_core_screen_capture_tests PRIVATE astation_core)
     target_include_directories(astation_core_screen_capture_tests PRIVATE core/include)

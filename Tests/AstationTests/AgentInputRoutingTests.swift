@@ -60,18 +60,6 @@ final class AgentInputRoutingTests: XCTestCase {
         XCTAssertTrue(f.sent.isEmpty)
     }
 
-    func testFinalVoiceInputRequiresScopedControllerAndPartialInputDoesNothing() throws {
-        let f = try ScopedInputFixture()
-        f.hub.pinnedClientId = "direct-two"
-        var captured: [String] = []
-        f.hub.remoteAgentInputHandler = { _, _, kind, value in captured.append(kind + ":" + value); return true }
-        f.hub.sendVoiceCommand(text: "partial", isFinal: false)
-        XCTAssertTrue(captured.isEmpty)
-        f.hub.sendVoiceCommand(text: "finished", isFinal: true)
-        XCTAssertEqual(captured, ["text:finished"])
-        XCTAssertTrue(f.sent.isEmpty)
-    }
-
     func testOfflineExplicitTargetDoesNotFallbackToAnotherHost() throws {
         let f = try ScopedInputFixture()
         var invoked = false
@@ -103,7 +91,6 @@ private final class ScopedInputFixture {
                 expectedSigningKey: keys.signPub, keys: nil)
         }
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
-            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso.enc")),
             atemE2EIdentity: identity, sessionJournal: AtemSessionJournal())
         hub.connectedClients = ["direct-one", "direct-two"].map { clientId in
             let session = sessions.create(hostname: "Host", atemId: "host")

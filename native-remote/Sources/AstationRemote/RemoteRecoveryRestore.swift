@@ -230,10 +230,6 @@ public final class RemoteRecoveryRestore {
         return keys
     }
 
-    public func verifiedEntries() throws -> [String] {
-        try verifiedLog().entries()
-    }
-
     public func verifiedLog() throws -> MembershipLog {
         try available()
         guard confirmed, let log = core.log() else { throw RemoteChannelError.notReady }

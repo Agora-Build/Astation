@@ -2,7 +2,6 @@ import Foundation
 
 enum StationRelayURL {
     static let builtInBase = AccountServerEnvironment.buildDefault.stationURL
-    static let builtInHost = URL(string: builtInBase)!.host!
 
     static func selectedBase(saved: String?, environmentOverride: String?) -> String {
         for value in [environmentOverride, saved] {

@@ -162,9 +162,9 @@ never forwards them to Atems.
      code, late answer, no answer in 10 s (pending sockets), or the database
      is unavailable while registering a new key. The socket is then closed.
 4. Only after `registered`/`verified`, Astation → relay:
-   `{"type":"relaySessions","sessions":["<session_id>", …]}` (full resync;
-   bindings become exactly this set; at most 1000 ids),
-   `{"type":"relayBind","session_id":"<id>"}`,
+   `{"type":"relaySessions","sessions":["<session_id>", …],"hosts":{"<session_id>":{"host":"<atem_device_id>","genesis":"<device list>"}, …}}`
+   (full resync; bindings become exactly this set; at most 1000 ids),
+   `{"type":"relayBind","session_id":"<id>","host":"<atem_device_id>","genesis":"<device list>"}`,
    `{"type":"relayUnbind","session_id":"<id>"}`.
    Relay → Astation acks (clients only need `ok`):
    - `{"type":"relayAck","for":"relayBind","ok":true}` (same for `relayUnbind`,
@@ -176,11 +176,11 @@ never forwards them to Atems.
      chars, or anything but visible ASCII), `relayBind` of a session bound to another
      Astation, or an identity-store error. Nothing is changed.
 
-Connection states: with no key registered for the code the socket owns the
-room at once (**legacy mode**: relays as before, cannot bind). With a key
-registered it is **pending** — no room ownership, no Atem traffic or
-`relay_event` notifications — until it verifies, then it replaces the room
-owner. A socket also goes pending when the room already has a verified owner,
+Connection states: every socket is **pending** — no room ownership, no Atem
+traffic or `relay_event` notifications — until it registers the room's key
+(trust on first use) or proves the registered one, then it replaces the room
+owner. The one exception is a short-lived API-created pairing room: its
+joiner owns it at once but cannot bind. A socket also goes pending when the room already has a verified owner,
 even if this replica's key cache doesn't know the key yet (the room directory
 is authoritative); its proof is then checked against the database. Registered keys are cached in memory (loaded at startup, written
 through on registration): connects do no database I/O and a cached key
@@ -303,7 +303,7 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `PUBLIC_BASE_URL` | _(unset)_ | Public base URL used for generated session links (recommended in production) |
 | `PORT` | `3000` | Server port |
 | `RUST_LOG` | `info` | Log level (error, warn, info, debug, trace) |
-| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, pairing/OTP, voice and RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
+| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, pairing/OTP and RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
 | `RELAY_WS_MAX_PER_IP` | `200` | Concurrent `/ws` connections allowed per client IP on each replica; over it the upgrade gets `429`. Raise it for load tests that open many sockets from one machine. Blank means unset (default `200`); any other value that isn't a positive integer exits 1 at startup. |
 | `RELAY_REPLICAS_EXPECTED` | `1` | How many relay replicas the deployment runs. Above 1 without `REDIS_URL`, the relay refuses to start (exit 1); a value that isn't a positive integer also exits 1. |
 | `DATABASE_URL` | _(unset)_ | Postgres connection string shared by **vault**, **knowledge sync (Atem Memory)**, **relay identity**, and optional Agora account grouping (e.g. `postgres://vault:vault@localhost:5432/vault`), one pool for all. When unset, all fall back to **in-memory** (non-durable: bindings, registered keys, and account groups are lost on restart) and log a warning. Migrations in `migrations/` run automatically at startup. |
@@ -334,8 +334,8 @@ identity rows/data are preserved; no accounts are relabeled or merged.
 `custom_station_required`. A custom origin returns `station_ai_unavailable`
 until authenticated provisioning/native approval/runtime work is delivered.
 An origin-control proof alone does not enable the module.
-The legacy session-ID-only `/api/llm/chat` and `/api/voice-sessions` bridge is
-also closed. The new assistant must use its scoped active-session contract;
+The legacy `/api/llm/chat` and `/api/voice-sessions` routes are refused; the
+voice bridge behind them has been removed. The new assistant must use its scoped active-session contract;
 there is no unauthenticated bridge fallback. RTC sharing routes are unchanged.
 
 **Production:**

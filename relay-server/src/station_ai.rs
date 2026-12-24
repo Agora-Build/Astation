@@ -217,17 +217,7 @@ mod tests {
 
     #[tokio::test]
     async fn production_router_cannot_use_the_legacy_bridge_to_store_or_read_agent_content() {
-        let state = crate::tests::test_state();
-        state
-            .voice_sessions
-            .create(
-                "private-session".into(),
-                "private-host".into(),
-                "private-channel".into(),
-            )
-            .await
-            .unwrap();
-        let app = crate::router(state.clone());
+        let app = crate::router(crate::tests::test_state());
         for path in [
             "/api/llm/chat?session_id=private-session",
             "/api/voice-sessions/response",
@@ -248,15 +238,6 @@ mod tests {
                     && !body.contains("private prompt")
             );
         }
-        let session = state
-            .voice_sessions
-            .get("private-session")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.request_count, 0);
-        assert!(session.get_accumulated_text().is_empty());
-        assert!(session.response.is_none());
     }
 
     #[tokio::test]

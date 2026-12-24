@@ -18,7 +18,6 @@ import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.KeyGrantWire
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.LogHead
-import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.ProviderException
@@ -108,8 +107,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
          */
         suspend fun bridge(log: MembershipLog, take: (handing: String?, bridges: List<MobileCustodyBridge>) -> MobileCustodyReceipt):
             MobileCustodyReceipt? = null
-        /** A verified hint about a task this phone sent. */
-        fun taskHinted(hint: MobileTaskHint)
         /** Every account key this phone holds, by kid (K rotation v2). The caller clears them. */
         suspend fun accountKeys(scope: Scope): Map<String, ByteArray> = emptyMap()
         /** Where K rotation v2's book is kept; it holds no plain key. Null leaves keys out. */
@@ -169,7 +166,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
 
     private class Session(val scope: Scope, val keys: MobileCustodyKeys, val custodian: MobileCustodian, val station: MobileCustodyStationApi) {
         val hints = MobileUnlockHints(scope.device, MobileCustodyKeys.ENC, keys)
-        val tasks = MobileTaskHints(scope.device, MobileCustodyKeys.ENC, keys)
         lateinit var flow: MobileUnlockCustodian
         /** Home links with an unlock on them, by link key. */
         val links = mutableMapOf<String, String>()
@@ -294,7 +290,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val session = current() ?: return POLL_MS
         takeBridge(session)
         val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
-        readTaskHints(session, log)
         if (this.session !== session || custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
         val next = try {
             val hints = session.station.unlockHints(session.scope.genesis, session.scope.device)
@@ -328,20 +323,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                 val again = try { env.rotateKeys() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
                 if (again && this@MobileCustody.session === session) rotationAt = 0
             }
-        }
-    }
-
-    /** Task hints are read by any control member, custodian or not; a failure waits for the next poll. */
-    private suspend fun readTaskHints(session: Session, log: MembershipLog) {
-        val member = log.member(session.scope.device) ?: return
-        if (member.status != MemberStatusKind.ACTIVE || "control" !in member.roles) return
-        val hints = try { session.station.taskHints(session.scope.genesis, session.scope.device) }
-            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
-        for (json in hints) {
-            if (this.session !== session) return
-            val hint = try { env.withKeys(session.keys) { session.tasks.receive(json, log, env.wall().toULong()) } }
-                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-            if (hint != null) env.taskHinted(hint)
         }
     }
 

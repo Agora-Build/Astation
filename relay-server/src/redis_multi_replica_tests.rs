@@ -149,7 +149,7 @@ struct Replica {
     ws: String,
     proxy: CutProxy,
     server: JoinHandle<()>,
-    /// The 60 s sweeps `main` runs (sessions, rooms, RTC, voice).
+    /// The 60 s sweeps `main` runs (sessions, rooms, RTC).
     upkeep: Vec<(&'static str, JoinHandle<()>)>,
 }
 
@@ -203,7 +203,6 @@ async fn start_replica(shared: &Shared) -> Replica {
         &cluster.relay,
         &cluster.sessions,
         &cluster.rtc_sessions,
-        &cluster.voice_sessions,
         &shared.accounts,
     );
     let state = AppState {
@@ -211,7 +210,6 @@ async fn start_replica(shared: &Shared) -> Replica {
         sessions: cluster.sessions.clone(),
         relay: cluster.relay.clone(),
         rtc_sessions: cluster.rtc_sessions.clone(),
-        voice_sessions: cluster.voice_sessions.clone(),
         vault: shared.vault.clone(),
         knowledge: shared.knowledge.clone(),
         identity: shared.identity.clone(),
@@ -597,72 +595,12 @@ async fn redis_pairing_session_create_grant_poll_and_websocket_across_replicas()
     assert!(seen, "replica 1 sees the Atem that connected to replica 2");
 }
 
-async fn voice_session(replica: &Replica) -> String {
-    let id = uuid::Uuid::new_v4().to_string();
-    replica.state.voice_sessions.create(id.clone(), "atem-v".into(), "ch".into()).await.unwrap();
-    id
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
-async fn redis_voice_wait_on_one_replica_is_answered_on_the_other() {
-    use crate::voice_session::WaitOutcome;
-
-    let _guard = REDIS_LOCK.lock().await;
-    let (_shared, one, two) = two_replicas().await;
-
-    // Exercise the store directly: the legacy HTTP bridge is closed.
-    let id = voice_session(&one).await;
-    assert_eq!(one.state.voice_sessions.trigger(&id).await.unwrap(), Some(String::new()));
-    let waiting = tokio::spawn({
-        let store = one.state.voice_sessions.clone();
-        let id = id.clone();
-        async move { store.wait_reply(&id, Duration::from_secs(5)).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let answered = std::time::Instant::now();
-    assert_eq!(two.state.voice_sessions.set_response(&id, "done on two".into()).await.unwrap(), Some(()));
-    assert_eq!(waiting.await.unwrap().unwrap(), WaitOutcome::Reply("done on two".into()));
-    // Woken by replica 2's publish, not by the 1 s re-read of :reply (which
-    // would land at least 700 ms after the answer).
-    assert!(answered.elapsed() < Duration::from_millis(500), "woken after {:?}", answered.elapsed());
-
-    // The answer arrives before anyone waits.
-    let early = voice_session(&one).await;
-    assert_eq!(one.state.voice_sessions.trigger(&early).await.unwrap(), Some(String::new()));
-    assert_eq!(two.state.voice_sessions.set_response(&early, "early".into()).await.unwrap(), Some(()));
-    // Let replica 2's publish reach replica 1 and find no waiter there, so
-    // only the stored answer can satisfy the wait below.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let started = std::time::Instant::now();
-    assert_eq!(
-        one.state.voice_sessions.wait_reply(&early, Duration::from_secs(5)).await.unwrap(),
-        WaitOutcome::Reply("early".to_string())
-    );
-    // Found by the read before waiting, not by the 1 s re-read.
-    assert!(started.elapsed() < Duration::from_millis(500), "found after {:?}", started.elapsed());
-    // Nobody answers: the store wait ends at its deadline.
-    let silent = voice_session(&one).await;
-    assert_eq!(one.state.voice_sessions.trigger(&silent).await.unwrap(), Some(String::new()));
-    let started = std::time::Instant::now();
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
-        one.state.voice_sessions.wait_reply(&silent, Duration::from_secs(1)),
-    )
-    .await
-    .expect("the wait ends at its deadline");
-    assert_eq!(outcome.unwrap(), WaitOutcome::TimedOut);
-    assert!(started.elapsed() >= Duration::from_millis(950), "gave up after {:?}", started.elapsed());
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn redis_legacy_voice_bridge_stays_closed_across_replicas_and_outages() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
-    let id = voice_session(&one).await;
-    one.state.voice_sessions.add_transcription(&id, "private transcript".into()).await.unwrap().unwrap();
-    one.state.voice_sessions.set_response(&id, "private response".into()).await.unwrap().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
 
     for outage in [false, true] {
         if outage {
@@ -689,16 +627,11 @@ async fn redis_legacy_voice_bridge_stays_closed_across_replicas_and_outages() {
                 assert_eq!(body["error"]["code"], "custom_station_required");
                 assert_eq!(body["admission_enabled"], false);
                 let response = body.to_string();
-                for private in [&id, "private transcript", "private response", "injected response", "injected prompt"] {
+                for private in [&id, "injected response", "injected prompt"] {
                     assert!(!response.contains(private), "legacy route disclosed private content");
                 }
             }
         }
-        let retained = two.state.voice_sessions.get(&id).await.unwrap().unwrap();
-        assert_eq!(retained.get_accumulated_text(), "private transcript");
-        assert_eq!(retained.response.as_deref(), Some("private response"));
-        assert_eq!(retained.request_count, 0);
-        assert_eq!(two.state.voice_sessions.list_session_ids().await.unwrap(), vec![id.clone()]);
     }
 }
 

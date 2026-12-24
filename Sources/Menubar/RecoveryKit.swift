@@ -8,17 +8,6 @@ import Darwin
 enum RecoveryKit {
     static let idPrefix = "astation-"
 
-    /// `astation-` followed by a UUID, the form `AstationIdentity` generates.
-    static func canonicalAstationId(_ id: String) -> String? {
-        guard id.lowercased().hasPrefix(idPrefix),
-              let uuid = UUID(uuidString: String(id.dropFirst(idPrefix.count))) else { return nil }
-        return "\(idPrefix)\(uuid.uuidString)"
-    }
-
-    static func isValidAstationId(_ id: String) -> Bool {
-        canonicalAstationId(id) != nil
-    }
-
     /// Writes sensitive recovery material and fails closed if the resulting
     /// file cannot be restricted to the current user.
     static func save(_ text: String, to url: URL) throws {

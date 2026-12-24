@@ -2,7 +2,8 @@
 
 Status: design, approved in discussion 2026-09-30. Steps 1–5 built
 (`feat/relay-multi-replica`); step 6 (10k+ readiness): bounded send queues
-built, the rest not yet.
+built, the rest not yet. Voice sessions and their Redis keys and reply
+channel were removed on 2026-12-23; the voice rows below are historical.
 Operations: `DEPLOY.md`, "Relay replicas and Valkey".
 
 ## Goal

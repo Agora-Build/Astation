@@ -378,10 +378,6 @@ internal class MobileDeviceIdentity private constructor(
     fun recentChats(station: String, genesis: String): List<MobileRecentChat> {
         val data = checkpoint(lastChatSlot(station, genesis), null) ?: return emptyList()
         if (data.length() == 0) return emptyList()
-        if (!data.has("chats")) {
-            val target = MobileChatTarget.read(data)
-            return listOf(MobileRecentChat(target, target.session, "", 0))
-        }
         val rows = data.getJSONArray("chats")
         require(rows.length() <= MobileRecentChat.limit)
         return List(rows.length()) { MobileRecentChat.read(rows.getJSONObject(it)) }.also { chats ->

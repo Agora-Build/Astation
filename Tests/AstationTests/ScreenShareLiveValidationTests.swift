@@ -13,23 +13,19 @@ final class ScreenShareLiveValidationTests: XCTestCase {
         guard CGPreflightScreenCaptureAccess() else {
             throw XCTSkip("Screen Recording permission is required for the test runner.")
         }
-        guard let session = SsoSessionStore().load(), !session.needsRefresh() else {
-            throw XCTSkip("Sign in to Astation before running the live check.")
+        let environment = ProcessInfo.processInfo.environment
+        guard let appId = environment["ASTATION_SCREEN_SHARE_APP_ID"], !appId.isEmpty,
+              let certificate = environment["ASTATION_SCREEN_SHARE_APP_CERTIFICATE"], !certificate.isEmpty else {
+            throw XCTSkip("Set ASTATION_SCREEN_SHARE_APP_ID and ASTATION_SCREEN_SHARE_APP_CERTIFICATE for the live check.")
         }
-        var request = URLRequest(url: URL(string: "\(SsoConfig.currentBffUrl)/api/cli/v1/projects")!)
-        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        let projects = try JSONDecoder().decode(BffProjectsEnvelope.self, from: data)
-        let project = try XCTUnwrap(projects.items.first(where: { !($0.signKey ?? "").isEmpty }))
         let channel = "astation-screen-check-\(UUID().uuidString.prefix(8))"
         let tokenPointer = try XCTUnwrap(astation_rtc_build_token(
-            project.appId, project.signKey!, channel, 0, 1, 120, 120
+            appId, certificate, channel, 0, 1, 120, 120
         ))
         let token = String(cString: tokenPointer)
         astation_token_free(tokenPointer)
         let configuration: [String: Any] = [
-            "app_id": project.appId, "channel": channel, "token": token, "uid": 12345, "name": "Screen test"
+            "app_id": appId, "channel": channel, "token": token, "uid": 12345, "name": "Screen test"
         ]
         let configURL = URL(fileURLWithPath: "/private/tmp/astation-screen-share-live.json")
         try JSONSerialization.data(withJSONObject: configuration).write(to: configURL)
@@ -37,7 +33,7 @@ final class ScreenShareLiveValidationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: configURL) }
 
         let manager = RTCManager()
-        try manager.initialize(appId: project.appId)
+        try manager.initialize(appId: appId)
         manager.muteMic(true)
         defer { manager.leaveChannel() }
         let joined = expectation(description: "Agora channel joined")

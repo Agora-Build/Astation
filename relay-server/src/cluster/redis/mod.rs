@@ -9,7 +9,6 @@ pub mod presence;
 pub mod ratelimit;
 pub mod rtc;
 pub mod sessions;
-pub mod voice;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -30,7 +29,6 @@ use crate::identity_store::IdentityStore;
 use crate::relay::{HubParts, RelayHub};
 use crate::rtc_session::RtcSessionStore;
 use crate::session_store::SessionStore;
-use crate::voice_session::{ReplyWaiters, VoiceSessionStore};
 
 /// Bound on every Redis call, so a slow Redis can't stall a connect.
 pub const REDIS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -164,7 +162,6 @@ impl RedisConn {
 pub struct RedisCluster {
     pub relay: RelayHub,
     pub sessions: SessionStore,
-    pub voice_sessions: VoiceSessionStore,
     pub rtc_sessions: RtcSessionStore,
     pub health: presence::RedisHealth,
     /// Background tasks, named for the supervisor in `main`.
@@ -211,7 +208,7 @@ pub async fn connect_cluster(
 /// Build a replica on Redis around `keys` (already loaded by the caller):
 /// presence (one awaited refresh, so peers are known before serving), bus
 /// subscription with its self-heartbeat, the bus dispatcher, then the
-/// directory, sessions, voice, RTC and the shared rate limiter. Everything
+/// directory, sessions, RTC and the shared rate limiter. Everything
 /// is running when this returns, so the caller may start serving.
 pub async fn connect_cluster_with_keys(
     url: &str,
@@ -233,7 +230,6 @@ pub async fn connect_cluster_with_keys(
             return Err(error.into());
         }
     };
-    let waiters = ReplyWaiters::default();
     let directory: Arc<dyn RoomDirectory> = Arc::new(directory::RedisRoomDirectory::new(conn.clone()));
     let bus: Arc<dyn ReplicaBus> = Arc::new(bus);
     let rate_limiter: Arc<dyn SharedRateLimiter> = Arc::new(ratelimit::RedisRateLimiter::new(conn.clone()));
@@ -256,15 +252,11 @@ pub async fn connect_cluster_with_keys(
         auth_timeout,
         ws_limiter: crate::cluster::limits::WsConnLimiter::new(ws_max_per_ip),
     });
-    let dispatcher = relay.spawn_bus_dispatcher(identity, waiters.clone(), events);
+    let dispatcher = relay.spawn_bus_dispatcher(identity, events);
     let presence_task = health.spawn_refresh();
     tracing::info!("Relay replica {} joined the cluster", replica_id);
     Ok(RedisCluster {
         sessions: SessionStore::with_backend(Arc::new(sessions::RedisSessionBackend::new(conn.clone()))),
-        voice_sessions: VoiceSessionStore::with_backend(Arc::new(voice::RedisVoiceBackend::new(
-            conn.clone(),
-            waiters,
-        ))),
         rtc_sessions: RtcSessionStore::with_backend(Arc::new(rtc::RedisRtcBackend::new(conn))),
         relay,
         health,

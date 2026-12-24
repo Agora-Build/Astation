@@ -79,10 +79,8 @@ private final class PortalCacheStorage: AccountDataStorage {
     let stationStorage: PortalAccountStorage
     let auth: AstationAccountAuth
     let hub: AstationHubManager
-    let legacy: SsoSessionStore
     let subject: String
     let cacheStorage: PortalCacheStorage
-    let legacySession = SsoSession(accessToken: "agora-service", refreshToken: "agora-refresh", expiresAt: UInt64.max, loginId: "service")
     init(config: AccountServiceSettings, http: PortalHTTP, cacheStorage: PortalCacheStorage = PortalCacheStorage(),
          subject: String = "ab01234567890123456789012345", screenNotifications: NotificationCenter = NotificationCenter()) throws {
         self.subject = subject; self.cacheStorage = cacheStorage
@@ -98,10 +96,8 @@ private final class PortalCacheStorage: AccountDataStorage {
         let stationAuth = AstationAccountAuth(configuration: stationConfig, storage: stationStorage, http: http)
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        legacy = SsoSessionStore(storageURL: directory.appendingPathComponent("sso"))
-        try legacy.save(legacySession)
         hub = AstationHubManager(skipProjectLoad: true,
-            deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")), sessionStore: legacy,
+            deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")),
             atemE2EIdentity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()), sessionJournal: AtemSessionJournal(),
             screenNotifications: screenNotifications, portalSettings: config, portalAuth: auth, stationAuth: stationAuth, portalAPI: PortalAPIClient(http: http),
             projectCache: PortalProjectCache(storage: cacheStorage), accountDefaults: defaults)
@@ -340,7 +336,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         try await lockedReadWaitsForUnlock("retries outlived a successful read")
     }
 
-    func testAnUnlockRedrawsRemoteAccessChecksWithoutOpeningAChannel() async throws {
+    func testAnUnlockRedrawsRemoteAccessChecksAndOpensNothingWithoutAHost() async throws {
         let screen = NotificationCenter()
         let fixture = try PortalHubFixture(config: settings(), http: await linkedHTTP(), screenNotifications: screen)
         defer { fixture.cleanup() }
@@ -352,7 +348,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
         await waitUntil { terminalChanges > 0 }
         XCTAssertGreaterThan(redraws, before, "a host checked while locked is checked again")
-        XCTAssertTrue(fixture.hub.sessionStatusByClientId.isEmpty, "no session opens on its own")
+        XCTAssertTrue(fixture.hub.sessionStatusByClientId.isEmpty, "no connected host, no session")
     }
 
     func testAnUnlockDuringALockedReadStillRetries() async throws {
@@ -396,7 +392,6 @@ final class AccountServiceSettingsTests: XCTestCase {
             _ = try await fixture.hub.projectWithCertificate(id: "app1")
             let after = await http.requests()
             XCTAssertEqual(after.count, before.count)
-            XCTAssertEqual(fixture.legacy.load()?.accessToken, "agora-service")
         }
     }
 
@@ -710,7 +705,6 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertNil(try fixture.storage.read())
         XCTAssertNil(try fixture.stationStorage.read())
         XCTAssertNil(try fixture.cacheStorage.read())
-        XCTAssertEqual(fixture.legacy.load(), fixture.legacySession)
         let calls = await http.requests()
         XCTAssertFalse(calls.contains { $0.url?.path == "/api/v1/connections/agora/certificate" })
     }

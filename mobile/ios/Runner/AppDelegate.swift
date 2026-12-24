@@ -991,7 +991,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try (device ?? login.phoneEnrollment()).forgetRemovedDevice()
         return nil
       }
-    case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
     case "reviewStationOwnership", "stationOwnership", "changeStationOwnership":
       guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
             let epoch = args["context"] as? String, epoch == contextID, enrollment == nil,
@@ -1703,7 +1702,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private enum Destination: Equatable {
-    case setup, tasks, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, String?)
+    case setup, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, String?)
   }
 
   /// A short reason for a check that the screen retries; never the raw error.
@@ -1813,8 +1812,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
           let manager = try applicant.deviceInvitations()
           navigation.setViewControllers([screen, PhoneDeviceInvitationViewController(manager: manager, current: current)], animated: false)
-        } else {
-          navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
         }
       }
       enrollment = screen

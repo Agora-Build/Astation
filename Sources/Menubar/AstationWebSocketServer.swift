@@ -524,14 +524,6 @@ class AstationWebSocketServer {
             NetworkDebugLogger.logWebSocket(direction: "send", context: "local \(clientId)", message: text)
         }
     }
-    
-    func getConnectedClientsCount() -> Int {
-        guard let eventLoop = stateEventLoop else { return 0 }
-        if eventLoop.inEventLoop {
-            return connectedClients.count
-        }
-        return (try? eventLoop.submit { self.connectedClients.count }.wait()) ?? 0
-    }
 
     private func executeOnStateEventLoop(_ operation: @escaping () -> Void) {
         guard let eventLoop = stateEventLoop else { return }

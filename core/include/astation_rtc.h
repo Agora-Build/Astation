@@ -2,8 +2,6 @@
 
 #include <stdint.h>
 
-#include "astation_screen_capture.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -38,15 +36,6 @@ int astation_rtc_leave(AStationRtcEngine* engine);
 int astation_rtc_mute_mic(AStationRtcEngine* engine, int mute);
 int astation_rtc_push_microphone_audio(AStationRtcEngine* engine, const int16_t* samples, int count);
 int astation_rtc_set_noise_reduction(AStationRtcEngine* engine, int mode);
-int astation_rtc_enable_screen_share(AStationRtcEngine* engine, int display_id);
-int astation_rtc_enable_screen_share_region(AStationRtcEngine* engine,
-                                            int display_id,
-                                            int x,
-                                            int y,
-                                            int width,
-                                            int height);
-int astation_rtc_set_screen_share_exclude_window(AStationRtcEngine* engine,
-                                                 int64_t window_id);
 int astation_rtc_stop_screen_share(AStationRtcEngine* engine);
 // ScreenCaptureKit supplies native-resolution NV12 CVPixelBuffers and 48 kHz stereo PCM.
 int astation_rtc_start_external_screen_share(AStationRtcEngine* engine,
@@ -57,9 +46,6 @@ int astation_rtc_push_screen_video(AStationRtcEngine* engine, void* pixel_buffer
 int astation_rtc_push_screen_audio(AStationRtcEngine* engine, const int16_t* data,
                                     int samples_per_channel, int64_t timestamp_ms);
 int64_t astation_rtc_monotonic_time_ms(AStationRtcEngine* engine);
-int astation_rtc_get_screen_sources(AStationRtcEngine* engine,
-                                    AstationScreenSource* out_sources,
-                                    int max_count);
 int astation_rtc_set_token(AStationRtcEngine* engine, const char* token);
 int astation_rtc_renew_token(AStationRtcEngine* engine, const char* token);
 int astation_rtc_set_channel(AStationRtcEngine* engine, const char* channel, uint32_t uid);

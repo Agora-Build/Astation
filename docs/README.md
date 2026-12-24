@@ -19,7 +19,6 @@ work. Completed implementation checklists are available in Git history.
 | [Agent](agent-chat.md) | Offline browser preview and instructions for opening a live session in Astation |
 | [Stoa](stoa.md) | Browser meeting and screen-sharing app, existing links, and future agora.build destination |
 | [Screen sharing](screen-sharing.md) | ScreenCaptureKit capture, Agora publication, optional system audio, browser controls, and verification |
-| [SSO authentication design](sso-authentication.md) | Browser login, token refresh, encrypted session storage, and credential consumers |
 | [Unified agora.build identity](specs/2026-10-10-unified-agora-build-identity.md) | Proposed shared accounts for Astation, Atem, and Vox, provider linking, trust boundaries, and migration |
 | [Vault storage design](vault-storage.md) | Storage semantics, persistence, caller resolution, and concurrency boundaries |
 | [Device Authentication v2](specs/2026-07-21-device-authentication-v2.md) | Wire protocol shared with Atem and unresolved production blockers |

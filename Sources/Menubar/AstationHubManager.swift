@@ -33,9 +33,7 @@ class AstationHubManager: ObservableObject {
     }
     @Published var projects: [AgoraProject] = []
     @Published var selectedProject: AgoraProject?
-    @Published var isClaudeRunning = false
     @Published var startTime = Date()
-    @Published var voiceActive = false
     @Published var videoActive = false
 
     /// Agents reported by each Atem, keyed by clientId.
@@ -54,8 +52,6 @@ class AstationHubManager: ObservableObject {
     @MainActor private var pairingSession: NativePairingSession?
 
     private var hubStartTime = Date()
-    let sessionStore: SsoSessionStore
-    let tokenProvider: SsoTokenProvider
     private(set) var accountAuth: AstationAccountAuth
     private let makeStationAccountAuth: (AccountServiceSettings, String) throws -> AstationAccountAuth
     @MainActor private var stationAuthorizations: [String: AstationAccountAuth] = [:]
@@ -302,9 +298,7 @@ class AstationHubManager: ObservableObject {
     let rtcManager = RTCManager()
     let authGrantController = AuthGrantController()
     let deviceSessionStore: SessionStore
-    let timeSync = TimeSync()
     lazy var sessionLinkManager = SessionLinkManager(hubManager: self)
-    lazy var voiceCodingManager = VoiceCodingManager(hubManager: self)
     @Published var projectLoadError: String?
 
     /// Opaque handle to the C core engine (VAD + signaling pipeline).
@@ -383,7 +377,6 @@ class AstationHubManager: ObservableObject {
     }
     private let migrationContextLock = NSLock()
     private var directMigrationContexts: [String: MigrationContext] = [:]
-    private var directSessionContexts: [String: AtemSessionContext] = [:]
     let atemE2EIdentity: AtemE2EIdentity
     @MainActor private var accountRecovery: AstationRecoveryCoordinator? {
         didSet {
@@ -1231,7 +1224,6 @@ class AstationHubManager: ObservableObject {
     var sessionMessageHandler: ((AtemSessionMessage, RemoteTerminalConnection) -> Void)?
     var sessionStateDidChange: ((String) -> Void)?
     var approvalSessionDidChange: ((String, AtemSessionClient, String) -> Void)?
-    @Published private(set) var approvalPushRegistrationStatus: String?
     private var approvalPushRegistration: ApprovalPushRegistration?
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
@@ -1296,7 +1288,6 @@ class AstationHubManager: ObservableObject {
     init(
         skipProjectLoad: Bool = false,
         deviceSessionStore: SessionStore = SessionStore(),
-        sessionStore: SsoSessionStore = SsoSessionStore(),
         relayIdentityKeyManager: RelayIdentityKeyManager = RelayIdentityKeyManager(),
         relayIdentityRepairDefaults: UserDefaults = .standard,
         atemE2EIdentity: AtemE2EIdentity? = nil,
@@ -1340,7 +1331,6 @@ class AstationHubManager: ObservableObject {
         self.portalAPI = portalAPI
         self.projectCache = projectCache ?? portalSettings.map(PortalProjectCache.init(settings:))
         self.deviceSessionStore = deviceSessionStore
-        self.sessionStore = sessionStore
         self.makeIdentityRelayTask = makeIdentityRelayTask
         self.makePairingRelayTask = makePairingRelayTask
         self.workspaceNotifications = workspaceNotifications
@@ -1350,11 +1340,6 @@ class AstationHubManager: ObservableObject {
         self.relayIdentityRepairDefaults = relayIdentityRepairDefaults
         self.atemE2EIdentity = atemE2EIdentity ?? AtemE2EIdentity(storage: AtemIdentityKeychainStorage(astationId: AstationIdentity.shared.id))
         self.sessionJournal = sessionJournal
-        self.tokenProvider = SsoTokenProvider(
-            store: sessionStore,
-            refresher: SsoNetworkRefresher(),
-            ssoUrl: { SsoConfig.currentSsoUrl }
-        )
         Log.info("Initializing Astation Hub Manager")
         deviceSessionStore.onSessionGranted = { [weak self] sessionId in
             self?.sendRelayBind(sessionId: sessionId)
@@ -1466,17 +1451,10 @@ class AstationHubManager: ObservableObject {
             // Feed PCM16 audio into the VAD pipeline
             astation_core_feed_audio_frame(core, data, samples, UInt32(sampleRate))
             _ = channels // channels is implicit in sample interleaving
-            // Notify voice coding manager of speech activity (for hands-free silence detection)
-            self.voiceCodingManager.notifySpeechActivity()
         }
 
         rtcManager.onJoinSuccess = { channel, uid in
             Log.info("RTC joined channel=\(channel) uid=\(uid)")
-            NotificationCenter.default.post(
-                name: .rtcJoinSuccess,
-                object: nil,
-                userInfo: ["channel": channel, "uid": uid]
-            )
         }
 
         rtcManager.onLeave = {
@@ -1892,7 +1870,7 @@ class AstationHubManager: ObservableObject {
         return projects
     }
 
-    /// The project to use for RTC, ConvoAI, and token generation.
+    /// The project to use for RTC and token generation.
     var effectiveProject: AgoraProject? {
         selectedProject ?? projects.first
     }
@@ -1980,14 +1958,6 @@ class AstationHubManager: ObservableObject {
         )
     }
     
-    // MARK: - ConvoAI Agent Support
-
-    /// Generate an RTC token for the ConvoAI agent (UID 1001) in the given channel.
-    func generateTokenForConvoAIAgent(channel: String) async -> String? {
-        let response = await generateRTCToken(channel: channel, uid: "1001")
-        return response.token.isEmpty ? nil : response.token
-    }
-
     // MARK: - Client Management
 
     func addClient(_ client: ConnectedClient, relayConnectionId: String? = nil) {
@@ -2037,32 +2007,6 @@ class AstationHubManager: ObservableObject {
         return connectedClients.count
     }
     
-    // MARK: - Claude Code Integration
-    
-    func launchClaudeCode(withContext context: String? = nil) -> Bool {
-        Log.info(" Launching Claude Code...")
-        
-        let task = Process()
-        task.launchPath = "/usr/bin/env"
-        task.arguments = ["claude"]
-        
-        if let context = context {
-            task.arguments?.append(contentsOf: ["--prompt", context])
-        }
-        
-        do {
-            try task.run()
-            DispatchQueue.main.async {
-                self.isClaudeRunning = true
-            }
-            Log.info(" Claude Code launched successfully")
-            return true
-        } catch {
-            Log.error(" Failed to launch Claude Code: \(error)")
-            return false
-        }
-    }
-    
     // MARK: - System Status
     
     func getSystemStatus() -> SystemStatus {
@@ -2070,7 +2014,7 @@ class AstationHubManager: ObservableObject {
         
         return SystemStatus(
             connectedClients: getConnectedClientCount(),
-            claudeRunning: isClaudeRunning,
+            claudeRunning: false,
             uptimeSeconds: UInt64(uptime),
             projects: projects.count
         )
@@ -2317,19 +2261,7 @@ class AstationHubManager: ObservableObject {
         )
     }
 
-    // MARK: - Voice / Video Toggle (driven by global hotkeys)
-
-    /// Toggle voice (mic mute/unmute) and broadcast state to all connected Atems.
-    func toggleVoice() {
-        voiceActive.toggle()
-
-        if rtcManager.isInChannel {
-            // Unmute mic when voice is active, mute when inactive
-            rtcManager.muteMic(!voiceActive)
-        }
-
-        Log.info("[AstationHub] Voice toggled: \(voiceActive ? "active" : "muted")")
-    }
+    // MARK: - Video Toggle (driven by global hotkeys)
 
     /// Toggle video (screen share) and broadcast state to all connected Atems.
     func toggleVideo() {
@@ -2408,11 +2340,6 @@ class AstationHubManager: ObservableObject {
         }
         let message = AstationMessage.atemInstanceList(instances: instances)
         broadcastHandler?(message)
-    }
-
-    /// Get the currently focused Atem client, if any.
-    func focusedClient() -> ConnectedClient? {
-        return connectedClients.first(where: { $0.isFocused })
     }
 
     /// Pick the target Atem for routing: pinned → focused → first connected.
@@ -2724,15 +2651,6 @@ class AstationHubManager: ObservableObject {
                 sessionStatusByClientId.removeValue(forKey: id)
             }
         }
-    }
-
-    // MARK: - Voice Command Routing
-
-    /// Send a voice command to the focused Atem instance.
-    /// Called by the transcription pipeline when speech-to-text produces text.
-    func sendVoiceCommand(text: String, isFinal: Bool) {
-        guard isFinal else { return }
-        sendScopedAgentInput(clientId: routeToFocusedAtem(), agentId: nil, kind: "text", value: text)
     }
 
     // MARK: - Remote Agent Control
@@ -3195,17 +3113,6 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    private func captureSessionContext(clientId: String, relayConnectionId: String?) -> AtemSessionContext? {
-        if Thread.isMainThread {
-            guard let context = sessionContext(for: clientId),
-                  relayConnectionId == nil || relayConnectionId == context.route.connectionId else { return nil }
-            return context
-        }
-        guard !clientId.hasPrefix("relay-"), relayConnectionId == nil else { return nil }
-        migrationContextLock.lock(); defer { migrationContextLock.unlock() }
-        return directSessionContexts[clientId]
-    }
-
     /// Input without the exact process target and current control lease is refused, never sent unscoped.
     @discardableResult
     func sendAgentText(_ text: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
@@ -3410,10 +3317,26 @@ class AstationHubManager: ObservableObject {
             self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
             // The verification identity reads only while unlocked; a host checked while locked showed it
-            // unavailable until something else changed. Recheck without opening any channel.
+            // unavailable until something else changed, and one that connected while locked got no session.
             self.refreshSessionConnections()
+            self.startSessionsMissedWhileLocked()
             self.objectWillChange.send()
             self.terminalConnectionsDidChange?()
+        }
+    }
+
+    /// A connected Atem's session starts as it does at connect. The owner's confirmation for its channel still
+    /// waits until Astation is in front.
+    private func startSessionsMissedWhileLocked(retries: Int = 5) {
+        var missed = false
+        for client in connectedClients where client.clientType == "Atem" && nativeSessionClients[client.id] == nil {
+            requestAgentList(from: client.id)
+            missed = missed || nativeSessionClients[client.id] == nil
+        }
+        // The Keychain can refuse the identity read for a moment after the unlock notice.
+        guard missed, retries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.startSessionsMissedWhileLocked(retries: retries - 1)
         }
     }
 
@@ -3732,12 +3655,7 @@ class AstationHubManager: ObservableObject {
                     finishStationRegistration(ok ? .success(()) : .failure(StationRegistrationRefusal(reason: message)))
                 }
             }
-            if forType == "relayPushRegister" || forType == "relayPushUnregister" {
-                approvalPushRegistrationStatus = ok
-                    ? (forType == "relayPushRegister" ? "Notification address registered." : "Approval notifications disabled.")
-                    : "Notification registration failed. It will retry after reconnecting."
-                return
-            }
+            if forType == "relayPushRegister" || forType == "relayPushUnregister" { return }
             if ok {
                 Log.debug("[RelayIdentity] Relay acknowledged \(forType)")
                 if forType.hasPrefix("relayMerge") ||
@@ -4106,12 +4024,6 @@ class AstationHubManager: ObservableObject {
         accountDefaults.set(value.kid, forKey: Self.shownRecoveryKidKey + account)
     }
 
-    func discardEncryptionKeyForCurrentAccount() throws {
-        try DataEncryptionKeyManager.shared.delete(
-            dataAccount: relayEncryptionState?.dataAccount ?? currentDataAccount
-        )
-    }
-
     private var currentDataAccount: String {
         relayAccountDevices
             .first(where: { $0.astationId == AstationIdentity.shared.id })?
@@ -4129,16 +4041,13 @@ class AstationHubManager: ObservableObject {
     private func refreshDirectMigrationContexts() {
         let account = e2eDataAccount
         var contexts: [String: MigrationContext] = [:]
-        var sessions: [String: AtemSessionContext] = [:]
         for client in connectedClients where !client.id.hasPrefix("relay-") {
             if let route = Self.directVerificationRoute(client) {
                 contexts[client.id] = MigrationContext(account: account, route: route)
             }
-            if let context = sessionContext(for: client.id) { sessions[client.id] = context }
         }
         migrationContextLock.lock()
         directMigrationContexts = contexts
-        directSessionContexts = sessions
         migrationContextLock.unlock()
     }
 
@@ -4193,7 +4102,6 @@ class AstationHubManager: ObservableObject {
         dispatchPrecondition(condition: .onQueue(.main))
         approvalPushRegistration = registration
         approvalPushUnregistration = nil
-        approvalPushRegistrationStatus = "Waiting for a verified relay connection."
         syncApprovalPushRegistration()
     }
 
@@ -4734,8 +4642,6 @@ struct SystemStatus {
 
 extension Notification.Name {
     static let authResponseReady = Notification.Name("authResponseReady")
-    static let voiceCodingResponseReceived = Notification.Name("VoiceCodingResponseReceived")
-    static let rtcJoinSuccess = Notification.Name("RtcJoinSuccess")
     /// Posted with the account's recovery coordinator once a new device-list head is durable.
     static let membershipCommitted = Notification.Name("AstationMembershipCommitted")
 }

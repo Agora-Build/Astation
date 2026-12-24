@@ -903,17 +903,4 @@ class StatusBarController: NSObject, NSMenuDelegate {
         Log.info(" Status bar menu opened")
         setupMenu() // Refresh menu with current data
     }
-    
-    // Update status bar periodically
-    func updateStatusBar() {
-        DispatchQueue.main.async {
-            let clientCount = self.webSocketServer.getConnectedClientsCount()
-            let rtcStatus = self.hubManager.rtcManager.isInChannel ? " | RTC: Connected" : ""
-            let voiceStatus = self.hubManager.voiceActive ? " | Voice: Active" : ""
-            let videoStatus = self.hubManager.videoActive ? " | Video: Sharing" : ""
-            if let button = self.statusItem.button {
-                button.toolTip = "Astation - \(clientCount) client\(clientCount == 1 ? "" : "s") connected\(rtcStatus)\(voiceStatus)\(videoStatus)"
-            }
-        }
-    }
 }

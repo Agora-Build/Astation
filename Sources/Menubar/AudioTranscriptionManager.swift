@@ -50,7 +50,6 @@ final class AudioTranscriptionManager {
     let modelStore: TranscriptionModelStore
     var cloudEngineFactory: ((TranscriptionSettings) throws -> LiveTranscribing)?
     var isActive: Bool { [.preparing, .running, .stopping].contains(state) }
-    var isTranscribingMicrophone: Bool { isActive && settings.selectedSourceIDs.contains("microphone") }
     private(set) var desiredMode: TranscriptionMode = .off
     var wantsTranscription: Bool { desiredMode != .off }
     var sourceButtonTitle: String {

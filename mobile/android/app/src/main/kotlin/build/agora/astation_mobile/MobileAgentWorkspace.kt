@@ -54,7 +54,7 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
 
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
-    private val taskHints: MobileTaskHintBoard, private val current: () -> Boolean, private val changed: () -> Unit) {
+    private val current: () -> Boolean, private val changed: () -> Unit) {
     var head: String? = null
         private set
     var notice: String? = "Connecting to host..."
@@ -78,8 +78,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
-    var tasks: MobileHostTasks? = null
-        private set
     private data class PendingExchange(val wire: String, val answer: CompletableDeferred<String>)
     private val hostExchanges = mutableMapOf<String, PendingExchange>()
     val supportsWorkspaces get() = online && !profileReconnectRequired && access == "control" &&
@@ -110,7 +108,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     }
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        mayResolveOutcome: () -> Boolean, sign: suspend (SignRequest) -> ByteArray) {
+        sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -124,7 +122,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
-                tasks = MobileHostTasks(info, journal, taskHints, { online }, { sessions.values }, mayResolveOutcome, ::exchange)
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
                     profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }
@@ -163,7 +160,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 reviews = null
                 launchProfiles = null
                 launches = null
-                tasks = null
                 core = null
                 socket = null
                 client.disconnect()
@@ -192,17 +188,16 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         check(supportsWorkspaces && profiles.isNotEmpty())
         val fields = JSONObject()
         if (folder != null) fields.put("root", folder.first).put("path", folder.second)
-        return exchange(if (folder == null) "workspace_list" else "workspace_browse", fields) {}.toString()
+        return exchange(if (folder == null) "workspace_list" else "workspace_browse", fields).toString()
     }
 
-    private suspend fun exchange(op: String, fields: JSONObject, beforeSend: () -> Unit): JSONObject {
+    private suspend fun exchange(op: String, fields: JSONObject): JSONObject {
         check(online && hostExchanges.size < 4)
         val id = UUID.randomUUID().toString()
         val wire = requireNotNull(welcome).hostWorkRequest(op, id, fields = fields)
         val read = PendingExchange(wire, CompletableDeferred())
         hostExchanges[id] = read
         try {
-            beforeSend()
             requireNotNull(socket).frame(requireNotNull(core).sendJson(wire, now().toULong()))
             val result = withTimeout(15_000) { read.answer.await() }
             check(online)

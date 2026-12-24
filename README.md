@@ -1,6 +1,6 @@
 # Astation
 
-macOS menubar hub that coordinates between [Chisel](https://github.com/Agora-Build/chisel), [Atem](https://github.com/Agora-Build/Atem), and AI agents. Receives annotation tasks from the browser, routes them to the right Atem instance, tracks task status, and relays voice-coding sessions -- talk to your coding agent from anywhere.
+macOS menubar app that manages [Atem](https://github.com/Agora-Build/Atem) hosts and their AI agents for an Agora.Build account. It pairs and verifies hosts, keeps custody of their credentials, and carries agent sessions and chat end to end encrypted, so you can talk to your coding agents from anywhere. The iPhone and Android apps in `mobile/` manage the same account.
 
 ## Install
 
@@ -211,39 +211,12 @@ saved bindings and retries unavailable shortcuts after you free them elsewhere.
 Other apps' local menu shortcuts and shortcuts intercepted by keyboard-remapping
 tools cannot all be detected.
 
-### Mark Task Routing
-
-When a user draws annotations in [Chisel](https://github.com/Agora-Build/chisel) and clicks "Ask Agent to Work on It":
-
-```
-Chisel (browser)
-  ↓ POST /api/dev/save-mark
-Express middleware (saves .chisel/tasks/{id}.json + .png)
-  ↓ WS markTaskNotify {taskId, status, description}
-Astation hub
-  ↓ picks target Atem (focused > first available)
-  ↓ WS markTaskAssignment {taskId}
-Atem
-  ↓ reads task from local disk
-  ↓ spawns Claude Code with prompt
-  ↓ WS markTaskResult {taskId, success, message}
-Astation hub
-  ↓ updates task tracker
-```
-
-Messages carry only IDs, status, and descriptions -- no images or file lists flow through Astation.
-
 ### WebSocket Protocol
 
 | Message | Direction | Purpose |
 |---------|-----------|---------|
-| `markTaskNotify` | Chisel -> Astation | New task available (with summary for display) |
-| `markTaskAssignment` | Astation -> Atem | Route task to a specific Atem |
-| `markTaskResult` | Atem -> Astation | Report task completion/failure |
 | `statusUpdate` | Astation <-> Atem | Authentication challenge, proof, and connection status |
 | `heartbeat` / `pong` | Atem <-> Astation | Keep-alive |
-| `voice_toggle` | Astation -> Atem | Voice input state |
-| `agentInput` | Astation -> Atem | Text or control-key input for a selected agent |
 | `video_toggle` | Astation -> Atem | Video state |
 | `atem_instance_list` | Astation -> Atem | Broadcast connected peers |
 | `auth_request` / `auth_response` | Atem <-> Astation | Legacy browser/deep-link grant flow |
@@ -397,7 +370,7 @@ stay unprocessed. Release RTC Microphone explicitly to relinquish its capture le
 ## Architecture
 
 See the [architecture and feature guides](docs/README.md) for Android sharing,
-SSO authentication, Vault storage, and the device-authentication protocol.
+Agora.Build sign-in, Vault storage, and the device-authentication protocol.
 
 ```
 Sources/
@@ -405,14 +378,11 @@ Sources/
   Menubar/
     main.swift             # App entry point
     AstationApp.swift      # App lifecycle, wiring handlers
-    AstationHubManager.swift   # Business logic, task tracking, routing
+    AstationHubManager.swift   # Business logic, Atem connections and sessions
     AstationMessage.swift      # Codable message types (encode/decode)
     AstationWebSocketServer.swift  # NIO WebSocket server
     AuthGrantController.swift  # Auth request approval flow
-    SsoSessionStore.swift      # AES-GCM encrypted SSO session storage
-    SsoAuthManager.swift       # Browser login with OAuth 2.0 + PKCE
-    SsoTokenProvider.swift     # Lazy access-token refresh
-    AgoraAPIClient.swift       # Agora REST API integration
+    AstationAccountAuth.swift  # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift           # Agora RTC audio management
     HotkeyManager.swift        # Configurable global voice/video shortcuts
     StatusBarController.swift  # macOS menubar UI
@@ -447,8 +417,8 @@ host access and what each missing step means.
 Atem can run on another machine. Pair with `atem pair`, compare the safety code
 on both machines, then click **Codes Match** and approve Touch ID on the Mac,
 or choose **Use Mac Password...** to authenticate in macOS's system dialog.
-Check `atem status` for verification; a connected or SSO-paired session
-alone does not establish device trust. `atem cred unlock` requests key access
+Check `atem status` for verification; a connected session alone does not
+establish device trust. `atem cred unlock` requests key access
 from this Mac, and `atem cred projects` sends Git-project suggestions. Use a
 provisioned Astation build for protected storage; the ad hoc development app
 does not provide the required Keychain access. See
@@ -460,20 +430,9 @@ removed, Astation rotates the key in the background and each connected host
 moves to it. This setting does not change Atem credentials.
 See [account key](docs/credentials.md#account-key).
 
-Sign in through Astation's menu or Settings. The app opens a browser for OAuth
-2.0 + PKCE login and receives the callback on a local loopback listener. Its SSO
-session is stored in `~/Library/Application Support/Astation/credentials.enc`
-using AES-GCM with a key derived from the Mac's hardware UUID. Access tokens are
-refreshed when needed; project requests use the Agora BFF. Legacy manual customer
-credential files are removed during migration and require signing in again.
-
-SSO configuration resolves environment variables first, then saved UserDefaults,
-then the built-in defaults:
-
-| Setting | Default | Environment override | UserDefaults key |
-| --- | --- | --- | --- |
-| SSO URL | `https://sso2.agora.io` | `ASTATION_SSO_URL` | `AstationSsoUrl` |
-| BFF URL | `https://agora-cli.agora.io` | `ASTATION_BFF_URL` | `AstationBffUrl` |
+Sign in through Astation's menu or Settings. The app opens a browser for
+Agora.Build sign-in and keeps the session in the Keychain. See
+[Agora.Build login](docs/agora-build-login.md) for the account and server settings.
 
 For relay deployment, Vault storage, and API configuration, see the
 [relay-server README](relay-server/README.md).

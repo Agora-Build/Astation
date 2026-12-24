@@ -91,11 +91,7 @@ impl Harness {
                 ..HubParts::single_instance(directory.clone(), Duration::from_secs(2))
             });
             state.relay.configure_recovery(base.recovery.clone());
-            tasks.push(state.relay.spawn_bus_dispatcher(
-                state.identity.clone(),
-                Default::default(),
-                rx,
-            ));
+            tasks.push(state.relay.spawn_bus_dispatcher(state.identity.clone(), rx));
             states.push(state);
         }
         let owner_state = states.remove(0);

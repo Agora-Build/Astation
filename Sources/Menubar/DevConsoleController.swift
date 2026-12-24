@@ -6,7 +6,6 @@ class DevConsoleController: NSObject, NSWindowDelegate {
     private let hubManager: AstationHubManager
 
     // UI elements
-    private var atemListView: NSScrollView!
     private var atemTableView: NSTableView!
     private var pairCodeField: NSTextField!
     private var pairConnectButton: NSButton!
@@ -85,7 +84,6 @@ class DevConsoleController: NSObject, NSWindowDelegate {
         scrollView.documentView = tableView
         contentView.addSubview(scrollView)
         self.atemTableView = tableView
-        self.atemListView = scrollView
         yOffset -= 8
 
         // --- Pair Host Section ---

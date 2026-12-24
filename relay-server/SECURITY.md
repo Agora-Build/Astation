@@ -73,10 +73,10 @@ proof-of-possession + durable pairing"; summary in `README.md`.
   (`409 {"error":"room is owned by a registered Astation"}`) for a code with a
   registered key, so knowing a room code no longer lets anyone evict a verified
   owner. Keyless pairing rooms can still be closed as before.
-- **Legacy mode.** An Astation without a registered key (old versions ignore
-  the challenge) still owns its room and relays chat and remote control as
-  before, but it can never create bindings, so vault and Atem Memory do not
-  work for its Atems until it is updated.
+- **No keyless owners.** Every socket stays pending until it registers or
+  proves the room's key; one that doesn't is closed. The only exception is a
+  short-lived API-created pairing room, whose code is the secret: its joiner
+  owns it at once but can't bind sessions.
 - **Bindings.** Only a verified connection may send `relaySessions` (full
   resync, at most 1000 ids), `relayBind` and `relayUnbind`. A session already
   bound to another Astation is never taken over. Relay-auth frames are
@@ -114,9 +114,9 @@ Residual risks:
   is the admin reset. The rollout order in `../DEPLOY.md` (Astation update
   first, then the relay) keeps this window to the seconds between the relay
   restart and the updated Astations reconnecting.
-- **Legacy rooms.** A room with no registered key can still be taken over as
-  before (without gaining vault or memory access), and closed with
-  `DELETE /api/pair/:code`, until its Astation updates and registers a key.
+- **Pairing rooms.** A short-lived API-created pairing room has no
+  registered key. Whoever knows its code can join it or close it with
+  `DELETE /api/pair/:code`, but never bind sessions through it.
 
 ## Production blockers
 

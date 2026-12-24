@@ -6,24 +6,18 @@ enum ServerEnvironment {
   development(
     'Development',
     'https://dev.agora.build',
-    'https://auth.dev.agora.build',
     'https://station-dev.agora.build',
   ),
   production(
     'Production',
     'https://agora.build',
-    'https://auth.agora.build',
     'https://station.agora.build',
   );
 
-  const ServerEnvironment(this.label, this.portal, this.issuer, this.station);
+  const ServerEnvironment(this.label, this.portal, this.station);
   final String label;
   final String portal;
-  final String issuer;
   final String station;
-
-  static ServerEnvironment get buildDefault =>
-      kDebugMode ? development : production;
 }
 
 enum DeviceAccess {
@@ -202,7 +196,6 @@ class HostSummary {
     required this.name,
     required this.platform,
     required this.status,
-    this.lastSeen,
     this.trustGeneration,
     this.connectionNotice,
     this.profileNotice,
@@ -219,7 +212,6 @@ class HostSummary {
   /// Null until Station first answers: the host shows no status rather than
   /// Offline.
   final HostStatus? status;
-  final DateTime? lastSeen;
   final int? trustGeneration;
   final String? connectionNotice;
   final String? profileNotice;
@@ -262,7 +254,6 @@ class HostSummary {
     status: json['status'] == null
         ? null
         : _enum(json, 'status', HostStatus.values),
-    lastSeen: _optionalDate(json['lastSeen']),
     trustGeneration: json['trustGeneration'] == null
         ? null
         : _integer(json, 'trustGeneration'),

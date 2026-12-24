@@ -93,12 +93,12 @@ verification (at most 1,000 IDs). Grant hooks bind relay, LAN, and loopback
 sessions; removal and expiry hooks unbind them. Postgres bindings survive
 relay restarts and slide on use for seven days.
 
-`relayBind` may add `"host"` (the session's `atem_device_id`) and
-`"genesis"` (its device list); `relaySessions` may add
-`"hosts": {"<session_id>": {"host", "genesis"}}`. The Station's credentials
-routes (`/api/cred/v1`) serve a session only once it names its host. A bind
-without them keeps the host already recorded. Mac, iPhone and Android send
-them, and bind their saved sessions again on each new relay connection.
+`relayBind` must carry `"host"` (the session's `atem_device_id`) and
+`"genesis"` (its device list), and `relaySessions` must carry
+`"hosts": {"<session_id>": {"host", "genesis"}}`; the Station refuses either
+without them ("invalid host binding"). The credentials routes (`/api/cred/v1`)
+serve a session by that host. Mac, iPhone and Android bind their saved
+sessions again on each new relay connection.
 
 The relay acknowledges each operation:
 
