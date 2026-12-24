@@ -3,8 +3,7 @@
 This implementation consumes `terminal-v1` through Atem's session r7.1
 contract, pinned to PR #72 at `6edda2490f4a4b7634edb446f64aa02748e29fa2`.
 It attaches to the original Claude/Codex PTY; opening a window does not start
-an agent or create another conversation. See the
-[current host handoff](protocol/atem-implementation-handoff.md).
+an agent or create another conversation.
 
 ## Lifecycle and security invariants
 
@@ -45,7 +44,7 @@ an agent or create another conversation. See the
 
 ## Desktop interaction
 
-Connections opens a resizable Remote Terminal window for the selected host.
+The Agents window opens a resizable Remote Terminal window for the selected host.
 The session chooser lists Claude/Codex process generations and final screens.
 Selecting a different session releases the previous control lease and opens
 the selected screen in viewing mode. Late attachments and frames from the

@@ -32,8 +32,8 @@ The release gate remains closed until the outstanding live revocation check
 and default-origin deployment checks pass. This test arrangement does not
 claim that production Auth is deployed or make dev accounts production accounts.
 The separate dev origin supersedes the earlier production-origin test
-arrangement. The [Auth/Portal review](protocol/built-in-station-auth-portal-review.md)
-accepts the shared contract for implementation and records the rollout gates.
+arrangement. The Auth/Portal review
+accepted the shared contract for implementation.
 
 ## Shared design and coordination
 

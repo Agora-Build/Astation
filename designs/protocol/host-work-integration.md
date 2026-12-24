@@ -27,7 +27,7 @@ are unchanged. Authoritative contracts at the consumed pin:
 
 ## Native behavior
 
-Connections offers **New Agent** for a verified, connected Atem. The sheet asks
+The Agents window offers **New Agent** for a verified, connected Atem. The sheet asks
 the admitted host for locally approved profile IDs, revisions, labels and
 providers. It sends no command, directory, arguments or credential values.
 Native control and local host consent remain authoritative. Hosts without

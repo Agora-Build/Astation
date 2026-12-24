@@ -2,7 +2,7 @@
 
 Current r9 integration: PR #58 (merged 2026-11-01) wired native encrypted
 channels and independent relay WebSockets, with no r8 fallback. See
-[coordination status](github-coordination.md), [API usage](remote-api.md) and
+[API usage](remote-api.md) and
 [r9 lifecycle](../designs/protocol/r9-client.md). Production Auth/deployment,
 complete live ceremony and sealed push remain separate gates. The release
 and production records below are historical; they do not establish a live
@@ -200,7 +200,6 @@ durable MembershipLog binding is delivered and consumed at 1493ca6, with
 protected snapshots, immediate/before-effect commits, stable OS boot ID and
 periodic wait checkpoints. Independent routers, push/provider and platform
 integration plus the complete live ceremony remain; r9 admission stays off.
-See [current coordination](github-coordination.md) for authoritative task status.
 
 Keep `AGORA_ACCOUNT_USERINFO_URL`, `AGORA_ACCOUNT_SUBJECT_FIELD`, and
 `AGORA_ACCOUNT_AUTH_TIME_FIELD` unset in the current deployment. They are an

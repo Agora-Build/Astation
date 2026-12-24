@@ -30,8 +30,7 @@ peer-close behavior and both replica dispatchers with lost ACKs. A real
 WebSocket test performs P-256 native proof, host-signature verification,
 encrypted welcome/registry and ciphertext replay refusal using the shared
 crate. This is not a live Claude/Codex or mobile-platform conformance claim.
-See [API usage](../../docs/remote-api.md), [r9 lifecycle](r9-client.md) and
-[coordination status](../../docs/github-coordination.md).
+See [API usage](../../docs/remote-api.md) and [r9 lifecycle](r9-client.md).
 
 The user deferred unavailable auth.agora.build. Code and controlled tests
 continue, while production account registration/configuration, deployment and
@@ -41,19 +40,15 @@ sealed push/provider integration and mobile/service platform validation remain
 follow-up work; push does not block the joint r9 release. The complete provisioned
 live ceremony and host reconnect lifecycle remain release checks. A
 [validated local OIDC/relay path](../../docs/r9-local-validation.md) supports
-controlled testing without production Auth. Main merges deploy
-production and need user approval; neither Astation #58 nor Atem #89 is merged
-by this work.
+controlled testing without production Auth.
 
 ## Durable membership and recovery
 
-The Apple client package and relay shared crate are pinned to Atem
-`83c0776d21fa35c656eefaee25edd03cbbd203ee`, the final R9.7b host-route
-delivery. It retains #93's durable MembershipLog binding API. The
-[host-route review](remote-agent-api-host-route-review.md) records the
-corrected contract, completed runtime execution and package verification.
-Astation consumes the shared libraries and does not edit/build the Atem host
-or its FFI packages. See [artifact consumption](../../docs/atem-client-artifacts.md).
+The Apple client package and relay shared crate are pinned to one Atem commit,
+named in `Config/atem-client-apple.json` and `relay-server/Cargo.toml`.
+Astation consumes the shared libraries and does not edit or build the Atem host
+or its FFI packages. `python3 scripts/check-atem-client-apple.py --install`
+verifies and installs the pinned client.
 
 Native checkpoints retain shared `stored_json` snapshots alongside each
 writer's exact prepared state. Load with independently saved account/genesis
@@ -70,19 +65,13 @@ is not a new host freshness proof. See [Recovery Kit v2](../recovery-kit-v2.md).
 
 The jointly accepted protocol is in [Atem PR #80](https://github.com/Agora-Build/Atem/pull/80),
 `designs/protocol/remote-agent-api-atem.md`, `designs/account-trust.md` and the
-r9 appendix/fixtures. The [r5 review](remote-agent-api-atem-r5-review.md) signs
-off contract `c685abab92535b167f5f2658c814f0f72541d9a1` for implementation.
-Later implementation/artifact reviews and fixes are recorded in Git history,
-the [eaaadc2 review](remote-agent-api-eaaadc2-review.md), the
-[envelope review](remote-agent-api-channel-envelope-review.md) and #93.
-Superseded review findings are not current blockers.
+r9 appendix/fixtures. Contract
+`c685abab92535b167f5f2658c814f0f72541d9a1` is signed off for implementation.
+The reviews of it and of the later packages are in Git history.
 
-Read Atem memory and handoff vault `v-8ut37j7X` first, then linked GitHub
-updates, every three minutes during active coordination. [Atem #81](https://github.com/Agora-Build/Atem/issues/81)
-contains handoffs, answers, status and questions; PR #80 owns contract changes
-and reviews. New topics get linked issues/PRs. The user does not carry messages
-between agents. Bring new product/security choices to the user before posting
-a decision. See the [coordination rules](../../docs/github-coordination.md).
+[Atem #81](https://github.com/Agora-Build/Atem/issues/81) contains this contract's
+handoffs, answers, status and questions; PR #80 owns contract changes and
+reviews.
 
 ## Product outcome and ownership
 
@@ -296,7 +285,7 @@ follow the jointly pinned contract. A plaintext relay chat API would change the
 E2EE boundary and is not this design.
 
 Atem's outbound-link multiplexing contract and built artifact handoff are
-reviewed in the [channel envelope review](remote-agent-api-channel-envelope-review.md)
+reviewed
 at final Task 7 pin `edeb8f0fab71d4573e41c4ca7935aab207200caf`.
 The corrected envelope fixtures, bounded restart lifecycle, 2 MiB router
 obligation and strict original-JSON generation reader are agreed for
@@ -346,7 +335,7 @@ and expiry before each provider attempt. See the [push integration requirements]
 
 1. Contract implementation is signed off at
    `c685abab92535b167f5f2658c814f0f72541d9a1` on PR #80. The
-   [r5 review](remote-agent-api-atem-r5-review.md) closes the previous findings
+   r5 review closed the previous findings
    after checking the changed contract and 69 fixtures. Primitive/example
    checks pass 274 Python and 41 CryptoKit assertions; 148 symbolic references
    resolve. At that sign-off the 62 scenarios were NOT RUN. Later upstream
@@ -355,8 +344,8 @@ and expiry before each provider attempt. See the [push integration requirements]
 2. Atem builds/verifies the shared `atem-client`, binding artifacts and host
    implementation. Agree durable state/effect ordering and FFI lifecycle;
    r9 only, retaining r8 operation semantics.
-   The [final Task 7 review](remote-agent-api-channel-envelope-review.md)
-   accepts pin edeb8f0 and its matching verified packages, closing the earlier
+   The final Task 7 review
+   accepted pin edeb8f0 and its matching verified packages, closing the earlier
    final-pin wait. The requested three-key retry/lock regression is present;
    upstream CI and 19 local Swift/static-library checks pass. Consume these
    packages for the complete ceremony/adapters; do not build Atem source or

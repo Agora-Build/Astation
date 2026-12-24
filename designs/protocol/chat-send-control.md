@@ -80,8 +80,7 @@ Take over and send, bound to the authenticated controller and epoch. API
 callers explicitly pass that same expected_controller. Answers and rule
 revocation use control permission without changing the lease.
 
-The [r6 review](agent-control-api-atem-r6-review.md) confirms the four
-implementation edits. All seven shared client scenarios execute in Swift;
+The r6 review confirmed the four implementation edits. All seven shared client scenarios execute in Swift;
 provider approval/mutation acceptance still requires disposable live sessions.
 Terminal input and interrupt/stop retain explicit lease checks. Section 9's
 security gates remain enforced. Atem changes belong to its owner.

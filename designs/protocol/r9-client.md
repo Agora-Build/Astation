@@ -19,8 +19,8 @@ the host's signed accept with its independently pinned membership key.
 the expected account/host/native kind, and passes it to the presentation
 service. Plaintext session, terminal and chat traffic cannot enter that service.
 Only known advertised features are enabled.
-An incompatible Atem is hidden from Connections, agent selection and the local
-session API; Connections explains: "This Atem version is not supported.
+An incompatible Atem is hidden from the Agents window, agent selection and the local
+session API; the Agents window explains: "This Atem version is not supported.
 Upgrade Atem." API status exposes `atem_upgrade_required`. Reconnection after
 an upgrade performs a new handshake. Silence times out without an automatic
 retry or a claim that the host is incompatible: a halted journal can also

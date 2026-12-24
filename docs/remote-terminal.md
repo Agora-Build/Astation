@@ -195,12 +195,8 @@ revocation races. The full resource check also verifies that packaged apps
 contain the viewer assets. Live provider tests must use independently owned
 test sessions, preserving the user's active conversation.
 
-The [current validation matrix](../designs/protocol/session-validation.md)
-records passing native checks and confirmed Genie integration separately from
-remaining physical terminal, IME/clipboard and real-provider approval checks.
 WebKit regressions cover single-dispatch Command-V and native Edit/context-menu
 paste, bracketed Paste & Go, and rejection without a stray Enter. They do not
 replace the physical Cmd+V check against Claude's live input.
 
-See [lifecycle and security invariants](../designs/remote-terminal.md) and
-[Atem's current host handoff](../designs/protocol/atem-host-handoff.md).
+See [lifecycle and security invariants](../designs/remote-terminal.md).

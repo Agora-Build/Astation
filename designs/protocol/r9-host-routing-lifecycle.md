@@ -8,8 +8,8 @@ and durable signed push ingestion. Account Auth #63 alone does not fix it.
 
 Atem delivered R9.7b, its Rust shared verifier, public vectors and host runtime
 at `83c0776d21fa35c656eefaee25edd03cbbd203ee` after correcting the bootstrap
-and authentication-order findings. See the [review](remote-agent-api-host-route-review.md)
-and [final handoff](https://github.com/Agora-Build/Atem/issues/81#issuecomment-6340237151).
+and authentication-order findings. See the
+[final handoff](https://github.com/Agora-Build/Atem/issues/81#issuecomment-6340237151).
 Both Astation dependencies use this pin. The relay implements both carriers,
 durable admission, verdicts and generation fencing. Controlled WebSocket,
 Postgres and replica tests pass; the actual-host acceptance matrix remains open.
