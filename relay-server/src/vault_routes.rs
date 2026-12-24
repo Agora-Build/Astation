@@ -1034,6 +1034,30 @@ pub(crate) mod tests {
         assert_eq!(s.listed("h2").await, ["for host-2"]);
     }
 
+    /// A project's hosts aren't read yet: a manager's vault in a project's
+    /// scope is stored, and only managers are sent it.
+    #[tokio::test]
+    async fn a_project_vault_is_stored_for_a_manager_and_sent_only_to_managers() {
+        let s = scoped().await;
+        let project = json!({"summary": "plan", "scope": "project", "project": "p-1"});
+        let (status, body) = s.call("h1", "POST", "/api/vault", project.clone()).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
+        let vault_id = s.create("manager", project).await;
+        assert_eq!(s.listed("manager").await, ["plan"]);
+        assert!(s.listed("h1").await.is_empty());
+        assert_eq!(s.call("h1", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
+
+        // A manager moves a vault into a project, and a host can't.
+        let own = s.create("h1", json!({"summary": "notes", "scope": "host", "host": "host-1"})).await;
+        let scope = format!("/api/vault/{own}/scope");
+        let moved = json!({"scope": "project", "project": "p-1"});
+        let (status, body) = s.call("h1", "POST", &scope, moved.clone()).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
+        assert_eq!(s.call("manager", "POST", &scope, moved).await.0, StatusCode::OK);
+        assert_eq!(s.listed("manager").await, ["notes", "plan"]);
+        assert!(s.listed("h1").await.is_empty());
+    }
+
     #[tokio::test]
     async fn a_scope_move_keeps_the_vault_and_changes_who_is_sent_it() {
         let s = scoped().await;

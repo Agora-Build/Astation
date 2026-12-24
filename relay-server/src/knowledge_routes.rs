@@ -2618,6 +2618,29 @@ mod tests {
         assert_eq!(s.pulled("h2", "memory", "").await, ["m-two"]);
     }
 
+    /// A project's hosts aren't read yet: a manager's row in a project's scope
+    /// is stored, and only managers are sent it.
+    #[tokio::test]
+    async fn a_project_row_is_stored_for_a_manager_and_sent_only_to_managers() {
+        let s = scoped().await;
+        let refused = json!({"ok": false, "error": "out of scope"});
+        for who in ["h1", "h2"] {
+            assert_eq!(s.op(who, "memory", scoped_memory("in-p", "project", "p-1")).await, refused, "{who}");
+            assert_eq!(s.op(who, "skills", scoped_skill("in-p", "project", "p-1")).await, refused, "{who}");
+        }
+        assert_eq!(s.op("manager", "memory", scoped_memory("in-p", "project", "p-1")).await["ok"], true);
+        assert_eq!(s.op("manager", "skills", scoped_skill("in-p", "project", "p-1")).await["ok"], true);
+        for (kind, list) in [("memory", "memories"), ("skills", "skills")] {
+            assert_eq!(s.pulled("manager", kind, "").await, ["in-p"], "{kind}");
+            for who in ["h1", "h2"] {
+                assert!(s.pulled(who, kind, "").await.is_empty(), "{kind} {who}");
+            }
+            let (_, body) = s.call("manager", "GET", &format!("/api/{kind}"), "", json!(null)).await;
+            let row = &body[list][0];
+            assert_eq!((&row["scope"], &row["project"]), (&json!("project"), &json!("p-1")), "{kind}");
+        }
+    }
+
     #[tokio::test]
     async fn a_row_the_caller_is_not_sent_is_one_that_does_not_exist() {
         let s = scoped().await;

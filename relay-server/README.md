@@ -296,6 +296,8 @@ fields that must be under the new key before `on`.
 
 `project` rows are stored, and sent only to managers for now: the Station reads a
 project's hosts once the shared core that verifies the new project entry is pinned.
+Until then only a manager writes one (a host's is `out of scope`), under any
+project id, and the Station erases no project's rows.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The

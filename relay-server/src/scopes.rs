@@ -148,13 +148,11 @@ impl Directory {
         }
     }
 
-    /// Whether a scope's host or project is live in this list.
+    /// Whether a scope's host is live in this list. A project's hosts aren't
+    /// read yet (the pinned core doesn't verify the new project entry), so any
+    /// project passes here and only a manager is sent, and so writes, its rows.
     fn live(&self, scope: &Scope) -> bool {
-        match scope.scope.as_str() {
-            "host" => self.hosts.contains(&scope.host),
-            "project" => false,
-            _ => true,
-        }
+        scope.scope != "host" || self.hosts.contains(&scope.host)
     }
 }
 
