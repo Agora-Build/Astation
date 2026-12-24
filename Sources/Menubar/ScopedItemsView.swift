@@ -9,6 +9,7 @@ struct AccountCredentialsView: View {
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
     var requests: AgentRequests?
+    var sessions: SessionAccesses?
     var showConnections: () -> Void = {}
 
     var body: some View {
@@ -16,7 +17,7 @@ struct AccountCredentialsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Credentials").font(.system(size: 20, weight: .semibold))
                 ScopedItemsView(kind: .credential, projects: projects, hosts: hosts, connections: connections, store: store,
-                    requests: requests, showConnections: showConnections)
+                    requests: requests, sessions: sessions, showConnections: showConnections)
             }
             .padding(.horizontal, 24).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -36,6 +37,8 @@ struct ScopedItemsView: View {
     let store: ScopedItemStore
     /// Agents' requests for a named value or for something new, above the account's list.
     var requests: AgentRequests?
+    /// What agents have for one session. Only the account's list of credentials shows it.
+    var sessions: SessionAccesses?
     var showConnections: () -> Void = {}
 
     /// nil until the list is read.
@@ -61,6 +64,7 @@ struct ScopedItemsView: View {
                         need = request
                     })
             }
+            if let sessions { SessionAccessRows(sessions: sessions, projects: projects, hosts: hosts) }
             if !connected.isEmpty { connectedSection(connected) }
             VStack(alignment: .leading, spacing: 8) {
                 if !connected.isEmpty { Text(ScopedList.named).font(.headline) }
@@ -77,6 +81,7 @@ struct ScopedItemsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task { await read() }
         .task { await requests?.read() }
+        .task { await sessions?.read() }
         .sheet(item: $sheet, onDismiss: { need = nil }) { pick in
             ScopedItemSheet(pick: pick, items: items ?? [], connections: connections, save: save)
         }
