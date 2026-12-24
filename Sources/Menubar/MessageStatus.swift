@@ -72,6 +72,8 @@ struct ActivityEntry: Equatable {
     /// The target host's counter for the item; 0 before its first receipt.
     let n: UInt64
     let createdAt: Date
+    /// The item's project; nil for an item with none.
+    var project: String? = nil
 
     /// The row an entry belongs to: its item on its target.
     var row: String { "\(id) \(host ?? "astation")" }
@@ -144,7 +146,8 @@ extension ActivityEntry {
         var host: String?
         if case .host(let id, _) = entry.to { host = id }
         self.init(seq: entry.seq, id: entry.id, kind: entry.kind, from: entry.from.sender, host: host, status: entry.status,
-            reason: entry.reason, n: entry.n, createdAt: Date(timeIntervalSince1970: TimeInterval(entry.createdAt) / 1000))
+            reason: entry.reason, n: entry.n, createdAt: Date(timeIntervalSince1970: TimeInterval(entry.createdAt) / 1000),
+            project: entry.projectId)
     }
 }
 
@@ -344,7 +347,10 @@ final class ActivityModel: ObservableObject {
 
     /// `activity_changed {entry}` from a host this Mac is attached to. It moves the cursor only once the paged
     /// read of that host has caught up: before, the entries between the last page and this one are still unread.
+    /// A host pushes what its latest answered `activity_list` admits, which another project's page may have
+    /// sent: an entry of another project, or from a host that isn't this project's, is not this list's.
     func take(_ entry: ActivityEntry, from host: String) {
+        guard entry.project == project, hosts.contains(host) else { return }
         list.take(entry, from: host)
         if caughtUp.contains(host) { cursors[host] = max(cursors[host] ?? 0, entry.seq) }
     }

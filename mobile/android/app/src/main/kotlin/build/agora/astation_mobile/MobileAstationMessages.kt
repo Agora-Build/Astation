@@ -12,7 +12,9 @@ import uniffi.atem_client_ffi.verifyAstationMessageHint
 /**
  * What a verified `astation_message` hint (Atem messages.md §4.3) said: an agent's message to the people in Astation.
  * [fromSession] is null from the owner's terminal; [text] is the start of the message's text, at most 256 bytes,
- * perhaps empty. A nudge only: the activity list and `message_query` stay the authority.
+ * perhaps empty. A nudge only: the activity list and `message_query` stay the authority. The Station serves a hint
+ * until it is stale, so the same message comes again after a restart or a new custody session: whoever shows it keeps
+ * one per [messageId].
  */
 internal data class MobileAstationMessage(val account: String, val host: String, val generation: ULong, val messageId: String,
     val fromSession: String?, val text: String, val createdAt: ULong)

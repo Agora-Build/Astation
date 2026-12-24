@@ -14,9 +14,11 @@ final class ActivityListTests: XCTestCase {
 
     /// `reason` is read beside `status`, as the shared core reads an entry's.
     private func entry(_ id: String = "b19e04d7", kind: MessageKind = .task, status: MessageStatus = .sent, reason: String? = nil,
-        n: UInt64 = 0, from: String = "host:truck", to host: String? = "genie", seq: UInt64 = 1, minutes: Double = 0) -> ActivityEntry {
+        n: UInt64 = 0, from: String = "host:truck", to host: String? = "genie", seq: UInt64 = 1, minutes: Double = 0,
+        project: String? = "p1") -> ActivityEntry {
         ActivityEntry(seq: seq, id: id, kind: kind, from: from, host: host, status: status,
-            reason: reason.flatMap { itemReasonRead(status: status, text: $0) }, n: n, createdAt: t0.addingTimeInterval(minutes * 60))
+            reason: reason.flatMap { itemReasonRead(status: status, text: $0) }, n: n, createdAt: t0.addingTimeInterval(minutes * 60),
+            project: project)
     }
 
     /// Atem's released vectors for messages and tasks.
@@ -357,6 +359,25 @@ final class ActivityListTests: XCTestCase {
         await model.load()
         XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 6"], "And moves the cursor")
         XCTAssertEqual(model.list.entries.map(\.status), [.delivered])
+    }
+
+    /// A host pushes by its latest answered `activity_list`, which another project's page may have sent.
+    @MainActor
+    func testAPushedEntryOfAnotherProjectOrHostIsNotTaken() async {
+        let hosts = Hosts()
+        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 5)], next: 5, more: false))
+        let model = hosts.model(["truck"])
+        await model.load()
+
+        model.take(entry("b", seq: 9, project: "p2"), from: "truck")
+        model.take(entry("c", seq: 9, project: nil), from: "truck")
+        model.take(entry("d", seq: 9), from: "genie")
+        XCTAssertEqual(model.list.entries.map(\.id), ["a"])
+        await model.load()
+        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 5"], "And none of them moves the cursor")
+
+        model.take(entry("e", seq: 6, minutes: 1), from: "truck")
+        XCTAssertEqual(model.list.entries.map(\.id), ["e", "a"], "The project's own is taken")
     }
 
     @MainActor

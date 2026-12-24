@@ -3,6 +3,8 @@ import Foundation
 
 /// What a verified `astation_message` hint (Atem messages.md §4.3) said: an agent's message to the
 /// people in Astation. A nudge only: the activity list and `message_query` stay the authority.
+/// The Station serves a hint until it is stale, so the same message comes again after a relaunch or a new
+/// custody session: whoever shows it keeps one per `messageID`.
 public struct RemoteAstationMessage: Equatable, Sendable {
     public let host: RemoteWorkHost
     public let messageID: String
