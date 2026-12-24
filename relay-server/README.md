@@ -278,6 +278,14 @@ project that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
 `POST /api/vault/:id/scope`. A `delete`, `invalidate`, `purge`, `rewrite` or
 vault write naming a row the caller isn't sent changes nothing.
 
+**Each write judges again**, in its own transaction and under the device
+list's lock (the one a list change and its erase hold): the caller is still
+the current host or manager it was, and a new row's host is still live.
+A caller the list stopped naming is `403`
+`the device list no longer names this caller` and that write stores nothing;
+in a batch, the ops before it were stored while the list still named it. So
+is a `PUT /api/project-repos/:repos_hash`. Reads take no lock.
+
 **Erase.** When the Station stores a `remove_host`, it deletes every row in
 that host's scope, history included, and leaves no deletion rows.
 

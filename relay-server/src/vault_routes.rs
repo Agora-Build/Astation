@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::encryption::{valid_envelope, valid_hash, EncryptionState};
-use crate::scopes::{authenticate, rows_caller, RowsCaller, Scope};
+use crate::scopes::{authenticate, rows_caller, RowsCaller, Scope, NOT_CURRENT};
 use crate::vault_store::{VaultError, VaultMeta, VaultRewriteEntry};
 use crate::AppState;
 
@@ -26,6 +26,8 @@ fn vault_write_error(error: VaultError) -> ErrResp {
             StatusCode::CONFLICT,
             "vault content does not match the account encryption mode",
         ),
+        VaultError::NotCurrent => err(StatusCode::FORBIDDEN, NOT_CURRENT),
+        VaultError::OutOfScope => err(StatusCode::FORBIDDEN, "out of scope"),
         VaultError::Db(message) => {
             tracing::error!("vault store error: {}", message);
             err(StatusCode::INTERNAL_SERVER_ERROR, "temporarily unavailable")
@@ -176,8 +178,8 @@ pub async fn create_vault_handler(
             "vault summary does not match the account encryption mode",
         ));
     }
-    let vault_id = state
-        .vault
+    let vault_id = caller
+        .vault(&state)
         .create_vault(&caller.account, &caller.id, &scope, &body.summary)
         .await
         .map_err(vault_write_error)?;
@@ -199,7 +201,7 @@ pub async fn set_scope_handler(
     load_meta(&state, &caller, &vault_id, "not authorized to write this vault").await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     let scope = body.writable(&caller, &encryption)?;
-    state.vault.set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_write_error)?;
+    caller.vault(&state).set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_write_error)?;
     Ok(Json(json!({})))
 }
 
@@ -264,16 +266,11 @@ pub async fn write_vault_handler(
         ));
     }
 
+    let store = caller.vault(&state);
     let result = if let Some(entry_no) = body.entry_id {
-        state
-            .vault
-            .override_entry(&caller.account, &vault_id, entry_no, &caller.id, &body.text)
-            .await
+        store.override_entry(&caller.account, &vault_id, entry_no, &caller.id, &body.text).await
     } else {
-        state
-            .vault
-            .append(&caller.account, &vault_id, &caller.id, &body.text)
-            .await
+        store.append(&caller.account, &vault_id, &caller.id, &body.text).await
     }
     .map_err(vault_write_error)?;
 
@@ -315,8 +312,8 @@ pub async fn set_summary_handler(
             "vault summary does not match the account encryption mode",
         ));
     }
-    state
-        .vault
+    caller
+        .vault(&state)
         .set_summary(&caller.account, &vault_id, &body.text)
         .await
         .map_err(vault_write_error)?;
@@ -373,8 +370,8 @@ pub async fn rewrite_encryption_handler(
     {
         return Err(err(StatusCode::CONFLICT, "invalid encryption migration"));
     }
-    state
-        .vault
+    caller
+        .vault(&state)
         .rewrite_encrypted_fields(
             &caller.account,
             &vault_id,

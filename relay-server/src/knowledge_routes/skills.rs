@@ -111,9 +111,10 @@ pub async fn batch_handler(
     // Validate the entire transport before applying any operation.
     let ops = normalize_ops(ops)?;
     let encryption = encryption_state(&state, &caller.account).await?;
+    let store = caller.knowledge(&state);
     let mut results = Vec::with_capacity(ops.len());
     for op in ops {
-        results.push(apply_skill_op(&state, &caller, &encryption, op).await?);
+        results.push(apply_skill_op(store.as_ref(), &caller, &encryption, op).await?);
     }
     Ok(Json(json!({"results": results})))
 }

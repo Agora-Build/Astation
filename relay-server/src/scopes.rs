@@ -4,11 +4,15 @@
 //! account login, `?id=<device id>&genesis=<its device list>` and that device's
 //! signature over the request. The session or login is checked before a body is
 //! read (`authenticate`); then both are judged at the Station's device-list
-//! head, at each call (`caller`).
+//! head, at each call (`caller`), and again by each write, under the list's lock
+//! (`Judged::hold`).
 
 use crate::account_store::VerifyError;
 use crate::identity_store::BoundSession;
+use crate::knowledge_store::KnowledgeStore;
+use crate::remote_api::recovery::RecoveryStore;
 use crate::vault_routes::{err, ErrResp};
+use crate::vault_store::VaultStore;
 use crate::AppState;
 use atem_client::canonical::{jcs, sha256_hex};
 use atem_client::encoding::{b64u_decode_array, enc};
@@ -18,6 +22,7 @@ use axum::extract::OriginalUri;
 use axum::http::{request::Parts, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// A row's four scope fields, all in the clear (scopes.md, "The scope on a row").
 /// Two rows are in the same scope when all four are equal.
@@ -190,6 +195,55 @@ pub(crate) enum Role {
     Member,
 }
 
+/// A caller as the device list judged it, for a write to judge again.
+#[derive(Debug, Clone)]
+pub struct Judged {
+    genesis: String,
+    account: String,
+    id: String,
+    role: Role,
+}
+
+/// Why a write, under the list's lock, is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stale {
+    /// The list no longer names the caller what it was judged: 403.
+    Caller,
+    /// A new row's host or project is no longer live: `out of scope`.
+    Scope,
+}
+
+/// The 403 of a write whose caller the list stopped naming after it was judged.
+pub(crate) const NOT_CURRENT: &str = "the device list no longer names this caller";
+
+impl Judged {
+    /// Takes the device list's lock for the rest of `conn`'s transaction (the
+    /// lock an append holds while it erases a removed host's rows), then judges
+    /// again at the head: the caller is what it was, and a new row's `scope` is
+    /// live. Call it first in a write: the list's lock comes before an account's.
+    pub(crate) async fn hold(&self, conn: &mut sqlx::PgConnection, scope: Option<&Scope>) -> Result<Result<(), Stale>, sqlx::Error> {
+        let Some(directory) = RecoveryStore::locked_directory(conn, &self.genesis).await? else {
+            return Ok(Err(Stale::Caller));
+        };
+        let named = match self.role {
+            Role::Host => &directory.hosts,
+            Role::Manager => &directory.managers,
+            Role::Member => &directory.members,
+        };
+        Ok(if directory.account != self.account || !named.contains(&self.id) {
+            Err(Stale::Caller)
+        } else if scope.is_some_and(|scope| !directory.live(scope)) {
+            Err(Stale::Scope)
+        } else {
+            Ok(())
+        })
+    }
+}
+
+fn held_vault(state: &AppState, judged: &Option<Judged>) -> Arc<dyn VaultStore> {
+    judged.as_ref().and_then(|judged| state.vault.held(judged)).unwrap_or_else(|| state.vault.clone())
+}
+
 /// A device the list names.
 pub(crate) struct Caller {
     /// The data account whose rows the call reads and writes.
@@ -198,6 +252,15 @@ pub(crate) struct Caller {
     pub id: String,
     pub role: Role,
     directory: Directory,
+    /// `None` where the list isn't in Postgres, so no write can lock it.
+    judged: Option<Judged>,
+}
+
+impl Caller {
+    /// The vault store for this caller's writes: each judges it again under the list's lock.
+    pub(crate) fn vault(&self, state: &AppState) -> Arc<dyn VaultStore> {
+        held_vault(state, &self.judged)
+    }
 }
 
 /// The caller of a memory, skill or vault call: a current host or a manager's app.
@@ -208,9 +271,19 @@ pub(crate) struct RowsCaller {
     /// What the caller is sent.
     pub reach: Reach,
     directory: Directory,
+    judged: Option<Judged>,
 }
 
 impl RowsCaller {
+    /// The stores for this caller's writes: each judges it again under the list's lock.
+    pub(crate) fn knowledge(&self, state: &AppState) -> Arc<dyn KnowledgeStore> {
+        self.judged.as_ref().and_then(|judged| state.knowledge.held(judged)).unwrap_or_else(|| state.knowledge.clone())
+    }
+
+    pub(crate) fn vault(&self, state: &AppState) -> Arc<dyn VaultStore> {
+        held_vault(state, &self.judged)
+    }
+
     pub(crate) fn sent(&self, scope: &Scope) -> bool {
         self.reach.sent(scope)
     }
@@ -327,6 +400,10 @@ async fn data_account(state: &AppState, device: &str) -> Result<String, ErrResp>
     })
 }
 
+fn judged(state: &AppState, genesis: &str, account: &str, id: &str, role: Role) -> Option<Judged> {
+    state.recovery.locks(genesis).then(|| Judged { genesis: genesis.into(), account: account.into(), id: id.into(), role })
+}
+
 async fn host(state: &AppState, bound: BoundSession, id: String) -> Result<Caller, ErrResp> {
     if bound.host.host != id {
         return Err(forbidden("?id= isn't this session's host"));
@@ -338,7 +415,8 @@ async fn host(state: &AppState, bound: BoundSession, id: String) -> Result<Calle
     })?;
     match directory {
         Some((_, directory)) if directory.account == account && directory.hosts.contains(&id) => {
-            Ok(Caller { account, id, role: Role::Host, directory })
+            let judged = judged(state, &bound.host.genesis, &account, &id, Role::Host);
+            Ok(Caller { account, id, role: Role::Host, directory, judged })
         }
         _ => Err(forbidden("this session's host isn't current in its device list")),
     }
@@ -375,7 +453,10 @@ async fn app(
             if owner == subject && asked.is_none_or(|(parts, body)| signed(&directory, genesis, &id, parts, body)) =>
         {
             match role(&directory) {
-                Some(role) => Ok(Caller { account: directory.account.clone(), id, role, directory }),
+                Some(role) => {
+                    let judged = judged(state, genesis, &directory.account, &id, role);
+                    Ok(Caller { account: directory.account.clone(), id, role, directory, judged })
+                }
                 None => Err(forbidden(refusal)),
             }
         }
@@ -399,7 +480,7 @@ pub(crate) async fn rows_caller(
         Role::Manager => Reach::Manager,
         Role::Member => return Err(forbidden("only a host or a manager's app reads and writes these rows")),
     };
-    Ok(RowsCaller { account: caller.account, id: caller.id, reach, directory: caller.directory })
+    Ok(RowsCaller { account: caller.account, id: caller.id, reach, directory: caller.directory, judged: caller.judged })
 }
 
 /// What an app's device sends with a call, for the tests of the routes it calls.
@@ -482,6 +563,9 @@ pub(crate) mod signing {
         request.body(Body::from(body)).unwrap()
     }
 }
+
+#[cfg(test)]
+mod postgres_tests;
 
 #[cfg(test)]
 mod tests {

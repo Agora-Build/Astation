@@ -10,7 +10,7 @@ use axum::{
 };
 
 use crate::encryption::envelope_kid;
-use crate::scopes::{authenticate, caller, CallerQuery, Role};
+use crate::scopes::{authenticate, caller, CallerQuery, Role, NOT_CURRENT};
 use crate::vault_routes::err;
 use crate::AppState;
 
@@ -60,8 +60,9 @@ pub async fn put_handler(
     let Some(sealed) = std::str::from_utf8(&bytes).ok().filter(|text| envelope_kid(text).is_some()) else {
         return err(StatusCode::BAD_REQUEST, "invalid repos document").into_response();
     };
-    match state.vault.put_project_repos(&caller.account, &repos_hash, sealed).await {
+    match caller.vault(&state).put_project_repos(&caller.account, &repos_hash, sealed).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(crate::vault_store::VaultError::NotCurrent) => err(StatusCode::FORBIDDEN, NOT_CURRENT).into_response(),
         Err(e) => unavailable(e),
     }
 }

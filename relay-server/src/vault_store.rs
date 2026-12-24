@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::encryption::{classify_envelope, classify_hash, valid_envelope, valid_hash, EncryptionCounts};
-use crate::scopes::{sent_sql, Reach, Scope};
+use crate::scopes::{sent_sql, Judged, Reach, Scope, Stale, NOT_CURRENT};
 
 /// One row in a vault. Field names/types must match the atem client
 /// (`Atem/src/vault_client.rs::VaultEntry`) exactly.
@@ -61,6 +61,10 @@ pub struct VaultRewriteEntry {
 pub enum VaultError {
     NotFound,
     EncryptionConflict,
+    /// The device list stopped naming the caller after it was judged (`Judged::hold`).
+    NotCurrent,
+    /// A vault's new host or project stopped being live after the caller was judged.
+    OutOfScope,
     Db(String),
 }
 
@@ -71,6 +75,8 @@ impl std::fmt::Display for VaultError {
             VaultError::EncryptionConflict => {
                 write!(f, "vault content does not match the account encryption mode")
             }
+            VaultError::NotCurrent => write!(f, "{NOT_CURRENT}"),
+            VaultError::OutOfScope => write!(f, "out of scope"),
             VaultError::Db(s) => write!(f, "database error: {}", s),
         }
     }
@@ -94,6 +100,13 @@ pub trait VaultStore: Send + Sync {
 
     /// Verify that the backing store can serve requests.
     async fn health_check(&self) -> Result<(), VaultError>;
+
+    /// This store for one judged caller's writes: each first takes the device
+    /// list's lock and judges the caller again (`Judged::hold`). `None`: a store
+    /// with no device list in its database.
+    fn held(&self, _writer: &Judged) -> Option<Arc<dyn VaultStore>> {
+        None
+    }
 
     async fn create_vault(
         &self,
@@ -574,11 +587,27 @@ impl VaultStore for InMemoryVaultStore {
 #[derive(Clone)]
 pub struct PgVaultStore {
     pool: sqlx::PgPool,
+    /// The caller whose writes these are (`held`).
+    writer: Option<Judged>,
 }
 
 impl PgVaultStore {
     pub fn new(pool: sqlx::PgPool) -> Self {
-        Self { pool }
+        Self { pool, writer: None }
+    }
+
+    /// A write's transaction. A judged caller's write takes the device list's
+    /// lock first, before the account's; `scope` is the vault's new one.
+    async fn begin(&self, scope: Option<&Scope>) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, VaultError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        if let Some(writer) = &self.writer {
+            match writer.hold(&mut tx, scope).await.map_err(db_err)? {
+                Ok(()) => {}
+                Err(Stale::Caller) => return Err(VaultError::NotCurrent),
+                Err(Stale::Scope) => return Err(VaultError::OutOfScope),
+            }
+        }
+        Ok(tx)
     }
 }
 
@@ -701,6 +730,10 @@ impl VaultStore for PgVaultStore {
         Ok(())
     }
 
+    fn held(&self, writer: &Judged) -> Option<Arc<dyn VaultStore>> {
+        Some(Arc::new(Self { pool: self.pool.clone(), writer: Some(writer.clone()) }))
+    }
+
     async fn create_vault(
         &self,
         work_session_id: &str,
@@ -709,7 +742,7 @@ impl VaultStore for PgVaultStore {
         summary: &str,
     ) -> Result<String, VaultError> {
         let vault_id = generate_vault_id();
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(Some(scope)).await?;
         validate_encryption_content(&mut tx, work_session_id, [summary], &scope.repo, false).await?;
         sqlx::query(
             "INSERT INTO vaults (vault_id, summary, work_session_id, created_by, scope, host, project, repo) \
@@ -762,7 +795,7 @@ impl VaultStore for PgVaultStore {
         vault_id: &str,
         scope: &Scope,
     ) -> Result<(), VaultError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(Some(scope)).await?;
         validate_encryption_content(&mut tx, account, std::iter::empty(), &scope.repo, false).await?;
         let updated = sqlx::query(
             "UPDATE vaults SET scope = $3, host = $4, project = $5, repo = $6 \
@@ -815,7 +848,7 @@ impl VaultStore for PgVaultStore {
         writer_id: &str,
         text: &str,
     ) -> Result<WriteResult, VaultError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(None).await?;
         validate_encryption_content(&mut tx, account, [text], "", false).await?;
         // Allocate entry_no atomically.
         let entry_no: i32 = sqlx::query_scalar(
@@ -857,7 +890,7 @@ impl VaultStore for PgVaultStore {
         writer_id: &str,
         text: &str,
     ) -> Result<WriteResult, VaultError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(None).await?;
         validate_encryption_content(&mut tx, account, [text], "", false).await?;
         let owns_vault: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM vaults WHERE vault_id = $1 AND work_session_id = $2)",
@@ -907,7 +940,7 @@ impl VaultStore for PgVaultStore {
         vault_id: &str,
         text: &str,
     ) -> Result<(), VaultError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(None).await?;
         validate_encryption_content(&mut tx, account, [text], "", false).await?;
         let res = sqlx::query(
             "UPDATE vaults SET summary = $1 WHERE vault_id = $2 AND work_session_id = $3",
@@ -971,7 +1004,7 @@ impl VaultStore for PgVaultStore {
         repo: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.begin(None).await?;
         validate_encryption_content(
             &mut tx,
             account,
@@ -1021,6 +1054,7 @@ impl VaultStore for PgVaultStore {
         repos_hash: &str,
         sealed: &str,
     ) -> Result<(), VaultError> {
+        let mut tx = self.begin(None).await?;
         sqlx::query(
             "INSERT INTO project_repos (account_id, repos_hash, sealed) VALUES ($1, $2, $3) \
              ON CONFLICT (account_id, repos_hash) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()",
@@ -1028,9 +1062,10 @@ impl VaultStore for PgVaultStore {
         .bind(account)
         .bind(repos_hash)
         .bind(sealed)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
         Ok(())
     }
 

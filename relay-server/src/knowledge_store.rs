@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use crate::encryption::{
     classify_envelope, classify_hash, valid_envelope, valid_hash, EncryptionCounts,
 };
-use crate::scopes::{sent_sql, Reach, Scope};
+use crate::scopes::{sent_sql, Judged, Reach, Scope, Stale, NOT_CURRENT};
 
 /// Max rows returned by one pull, regardless of the requested limit.
 pub const PULL_LIMIT_CAP: i64 = 500;
@@ -117,6 +117,10 @@ pub enum KnowledgeError {
     EncryptionConflict,
     InvalidSkillVersion,
     VersionConflict { current_version: i64 },
+    /// The device list stopped naming the caller after it was judged (`Judged::hold`).
+    NotCurrent,
+    /// A new row's host or project stopped being live after the caller was judged.
+    OutOfScope,
     Db(String),
 }
 
@@ -129,6 +133,8 @@ impl std::fmt::Display for KnowledgeError {
             }
             KnowledgeError::InvalidSkillVersion => write!(f, "invalid skill version"),
             KnowledgeError::VersionConflict { .. } => write!(f, "version_conflict"),
+            KnowledgeError::NotCurrent => write!(f, "{NOT_CURRENT}"),
+            KnowledgeError::OutOfScope => write!(f, "out of scope"),
             KnowledgeError::Db(s) => write!(f, "database error: {}", s),
         }
     }
@@ -149,6 +155,13 @@ pub trait KnowledgeStore: Send + Sync {
 
     /// Verify that the backing store can serve requests.
     async fn health_check(&self) -> Result<(), KnowledgeError>;
+
+    /// This store for one judged caller's writes: each first takes the device
+    /// list's lock and judges the caller again (`Judged::hold`). `None`: a store
+    /// with no device list in its database.
+    fn held(&self, _writer: &Judged) -> Option<Arc<dyn KnowledgeStore>> {
+        None
+    }
 
     /// Idempotent by id; dedups onto a valid, undeleted row with the same
     /// `(account, scope fields, content_hash)`; else inserts
@@ -832,11 +845,32 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
 #[derive(Clone)]
 pub struct PgKnowledgeStore {
     pool: sqlx::PgPool,
+    /// The caller whose writes these are (`held`).
+    writer: Option<Judged>,
 }
 
 impl PgKnowledgeStore {
     pub fn new(pool: sqlx::PgPool) -> Self {
-        Self { pool }
+        Self { pool, writer: None }
+    }
+
+    /// A write's transaction, with `account` locked. A judged caller's write
+    /// takes the device list's lock first; `scope` is a new row's.
+    async fn begin(
+        &self,
+        account: &str,
+        scope: Option<&Scope>,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, KnowledgeError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        if let Some(writer) = &self.writer {
+            match writer.hold(&mut tx, scope).await.map_err(db_err)? {
+                Ok(()) => {}
+                Err(Stale::Caller) => return Err(KnowledgeError::NotCurrent),
+                Err(Stale::Scope) => return Err(KnowledgeError::OutOfScope),
+            }
+        }
+        lock_account(&mut tx, account).await?;
+        Ok(tx)
     }
 }
 
@@ -1143,13 +1177,16 @@ impl KnowledgeStore for PgKnowledgeStore {
         Ok(())
     }
 
+    fn held(&self, writer: &Judged) -> Option<Arc<dyn KnowledgeStore>> {
+        Some(Arc::new(Self { pool: self.pool.clone(), writer: Some(writer.clone()) }))
+    }
+
     async fn add_memory(
         &self,
         account: &str,
         m: MemoryRow,
     ) -> Result<MemoryAddOutcome, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, Some(&m.scope)).await?;
         validate_memory_encryption(
             &mut tx,
             account,
@@ -1211,8 +1248,7 @@ impl KnowledgeStore for PgKnowledgeStore {
     }
 
     async fn delete_memory(&self, account: &str, reach: &Reach, id: &str) -> Result<i64, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         // Scoped to the account: an id owned by another account matches no row
         // and is indistinguishable from an unknown id (Ok(0), no existence oracle).
         let seq: Option<i64> = sqlx::query_scalar(&format!(
@@ -1240,8 +1276,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         invalid_at: i64,
         superseded_by: Option<&str>,
     ) -> Result<i64, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         // Final and account-scoped: an invalid, deleted, unknown or foreign id
         // matches no row → Ok(0).
         let seq: Option<i64> = sqlx::query_scalar(&format!(
@@ -1293,8 +1328,7 @@ impl KnowledgeStore for PgKnowledgeStore {
     ) -> Result<SkillPushOutcome, KnowledgeError> {
         let files =
             serde_json::to_string(&s.files).map_err(|e| KnowledgeError::Db(e.to_string()))?;
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, Some(&s.scope)).await?;
         validate_skill_encryption(
             &mut tx,
             account,
@@ -1352,8 +1386,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         scope: &Scope,
         name: &str,
     ) -> Result<SkillPushOutcome, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         let latest: Option<(i64, String, String)> = sqlx::query_as(&format!(
             "SELECT version, source_agent, source_machine FROM skill_versions \
              WHERE {SKILL_KEY} ORDER BY version DESC LIMIT 1"
@@ -1411,8 +1444,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         name: &str,
         versions: Option<Vec<i64>>,
     ) -> Result<u64, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         // Assign new seqs in version order (matches in-memory). Postgres evaluates a
         // volatile target-list function (nextval) after ORDER BY at the same level.
         let res = sqlx::query(&format!(
@@ -1527,8 +1559,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         content: &str,
         content_hash: &str,
     ) -> Result<i64, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         validate_memory_encryption(
             &mut tx,
             account,
@@ -1567,8 +1598,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         files: serde_json::Value,
         content_hash: &str,
     ) -> Result<i64, KnowledgeError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        lock_account(&mut tx, account).await?;
+        let mut tx = self.begin(account, None).await?;
         validate_skill_encryption(
             &mut tx,
             account,

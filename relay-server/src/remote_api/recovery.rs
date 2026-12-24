@@ -507,6 +507,27 @@ impl RecoveryStore {
         stored.map(|(owner, account, membership)| Ok((owner, head_directory(&account, &hash, &membership)?))).transpose()
     }
 
+    /// Whether a write can lock `genesis`'s list and read it again: it is read from Postgres.
+    pub(crate) fn locks(&self, genesis: &str) -> bool {
+        #[cfg(test)]
+        if self.directories.lock().unwrap().contains_key(genesis) {
+            return false;
+        }
+        let _ = genesis;
+        self.pool.is_some()
+    }
+
+    /// The list at its head, read under the lock an append holds (`locked_root`)
+    /// for the rest of `connection`'s transaction.
+    pub(crate) async fn locked_directory(connection: &mut sqlx::PgConnection, genesis: &str) -> Result<Option<crate::scopes::Directory>, sqlx::Error> {
+        let Ok(hash) = Hash32::from_hex(genesis) else { return Ok(None) };
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(genesis).execute(&mut *connection).await?;
+        let stored: Option<(String, Value)> =
+            sqlx::query_as("SELECT state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
+                .bind(genesis).fetch_optional(&mut *connection).await?;
+        stored.map(|(account, membership)| head_directory(&account, &hash, &membership)).transpose()
+    }
+
     /// The test seam: a list as the scope routes read it, without signed entries.
     #[cfg(test)]
     pub(crate) fn set_directory(&self, genesis: &str, owner: &str, directory: crate::scopes::Directory) {
