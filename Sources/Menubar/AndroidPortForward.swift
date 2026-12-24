@@ -8,7 +8,7 @@ struct AndroidPortForward: Codable, Identifiable, Equatable {
 
     func validated() throws -> AndroidForwardedPort {
         guard let shared = AndroidCommands.port(sharedPort), let local = AndroidCommands.port(localPort) else {
-            throw AndroidSharingError.message("Each forwarded port must have a shared and local port between 1024 and 65535.")
+            throw AndroidSharingError.message("Enter screen mirroring ports between 1024 and 65535.")
         }
         return AndroidForwardedPort(sharedPort: shared, localPort: local)
     }
@@ -31,7 +31,7 @@ struct AndroidForwardedPort: Equatable, Identifiable {
                 throw AndroidSharingError.message("Forwarded ports must be between 1024 and 65535.")
             }
             guard used.insert(forward.sharedPort).inserted else {
-                throw AndroidSharingError.message("Shared port \(forward.sharedPort) is used more than once. Choose distinct ports for ADB sharing and each forward.")
+                throw AndroidSharingError.message("Port \(forward.sharedPort) is used more than once. Choose different sharing and screen mirroring ports.")
             }
         }
     }

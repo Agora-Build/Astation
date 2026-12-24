@@ -2,7 +2,7 @@
 
 Date: 2026-09-08
 
-Status: Implemented, including configurable forwarded ports for direct scrcpy
+Status: Implemented, including a screen mirroring port for direct scrcpy
 connections. Physical phone, remote network, and Android Studio debugger
 validation remain pending.
 
@@ -41,13 +41,13 @@ Astation uses the standard ADB client/server protocol. Its NIO TCP proxy forward
 bytes between the selected network interface and the Mac's local ADB server.
 It does not implement Android's device-side protocol.
 
-Optional forwarded ports use the same proxy and selected network address, each
-connecting to a configured `127.0.0.1:<local-port>` on the Mac. These ports carry
-scrcpy's video/audio/control streams or other explicitly configured local TCP
-services. ADB commands and forwarded streams use separate TCP listeners.
+The screen mirroring port uses the same proxy and selected network address and
+connects to a configured `127.0.0.1:<port>` on the Mac. It carries scrcpy's
+video/audio/control streams. ADB commands and the mirroring stream use separate
+TCP listeners.
 
-The sharing port defaults to **5038** and is editable from **1024 to 65535**. The
-chosen port is saved. Port **5037** remains the local ADB server port. Keeping the
+The sharing port defaults to **5038** and is editable under **Advanced** from
+**1024 to 65535**. The chosen port is saved. Port **5037** remains the local ADB server port. Keeping the
 listeners separate lets Astation stop remote access without restarting or
 rebinding the ADB server used by local development tools. An occupied sharing
 port produces an error; Astation does not silently choose another port.
@@ -62,20 +62,24 @@ clients' access to the remaining devices.
 1. Install Android SDK Platform-Tools on the Mac and development machine. Use
    matching Platform-Tools across different machines.
 2. On the Mac, open **Tools > Device Sharing**. Astation searches common
-   SDK/Homebrew locations for ADB; **Choose ADB** selects an executable explicitly.
+   SDK/Homebrew locations for ADB; **Choose…** beside adb, under **Advanced**,
+   selects an executable explicitly. Advanced opens by itself when ADB isn't found.
 3. Connect the phone and enable debugging. For USB, unlock the phone and accept
    its USB debugging authorization prompt.
-4. Choose this Mac's IPv4 address on a network the development machine can reach,
-   and enter the sharing port.
+4. Choose the network the development machine can reach. The window has one
+   address picker and one **Start Sharing** button; ports are under **Advanced**.
 5. Allow only trusted machines to reach that port through your VPN or firewall
    rules, then select **Start Sharing**.
-6. Copy the shell setup to the development machine and list the available devices.
+6. Under **On your development machine**, copy the two commands: point adb at this
+   Mac, then list the phones.
 
-The device list displays model, serial, transport, and authorization/offline
-state. Separate USB and wireless transports remain separate rows, even for the
-same physical phone. Switching transport can change its ADB serial.
+Each phone's row shows its model, how it's connected and its serial. A phone that
+isn't authorized yet shows what to do instead, such as "Unlock the phone and allow
+USB debugging", and has no copy buttons. Separate USB and wireless transports
+remain separate rows, even for the same physical phone. Switching transport can
+change its ADB serial.
 
-The endpoint and copy actions appear after the listener starts and the local ADB
+The commands and copy actions appear after the listener starts and the local ADB
 backend has passed its readiness check. Local readiness does not verify that a
 remote computer can reach the endpoint. Sharing can run with no phones attached.
 
@@ -107,16 +111,16 @@ Astation. Copied commands use the listener's bound address and port.
 
 1. Install scrcpy on the development machine and configure device sharing as
    described above. Use an authorized USB or wireless device connected to the Mac.
-2. Before starting sharing, click **Add Port** under **Forwarded Ports (scrcpy)**.
-   The first suggested mapping is shared port `27183` to local port `27183`,
-   unless that port is already configured. Both fields are editable.
+2. The **Screen mirroring port** is set up from the start: shared port `27183` to
+   port `27183` on this Mac. Both fields are editable under **Advanced** before
+   sharing starts.
 3. Start sharing and allow the development machine to reach both the ADB sharing
-   port and the shared forwarded port on the selected network address.
-4. Beside the phone, choose **Copy scrcpy Command** and select a mapping. Run the
-   copied command on the development machine.
+   port and the shared screen mirroring port on the selected network address.
+4. Beside the phone, choose **Copy scrcpy Command**. Run the copied command on the
+   development machine.
 
-For ADB sharing on `100.80.1.2:6107` and shared port `31000` mapped to local port
-`27183`, the command is:
+For ADB sharing on `100.80.1.2:6107` and shared port `31000` going to port
+`27183` on this Mac, the command is:
 
 ```bash
 ADB_SERVER_SOCKET='tcp:100.80.1.2:6107' scrcpy --serial 'DEVICE_SERIAL' \
@@ -133,19 +137,17 @@ scrcpy from choosing another port outside the configured mapping.
 The local port does not have to be listening when sharing starts: scrcpy creates
 its ADB forward later. A connection attempted before that target exists is closed;
 future connections work once scrcpy starts listening. Astation does not create or
-remove ADB forward entries; scrcpy manages them. Use a distinct local port for
-each simultaneous scrcpy session, even when targeting different phones.
+remove ADB forward entries; scrcpy manages them. The window has one screen
+mirroring port, so it carries one scrcpy session at a time.
 
-Up to 16 mappings are supported. Shared and local ports must be in `1024...65535`.
-Shared ports must be distinct from each other and the ADB sharing port. Invalid
-or occupied shared ports fail the entire start and close any listeners already
-opened. Port edits are disabled while sharing or a device operation is in progress.
-Mappings persist across launches, but sharing always starts off. Commands are only
-available for active mappings and authorized devices.
+Both ports must be in `1024...65535`. The shared port must differ from the ADB
+sharing port. An invalid or occupied shared port fails the entire start and closes
+any listener already opened. Port edits are disabled while sharing or a device
+operation is in progress. The ports persist across launches, but sharing always
+starts off. Commands are only available while sharing, for authorized devices.
 
-These are raw TCP forwards to the configured local services; they have the same
-network access requirements as the ADB sharing listener. Only expose services
-intended for the trusted development machine. Reverse ADB connections still target
+This is a raw TCP forward to the configured port on the Mac; it has the same
+network access requirements as the ADB sharing listener. Reverse ADB connections still target
 the Mac, not the development machine.
 
 ## Device-side ADB endpoints
@@ -164,10 +166,10 @@ device list. To pair a new phone, use **Connect Wireless Phone**:
 2. Enter the phone's pairing IPv4 address/port and six-digit code in Astation.
 3. Enter the debugging IPv4 address/port from the main Wireless debugging screen.
    The pairing and debugging ports can differ.
-4. Select **Pair & Connect**. Astation runs `adb pair` with the code supplied over
+4. Select **Connect**. Astation runs `adb pair` with the code supplied over
    process input, followed by `adb connect` to the debugging endpoint.
-5. Confirm that the phone appears as authorized. For an already-paired phone,
-   turn off **Pair this phone first** and select **Connect**.
+5. Confirm that the phone appears in the list. For an already-paired phone,
+   untick **This Mac hasn’t paired with the phone yet** and select **Connect**.
 
 The Mac must be able to reach the phone's Wi-Fi address. The development machine
 continues using the Mac's sharing endpoint and does not need that direct route.
@@ -181,9 +183,10 @@ legacy `adb tcpip 5555`, and persistent reconnect policies are outside this vers
 
 - Sharing starts off after each app launch. Address/interface and port settings
   are retained for the next explicit Start Sharing action.
-- The interface picker lists assigned, active, non-loopback IPv4 addresses with
-  interface names. It does not infer a VPN provider from an address range or
-  an interface name such as `utun`.
+- The network picker lists assigned, active, non-loopback IPv4 addresses. Each is
+  named by the Mac's own name for its port (Wi-Fi, Ethernet), by "VPN" for a tunnel
+  interface (`utun`, `ipsec`, `ppp`), or else by the interface name. It does not
+  infer a VPN provider.
 - The listener binds only the selected address, never wildcard `0.0.0.0`.
 - Assigned addresses are checked every second. If the selected address disappears,
   sharing closes and an error asks the user to select an available address. There
@@ -212,17 +215,17 @@ All feature code lives in `Sources/Menubar` and uses existing SwiftNIO dependenc
 | --- | --- |
 | `ADBClient.swift` | Executable discovery, isolated local-server environment, asynchronous process execution, timeout/cancellation/output bounds |
 | `AndroidDevice.swift` | Device parsing, identity, transport and state, port/endpoint validation, shell command quoting |
-| `AndroidPortForward.swift` | Saved editable port mappings, range/duplicate/count validation, active mapping values |
+| `AndroidPortForward.swift` | The saved screen mirroring port, range/duplicate/count validation, active port values |
 | `AndroidDeviceManager.swift` | Observable device and sharing state, polling, pairing, interface monitoring, saved settings, Start/Stop coordination |
 | `AndroidSharingServer.swift` | NIO TCP listeners/proxy, all-or-nothing startup, backpressure, shared connection limit, half-close/shutdown, direct ADB server version probe |
-| `AndroidNetworkInterfaces.swift` | Enumerate active non-loopback IPv4 addresses and validate IPv4 text |
-| `AndroidDevicesView.swift` | Native device list, network/port selection, copy actions, wireless pairing sheet |
+| `AndroidNetworkInterfaces.swift` | Enumerate active non-loopback IPv4 addresses, name each for the picker, and validate IPv4 text |
+| `AndroidDevicesView.swift` | The sharing switch and address, commands to copy, phone list, Advanced settings, wireless pairing sheet |
 | `DeviceSharingWindowController.swift` | The Device Sharing window |
 | `StatusBarController.swift` | Device Sharing menu entry and manager injection |
 | `AstationApp.swift` | Own the manager and shut it down at app quit |
 | `Tests/AstationTests/AndroidDeviceTests.swift` | Device/command parsing, saved configuration, and process execution checks |
 | `Tests/AstationTests/AndroidSharingServerTests.swift` | TCP integration, backend probing, and address-loss lifecycle checks |
-| `Tests/AstationTests/AndroidPortForwardTests.swift` | Mapping validation/persistence and scrcpy command generation |
+| `Tests/AstationTests/AndroidPortForwardTests.swift` | Screen mirroring port default, validation and persistence, and scrcpy command generation |
 
 Device and sharing coordination use a single manager. The existing
 `ConnectionsView.swift` client/agent implementation is preserved. No additional
@@ -244,7 +247,7 @@ local server on initial setup or explicit Retry/Start operations and reports
 protocol mismatches instead of intentionally replacing another tool's server.
 
 ADB installation is a prerequisite; Astation does not download Platform-Tools.
-Use **Choose ADB** to select the SDK used by local development tools.
+Use **Choose…** beside adb, under **Advanced**, to select the SDK used by local development tools.
 
 ## Build and run locally
 
@@ -304,8 +307,8 @@ it, streaming logcat, and transferring files. Repeat after switching to wireless
 ### Android Studio and debugger limits
 
 Remote ADB does not make every debugging port local to the development machine.
-`adb forward` listeners live on the Mac running the ADB server. Configured
-forwarded-port mappings now expose chosen listeners on the selected network
+`adb forward` listeners live on the Mac running the ADB server. The screen
+mirroring port exposes one chosen listener on the selected network
 address. The client tool must use that address and shared port, as the generated
 scrcpy command does. The host-side endpoint of `adb reverse` is also the Mac; IDE
 debugger, JDWP, and framework server workflows may still require additional

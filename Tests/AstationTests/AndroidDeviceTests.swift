@@ -19,6 +19,9 @@ final class AndroidDeviceTests: XCTestCase {
         XCTAssertEqual(result.first { $0.serial == "USB123" }?.model, "Pixel 9")
         XCTAssertEqual(result.filter { $0.transport == "Wireless" }.count, 2)
         XCTAssertFalse(result.first { $0.serial == "WAITING" }!.isAuthorized)
+        XCTAssertEqual(result.first { $0.serial == "WAITING" }?.line, "USB · Unlock the phone and allow USB debugging")
+        XCTAssertEqual(result.first { $0.serial == "USB123" }?.line, "USB · USB123")
+        XCTAssertEqual(result.first { $0.serial == "192.168.1.6:38001" }?.line, "Wireless · 192.168.1.6:38001")
         XCTAssertEqual(result.first { $0.serial == "LOST" }?.status, "Offline")
         XCTAssertEqual(result.first { $0.serial == "emulator-5554" }?.transport, "Emulator")
         XCTAssertTrue(AndroidDevice.parse("List of devices attached\n").isEmpty)
@@ -42,6 +45,17 @@ final class AndroidDeviceTests: XCTestCase {
         XCTAssertEqual(env, ["PATH": "/usr/bin", "HOME": "/home/test"])
         XCTAssertEqual(ADBClient.protocolVersion("Android Debug Bridge version 1.0.41\nVersion 36.0.0\n"), 41)
         XCTAssertNil(ADBClient.protocolVersion("not adb"))
+    }
+
+    func testTheAddressPickerNamesTheNetworkThenTheAddress() {
+        let ports = ["en0": "Wi-Fi", "en5": "USB 10/100/1000 LAN"]
+        XCTAssertEqual(AndroidNetworkInterfaces.kind("en0", ports: ports), "Wi-Fi")
+        XCTAssertEqual(AndroidNetworkInterfaces.kind("en5", ports: ports), "USB 10/100/1000 LAN")
+        for tunnel in ["utun7", "ipsec0", "ppp0"] {
+            XCTAssertEqual(AndroidNetworkInterfaces.kind(tunnel, ports: ports), "VPN")
+        }
+        XCTAssertEqual(AndroidNetworkInterfaces.kind("bridge100", ports: ports), "bridge100")
+        XCTAssertEqual(AndroidNetworkAddress(interface: "utun7", address: "100.80.1.2").label, "VPN · 100.80.1.2")
     }
 
     @MainActor

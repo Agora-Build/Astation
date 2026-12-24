@@ -238,7 +238,7 @@ final class AndroidSharingServerTests: XCTestCase {
         defer { manager.shutdown() }
         manager.selectedAddressID = address.id
         manager.portText = String(sharingPort)
-        manager.portForwards = [AndroidPortForward(sharedPort: String(forwardedPort), localPort: String(scrcpy.port))]
+        manager.mirroring = AndroidPortForward(sharedPort: String(forwardedPort), localPort: String(scrcpy.port))
         manager.startMonitoring()
         try await waitUntil { manager.isReady }
         XCTAssertEqual(manager.devices.first?.serial, "USB123")
@@ -246,11 +246,8 @@ final class AndroidSharingServerTests: XCTestCase {
         try await waitUntil { manager.isSharing && !manager.isBusy }
         XCTAssertEqual(manager.endpoint, "127.0.0.1:\(sharingPort)")
         XCTAssertEqual(manager.boundForwardedPorts, [.init(sharedPort: forwardedPort, localPort: scrcpy.port)])
-        XCTAssertTrue(manager.scrcpyCommand(for: manager.devices[0], forward: manager.boundForwardedPorts[0])?.contains("--tunnel-port=\(forwardedPort)") == true)
-        let originalForwards = manager.portForwards
-        manager.addPortForward()
-        manager.removePortForward(id: originalForwards[0].id)
-        XCTAssertEqual(manager.portForwards, originalForwards)
+        XCTAssertTrue(manager.scrcpyCommand(for: manager.devices[0])?.contains("--tunnel-port=\(forwardedPort)") == true)
+        XCTAssertEqual(manager.deviceCommand(for: manager.devices[0]), "adb -H '127.0.0.1' -P \(sharingPort) -s 'USB123' shell")
         let client = try await ClientBootstrap(group: backend.group).connect(host: "127.0.0.1", port: sharingPort).get()
         let stream = try await ClientBootstrap(group: backend.group).connect(host: "127.0.0.1", port: forwardedPort).get()
         let closed = expectation(description: "VPN loss closes established remote stream")
