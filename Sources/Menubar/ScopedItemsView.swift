@@ -8,6 +8,7 @@ struct AccountCredentialsView: View {
     /// What the Connections page lists, for the rows above the named values.
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
+    var requests: AgentRequests?
     var showConnections: () -> Void = {}
 
     var body: some View {
@@ -15,7 +16,7 @@ struct AccountCredentialsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Credentials").font(.system(size: 20, weight: .semibold))
                 ScopedItemsView(kind: .credential, projects: projects, hosts: hosts, connections: connections, store: store,
-                    showConnections: showConnections)
+                    requests: requests, showConnections: showConnections)
             }
             .padding(.horizontal, 24).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -33,12 +34,16 @@ struct ScopedItemsView: View {
     let hosts: [ProjectHost]
     var connections: [AccountConnection] = []
     let store: ScopedItemStore
+    /// Agents' requests for a named value or for something new, above the account's list.
+    var requests: AgentRequests?
     var showConnections: () -> Void = {}
 
     /// nil until the list is read.
     @State private var items: [ScopedItem]?
     @State private var filter: String?
     @State private var sheet: ScopePick?
+    /// The agent that needs what Add Credential… is open for.
+    @State private var need: AgentRequest?
     @State private var busy = false
     /// Why the list couldn't be read.
     @State private var unread: String?
@@ -49,6 +54,13 @@ struct ScopedItemsView: View {
             ? ScopedList.connected(connections, in: project, projects: projects, hosts: hosts) : []
         VStack(alignment: .leading, spacing: 18) {
             lead
+            if let requests {
+                AgentRequestRows(requests: requests, page: .credentials, projects: projects, hosts: hosts,
+                    addCredential: busy || items == nil ? nil : { request in
+                        sheet = ScopePick(.add(.credential), in: project, projects: projects, hosts: hosts)
+                        need = request
+                    })
+            }
             if !connected.isEmpty { connectedSection(connected) }
             VStack(alignment: .leading, spacing: 8) {
                 if !connected.isEmpty { Text(ScopedList.named).font(.headline) }
@@ -64,7 +76,8 @@ struct ScopedItemsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task { await read() }
-        .sheet(item: $sheet) { pick in ScopedItemSheet(pick: pick, items: items ?? [], save: save) }
+        .task { await requests?.read() }
+        .sheet(item: $sheet, onDismiss: { need = nil }) { pick in ScopedItemSheet(pick: pick, items: items ?? [], save: save) }
         .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(failure ?? "") }
@@ -210,14 +223,19 @@ struct ScopedItemsView: View {
         }
     }
 
-    /// The sheet closes. A credential waits for the owner's Touch ID; a fact or a vault is saved at once.
+    /// The sheet closes. A credential waits for the owner's Touch ID; a fact or a vault is saved at once. An agent
+    /// that needed the new credential is told it's there.
     private func save(_ change: ScopedChange, _ reason: String?) {
+        let need = need
         sheet = nil
         busy = true
         Task { @MainActor in
             defer { busy = false }
             do {
                 try await store.save(change, reason)
+                if let need, case .add(let item, _) = change {
+                    await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
+                }
                 await read()
             } catch is CancellationError {} catch {
                 failure = error.localizedDescription

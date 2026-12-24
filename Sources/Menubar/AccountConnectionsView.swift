@@ -9,6 +9,7 @@ struct AccountConnectionsPage: View {
     let saved: AccountConnection?
     let projects: [AccountProject]
     let saving: ConnectionSaving
+    var requests: AgentRequests?
     var showCredentials: () -> Void = {}
 
     /// Agora Console is the only service today, once its account is linked.
@@ -36,7 +37,7 @@ struct AccountConnectionsPage: View {
     }
 
     var body: some View {
-        AccountConnectionsView(connections: connections, projects: projects, hosts: hosts, saving: saving,
+        AccountConnectionsView(connections: connections, projects: projects, hosts: hosts, saving: saving, requests: requests,
             openPortal: openPortal, showCredentials: showCredentials)
     }
 }
@@ -48,6 +49,8 @@ struct AccountConnectionsView: View {
     /// Every paired host.
     let hosts: [ProjectHost]
     let saving: ConnectionSaving
+    /// Agents' requests for a connection, above the list.
+    var requests: AgentRequests?
     /// Opens Agora.Build, where you sign in to a service and out of it. nil while this Mac can't.
     var openPortal: (() -> Void)?
     var showCredentials: () -> Void = {}
@@ -76,6 +79,7 @@ struct AccountConnectionsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                if let requests { AgentRequestRows(requests: requests, page: .connections, projects: projects, hosts: hosts) }
                 if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
                 ForEach(connections, content: service)
                 Text(footer).font(.caption).foregroundStyle(.secondary)
@@ -87,6 +91,7 @@ struct AccountConnectionsView: View {
             .padding(.horizontal, 24).padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .task { await requests?.read() }
         .sheet(item: $sheet, content: sheetView)
         .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
