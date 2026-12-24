@@ -72,6 +72,12 @@ final class PhoneCustodyStation: RemoteCustodyStation, @unchecked Sendable {
     }
     var taskHintTexts: [String] = []
     func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
+    var messageHintTexts: [String] = []
+    var messageHintCalls = 0
+    func messageHints(genesis: String, device: String) async throws -> [String] {
+        messageHintCalls += 1
+        return messageHintTexts
+    }
     func keyHints(genesis: String, device: String) async throws -> [String] { [] }
     func unlockHints(genesis: String, device: String) async throws -> [String] {
         hintCalls += 1
@@ -124,6 +130,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
     private var bridged: (handing: String, bridges: [RemoteCustodyBridge])?
     private var bridgesTaken = 0
     private var storeFails = false
+    private var messages: [RemoteAstationMessage] = []
 
     private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
     private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
@@ -173,6 +180,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             },
             pendingRemoval: { [unowned self] in pending },
             cancelRemoval: { [unowned self] host in cancelled.append(host); pending = nil },
+            messageHinted: { [unowned self] in messages.append($0) },
             after: { _, _ in },
             pause: { _ in try? await Task.sleep(nanoseconds: 2_000_000) },
             wall: { wall.now }))
@@ -619,6 +627,29 @@ final class RemotePhoneCustodyTests: XCTestCase {
         let demoted = await subject().poll()
         XCTAssertEqual(demoted, 5)
         XCTAssertEqual(station.hintCalls, calls, "a demoted phone doesn't ask")
+    }
+
+    func testAManagersPollReadsItsMessageHintsOnce() async throws {
+        let push = try KeyVectors.load("r9-vectors-push-hint")
+        station.messageHintTexts = try XCTUnwrap(push["astation_message"] as? [Any]).map { try CustodyVectors.json($0) }
+        let facts = try XCTUnwrap(push["astation_message_details"] as? [[String: Any]]).map {
+            try XCTUnwrap($0["facts"] as? [String: String])
+        }
+        let host = RemoteWorkHost(account: vectors.account, device: "host-a", trust: 1)
+        let custody = subject()
+        await custody.poll()
+        XCTAssertEqual(messages, try [(1, 1_793_264_004_000 as UInt64), (2, 1_793_264_005_000)].map { index, created in
+            RemoteAstationMessage(host: host, messageID: try XCTUnwrap(facts[index]["message_id"]),
+                fromSession: facts[index]["from_session"], text: try XCTUnwrap(facts[index]["text"]), createdAt: created)
+        }, "dev-phone's two; dev-mac's are left")
+        await custody.poll()
+        XCTAssertEqual(messages.count, 2, "a repeat")
+        XCTAssertEqual(station.messageHintCalls, 2)
+
+        head = 8
+        await subject().poll()
+        XCTAssertEqual(station.messageHintCalls, 2, "a phone without manage doesn't ask")
+        XCTAssertEqual(messages.count, 2)
     }
 
     func testAHintThatWontOpenIsShownOnceWithTheHostsIsolatedName() async throws {

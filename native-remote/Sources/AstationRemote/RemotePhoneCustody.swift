@@ -187,6 +187,8 @@ public final class RemotePhoneCustody {
         public var changed: @MainActor () -> Void
         /// A verified, opened hint about one of this phone's own tasks.
         public var taskHinted: @MainActor (RemoteTaskHint) -> Void
+        /// A verified, opened hint of an agent's message to the people in Astation.
+        public var messageHinted: @MainActor (RemoteAstationMessage) -> Void
         public var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
         /// The wait between polls.
         public var pause: (TimeInterval) async -> Void
@@ -217,6 +219,7 @@ public final class RemotePhoneCustody {
             cancelRemoval: @escaping @MainActor (String) throws -> Void = { _ in },
             changed: @escaping @MainActor () -> Void = {},
             taskHinted: @escaping @MainActor (RemoteTaskHint) -> Void = { _ in },
+            messageHinted: @escaping @MainActor (RemoteAstationMessage) -> Void = { _ in },
             after: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
             },
@@ -229,7 +232,7 @@ public final class RemotePhoneCustody {
             self.bridge = bridge; self.bridgeTaken = bridgeTaken
             self.authenticate = authenticate; self.revoke = revoke; self.pendingRemoval = pendingRemoval
             self.cancelRemoval = cancelRemoval; self.changed = changed; self.taskHinted = taskHinted
-            self.after = after; self.pause = pause
+            self.messageHinted = messageHinted; self.after = after; self.pause = pause
             self.wall = wall
         }
     }
@@ -296,6 +299,7 @@ public final class RemotePhoneCustody {
         let station: RemoteCustodyStation
         let hints: RemoteUnlockHints
         let tasks: RemoteTaskHints
+        let messages: RemoteAstationMessages
         var flow: RemoteUnlockCustodian!
         /// Home links with an unlock on them, by link key.
         var links: [String: String] = [:]
@@ -315,6 +319,7 @@ public final class RemotePhoneCustody {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys)
             tasks = RemoteTaskHints(device: scope.device, encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys)
+            messages = RemoteAstationMessages(device: scope.device, encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys)
         }
     }
 
@@ -436,6 +441,7 @@ public final class RemotePhoneCustody {
         guard let log = try? env.log() else { return Self.pollInterval }
         let front = self.front
         await readTaskHints(session, log: log, front: front)
+        await readMessageHints(session, log: log, front: front)
         guard self.session === session, self.front == front,
               custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return Self.pollInterval }
         do {
@@ -460,6 +466,17 @@ public final class RemotePhoneCustody {
               self.session === session, self.front == front else { return }
         for json in hints {
             if let hint = try? session.tasks.receive(json, log: log, now: env.wall()) { env.taskHinted(hint) }
+        }
+    }
+
+    /// A manager's message hints ride the same poll; a failure here leaves the unlock poll as it is.
+    private func readMessageHints(_ session: Session, log: MembershipLog, front: UUID) async {
+        guard let member = log.member(deviceId: session.scope.device), member.status == .active,
+              member.roles.contains("manage"),
+              let hints = try? await session.station.messageHints(genesis: session.scope.genesis, device: session.scope.device),
+              self.session === session, self.front == front else { return }
+        for json in hints {
+            if let hint = try? session.messages.receive(json, log: log, now: env.wall()) { env.messageHinted(hint) }
         }
     }
 
