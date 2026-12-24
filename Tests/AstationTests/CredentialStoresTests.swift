@@ -1,0 +1,742 @@
+import AtemClient
+import CryptoKit
+import XCTest
+@testable import AstationRemote
+@testable import Menubar
+
+private final class MemoryKeystore: RemoteCredentialKeystoreStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: Data?
+    func read() throws -> Data? { lock.withLock { data } }
+    func write(_ data: Data) throws { lock.withLock { self.data = data } }
+}
+
+/// The Station's credential routes in memory: a compare-and-swap on the directory, each scope's manifest and rows
+/// as committed, and the grants as uploaded. It trusts what it is sent; `hostRead` runs the shared core's checks.
+private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable {
+    static let deviceSecret = Data(repeating: 0x11, count: 32)
+
+    private struct Grant {
+        let grant: CredGrant
+        let signed: RemoteCredentialSigned
+        let encapped: Data
+        let ciphertext: Data
+    }
+
+    private let lock = NSLock()
+    private let log: MembershipLog
+    private let certificates: [String: RemoteCredentialCertificate]
+    private var directory: RemoteCredentialSigned?
+    private var manifests: [String: RemoteCredentialSigned] = [:]
+    private var rows: [String: [String: RemoteCredentialRowWire]] = [:]
+    private var grants: [Grant] = []
+    private var fetched: [RemoteCredentialFetch] = []
+    private var applied = 0
+
+    init(log: MembershipLog, certificates: [String: RemoteCredentialCertificate]) {
+        self.log = log
+        self.certificates = certificates
+    }
+
+    /// How many commits it took.
+    var commits: Int { lock.withLock { applied } }
+
+    func state(genesis: String) async throws -> RemoteCredentialState {
+        lock.withLock { RemoteCredentialState(directory: directory, manifests: manifests) }
+    }
+
+    func rows(genesis: String, scope: String, names: [String]) async throws -> [String: RemoteCredentialRowWire] {
+        lock.withLock { (rows[scope] ?? [:]).filter { names.contains($0.key) } }
+    }
+
+    func commit(genesis: String, body: Data) async throws -> (counter: UInt64, hash: String) {
+        try lock.withLock {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            guard object["base"] as? String == directory?.hash else {
+                throw RemoteCredentialStationError.conflict("the directory moved on; read it again")
+            }
+            let signed = try RemoteCredentialSigned.parse(object["directory"])
+            guard case .directory(let next) = try credStatementParse(kind: .directory, statement: signed.statement) else {
+                throw RemoteCredentialStationError.invalidResponse
+            }
+            var manifests = manifests, rows = rows
+            for value in try XCTUnwrap(object["manifests"] as? [Any]) {
+                let manifest = try RemoteCredentialSigned.parse(value)
+                guard case .manifest(let parsed) = try credStatementParse(kind: .manifest, statement: manifest.statement) else {
+                    throw RemoteCredentialStationError.invalidResponse
+                }
+                manifests[parsed.scopeHmac] = manifest
+                // A row that its scope's new manifest doesn't list is gone.
+                rows[parsed.scopeHmac] = rows[parsed.scopeHmac]?.filter { name, _ in parsed.entries.contains { $0.nameHmac == name } }
+            }
+            for wire in try XCTUnwrap(object["rows"] as? [[String: Any]]) {
+                let row = try RemoteCredentialSigned.parse(wire["row"])
+                guard case .row(let parsed) = try credStatementParse(kind: .row, statement: row.statement) else {
+                    throw RemoteCredentialStationError.invalidResponse
+                }
+                rows[parsed.scopeHmac, default: [:]][parsed.nameHmac] = RemoteCredentialRowWire(row: row,
+                    value: wire["value"] as? String, name: try XCTUnwrap(wire["name"] as? String))
+            }
+            let issued = try XCTUnwrap(object["grants"] as? [[String: Any]]).map { wire -> Grant in
+                let signed = try RemoteCredentialSigned.parse(wire["signed"])
+                return Grant(grant: try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature),
+                    signed: signed, encapped: try XCTUnwrap(RemoteCredentialWire.base64(wire["encapped_key"])),
+                    ciphertext: try XCTUnwrap(RemoteCredentialWire.base64(wire["ciphertext"])))
+            }
+            // A scope that the directory no longer pins is gone with its rows.
+            let pinned = Set(next.entries.map(\.scopeHmac))
+            self.manifests = manifests.filter { pinned.contains($0.key) }
+            self.rows = rows.filter { pinned.contains($0.key) }
+            grants += issued
+            directory = signed
+            applied += 1
+            return (next.counter, signed.hash)
+        }
+    }
+
+    func grants(genesis: String, body: Data) async throws { throw RemoteCredentialStationError.unavailable }
+
+    func devices(genesis: String) async throws -> [String: RemoteCredentialCertificate] { certificates }
+
+    func putDevice(genesis: String, device: String, body: Data) async throws { throw RemoteCredentialStationError.unavailable }
+
+    func fetches(genesis: String, after: UInt64?) async throws -> (entries: [RemoteCredentialFetch], next: UInt64?) {
+        lock.withLock { (fetched.filter { $0.seq > (after ?? 0) }, nil) }
+    }
+
+    /// What `atem cred get` reads on dev-1: the shared core's checks of a read over what the Station holds, with
+    /// the grants opened by the device's secret. nil when the Station has no such row, or the host no key of its
+    /// scope.
+    func hostRead(_ scope: CredScope, _ reference: String, at time: UInt64 = 1_800_000_000_000) throws -> CredContent? {
+        try lock.withLock {
+            guard let directory, case .directory(let held) = try credStatementParse(kind: .directory, statement: directory.statement) else {
+                return nil
+            }
+            let secret = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Self.deviceSecret)
+            let device = CredDevice(deviceId: "dev-1", devicePub: secret.publicKey.rawRepresentation)
+            let current = grants.filter { grant in
+                grant.grant.deviceId == device.deviceId && (grant.grant.grantType == .index ? grant.grant.kid == held.indexKid
+                    : held.entries.contains { $0.scopeHmac == grant.grant.scopeHmac && $0.kid == grant.grant.kid })
+            }
+            func open(_ grant: Grant) throws -> Data {
+                let info = try credGrantInfo(account: grant.grant.account, grantType: grant.grant.grantType, device: device,
+                    kid: grant.grant.kid, scopeHmac: grant.grant.scopeHmac)
+                var recipient = try HPKE.Recipient(privateKey: secret, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info,
+                    encapsulatedKey: grant.encapped)
+                return try recipient.open(grant.ciphertext, authenticating: Data())
+            }
+            guard let index = try current.first(where: { $0.grant.grantType == .index }).map(open) else { return nil }
+            let scopeHmac = try credScopeHmac(indexKey: index, scope: scope)
+            let nameHmac = try credNameHmac(indexKey: index, scopeHmac: scopeHmac, reference: reference)
+            guard let manifest = manifests[scopeHmac], let row = rows[scopeHmac]?[nameHmac], let value = row.value,
+                  let key = try current.first(where: { $0.grant.scopeHmac == scopeHmac }).map(open) else { return nil }
+            let outcome = try credCheckRead(log: log, input: CredReadInput(device: device, floor: CredFloor(counter: 0, hash: nil),
+                grants: current.map(\.signed.cred), directory: directory.cred, refetch: nil, scopeHmac: scopeHmac, nameHmac: nameHmac,
+                manifest: manifest.cred, row: row.row.cred, valueC1: value, nameC1: row.name))
+            let checked = try XCTUnwrap(outcome.row, outcome.code ?? "the read was refused")
+            fetched.append(RemoteCredentialFetch(seq: UInt64(fetched.count + 1), deviceID: device.deviceId, scopeHmac: scopeHmac,
+                nameHmac: nameHmac, version: checked.version, firstAt: time, lastAt: time, count: 1))
+            return try credOpenValue(scopeKey: key, binding: CredTextBinding(account: checked.account, scopeHmac: scopeHmac,
+                kid: checked.kid, nameHmac: nameHmac, version: checked.version), reference: reference, scope: scope, text: value)
+        }
+    }
+}
+
+/// acct-1 of the shared core's credential vectors (`relay-server/src/credentials/fixtures`): mgr-1 (P-256 secret
+/// 32 x 0x55) manages it, and dev-1 is its host, in one project that holds one repo. The real client writes to a
+/// Station in memory through the Mac's own signer.
+private final class Account {
+    static let project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3", repo = "github.com/agora-build/dialf"
+
+    let station: MemoryStation
+    private(set) lazy var custodian = client()
+    /// What the owner answers at Touch ID, and what each one showed.
+    var approve = true
+    private(set) var prompts: [String] = []
+    var asked: Int { prompts.count }
+    private let log: MembershipLog
+    private let now: HostClock
+
+    init() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("relay-server/src/credentials/fixtures/device-list-v1.json")
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let entries = try XCTUnwrap(file["entries"] as? [[String: Any]]).map {
+            String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+        }
+        let wall = try XCTUnwrap((file["now"] as? [String: Any])?["wall_ms"] as? NSNumber)
+        now = HostClock(wallMs: wall.uint64Value, monoMs: 1000, bootId: "boot-1")
+        log = try MembershipLog.verify(accountId: "acct-1", genesisHash: try XCTUnwrap(file["genesis_hash"] as? String),
+            entries: entries, now: now)
+        station = MemoryStation(log: log, certificates: ["dev-1": try Self.certificate(log)])
+    }
+
+    /// The Mac's client for the account, with a keystore of its own: a second one is another setup of this Mac.
+    func client() -> RemoteCredentialCustodian {
+        let manager = try! P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32))
+        let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography(signing: manager))
+        let signer = AtemCredentialSigner(identity: identity, keyID: "mgr-1", publicKey: try! identity.remotePublicKeys().signing) {
+            [unowned self] prompt, reply in
+            prompts.append(prompt)
+            reply(approve)
+            return {}
+        }
+        let log = log, now = now
+        let view = CredListView(hosts: ["dev-1"],
+            projects: [CredLiveProject(projectId: Self.project, hosts: ["dev-1"], repos: [Self.repo])])
+        return RemoteCredentialCustodian(account: "acct-1", genesis: log.genesisHash(), signer: "mgr-1", keyID: "mgr-1",
+            station: station, storage: MemoryKeystore(), membership: { log }, listView: { _ in view }, signing: signer,
+            clock: { now })
+    }
+
+    /// dev-1's `atem-device-verified-v1`, as mgr-1 signs it at `atem pair verify`: it authenticates the device key
+    /// that the client seals the host's grants to.
+    private static func certificate(_ log: MembershipLog) throws -> RemoteCredentialCertificate {
+        let host = try XCTUnwrap(log.host(hostId: "dev-1"))
+        let devicePub = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: MemoryStation.deviceSecret).publicKey.rawRepresentation
+        let signing = Data(repeating: 0x71, count: 32), unlock = Data(repeating: 0x72, count: 32)
+        let nonceA = Data(repeating: 0xa1, count: 32), nonceS = Data(repeating: 0x5e, count: 32)
+        let commitment = Data(SHA256.hash(data: try AtemE2ECrypto.encode([Data("atem-verify-commit-v1".utf8), devicePub, signing,
+            unlock, host.hostKey.raw, nonceA])))
+        let statement = try RemotePairingStatements.deviceVerified(account: "acct-1", device: "dev-1", deviceKey: devicePub,
+            signingKey: signing, unlockKey: unlock,
+            transcript: try AtemE2ECrypto.transcript(commitment: commitment, nonceA: nonceA, nonceS: nonceS), epoch: 3)
+        let manager = try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32))
+        let signature = try RemoteP256Signature.normalize(manager.signature(for: statement).rawRepresentation)
+        return RemoteCredentialCertificate(hostTrustGen: host.hostTrustGen,
+            certificate: RemoteCredentialSigned(statement: statement, signature: signature), hostChannelPub: host.hostKey.raw,
+            nonceA: nonceA, nonceS: nonceS)
+    }
+
+    /// The list of names as the Station holds it.
+    func names() async throws -> CredNamesList { try await custodian.names() }
+
+    /// The rows the Station holds in a scope, by reference and version. nil when it has no such scope.
+    func rows(_ scope: CredScope) async throws -> [String]? {
+        try await custodian.overview().scopes.first { $0.scope == scope }?.rows.map { "\($0.reference) v\($0.version)" }
+    }
+}
+
+private func namedValue(_ value: String) -> CredContent { .value(value: value, sessions: []) }
+
+private func entry(_ reference: String, _ scopes: [CredScope], service: String? = nil, description: String = "") -> CredListEntry {
+    CredListEntry(reference: reference, service: service, description: description, scopes: scopes)
+}
+
+@MainActor
+final class ScopedCredentialStoreTests: XCTestCase {
+    private let global = CredScope.global, project = CredScope.project(Account.project), repo = CredScope.repo(Account.repo)
+    private let host = CredScope.host("dev-1")
+
+    private func item(_ name: String, _ scope: CredScope, description: String = "", service: String? = nil,
+        isDefault: Bool = false) throws -> ScopedItem {
+        ScopedItem(kind: .credential, name: name, description: description, scope: try XCTUnwrap(ConnectionPlace(scope)),
+            service: service, isDefault: isDefault)
+    }
+
+    func testAnAddedValueIsOnTheStationAndReadBack() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        var read = try await store.read(.credential)
+        XCTAssertEqual(read, [])
+
+        try await store.save(.add(item("NPM_TOKEN", project, description: "Publishes the npm packages"), value: "npm-1"),
+            "save NPM_TOKEN for truck-genie")
+        XCTAssertEqual(account.station.commits, 1, "the row and the list of names in one commit")
+        XCTAssertEqual(account.prompts.count, 1, "one Touch ID")
+        XCTAssertEqual(account.prompts.first?.hasPrefix("sign this change to Atem credentials: Save NPM_TOKEN in project "), true,
+            "it shows the client's own summary of the commit, not the page's reason")
+        let names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [project], description: "Publishes the npm packages")],
+            defaults: []))
+
+        read = try await store.read(.credential)
+        XCTAssertEqual(read, [ScopedItem(id: "project \(Account.project) npm_token", kind: .credential, name: "NPM_TOKEN",
+            description: "Publishes the npm packages", detail: "Version 1 · never fetched", scope: .project(Account.project))])
+
+        let fetched = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try account.station.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        XCTAssertNil(try account.station.hostRead(global, "NPM_TOKEN"), "it is in one scope")
+        read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.detail), ["Version 1 · last used by dev-1 " + HostLockTimes().when(fetched)])
+    }
+
+    func testTheFirstKeyOfAServiceIsAddedAsItsDefault() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        try await store.save(.add(item("FISH_AUDIO_DEMO_KEY", host, description: "Customer demos", service: "Fish Audio"),
+            value: "fa-2"), "")
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("FISH_AUDIO_API_KEY", [global], service: "Fish Audio"),
+            entry("FISH_AUDIO_DEMO_KEY", [host], service: "Fish Audio", description: "Customer demos")])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        let read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.service), ["Fish Audio", "Fish Audio"])
+        XCTAssertEqual(read.map(\.isDefault), [true, false])
+        XCTAssertEqual(read.map(\.scope), [.global, .host("dev-1")])
+        XCTAssertEqual(try account.station.hostRead(host, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
+    }
+
+    func testChangeScopeLeavesNoRowInTheOldScope() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("NPM_TOKEN", project, description: "Publishes the npm packages"), value: "npm-1"), "")
+        XCTAssertEqual(try account.station.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        let added = try await store.read(.credential)
+
+        try await store.save(.move(try XCTUnwrap(added.first), to: .repo(Account.repo)), "save NPM_TOKEN for agora-build/dialf")
+        XCTAssertEqual(account.station.commits, 2, "the new row, the old one's delete and the list in one commit")
+        XCTAssertEqual(account.asked, 2)
+        XCTAssertEqual(try account.station.hostRead(repo, "NPM_TOKEN"), namedValue("npm-1"))
+        XCTAssertNil(try account.station.hostRead(project, "NPM_TOKEN"))
+        let old = try await account.rows(project), new = try await account.rows(repo)
+        XCTAssertEqual(old, [])
+        XCTAssertEqual(new, ["NPM_TOKEN v1"])
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("NPM_TOKEN", [repo], description: "Publishes the npm packages")])
+        let read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.scope), [.repo(Account.repo)])
+    }
+
+    func testCopyToMakesASeparateCredentialThatIsNoDefault() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        try await store.save(.add(item("FISH_AUDIO_DEMO_KEY", project, description: "Customer demos", service: "Fish Audio"),
+            value: "fa-2"), "")
+        var read = try await store.read(.credential)
+        let before = account.station.commits
+
+        try await store.save(.copy(read[1], to: .host("dev-1")), "copy FISH_AUDIO_DEMO_KEY to dev-1")
+        XCTAssertEqual(account.station.commits, before + 1)
+        XCTAssertEqual(try account.station.hostRead(project, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"), "it stays where it was")
+        XCTAssertEqual(try account.station.hostRead(host, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
+        var names = try await account.names()
+        XCTAssertEqual(Array(names.entries.suffix(2)), [
+            entry("FISH_AUDIO_DEMO_KEY", [project], service: "Fish Audio", description: "Customer demos"),
+            entry("FISH_AUDIO_DEMO_KEY", [host], service: "Fish Audio", description: "Customer demos"),
+        ], "its own entry, in its one scope")
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.isDefault), [true, false, false])
+        XCTAssertEqual(Set(read.map(\.id)).count, 3)
+
+        // Each goes alone.
+        try await store.save(.delete(read[1]), "delete FISH_AUDIO_DEMO_KEY from truck-genie")
+        XCTAssertNil(try account.station.hostRead(project, "FISH_AUDIO_DEMO_KEY"))
+        XCTAssertEqual(try account.station.hostRead(host, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
+
+        // The list's default names a reference, not a scope: a copy of the default one adds no default, and its
+        // name is that default in its own scope too.
+        try await store.save(.copy(read[0], to: .project(Account.project)), "copy FISH_AUDIO_API_KEY to truck-genie")
+        names = try await account.names()
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        read = try await store.read(.credential)
+        XCTAssertEqual(read.map { "\($0.name) \($0.scope.scope) \($0.isDefault)" }, ["FISH_AUDIO_API_KEY global true",
+            "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY project true"])
+    }
+
+    func testMakeDefaultChangesOnlyTheListsDefaults() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        try await store.save(.add(item("FISH_AUDIO_DEMO_KEY", project, service: "Fish Audio"), value: "fa-2"), "")
+        try await store.save(.add(item("OPENAI_API_KEY", global, service: "OpenAI", isDefault: true), value: "sk-1"), "")
+        var read = try await store.read(.credential)
+        let entries = try await account.names().entries
+        let rows = try await account.custodian.overview().scopes
+        let commits = account.station.commits, asked = account.asked
+
+        try await store.save(.makeDefault(read[1]), "make FISH_AUDIO_DEMO_KEY the default for Fish Audio")
+        XCTAssertEqual(account.station.commits, commits + 1)
+        XCTAssertEqual(account.asked, asked + 1)
+        let names = try await account.names()
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "OpenAI", reference: "OPENAI_API_KEY", projectId: nil),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_DEMO_KEY", projectId: nil)], "in place of the other")
+        XCTAssertEqual(names.entries, entries)
+        let after = try await account.custodian.overview().scopes
+        XCTAssertEqual(after, rows, "no row has a new version")
+        XCTAssertEqual(try account.station.hostRead(project, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
+        read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.isDefault), [false, true, true])
+    }
+
+    func testDeleteRemovesTheRowItsEntryAndItsDefault() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("FISH_AUDIO_API_KEY", project, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        try await store.save(.add(item("NPM_TOKEN", project), value: "npm-1"), "")
+        XCTAssertEqual(try account.station.hostRead(project, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
+        var read = try await store.read(.credential)
+
+        try await store.save(.delete(read[0]), "delete FISH_AUDIO_API_KEY from truck-genie")
+        XCTAssertEqual(account.station.commits, 3)
+        XCTAssertNil(try account.station.hostRead(project, "FISH_AUDIO_API_KEY"))
+        XCTAssertEqual(try account.station.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        let rows = try await account.rows(project)
+        XCTAssertEqual(rows, ["NPM_TOKEN v1"])
+        let names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [project])], defaults: []))
+        read = try await store.read(.credential)
+        XCTAssertEqual(read.map(\.name), ["NPM_TOKEN"])
+
+        // One that is already gone is refused, and nothing is written.
+        do {
+            try await store.save(.delete(try item("FISH_AUDIO_API_KEY", project)), "")
+            XCTFail("deleted twice")
+        } catch RemoteCredentialError.notFound {}
+        XCTAssertEqual(account.station.commits, 3)
+    }
+
+    func testADefaultStaysWhileAnotherScopeHasItsName() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        var read = try await store.read(.credential)
+        try await store.save(.copy(read[0], to: .project(Account.project)), "")
+        try await store.save(.delete(read[0]), "")
+        var names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [entry("FISH_AUDIO_API_KEY", [project], service: "Fish Audio")],
+            defaults: [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)]))
+        XCTAssertNil(try account.station.hostRead(global, "FISH_AUDIO_API_KEY"))
+        XCTAssertEqual(try account.station.hostRead(project, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
+
+        read = try await store.read(.credential)
+        try await store.save(.delete(read[0]), "")
+        names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [], defaults: []))
+    }
+
+    func testARefusedConfirmationThrowsCancellationAndWritesNothing() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        account.approve = false
+        do {
+            try await store.save(.add(item("NPM_TOKEN", project), value: "npm-1"), "save NPM_TOKEN for truck-genie")
+            XCTFail("saved without the owner")
+        } catch is CancellationError {}
+        XCTAssertEqual(account.asked, 1)
+        XCTAssertEqual(account.station.commits, 0)
+
+        account.approve = true
+        try await store.save(.add(item("NPM_TOKEN", project), value: "npm-1"), "save NPM_TOKEN for truck-genie")
+        let read = try await store.read(.credential)
+        account.approve = false
+        for change in [ScopedChange.delete(read[0]), .move(read[0], to: .global), .copy(read[0], to: .global)] {
+            do {
+                try await store.save(change, "")
+                XCTFail("changed without the owner")
+            } catch is CancellationError {}
+        }
+        XCTAssertEqual(account.station.commits, 1)
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("NPM_TOKEN", [project])])
+        XCTAssertEqual(try account.station.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        XCTAssertNil(try account.station.hostRead(global, "NPM_TOKEN"))
+    }
+
+    func testFactsAndVaultsHaveNothingYet() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
+        for kind in [ScopedItem.Kind.fact, .vault] {
+            let read = try await store.read(kind)
+            XCTAssertEqual(read, [])
+            let item = ScopedItem(kind: kind, name: "Run tests before committing", scope: .global)
+            for change in [ScopedChange.add(item, value: nil), .move(item, to: .host("dev-1")), .copy(item, to: .host("dev-1")),
+                .delete(item)] {
+                do {
+                    try await store.save(change, nil)
+                    XCTFail("saved a \(kind)")
+                } catch let error as AtemCredentialServiceError {
+                    XCTAssertEqual(error.errorDescription, "Memory and vaults can’t be saved from this Mac yet.")
+                }
+            }
+        }
+        XCTAssertEqual(account.station.commits, 1)
+        XCTAssertEqual(account.asked, 1)
+    }
+
+    func testCredentialsAnotherSetupWroteCantBeRead() async throws {
+        let account = try Account()
+        try await ScopedItemStore.credentials(account.custodian).save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
+        // The same manager with none of the keys.
+        let other = ScopedItemStore.credentials(account.client())
+        do {
+            _ = try await other.read(.credential)
+            XCTFail("read as empty")
+        } catch RemoteCredentialError.takeoverRequired {}
+    }
+}
+
+@MainActor
+final class AgoraConnectionSavingTests: XCTestCase {
+    private let global = CredScope.global, project = CredScope.project(Account.project), host = CredScope.host("dev-1")
+    private let dev = AgoraProject(id: "0123456789abcdef0123456789abcdef", name: "Astation dev",
+        vendorKey: "0123456789abcdef0123456789abcdef", signKey: "00112233445566778899aabbccddeeff", status: "active", created: 0)
+    /// An Agora project with no certificate.
+    private let playground = AgoraProject(id: "fedcba9876543210fedcba9876543210", name: "Playground",
+        vendorKey: "fedcba9876543210fedcba9876543210", signKey: "", status: "active", created: 0)
+    private let projects = [AccountProject(id: Account.project, name: "truck-genie", address: "truck-genie", hosts: ["dev-1"],
+        messaging: true, repos: [Account.repo])]
+    private let hosts = [ProjectHost(id: "dev-1", name: "Genie", label: "Genie (dev-1)", pairing: "Paired on Truck", status: .connected,
+        hasKey: true)]
+
+    private var account: Account!
+    private var saving: ConnectionSaving!
+    /// What the store read last, as the page keeps it.
+    private var saved: AccountConnection?
+    /// The projects whose certificate was fetched.
+    private var fetched: [String] = []
+
+    override func setUp() async throws {
+        account = try Account()
+        saving = connection(account.custodian)
+    }
+
+    private func connection(_ custodian: RemoteCredentialCustodian) -> ConnectionSaving {
+        .agora(custodian, projects: { [dev, playground] in [dev, playground] }, key: { [unowned self] id in
+            fetched.append(id)
+            return try XCTUnwrap([dev, playground].first { $0.id == id })
+        }, read: { [unowned self] in saved = $0 })
+    }
+
+    /// The page's connection: every Agora project, carrying what was read.
+    private var shown: AccountConnection { .agora(projects: [dev, playground], account: "Example Inc", saved: saved) }
+
+    /// A change as the Connections page saves it: the whole list, and what hosts read of it.
+    private func save(_ reason: String = "change where agents can use Agora", from connection: AccountConnection? = nil,
+        _ change: (inout AccountConnection) -> Void) async throws {
+        var next = connection ?? shown
+        change(&next)
+        next = next.live(projects: projects, hosts: hosts)
+        try await saving.save([next], ConnectionNames([next], projects: projects, hosts: hosts), reason)
+    }
+
+    private func key(_ project: AgoraProject) -> CredContent {
+        .connection(publicFields: [CredField(name: "app_id", value: project.vendorKey)],
+            secretFields: project.signKey.isEmpty ? [] : [CredField(name: "certificate", value: project.signKey)], sessions: [])
+    }
+
+    func testAnItemTickedInTwoPlacesHasTwoRowsWithOneContent() async throws {
+        try await save {
+            $0.see(.only([dev.id]))
+            $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
+        }
+        XCTAssertEqual(account.station.commits, 1, "both rows and the list of names in one commit")
+        XCTAssertEqual(account.asked, 1, "one Touch ID")
+        XCTAssertEqual(fetched, [dev.id], "its certificate is fetched once")
+        XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
+        XCTAssertEqual(try account.station.hostRead(host, "Agora:Astation dev"), key(dev))
+        XCTAssertNil(try account.station.hostRead(global, "Agora:Astation dev"))
+        let names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Astation dev", [project, host])], defaults: []))
+
+        XCTAssertEqual(saved?.seen, .only([dev.id]))
+        XCTAssertEqual(saved?.items.map(\.places), [[.project(Account.project), .host("dev-1")], []])
+        XCTAssertEqual(saved?.revision, "1")
+    }
+
+    func testUntickingOnePlaceDeletesThatRowOnly() async throws {
+        try await save {
+            $0.see(.only([dev.id]))
+            $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
+        }
+        XCTAssertEqual(try account.station.hostRead(host, "Agora:Astation dev"), key(dev))
+
+        try await save { $0.update(dev.id) { $0.places = [.project(Account.project)] } }
+        XCTAssertEqual(account.station.commits, 2)
+        XCTAssertNil(try account.station.hostRead(host, "Agora:Astation dev"))
+        XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
+        let gone = try await account.rows(host), kept = try await account.rows(project)
+        XCTAssertEqual(gone, [])
+        XCTAssertEqual(kept, ["Agora:Astation dev v1"], "the row that stays isn't written again")
+        XCTAssertEqual(fetched, [dev.id], "taking access away fetches no certificate")
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [project])])
+    }
+
+    func testAnItemThatGainsAPlaceIsWrittenInAllOfThem() async throws {
+        try await save {
+            $0.see(.only([dev.id]))
+            $0.update(dev.id) { $0.places = [.project(Account.project)] }
+        }
+        try await save { $0.update(dev.id) { $0.places = [.project(Account.project), .global] } }
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Astation dev"), key(dev))
+        XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
+        let first = try await account.rows(project), second = try await account.rows(global)
+        XCTAssertEqual(first, ["Agora:Astation dev v2"])
+        XCTAssertEqual(second, ["Agora:Astation dev v1"])
+        XCTAssertEqual(fetched, [dev.id, dev.id])
+    }
+
+    func testAnItemTickedWithNoPlaceHasAnEntryAndNoRow() async throws {
+        try await save {
+            $0.see(.all)
+            $0.update(playground.id) { $0.description = "Demos and experiments" }
+        }
+        XCTAssertEqual(account.station.commits, 1)
+        XCTAssertEqual(fetched, [], "no certificate is fetched until it has access")
+        let names = try await account.names()
+        XCTAssertEqual(names.entries,
+            [entry("Agora:Astation dev", []), entry("Agora:Playground", [], description: "Demos and experiments")])
+        let rows = try await account.custodian.overview().scopes.map(\.rows)
+        XCTAssertEqual(rows, [[]], "global holds only the list")
+        XCTAssertEqual(saved?.shown.map(\.name), ["Astation dev", "Playground"])
+        XCTAssertEqual(saved?.items.map(\.description), ["", "Demos and experiments"])
+        XCTAssertEqual(saved?.items.map(\.places), [[], []])
+    }
+
+    func testAProjectWithNoCertificateHasNoSecret() async throws {
+        try await save {
+            $0.see(.only([playground.id]))
+            $0.update(playground.id) { $0.places = [.global] }
+        }
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Playground"), .connection(publicFields: [
+            CredField(name: "app_id", value: "fedcba9876543210fedcba9876543210")], secretFields: [], sessions: []))
+    }
+
+    func testHidingAnItemDeletesItsRowsItsEntryAndItsDefaults() async throws {
+        try await save {
+            $0.see(.all)
+            $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
+            $0.update(playground.id) { $0.places = [.global] }
+            $0.makeDefault(dev.id, in: nil)
+        }
+        XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
+
+        try await save(ConnectionPick.reason) { $0.see(.only([playground.id])) }
+        XCTAssertNil(try account.station.hostRead(project, "Agora:Astation dev"))
+        XCTAssertNil(try account.station.hostRead(host, "Agora:Astation dev"))
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Playground"), key(playground))
+        let names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Playground", [global])], defaults: []))
+        XCTAssertEqual(saved?.seen, .only([playground.id]))
+    }
+
+    func testTheListOfNamesKeepsTheNamedValuesAndTakesTheConnectionsDefaults() async throws {
+        let credentials = ScopedItemStore.credentials(account.custodian)
+        try await credentials.save(.add(ScopedItem(kind: .credential, name: "FISH_AUDIO_API_KEY", scope: .global,
+            service: "Fish Audio", isDefault: true), value: "fa-1"), "")
+        try await credentials.save(.add(ScopedItem(kind: .credential, name: "AGORA_TEST_KEY", scope: .global, service: "agora",
+            isDefault: true), value: "ag-1"), "")
+        try await saving.refresh()
+
+        try await save("make Astation dev the default Agora in truck-genie") {
+            $0.see(.all)
+            $0.update(dev.id) {
+                $0.places = [.project(Account.project)]
+                $0.description = "Test calls for Astation"
+            }
+            $0.makeDefault(dev.id, in: Account.project)
+        }
+        var names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [project], description: "Test calls for Astation"),
+            entry("Agora:Playground", []), entry("FISH_AUDIO_API_KEY", [global], service: "Fish Audio"),
+            entry("AGORA_TEST_KEY", [global], service: "agora")])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: Account.project),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil),
+            CredListDefault(service: "agora", reference: "AGORA_TEST_KEY", projectId: nil)])
+        XCTAssertEqual(try account.station.hostRead(global, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
+        XCTAssertEqual(saved?.items.map(\.isDefault), [false, false])
+        XCTAssertEqual(saved?.items.map(\.defaultIn), [[Account.project], []])
+        XCTAssertEqual(saved?.items.first?.description, "Test calls for Astation")
+
+        // A service has one default with no project, whether a named value or a connection has it.
+        try await save("make Playground the default Agora") { $0.makeDefault(playground.id, in: nil) }
+        names = try await account.names()
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: Account.project),
+            CredListDefault(service: "Agora", reference: "Agora:Playground", projectId: nil),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        XCTAssertEqual(saved?.items.map(\.isDefault), [false, true])
+        let read = try await credentials.read(.credential)
+        XCTAssertEqual(read.map(\.isDefault), [true, false])
+    }
+
+    func testRefreshReadsWhatTheStationHolds() async throws {
+        try await saving.refresh()
+        XCTAssertEqual(saved?.shown, [])
+        XCTAssertNil(saved?.revision, "nothing is saved yet")
+
+        try await save {
+            $0.see(.only([dev.id, playground.id]))
+            $0.update(dev.id) {
+                $0.places = [.project(Account.project), .repo(Account.repo)]
+                $0.description = "Test calls for Astation"
+            }
+            $0.makeDefault(dev.id, in: nil)
+            $0.makeDefault(playground.id, in: Account.project)
+        }
+        // Another window of this Mac reads the same.
+        saved = nil
+        saving = connection(account.custodian)
+        try await saving.refresh()
+        XCTAssertEqual(saved?.items, [
+            AccountConnection.Item(id: dev.id, name: "Astation dev", description: "Test calls for Astation",
+                places: [.project(Account.project), .repo(Account.repo)], isDefault: true),
+            AccountConnection.Item(id: playground.id, name: "Playground", defaultIn: [Account.project]),
+        ])
+        XCTAssertEqual(saved?.seen, .only([dev.id, playground.id]))
+        XCTAssertEqual(saved?.revision, "1")
+        XCTAssertEqual(shown.revision, "1", "the page carries it into its next change")
+    }
+
+    func testASaveOnAStaleRevisionThrowsAndWritesNothing() async throws {
+        try await save {
+            $0.see(.only([dev.id]))
+            $0.update(dev.id) { $0.places = [.project(Account.project)] }
+        }
+        let stale = shown
+        XCTAssertEqual(stale.revision, "1")
+        // The account's credentials change elsewhere.
+        try await ScopedItemStore.credentials(account.custodian).save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN",
+            scope: .global), value: "npm-1"), "")
+        let names = try await account.names()
+        let asked = account.asked
+
+        do {
+            try await save(from: stale) { $0.update(dev.id) { $0.places = [.global] } }
+            XCTFail("saved over a change it hadn't read")
+        } catch is StaleRevision {}
+        XCTAssertEqual(account.station.commits, 2)
+        XCTAssertEqual(account.asked, asked, "the owner isn't asked")
+        let after = try await account.names()
+        XCTAssertEqual(after, names)
+        XCTAssertNil(try account.station.hostRead(global, "Agora:Astation dev"))
+        XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
+
+        // Read again, the same change goes through.
+        try await saving.refresh()
+        XCTAssertEqual(saved?.revision, "2")
+        try await save { $0.update(dev.id) { $0.places = [.global] } }
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Astation dev"), key(dev))
+        XCTAssertNil(try account.station.hostRead(project, "Agora:Astation dev"))
+        XCTAssertEqual(saved?.revision, "3")
+    }
+
+    func testARefusedConfirmationThrowsCancellationAndWritesNothing() async throws {
+        account.approve = false
+        do {
+            try await save {
+                $0.see(.only([dev.id]))
+                $0.update(dev.id) { $0.places = [.project(Account.project)] }
+            }
+            XCTFail("saved without the owner")
+        } catch is CancellationError {}
+        XCTAssertEqual(account.asked, 1)
+        XCTAssertEqual(account.station.commits, 0)
+        XCTAssertNil(saved)
+        let names = try await account.names()
+        XCTAssertEqual(names, CredNamesList(entries: [], defaults: []))
+    }
+
+    func testTickingAConnectionWithNoAccessAsksNothingOnceTheListExists() async throws {
+        try await ScopedItemStore.credentials(account.custodian).save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN",
+            scope: .global), value: "npm-1"), "")
+        try await saving.refresh()
+        try await save {
+            $0.see(.only([dev.id]))
+            $0.update(dev.id) { $0.places = [.project(Account.project)] }
+        }
+        XCTAssertEqual(account.asked, 2)
+        // The core says which commit needs the owner: one that only adds a connection's entry with no scope doesn't.
+        try await save(ConnectionPick.reason) { $0.see(.all) }
+        XCTAssertEqual(account.asked, 2)
+        XCTAssertEqual(account.station.commits, 3)
+        let names = try await account.names()
+        XCTAssertEqual(Set(names.entries), [entry("Agora:Astation dev", [project]), entry("Agora:Playground", []),
+            entry("NPM_TOKEN", [global])])
+    }
+}
