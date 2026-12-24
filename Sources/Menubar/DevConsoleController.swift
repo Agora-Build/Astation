@@ -88,9 +88,9 @@ class DevConsoleController: NSObject, NSWindowDelegate {
         self.atemListView = scrollView
         yOffset -= 8
 
-        // --- Pair Remote Atem Section ---
+        // --- Pair Host Section ---
         yOffset -= 28
-        let pairHeader = NSTextField(labelWithString: "Pair Remote Atem")
+        let pairHeader = NSTextField(labelWithString: "Pair Host")
         pairHeader.font = NSFont.boldSystemFont(ofSize: 13)
         pairHeader.frame = NSRect(x: 16, y: yOffset, width: 468, height: 20)
         contentView.addSubview(pairHeader)

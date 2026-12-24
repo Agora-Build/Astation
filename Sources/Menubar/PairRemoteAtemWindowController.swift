@@ -29,7 +29,7 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
     private func buildWindow() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Pair Remote Atem"
+        window.title = "Pair Host"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
