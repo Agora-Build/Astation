@@ -20,13 +20,14 @@ struct AccountDeviceRow: Equatable, Identifiable {
     }
 
     enum Action: Equatable {
-        case rename, leaveGroup, makeManager, merge, remove
+        case rename, leaveGroup, makeManager, changeAccess, merge, remove
 
         var title: String {
             switch self {
             case .rename: return "Rename This Mac…"
             case .leaveGroup: return "Leave Shared Group…"
             case .makeManager: return "Make Manager…"
+            case .changeAccess: return "Change Access…"
             case .merge: return "Merge…"
             case .remove: return "Remove Device…"
             }
@@ -43,6 +44,8 @@ struct AccountDeviceRow: Equatable, Identifiable {
     struct Pending: Equatable {
         /// A signed removal Station hasn't answered.
         var removal: String?
+        /// A signed access change Station hasn't answered.
+        var access: String?
         /// A manager offer its device hasn't accepted.
         var offer: String?
     }
@@ -79,8 +82,11 @@ struct AccountDeviceRow: Equatable, Identifiable {
             var actions: [Action] = []
             if own {
                 actions = [.rename] + (mine.map { $0.dataAccount != thisMac } == true ? [.leaveGroup] : [])
-            } else if pending.removal != id {
+            } else if pending.removal != id, pending.access != id {
                 if let role, role != .manager, manages { actions.append(.makeManager) }
+                // Any listed device, a manager included: taking manage away is an access change too. Not while it
+                // has an offer to accept, which is signed for the access it has now.
+                if role != nil, manages, pending.offer != id { actions.append(.changeAccess) }
                 if let station, let mine, mine.dataAccount != station.dataAccount { actions.append(.merge) }
                 // A listed device needs a manager's signature. One only Station knows is removed while offline, as before.
                 if role != nil ? manages : station?.online == false { actions.append(.remove) }
@@ -90,6 +96,7 @@ struct AccountDeviceRow: Equatable, Identifiable {
                 role: role,
                 presence: own ? "This Mac" : station.map { $0.online ? "Online" : "Last seen \(lastSeen($0.lastSeenAt))" } ?? "",
                 note: pending.removal == id ? "Removing this device didn't finish."
+                    : pending.access == id ? "Changing this device's access didn't finish."
                     : pending.offer == id ? "Waiting to be accepted on the device." : nil,
                 actions: actions)
         }.sorted {

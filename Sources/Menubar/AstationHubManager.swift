@@ -841,7 +841,8 @@ class AstationHubManager: ObservableObject {
     @MainActor func accountDevicesPending() -> AccountDeviceRow.Pending {
         guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
               coordinator.relayURL == stationRelayUrl else { return .init() }
-        return .init(removal: try? coordinator.pendingDeviceRemoval(), offer: coordinator.managerOfferTarget)
+        return .init(removal: try? coordinator.pendingDeviceRemoval(), access: try? coordinator.pendingDeviceAccess(),
+            offer: coordinator.managerOfferTarget)
     }
 
     /// Devices and Security's list: the device list's members and the devices Station registers, as one.

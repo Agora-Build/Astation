@@ -832,7 +832,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             settings.deviceMenu(row).items.filter { !$0.isSeparatorItem }.map(\.title)
         }
         XCTAssertEqual(menu(rows[0]), ["Rename This Mac…"])
-        XCTAssertEqual(menu(rows[1]), ["Make Manager…", "Remove Device…"], "each device renames only itself")
+        XCTAssertEqual(menu(rows[1]), ["Make Manager…", "Change Access…", "Remove Device…"], "each device renames only itself")
 
         let views = descendants(settings.deviceRowView(rows[1]))
         XCTAssertEqual(views.compactMap { ($0 as? NSTextField)?.stringValue }, ["Wraith", "Online", "Can control agents"])

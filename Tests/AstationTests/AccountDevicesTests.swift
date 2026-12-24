@@ -30,8 +30,8 @@ final class AccountDevicesTests: XCTestCase {
             registered("other", "Mini", data: "other", online: false)], members: members)
         let actions = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.actions) })
         XCTAssertEqual(actions["mac"], [.rename, .leaveGroup], "this Mac shares its data, so it can leave the group")
-        XCTAssertEqual(actions["phone"], [.remove], "a manager isn't offered what it already has")
-        XCTAssertEqual(actions["tablet"], [.makeManager, .remove])
+        XCTAssertEqual(actions["phone"], [.changeAccess, .remove], "a manager isn't offered what it already has")
+        XCTAssertEqual(actions["tablet"], [.makeManager, .changeAccess, .remove])
         XCTAssertEqual(actions["other"], [.merge, .remove], "a Mac with separate data, known only to Station and offline")
         XCTAssertNil(rows.first { $0.id == "other" }?.role)
 
@@ -68,8 +68,51 @@ final class AccountDevicesTests: XCTestCase {
         XCTAssertEqual(tablet?.note, "Waiting to be accepted on the device.")
         XCTAssertEqual(tablet?.actions, [.makeManager, .remove], "Make Manager opens the waiting offer")
 
+        let changing = self.rows(registered: [registered("mac", "Truck")], members: members, pending: .init(access: "phone"))
+        XCTAssertEqual(changing.first { $0.id == "phone" }?.note, "Changing this device's access didn't finish.")
+        XCTAssertEqual(changing.first { $0.id == "phone" }?.actions, [], "Astation finishes the change by itself")
+        XCTAssertEqual(changing.first { $0.id == "tablet" }?.actions, [.makeManager, .changeAccess, .remove])
+
         let gone = self.rows(registered: [registered("mac", "Truck")], members: [members[0]], pending: .init(removal: "phone"))
         XCTAssertEqual(gone.map(\.id), ["mac", "phone"], "a removal that didn't finish keeps its row")
+    }
+
+    func testChangeAccessIsOnlyForADeviceOnTheListAndOnlyForAManager() {
+        XCTAssertEqual(AccountDeviceRow.Action.changeAccess.title, "Change Access…")
+        let manager = rows(registered: [registered("mac", "Truck"), registered("other", "Mini", online: false)],
+            members: [.init(id: "mac", roles: ["view", "control", "manage"]), .init(id: "phone", roles: ["view"])])
+        XCTAssertEqual(manager.first { $0.id == "mac" }?.actions.contains(.changeAccess), false, "never on this Mac")
+        XCTAssertEqual(manager.first { $0.id == "phone" }?.actions.contains(.changeAccess), true)
+        XCTAssertEqual(manager.first { $0.id == "other" }?.actions.contains(.changeAccess), false,
+            "a device only Station knows has no access to change")
+        let viewer = rows(registered: [registered("mac", "Truck")],
+            members: [.init(id: "mac", roles: ["view", "control"]), .init(id: "phone", roles: ["view"])])
+        XCTAssertEqual(viewer.first { $0.id == "phone" }?.actions, [])
+    }
+
+    @MainActor func testTheAccessSheetShowsTheTwoChoicesAndWaitsForOneOnAManager() {
+        let phone = SettingsWindowController.accessAlert(name: "iPad", role: .control)
+        XCTAssertEqual(phone.alert.messageText, "Access for iPad")
+        XCTAssertEqual(phone.alert.informativeText, "To let it change devices, hosts and projects, use Make Manager… instead.")
+        XCTAssertEqual(phone.alert.buttons.map(\.title), ["Save with Touch ID", "Cancel"])
+        XCTAssertEqual(phone.choice.role, .control, "what it has now is chosen")
+        XCTAssertTrue(phone.alert.buttons[0].isEnabled)
+        phone.choice.pick(.view)
+        XCTAssertEqual(phone.choice.role, .view)
+
+        let manager = SettingsWindowController.accessAlert(name: "Wraith", role: .manager)
+        XCTAssertEqual(manager.alert.informativeText,
+            "It’s a manager now. Choosing either of these takes that away, and your account key changes by itself.")
+        XCTAssertNil(manager.choice.role, "a manager has neither")
+        XCTAssertFalse(manager.alert.buttons[0].isEnabled, "nothing to save until one is picked")
+        manager.choice.pick(.control)
+        XCTAssertTrue(manager.alert.buttons[0].isEnabled)
+
+        XCTAssertEqual(SettingsWindowController.accessResult(name: "iPad", roles: ["view"], changed: true), "iPad: View only")
+        XCTAssertEqual(SettingsWindowController.accessResult(name: "iPad", roles: ["control", "view"], changed: true),
+            "iPad: Can control agents")
+        XCTAssertTrue(SettingsWindowController.accessResult(name: "iPad", roles: ["view"], changed: false)
+            .contains("didn't take effect"))
     }
 
     func testWithoutADeviceListStationsDevicesShowWithoutRoles() {
