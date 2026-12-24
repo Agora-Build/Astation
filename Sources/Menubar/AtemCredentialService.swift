@@ -230,26 +230,29 @@ final class AtemCredentialService: AtemCredentialBackend {
         try await custodian.apply(Self.deleting(scope: scope, name: name, list: custodian.names()))
     }
 
-    /// A named value's row with the list of names that describes it, in one commit.
+    /// A named value's row with the list of names that describes it, in one commit. A name the scope
+    /// holds in another ASCII case is that credential: its value is updated under its stored spelling.
     static func saving(scope: CredScope, name: String, value: String, list: CredNamesList) throws -> [RemoteCredentialChange] {
-        func holds(_ other: String) -> Bool {
-            list.entries.contains { $0.reference.lowercased() == other.lowercased() && $0.scopes.contains(scope) }
+        func stored(_ other: String) -> String? {
+            list.entries.first { $0.reference.lowercased() == other.lowercased() && $0.scopes.contains(scope) }?.reference
         }
+        let held = stored(name)
+        let reference = held ?? name
         // What a host's `credentials` launch mode refuses is refused before it is written.
-        if name == "ANTHROPIC_BASE_URL", !credBaseUrlValid(value: value) { throw RemoteCredentialError.invalidURL }
+        if reference == "ANTHROPIC_BASE_URL", !credBaseUrlValid(value: value) { throw RemoteCredentialError.invalidURL }
         let keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-        if keys.contains(name) {
+        if keys.contains(reference) {
             guard credKeyValid(value: value) else {
-                throw RemoteCredentialError.refused("\(name) must be 1 to 4,096 bytes of visible ASCII.")
+                throw RemoteCredentialError.refused("\(reference) must be 1 to 4,096 bytes of visible ASCII.")
             }
-            if let other = keys.first(where: { $0 != name && holds($0) }) {
+            if let other = keys.first(where: { $0 != reference && stored($0) != nil }) {
                 throw RemoteCredentialError.refused("This scope already holds \(other). Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
             }
         }
-        let put = RemoteCredentialChange.put(scope: scope, reference: name, content: .value(value: value, sessions: []))
-        if holds(name) { return [put] }
+        let put = RemoteCredentialChange.put(scope: scope, reference: reference, content: .value(value: value, sessions: []))
+        if held != nil { return [put] }
         var list = list
-        list.entries.append(CredListEntry(reference: name, service: nil, description: "", scopes: [scope]))
+        list.entries.append(CredListEntry(reference: reference, service: nil, description: "", scopes: [scope]))
         return [put, .names(list)]
     }
 
