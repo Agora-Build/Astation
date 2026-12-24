@@ -9,6 +9,7 @@ import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'scoped_item.dart';
+import 'session_access.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
@@ -387,6 +388,17 @@ abstract class AstationGateway {
     String account,
     AgentRequest request,
     String text,
+  );
+
+  /// What the running agents on the account's hosts have for their session
+  /// alone, from an approval for This session, oldest first.
+  Future<List<SessionAccess>> sessionAccesses(String context, String account);
+
+  /// Ends [access] now, as when its agent stops. No check on the device.
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
   );
 
   /// [host]'s lock: its own report of Locked or Unlocked, whether it is
@@ -1043,6 +1055,35 @@ class NativeGateway implements AstationGateway {
     'account': account,
     'request': request.toJson(),
     'text': text,
+  });
+
+  @override
+  Future<List<SessionAccess>> sessionAccesses(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('sessionAccesses', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', SessionAccess.stale);
+    }
+    return [
+      for (final row in (data['accesses'] as List).cast<Map>())
+        SessionAccess.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
+  ) => _invoke<void>('removeSessionAccess', {
+    'context': context,
+    'account': account,
+    'access': access.toJson(),
   });
 
   @override

@@ -12,6 +12,8 @@ import 'models.dart';
 import 'note.dart';
 import 'reveal.dart';
 import 'scoped_item.dart';
+import 'session_access.dart';
+import 'session_accesses.dart';
 import 'theme.dart';
 
 /// Opens a connection's item, from its row in Credentials.
@@ -25,6 +27,7 @@ class CredentialsPage extends StatefulWidget {
     required this.reviewed,
     required this.onBack,
     this.onConnection,
+    this.sessions,
   });
   final WorkspaceController controller;
 
@@ -34,6 +37,9 @@ class CredentialsPage extends StatefulWidget {
   /// Back to Account.
   final VoidCallback onBack;
   final OpenConnection? onConnection;
+
+  /// What agents have for one session. Only this page shows it.
+  final SessionAccesses? sessions;
 
   @override
   State<CredentialsPage> createState() => _CredentialsPageState();
@@ -83,6 +89,9 @@ class _CredentialsPageState extends State<CredentialsPage> {
     builder: (context, _) {
       final loaded = _loaded;
       final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
+      final hosts = {
+        for (final host in paired) host.id: hostTitle(host, paired),
+      };
       return RevealNewContent(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(22),
@@ -126,14 +135,14 @@ class _CredentialsPageState extends State<CredentialsPage> {
                   const LinearProgressIndicator(),
               ] else ...[
                 const Text(ScopedList.allCredentials, style: mutedText),
+                if (widget.sessions case final sessions?)
+                  _SessionRows(sessions: sessions, hosts: hosts, title: _title),
                 ScopedItems(
                   controller: controller,
                   reviewed: widget.reviewed,
                   kind: ScopedKind.credential,
                   loaded: loaded,
-                  hosts: {
-                    for (final host in paired) host.id: hostTitle(host, paired),
-                  },
+                  hosts: hosts,
                   title: _title,
                   onConnection: widget.onConnection,
                 ),
@@ -141,6 +150,86 @@ class _CredentialsPageState extends State<CredentialsPage> {
             ],
           ),
         ),
+      );
+    },
+  );
+}
+
+/// "For one session": what each running agent has until it stops, with
+/// Remove. Nothing while no agent has anything for its session.
+class _SessionRows extends StatefulWidget {
+  const _SessionRows({
+    required this.sessions,
+    required this.hosts,
+    required this.title,
+  });
+  final SessionAccesses sessions;
+
+  /// Every paired host's name by its ID.
+  final Map<String, String> hosts;
+
+  /// The page's title, which notes show under.
+  final GlobalKey title;
+
+  @override
+  State<_SessionRows> createState() => _SessionRowsState();
+}
+
+class _SessionRowsState extends State<_SessionRows> {
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.sessions.read());
+  }
+
+  /// Nothing to confirm, and no check on the device.
+  Future<void> _remove(SessionAccess access) async {
+    setState(() => _busy = true);
+    String? failure;
+    try {
+      await widget.sessions.remove(access);
+    } catch (error) {
+      failure = error is GatewayFailure ? error.message : SessionAccess.unsaved;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    showNote(
+      context,
+      failure ?? access.removed(widget.hosts),
+      problem: failure != null,
+      below: widget.title,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.sessions,
+    builder: (context, _) {
+      final list = widget.sessions.list;
+      if (list.isEmpty) return const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _Heading(title: SessionAccess.title, sub: SessionAccess.note),
+          AccountCard(
+            rows: [
+              for (final access in list)
+                AccountRow(
+                  key: ValueKey('session-${access.id}'),
+                  title: access.name,
+                  sub: access.who(widget.hosts),
+                  wrap: true,
+                  trailing: TextButton(
+                    key: ValueKey('remove-session-${access.id}'),
+                    onPressed: _busy ? null : () => _remove(access),
+                    child: const Text('Remove'),
+                  ),
+                ),
+            ],
+          ),
+        ],
       );
     },
   );

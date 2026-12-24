@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'account_project.dart';
@@ -8,16 +10,25 @@ import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
 import 'scoped_item.dart';
+import 'session_accesses.dart';
 import 'theme.dart';
 
 /// What agents on the account's hosts wait for, for the cards that show it.
 class AgentRequests extends ChangeNotifier {
-  AgentRequests(this.controller, this.reviewed, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  AgentRequests(
+    this.controller,
+    this.reviewed, {
+    this.sessions,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
   final WorkspaceController controller;
 
   /// The manager's state the requests are read on.
   final WorkspaceSnapshot reviewed;
+
+  /// Credentials' list of what agents have for one session, which an
+  /// approval for this session adds to.
+  final SessionAccesses? sessions;
   final DateTime Function() _now;
 
   List<AgentRequest> _open = const [];
@@ -76,7 +87,8 @@ class AgentRequests extends ChangeNotifier {
   /// Approve where [answer] says, or deny. The request leaves the list once
   /// the host has the answer, or says it had ended. One past its expiry has
   /// ended, and nothing is written for it. An answer that didn't go throws,
-  /// and the request stays.
+  /// and the request stays. Once an approval for this session went, the list
+  /// of those is read again.
   Future<AgentAnswerOutcome> answer(
     AgentRequest request,
     AgentAnswer answer,
@@ -95,6 +107,10 @@ class AgentRequests extends ChangeNotifier {
       reason,
     );
     _close(request);
+    if (answer == AgentAnswer.session &&
+        outcome == AgentAnswerOutcome.recorded) {
+      unawaited(sessions?.read());
+    }
     return outcome;
   }
 
