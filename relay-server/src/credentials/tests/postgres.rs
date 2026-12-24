@@ -7,7 +7,7 @@ use crate::remote_api::recovery::RecoveryStore;
 use crate::test_database::TestDatabase;
 use atem_client::credentials::read::{check_read, ReadInput, Signed as ReadSigned};
 use atem_client::credentials::verify::verify_grant;
-use atem_client::credentials::{grant::open_grant_with_secret, open_value, Floor, SealedGrant};
+use atem_client::credentials::{grant::open_grant_with_secret, open_value, Floor, IndexKeys, SealedGrant};
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, Method, Request},
@@ -129,8 +129,8 @@ struct Asked {
 
 /// The host's own read (the shared core's `check_read`) over the Station's
 /// answers, then the scope grant opened with the device's secret and the sealed
-/// value opened under its scope key: a named value's plain value.
-fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, asked: &Asked) -> String {
+/// value opened under its scope key.
+fn host_opens(device_answer: &Value, manifest: &Value, row: &Value, asked: &Asked) -> Content {
     let (scope, name) = (asked.scope_hmac, asked.name_hmac);
     let v = vectors();
     let list = device_list();
@@ -170,7 +170,12 @@ fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, asked: &Aske
     let key = open_grant_with_secret(&grant.0, &sealed, &unhex32(s(&v["inputs"]["device_x25519_secret"]))).unwrap();
     let binding = TextBinding { account: "acct-1".into(), scope_hmac: scope, kid: read.kid.clone(), name_hmac: name, version: read.version };
     let reference = Reference::parse(&asked.reference).unwrap();
-    match open_value(&key, &binding, &reference, &asked.scope, s(&row["value"])).unwrap() {
+    open_value(&key, &binding, &reference, &asked.scope, s(&row["value"])).unwrap()
+}
+
+/// A named value's plain value, as the host reads it.
+fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, asked: &Asked) -> String {
+    match host_opens(device_answer, manifest, row, asked) {
         Content::Value(named) => named.value().expose().to_string(),
         other => panic!("not a named value: {:?}", other.kind()),
     }
@@ -490,6 +495,105 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
     let accepted = manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": removed.body["hash"],
         "directory": w.directory(counter + 4, pins5), "manifests": [resumed], "rows": [again]}))).await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    database.cleanup().await;
+}
+
+/// Atem's own history of writes (the vectors' `commits`, each built by the core's
+/// commit builder on the state the one before left), each posted as one commit:
+/// rows and manifests of several scopes at once, a row for some sessions only, a
+/// scope's new key, a scope and a row deleted, the list of names. The Station
+/// sees statements under hmacs, and takes each commit whole or not at all.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time() {
+    let database = TestDatabase::migrated(ENV, 4).await;
+    let genesis = setup(&database).await;
+    let app = replica(database.pool.clone());
+    let v = vectors();
+    assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(Ceremony::dev1(&device_list()).upload())).await.status, StatusCode::OK);
+    // The last case is built on another state than the one the history leaves.
+    let (stale, history) = v["commits"]["cases"].as_array().unwrap().split_last().unwrap();
+    assert_eq!(history.len(), 18);
+    let commit_of = |case: &Value, base: Value, grants: &[Value]| {
+        let expect = &case["expect"];
+        json!({"v": 1, "base": base, "directory": signed_hex(&expect["directory"]),
+            "manifests": expect["manifests"].as_array().unwrap().iter().map(signed_hex).collect::<Vec<_>>(),
+            "rows": expect["rows"].as_array().unwrap().iter().map(row_hex).collect::<Vec<_>>(),
+            "grants": grants})
+    };
+    // dev-1's sealed grants: the first commit's three keys, then its own scope's.
+    let sealed: Vec<Value> = v["commits"]["grants"].as_array().unwrap().iter().map(grant_hex).collect();
+    let at = |row: &Value| (s(&row["scope_hmac"]).to_string(), s(&row["name_hmac"]).to_string());
+    // The first commit writes two scopes. Without one of its rows, none of it is taken.
+    let mut partial = commit_of(&history[0], Value::Null, &sealed[..3]);
+    partial["rows"].as_array_mut().unwrap().pop();
+    let refused = manage(&app, &genesis, Method::POST, "/commit", Some(partial)).await;
+    assert_eq!((refused.status, refused.body["detail"].clone()), (StatusCode::BAD_REQUEST, json!("a manifest lists a name with no row")));
+    let nothing = manage(&app, &genesis, Method::GET, "", None).await;
+    assert_eq!(nothing.body, json!({"v": 1, "directory": null, "manifests": {}}));
+    let mut base = Value::Null;
+    let mut left: BTreeMap<(String, String), Value> = BTreeMap::new();
+    for case in history {
+        let grants = match s(&case["name"]) {
+            "first" => &sealed[..3],
+            "for_two_sessions" => &sealed[3..],
+            _ => &[],
+        };
+        let reply = manage(&app, &genesis, Method::POST, "/commit", Some(commit_of(case, base, grants))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}: {}", case["name"], reply.body);
+        base = reply.body["hash"].clone();
+        let expect = &case["expect"];
+        for row in expect["rows"].as_array().unwrap() {
+            left.insert(at(row), row_hex(row));
+        }
+        for row in expect["deleted_rows"].as_array().unwrap() {
+            left.remove(&at(row));
+        }
+        for scope in expect["deleted_scopes"].as_array().unwrap() {
+            left.retain(|(of, _), _| of != s(scope));
+        }
+    }
+
+    // A commit built on another directory changes nothing.
+    let other = Hash32::of(&unhex(s(&stale["directory"]["statement"]))).to_hex();
+    let refused = manage(&app, &genesis, Method::POST, "/commit", Some(commit_of(stale, json!(other), &[]))).await;
+    assert_eq!((refused.status, refused.body["detail"].clone()), (StatusCode::CONFLICT, json!("the directory moved on; read it again")));
+    let state = manage(&app, &genesis, Method::GET, "", None).await;
+    assert_eq!(state.body["directory"], signed_hex(&history[17]["expect"]["directory"]));
+
+    // The Station holds exactly the rows the history left, each as committed.
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_rows").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(stored as usize, left.len());
+    for ((scope, name), row) in &left {
+        let held = manage(&app, &genesis, Method::POST, "/read", Some(json!({"v": 1, "form": "values", "scope": scope, "names": [name]}))).await;
+        assert_eq!(held.body["rows"][name], *row);
+    }
+
+    // dev-1 holds grants at the current kids: the index, global and its own scope.
+    // The project's went with the key a host's leaving replaced.
+    let answer = device(&app, HOST, "dev-1").await;
+    let kids: BTreeSet<String> = answer.body["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| Grant::parse(&base64(s(&g["signed"]["statement"])).unwrap()).unwrap().kid)
+        .collect();
+    assert_eq!(kids, BTreeSet::from(["1d2e3f40".into(), "2a3b4c5d".into(), "5e6f7081".into()]));
+    // It reads the list of names as any row: global's `atem.names`.
+    let global = Hash32::from_hex(s(&v["derived"]["scope_hmac_global"])).unwrap();
+    let name = IndexKeys::derive(&unhex32(s(&v["inputs"]["index_key"]))).name_hmac(&global, "atem.names").unwrap();
+    let asked = Asked { scope: Scope::Global, scope_hmac: global, reference: "atem.names".into(), name_hmac: name };
+    let manifests = read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [global.to_hex()]})).await;
+    let value = read(&app, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": global.to_hex(), "name": name.to_hex()})).await;
+    let opened = host_opens(&answer.body, &manifests.body["manifests"][global.to_hex()], &value.body["rows"][name.to_hex()], &asked);
+    let Content::Names(list) = opened else { panic!("not the list of names") };
+    let written = history
+        .iter()
+        .rev()
+        .find_map(|case| case["changes"].as_array().unwrap().iter().find(|change| change["change"] == "names"))
+        .unwrap();
+    let listed: Vec<&str> = written["content"]["entries"].as_array().unwrap().iter().map(|e| s(&e["ref"])).collect();
+    assert_eq!(list.entries().iter().map(|e| e.reference().as_str()).collect::<Vec<_>>(), listed);
     database.cleanup().await;
 }
 
