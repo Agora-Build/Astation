@@ -1,0 +1,254 @@
+import Foundation
+
+/// A task asks for a result, a message doesn't. The raw values are the wire's.
+enum MessageKind: String, Equatable {
+    case message, task
+}
+
+/// The one lifecycle messages and tasks share, in order (Atem's messages-and-tasks contract, section 5). On the
+/// wire a status is its raw value.
+enum MessageStatus: String, Equatable, CaseIterable {
+    case sent, relayed, delivered, consumed, working, paused, completed, cancelled
+
+    var label: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    fileprivate var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+}
+
+/// A reason is a contract text, matched exactly (section 6). These are the ones a row acts on.
+enum MessageReason {
+    static let failed = "failed"
+    /// A task Paused with one of these has its turn over, and a person decides. Paused with any other, its turn
+    /// waits for an answer in the agent's chat and goes on by itself.
+    static let turnOver: Set<String> = ["interrupted", failed, "needs a decision", "answer not read"]
+    /// `<host> is offline`, the host named by its ID.
+    static let offline = " is offline"
+}
+
+/// What the owner can do to an item.
+enum MessageAction: Equatable {
+    case cancel, tryAgain, resume, markDone
+
+    var title: String {
+        switch self {
+        case .cancel: return "Cancel"
+        case .tryAgain: return "Try Again"
+        case .resume: return "Resume"
+        case .markDone: return "Mark Done"
+        }
+    }
+
+    /// Try Again and Resume are the same request.
+    func request(_ id: String, requestID: String = UUID().uuidString.lowercased()) -> WorkRequest {
+        switch self {
+        case .cancel: return .cancel(taskID: id)
+        case .tryAgain, .resume: return .resume(taskID: id, requestID: requestID)
+        case .markDone: return .done(taskID: id, requestID: requestID)
+        }
+    }
+}
+
+/// `work_cancel {task_id}`, `work_resume {task_id, request_id}` and `work_done {task_id, request_id}` (sections
+/// 9 and 10). `work_cancel` takes a message's ID too.
+enum WorkRequest: Equatable {
+    case cancel(taskID: String)
+    case resume(taskID: String, requestID: String)
+    case done(taskID: String, requestID: String)
+}
+
+/// One item on one target, as a host lists it in `activity_list` (section 12). An entry holds no text, context
+/// or answer, and an item sent to several hosts is one entry for each.
+struct ActivityEntry: Equatable {
+    enum Tone: Equatable { case plain, waiting, bad, good }
+
+    /// The listing host's own sequence: the cursor its pages go by.
+    let seq: UInt64
+    let id: String
+    let kind: MessageKind
+    /// The sender as a principal: `host:<host_id>`, `member:<device_id>`, `service:<id>` or `browser:<grant_id>`.
+    let from: String
+    /// The target host's ID; nil when the item is for the people in Astation.
+    let host: String?
+    let status: MessageStatus
+    var reason: String?
+    /// The target host's counter for the item; 0 before its first receipt.
+    let n: UInt64
+    let createdAt: Date
+
+    /// The row an entry belongs to: its item on its target.
+    var row: String { "\(id) \(host ?? "astation")" }
+
+    /// A message ends at Consumed. Completed and Cancelled end either kind.
+    var isFinal: Bool { status == .completed || status == .cancelled || (kind == .message && status == .consumed) }
+
+    /// "Delivered · agent not ready"
+    var line: String { reason.map { "\(status.label) · \($0)" } ?? status.label }
+
+    /// The ID as a row shows it. A host's `atem message` commands take 8 or more of an ID's first characters.
+    var shortID: String { String(id.prefix(8)) }
+
+    /// "Truck → Genie", with `name` giving a principal's name.
+    func route(name: (String) -> String) -> String {
+        "\(name(from)) → \(host.map { name("host:" + $0) } ?? "Astation")"
+    }
+
+    /// The reason as a row shows it: `<host> is offline` names the host.
+    func shownReason(name: (String) -> String) -> String? {
+        guard let reason, status == .relayed, reason.hasSuffix(MessageReason.offline) else { return reason }
+        return name("host:" + reason.dropLast(MessageReason.offline.count)) + MessageReason.offline
+    }
+
+    /// The steps the status bar draws: a message's four, or a task's six with Paused in Working's place while
+    /// it is paused. None for a cancelled item, whose entry doesn't say where it stopped.
+    var steps: [MessageStatus] {
+        guard status != .cancelled else { return [] }
+        let shared: [MessageStatus] = [.sent, .relayed, .delivered, .consumed]
+        return kind == .message ? shared : shared + [status == .paused ? .paused : .working, .completed]
+    }
+
+    /// Where the item is in `steps`.
+    var current: Int? { steps.firstIndex(of: status) }
+
+    var tone: Tone {
+        switch status {
+        case .cancelled: return .bad
+        case .completed: return .good
+        case .consumed where kind == .message: return .good
+        case .paused: return reason == MessageReason.failed ? .bad : .waiting
+        default: return reason == nil ? .plain : .waiting
+        }
+    }
+
+    /// Cancel until Consumed for a message and until Completed for a task. A task Paused with its turn over
+    /// waits for a decision: Try Again when it failed, otherwise Resume or Mark Done.
+    var actions: [MessageAction] {
+        guard !isFinal else { return [] }
+        guard status == .paused, let reason, MessageReason.turnOver.contains(reason) else { return [.cancel] }
+        return reason == MessageReason.failed ? [.tryAgain, .cancel] : [.resume, .markDone, .cancel]
+    }
+
+    /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it. A reader
+    /// keeps the highest `n`. At the same `n` the later status is a host's own record: Sent then Relayed before
+    /// the target's first receipt, or a cancel.
+    func replaces(_ listed: ActivityEntry) -> Bool {
+        guard row == listed.row, kind == listed.kind else { return false }
+        return n != listed.n ? n > listed.n : status.order > listed.status.order
+    }
+}
+
+/// What a host answers to `activity_list {project_id, after}`: at most 64 entries in ascending `seq`.
+struct ActivityAnswer: Equatable {
+    var entries: [ActivityEntry]
+    /// The next page's `after`.
+    var next: UInt64
+    var more: Bool
+}
+
+enum ActivityReadError: Error {
+    /// `stale_target`: `after` is beyond the host's last `seq`, so the read starts again from 0.
+    case staleTarget
+}
+
+/// How the Activity list reads and acts. Each host lists its own items, sent and received, so either host of a
+/// pair answers for an item, and Station keeps nothing.
+struct ActivityReading {
+    /// `activity_list {project_id, after}` on one host's channel. `after` is the `seq` of the last entry read
+    /// from that host, 0 at first.
+    var list: (_ host: String, _ project: String, _ after: UInt64) async throws -> ActivityAnswer
+    /// A decision on the entry's item.
+    var send: (_ request: WorkRequest, _ entry: ActivityEntry) async throws -> Void
+}
+
+/// A project's messages and tasks, newest first, with one row for an item on each of its targets.
+struct ActivityList: Equatable {
+    private(set) var entries: [ActivityEntry] = []
+
+    /// An entry as a host lists it: a new row, or a listed row's newer state.
+    mutating func take(_ entry: ActivityEntry) {
+        if let index = entries.firstIndex(where: { $0.row == entry.row }) {
+            if entry.replaces(entries[index]) { entries[index] = entry }
+        } else {
+            entries.append(entry)
+            entries.sort { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.row < $1.row }
+        }
+    }
+}
+
+/// The Activity list of one project: what its hosts list, and the owner's decisions on their way.
+@MainActor
+final class ActivityModel: ObservableObject {
+    static let unread = "Couldn’t read this project’s messages and tasks."
+
+    let project: String
+    /// The project's hosts.
+    let hosts: [String]
+    private let reading: ActivityReading
+    @Published private(set) var list = ActivityList()
+    /// A host has answered, or the project has none to ask.
+    @Published private(set) var read = false
+    /// No host could be read.
+    @Published private(set) var unread = false
+    /// Rows with a decision on its way.
+    @Published private(set) var acting: Set<String> = []
+    /// A decision that didn't go through: its title, and why.
+    @Published var failure: (title: String, text: String)?
+    /// The `seq` each host has been read up to.
+    private var cursors: [String: UInt64] = [:]
+    private var loading = false
+
+    init(project: String, hosts: [String], reading: ActivityReading) {
+        self.project = project
+        self.hosts = hosts
+        self.reading = reading
+    }
+
+    /// Reads each host on from its cursor: everything at first, and what changed since when this Mac attaches
+    /// to a host again.
+    func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        if hosts.isEmpty { read = true }
+        for host in hosts {
+            do {
+                try await read(host)
+            } catch ActivityReadError.staleTarget {
+                cursors[host] = 0
+                try? await read(host)
+            } catch is CancellationError {
+                return
+            } catch {}
+        }
+        unread = !read
+    }
+
+    /// Pages are in ascending `seq`, so the newest items are on the last one: the read goes on to the end.
+    private func read(_ host: String) async throws {
+        while true {
+            let after = cursors[host] ?? 0
+            let answer = try await reading.list(host, project, after)
+            read = true
+            answer.entries.forEach { list.take($0) }
+            cursors[host] = max(after, answer.next)
+            // A cursor that doesn't move would read the same page again.
+            guard answer.more, answer.next > after else { return }
+        }
+    }
+
+    /// `activity_changed {entry}` from a host this Mac is attached to.
+    func take(_ entry: ActivityEntry, from host: String) {
+        list.take(entry)
+        cursors[host] = max(cursors[host] ?? 0, entry.seq)
+    }
+
+    func perform(_ action: MessageAction, on entry: ActivityEntry) async {
+        guard entry.actions.contains(action), acting.insert(entry.row).inserted else { return }
+        defer { acting.remove(entry.row) }
+        do {
+            try await reading.send(action.request(entry.id), entry)
+        } catch is CancellationError {
+        } catch {
+            failure = ("Couldn’t \(action.title)", error.localizedDescription)
+        }
+    }
+}
