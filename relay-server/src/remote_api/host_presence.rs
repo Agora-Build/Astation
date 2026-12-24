@@ -1,6 +1,7 @@
 //! `GET /api/remote/v1/hosts/presence`: the account's own listed hosts that a
-//! channel opened now would reach. It grants nothing (every channel still
-//! resolves and fences its own route), so it reads without locks or writes.
+//! channel opened now would reach, and those marked for a second copy. It
+//! grants nothing (every channel still resolves and fences its own route), so
+//! it reads without locks or writes.
 use super::*;
 use crate::cluster::{
     directory::RoomInfo,
@@ -25,10 +26,26 @@ pub(crate) struct PresenceQuery {
 }
 
 /// Where `host_target` sends a channel for one listed host.
-struct Listed {
-    host: String,
+pub(super) struct Listed {
+    pub(super) host: String,
     room: String,
-    binding: Option<HostBinding>,
+    pub(super) binding: Option<HostBinding>,
+}
+
+impl Listed {
+    /// `None`: not a current host.
+    pub(super) fn of(
+        routes: &BTreeMap<String, HostBinding>,
+        log: &Membership,
+        host: &str,
+    ) -> Option<Self> {
+        let (room, binding, _) = route_of(routes, log, host).ok()?;
+        Some(Listed {
+            host: host.to_owned(),
+            room: binding.map_or(room, |binding| binding.room.clone()),
+            binding: binding.cloned(),
+        })
+    }
 }
 
 pub(crate) async fn presence(
@@ -54,8 +71,22 @@ pub(crate) async fn presence(
         Ok(listed) => listed,
         Err(reply) => return reply.into_response(),
     };
+    // The hosts marked for a second copy (host-lock-station.md), current ones only.
+    let copies: BTreeSet<String> = match state.recovery.marked_hosts(&query.genesis).await {
+        Ok(marked) => marked
+            .into_iter()
+            .filter(|host| listed.iter().any(|l| l.host == *host))
+            .collect(),
+        Err(e) => {
+            tracing::error!("host presence: marks read failed: {}", e);
+            return unavailable().into_response();
+        }
+    };
     match connected(&state.relay, &listed).await {
-        Ok(hosts) => (StatusCode::OK, Json(json!({"connected": hosts}))).into_response(),
+        Ok(hosts) => {
+            let answer = json!({"connected": hosts, "copies": copies});
+            (StatusCode::OK, Json(answer)).into_response()
+        }
         Err(e) => {
             tracing::warn!("host presence: relay state unavailable: {}", e);
             error(StatusCode::SERVICE_UNAVAILABLE, "relay_state_unavailable").into_response()
@@ -105,14 +136,7 @@ impl RecoveryStore {
         log.advance(&now());
         Ok(log
             .hosts()
-            .filter_map(|host| {
-                let (room, binding, _) = route_of(&routes, &log, &host.host_id).ok()?;
-                Some(Listed {
-                    host: host.host_id.clone(),
-                    room: binding.map_or(room, |binding| binding.room.clone()),
-                    binding: binding.cloned(),
-                })
-            })
+            .filter_map(|host| Listed::of(&routes, &log, &host.host_id))
             .collect())
     }
 }
@@ -121,7 +145,10 @@ impl RecoveryStore {
 /// live replica: a host's socket leaves it on close, a dead replica's entries
 /// are dropped, and a replacement overwrites it. A proved binding outlives its
 /// socket in storage, so the binding alone never counts.
-async fn connected(hub: &crate::relay::RelayHub, listed: &[Listed]) -> Result<BTreeSet<String>, StoreError> {
+pub(super) async fn connected(
+    hub: &crate::relay::RelayHub,
+    listed: &[Listed],
+) -> Result<BTreeSet<String>, StoreError> {
     let rooms: BTreeSet<&str> = listed.iter().map(|l| l.room.as_str()).collect();
     let views = futures_util::future::try_join_all(rooms.iter().map(|room| hub.room(room))).await?;
     let views: HashMap<&str, RoomInfo> = rooms

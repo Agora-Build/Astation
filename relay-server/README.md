@@ -271,6 +271,43 @@ app with `Authorization: Bearer <access token>` and
 `?id=<device id>&genesis=<its device list>`. Both are judged against the device
 list at the Station's head: `403` when it doesn't name the caller.
 
+### Host lock (Atem v0.20.0)
+[`host-lock-station.md`](../designs/projects/host-lock-station.md) is the contract
+(migration 0067). Under `/api/remote/v1`, with `Authorization: Bearer <access token>`
+of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
+
+- `PUT /logs/:genesis/hosts/:host/lock {statement, signature}` → `{counter}` - Store a host's `atem-host-lock-v1` statement, signed by a current P-256 manager, with a counter one above the stored one (or 1). The stored bytes sent again are `200` too
+- `GET /logs/:genesis/hosts/:host/lock` → `{lock}` - The newest statement as it was given, or `null`
+- `POST /logs/:genesis/hosts/:host/custody/:device/unlocked` → `204` - A custodian reports an unlock the host accepted. No body; the custody read's two headers, signed under `astation-host-unlocked-v1`. Station records the network of the host's link
+- `GET /logs/:genesis/hosts/:host/link` → `{connected, network, copies, lock}` - `network` is `same`, `changed` or `unknown` against the network recorded at the last reported unlock
+
+`400 invalid_lock`, `403 lock_refused`, `404 host_not_found`, `409 lock_conflict`
+(the reply carries the stored `lock`) and `503 lock_unavailable`. A removed host
+keeps its statement and takes no new one until its id is a current host again.
+The host reads the same `lock` member in `GET /api/cred/v1/device`.
+
+The statement is checked by the shared core's `verify_host_lock`. Until the SDK
+pin that brings it, every `PUT` is `503 lock_unavailable` and nothing is stored.
+
+The report answers `400 invalid_custody_request`, `403 custody_read_refused`,
+`404 host_not_found`, `409 host_not_connected` (no link now, or Station can't
+tell its address; nothing is recorded) and `503 link_unavailable`. The link read
+answers `404 host_not_found` and `503 link_unavailable`.
+
+A network is the public IPv4 address, or the IPv6 /64, a host's link comes from
+(`CF-Connecting-IP`, as the connection limits read it). A private or loopback
+address names no network. Station keeps an HMAC-SHA256 of it and never the
+address: of each host's link when it proves, and of the link at its last
+reported unlock. The key is 32 random bytes in `station_link_key`, made on
+first use and read by both replicas.
+
+A second copy: when a link proves to be a host, the replica that holds the
+proved link it replaces pings that link once before evicting it. If the pong
+comes within 2 s, Station marks the host: `copies` is `true` in the link read,
+and `GET /hosts/presence` lists the host in `"copies":[…]` beside `connected`.
+An ordinary reconnect leaves the earlier link gone or silent, so it marks
+nothing. Storing a later statement with `locked` clear ends the mark.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as

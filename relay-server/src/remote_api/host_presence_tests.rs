@@ -106,7 +106,9 @@ async fn lists_a_listed_host_only_while_its_proved_link_is_open() {
     let app = state(store, RelayHub::new());
     let genesis = f.log.genesis_hash().to_hex();
     let (base, server) = spawn_relay(app.clone()).await;
-    assert_eq!(listed(&app, &f, &owner).await, json!([]));
+    // No host is marked for a second copy; the mark is kept in PostgreSQL only.
+    let unmarked = json!({"connected": [], "copies": []});
+    assert_eq!(ask(&app, &genesis, &owner).await.1, unmarked);
 
     let mut host = connect_atem(&base, "phone", "host-a").await;
     prove(&mut host, &f.keys, &f.host_key, &f.log, "host-a").await;

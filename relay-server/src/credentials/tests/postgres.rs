@@ -232,7 +232,7 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
 
     // Before the first directory: null and no grants, never a 404.
     let first = device(&host, HOST, "dev-1").await;
-    assert_eq!((first.status, first.body.clone()), (StatusCode::OK, json!({"v": 1, "directory": null, "grants": []})));
+    assert_eq!((first.status, first.body.clone()), (StatusCode::OK, json!({"v": 1, "directory": null, "grants": [], "lock": null})));
     assert_eq!(first.headers[CACHE_CONTROL], "no-store");
     assert_eq!(read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
 
