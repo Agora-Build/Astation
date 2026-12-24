@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'account_connection.dart';
 import 'account_project.dart';
 import 'agent_request.dart';
+import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
 import 'scoped_item.dart';
@@ -386,6 +387,48 @@ abstract class AstationGateway {
     String account,
     AgentRequest request,
     String text,
+  );
+
+  /// [host]'s lock: its own report of Locked or Unlocked, whether it is
+  /// unlocked automatically, and the unlock that waits for the owner.
+  Future<HostLock> hostLock(String context, String account, String host);
+
+  /// Lock host, with no check on the device. An offline host locks when it
+  /// is back.
+  Future<void> lockHost(String context, String account, String host);
+
+  /// Unlocks [host] once the device's check showing [reason] passes: for
+  /// every agent until it is locked, or for [session] alone, the one that
+  /// asks.
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  );
+
+  /// The unlock request [request] ends, and [host] stays locked. No check on
+  /// the device.
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  );
+
+  /// End now: [host] stops serving the sessions it was unlocked for.
+  Future<void> endHostSessions(String context, String account, String host);
+
+  /// Unlock automatically, for [host]. Turning it on is made once the
+  /// device's check showing [reason] passes. Turning it off has no reason and
+  /// no check.
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String? reason,
   );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -1000,6 +1043,78 @@ class NativeGateway implements AstationGateway {
     'account': account,
     'request': request.toJson(),
     'text': text,
+  });
+
+  @override
+  Future<HostLock> hostLock(String context, String account, String host) async {
+    final data = await _invoke<Map>('hostLock', {
+      'context': context,
+      'account': account,
+      'host': host,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', HostLockPage.stale);
+    }
+    return HostLock.fromJson(Map<String, Object?>.from(data));
+  }
+
+  @override
+  Future<void> lockHost(String context, String account, String host) =>
+      _invoke<void>('lockHost', {
+        'context': context,
+        'account': account,
+        'host': host,
+      });
+
+  @override
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  ) => _invoke<void>('unlockHost', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'session': ?session,
+    'reason': reason,
+  });
+
+  @override
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  ) => _invoke<void>('denyHostUnlock', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'request': request,
+  });
+
+  @override
+  Future<void> endHostSessions(String context, String account, String host) =>
+      _invoke<void>('endHostSessions', {
+        'context': context,
+        'account': account,
+        'host': host,
+      });
+
+  @override
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String? reason,
+  ) => _invoke<void>('setAutomaticUnlock', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'on': on,
+    'reason': ?reason,
   });
 
   @override
