@@ -64,7 +64,7 @@ device and Atem verify the cryptographic evidence themselves.
 
 1. The user signs in to Agora.Build and selects a Station.
 2. Atem starts pairing and displays a temporary code and expiry. The native
-   **Pair Remote Atem** action accepts that code and displays the selected
+   **Pair Host** action accepts that code and displays the selected
    Station, so the destination is visible.
 3. The dialog shows progress: connecting, waiting for Atem, checking device
    identity, and waiting for the user's safety-code confirmation. A failed or

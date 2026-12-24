@@ -403,9 +403,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
         showClientsItem.target = self
         statusMenu.addItem(showClientsItem)
 
-        // Pair Remote Atem
+        // Pair Host
         let pairRemoteItem = NSMenuItem(
-            title: "📡 Pair Remote Atem",
+            title: "📡 Pair Host",
             action: #selector(pairRemoteAtem),
             keyEquivalent: "r"
         )
