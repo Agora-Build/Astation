@@ -21,6 +21,8 @@ internal interface MobileCustodyStationApi {
     /** This device's copy of `host`, as the Station's bytes; null when it holds none. */
     suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray): String?
     suspend fun unlockHints(genesis: String, device: String): List<String>
+    /** The `astation_message` hints addressed to this device: one per message, until it is stale. */
+    suspend fun messageHints(genesis: String, device: String): List<String>
     /** K rotation v2's `key_needed` hints for this custodian. */
     suspend fun keyHints(genesis: String, device: String): List<String>
 }
@@ -57,6 +59,8 @@ internal class MobileCustodyStation(private val station: String, private val tok
     }
 
     override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
+
+    override suspend fun messageHints(genesis: String, device: String) = hints(url(genesis, "message-hints", device))
 
     override suspend fun keyHints(genesis: String, device: String) = hints(url(genesis, "key-hints", device))
 

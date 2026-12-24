@@ -18,6 +18,8 @@ import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.KeyGrantWire
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.LogHead
+import uniffi.atem_client_ffi.MemberInfo
+import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.ProviderException
@@ -122,6 +124,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
          * when the next poll may try again at once (it committed, or another was running).
          */
         suspend fun rotateKeys(): Boolean = false
+        /** A verified, opened hint of an agent's message to the people in Astation. */
+        fun messageHinted(message: MobileAstationMessage) {}
         fun changed()
         fun after(delayMs: Long, work: () -> Unit)
         fun wall(): Long
@@ -166,6 +170,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
 
     private class Session(val scope: Scope, val keys: MobileCustodyKeys, val custodian: MobileCustodian, val station: MobileCustodyStationApi) {
         val hints = MobileUnlockHints(scope.device, MobileCustodyKeys.ENC, keys)
+        val messages = MobileAstationMessages(scope.device, MobileCustodyKeys.ENC, keys)
         lateinit var flow: MobileUnlockCustodian
         /** Home links with an unlock on them, by link key. */
         val links = mutableMapOf<String, String>()
@@ -290,6 +295,10 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val session = current() ?: return POLL_MS
         takeBridge(session)
         val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
+        // Before the custodian check: a manager that is no custodian reads its message hints too.
+        readMessageHints(session.station, session.scope.genesis, log.member(session.scope.device),
+            { json -> env.withKeys(session.keys) { session.messages.receive(json, log, env.wall().toULong()) } },
+            { if (this.session === session) env.messageHinted(it) })
         if (this.session !== session || custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
         val next = try {
             val hints = session.station.unlockHints(session.scope.genesis, session.scope.device)
@@ -821,6 +830,21 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val OVERTAKEN = setOf("stale", "host_not_current", "host_trust_gen_not_current", "not_a_custodian")
 
         fun pollDelay(failures: Int): Long = minOf(POLL_MS shl minOf(failures, 8), MAXIMUM_POLL_MS)
+
+        /**
+         * A manager's message hints ride the custody poll; a failure here leaves the rest of the poll as it is. [member] is
+         * this device as the list has it, [receive] the session's reader (null for a repeat).
+         */
+        suspend fun readMessageHints(station: MobileCustodyStationApi, genesis: String, member: MemberInfo?,
+            receive: suspend (String) -> MobileAstationMessage?, hinted: (MobileAstationMessage) -> Unit) {
+            if (member?.status != MemberStatusKind.ACTIVE || "manage" !in member.roles) return
+            val hints = try { station.messageHints(genesis, member.deviceId) }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
+            for (json in hints) {
+                val message = try { receive(json) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                if (message != null) hinted(message)
+            }
+        }
 
         fun removalReason(error: Exception): String = when ((error as? MobileDeviceIdentityFailure)?.reason) {
             "confirmation_required" -> "The removal wasn't confirmed."

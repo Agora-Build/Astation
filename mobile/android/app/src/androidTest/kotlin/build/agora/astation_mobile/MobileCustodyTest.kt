@@ -106,6 +106,7 @@ class MobileCustodyTest {
             reads += host
             return copies[host]
         }
+        override suspend fun messageHints(genesis: String, device: String) = emptyList<String>()
         override suspend fun keyHints(genesis: String, device: String) = emptyList<String>()
         override suspend fun unlockHints(genesis: String, device: String): List<String> {
             hintCalls += 1
