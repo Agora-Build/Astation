@@ -1,0 +1,710 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'account_connection.dart';
+import 'account_project.dart';
+import 'account_widgets.dart';
+import 'controller.dart';
+import 'gateway.dart';
+import 'models.dart';
+import 'note.dart';
+import 'reveal.dart';
+import 'scoped_item.dart';
+import 'theme.dart';
+
+/// Opens a connection's item, from its row in Credentials.
+typedef OpenConnection = void Function(String connection, String item);
+
+/// Account › Credentials: every credential on the account, by scope.
+class CredentialsPage extends StatefulWidget {
+  const CredentialsPage({
+    super.key,
+    required this.controller,
+    required this.reviewed,
+    required this.onBack,
+    this.onConnection,
+  });
+  final WorkspaceController controller;
+
+  /// The manager's state the page opened on.
+  final WorkspaceSnapshot reviewed;
+
+  /// Back to Account.
+  final VoidCallback onBack;
+  final OpenConnection? onConnection;
+
+  @override
+  State<CredentialsPage> createState() => _CredentialsPageState();
+}
+
+class _CredentialsPageState extends State<CredentialsPage> {
+  final _title = GlobalKey();
+  AccountProjects? _loaded;
+  String? _problem;
+
+  WorkspaceController get controller => widget.controller;
+
+  bool get _current => mounted && managesAccount(controller, widget.reviewed);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    if (!_current) return;
+    final reviewed = widget.reviewed;
+    try {
+      final loaded = await controller.gateway.accountProjects(
+        reviewed.context,
+        reviewed.account!.id,
+      );
+      if (!_current) return;
+      setState(() {
+        _loaded = loaded;
+        _problem = null;
+      });
+    } catch (error) {
+      if (!_current) return;
+      setState(
+        () => _problem = error is GatewayFailure
+            ? error.message
+            : 'Credentials didn’t load.',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      final loaded = _loaded;
+      final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
+      return RevealNewContent(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: const ValueKey('credentials-back'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsetsDirectional.only(end: 12),
+                  ),
+                  onPressed: widget.onBack,
+                  icon: const Icon(Icons.chevron_left),
+                  label: const Text('Account'),
+                ),
+              ),
+              Text(
+                'Credentials',
+                key: _title,
+                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+              ),
+              const SizedBox(height: 8),
+              if (!_current)
+                const Text(
+                  'Go back and open Credentials again.',
+                  style: mutedText,
+                )
+              else if (loaded == null) ...[
+                if (_problem case final problem?) ...[
+                  Text(problem, style: mutedText),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: _load,
+                      child: const Text('Try again'),
+                    ),
+                  ),
+                ] else
+                  const LinearProgressIndicator(),
+              ] else ...[
+                const Text(ScopedList.allCredentials, style: mutedText),
+                ScopedItems(
+                  controller: controller,
+                  reviewed: widget.reviewed,
+                  kind: ScopedKind.credential,
+                  loaded: loaded,
+                  hosts: {
+                    for (final host in paired) host.id: hostTitle(host, paired),
+                  },
+                  title: _title,
+                  onConnection: widget.onConnection,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// The one list of credentials, facts or vaults by scope: what a project's
+/// agents can use, or with no project everything on the account. A
+/// credential's change is one checked save; a fact's or a vault's is saved at
+/// once.
+class ScopedItems extends StatefulWidget {
+  const ScopedItems({
+    super.key,
+    required this.controller,
+    required this.reviewed,
+    required this.kind,
+    this.project,
+    required this.loaded,
+    required this.hosts,
+    required this.title,
+    this.onConnection,
+  });
+  final WorkspaceController controller;
+
+  /// The manager's state the page opened on.
+  final WorkspaceSnapshot reviewed;
+  final ScopedKind kind;
+  final AccountProject? project;
+
+  /// The account's projects, and the repos the hosts report.
+  final AccountProjects loaded;
+
+  /// Every paired host's name by its ID.
+  final Map<String, String> hosts;
+
+  /// The page's title, which notes show under.
+  final GlobalKey title;
+  final OpenConnection? onConnection;
+
+  @override
+  State<ScopedItems> createState() => _ScopedItemsState();
+}
+
+class _ScopedItemsState extends State<ScopedItems> {
+  /// Every item of the kind on the account. Null until read.
+  List<ScopedItem>? _items;
+  List<AccountConnection> _connections = const [];
+  String? _problem;
+  bool _busy = false;
+
+  ScopedKind get kind => widget.kind;
+  List<AccountProject> get projects => widget.loaded.projects;
+
+  bool get _current =>
+      mounted && managesAccount(widget.controller, widget.reviewed);
+
+  bool get _idle => _current && !_busy;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    if (!_current) return;
+    final gateway = widget.controller.gateway;
+    final context = widget.reviewed.context;
+    final account = widget.reviewed.account!.id;
+    try {
+      final items = await gateway.scopedItems(context, account, kind);
+      final connections = kind == ScopedKind.credential
+          ? await gateway.accountConnections(context, account)
+          : const <AccountConnection>[];
+      if (!_current) return;
+      setState(() {
+        _items = items;
+        _connections = connections;
+        _problem = null;
+      });
+    } catch (error) {
+      if (!_current) return;
+      setState(
+        () => _problem = error is GatewayFailure
+            ? error.message
+            : 'The list didn’t load.',
+      );
+    }
+  }
+
+  /// One change, then the list read again. Null once saved, else why not.
+  Future<String?> _save(ScopedChange change, String? reason) async {
+    if (!_idle) return 'Go back and open this page again.';
+    setState(() => _busy = true);
+    try {
+      await widget.controller.gateway.saveScopedItem(
+        widget.reviewed.context,
+        widget.reviewed.account!.id,
+        change,
+        reason,
+      );
+    } catch (error) {
+      return error is GatewayFailure
+          ? error.message
+          : 'The change wasn’t saved. Try again.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    await _load();
+    return null;
+  }
+
+  /// A change with no sheet of its own: [saved], or why it wasn't, shows
+  /// under the title.
+  Future<void> _change(
+    ScopedChange change,
+    String? reason,
+    String saved,
+  ) async {
+    final failure = await _save(change, reason);
+    if (!mounted) return;
+    showNote(
+      context,
+      failure ?? saved,
+      problem: failure != null,
+      below: widget.title,
+    );
+  }
+
+  /// Add, Change scope or Copy to.
+  Future<void> _pick(ScopePick pick) async {
+    String? saved;
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ScopeSheet(
+        pick: pick,
+        items: _items!,
+        onSave: (change, reason) async {
+          final failure = await _save(change, reason);
+          if (failure == null) {
+            saved = pick.saved(change.to ?? change.item.scope);
+          }
+          return failure;
+        },
+      ),
+    );
+    if (saved != null && mounted) {
+      showNote(context, saved!, below: widget.title);
+    }
+  }
+
+  /// An item's own sheet: where it is, and what can be done with it.
+  Future<void> _open(ScopedItem item) async {
+    final service = item.service;
+    final picked = await showModalBottomSheet<ScopedOp>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheet) {
+        Widget button(ScopedOp op, String text, {bool destructive = false}) =>
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: OutlinedButton(
+                key: ValueKey('item-${op.name}'),
+                style: destructive
+                    ? OutlinedButton.styleFrom(
+                        foregroundColor: Theme.of(sheet).colorScheme.error,
+                      )
+                    : null,
+                onPressed: () => Navigator.pop(sheet, op),
+                child: Text(text),
+              ),
+            );
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(item.name, style: sheetTitleText),
+              const SizedBox(height: 8),
+              Text(
+                ScopedList.about(item, projects, widget.hosts),
+                key: const ValueKey('item-about'),
+                style: mutedText,
+              ),
+              const SizedBox(height: 6),
+              if (service != null && !item.isDefault)
+                button(ScopedOp.makeDefault, 'Make default for $service'),
+              button(ScopedOp.move, 'Change scope'),
+              button(ScopedOp.copy, 'Copy to'),
+              button(ScopedOp.delete, 'Delete', destructive: true),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || !_idle) return;
+    final repos = widget.loaded.repos;
+    switch (picked) {
+      case ScopedOp.makeDefault:
+        await _change(
+          ScopedChange.makeDefault(item),
+          ScopedList.defaultReason(item),
+          ScopedList.defaultSaved(item),
+        );
+      case ScopedOp.move:
+        await _pick(
+          ScopePick.move(
+            item,
+            projects: projects,
+            hosts: widget.hosts,
+            repos: repos,
+          ),
+        );
+      case ScopedOp.copy:
+        await _pick(
+          ScopePick.copy(
+            item,
+            projects: projects,
+            hosts: widget.hosts,
+            repos: repos,
+          ),
+        );
+      case ScopedOp.delete:
+        await _change(
+          ScopedChange.delete(item),
+          ScopedList.deleteReason(item),
+          ScopedList.deleted,
+        );
+      case ScopedOp.add || null:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _items;
+    if (items == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_problem case final problem?) ...[
+            Text(problem, style: mutedText),
+            TextButton(onPressed: _load, child: const Text('Try again')),
+          ] else
+            const LinearProgressIndicator(),
+        ],
+      );
+    }
+    final hosts = widget.hosts, project = widget.project;
+    final connected = ScopedList.connected(
+      _connections,
+      project: project,
+      projects: projects,
+      hosts: hosts,
+    );
+    final groups = ScopedList.groups(
+      kind,
+      items,
+      project: project,
+      projects: projects,
+      hosts: hosts,
+    );
+    final open = widget.onConnection;
+    const chevron = Icon(Icons.chevron_right, size: 17);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (connected.isNotEmpty) ...[
+          const _Heading(
+            title: ScopedList.fromConnections,
+            sub: ScopedList.connectionsNote,
+          ),
+          AccountCard(
+            rows: [
+              for (final row in connected)
+                AccountRow(
+                  key: ValueKey('connected-${row.connection}-${row.item}'),
+                  title: row.title,
+                  pills: [
+                    for (final pill in row.pills)
+                      AccountPill(pill, plain: pill != 'Default'),
+                  ],
+                  sub: row.detail,
+                  wrap: true,
+                  trailing: open == null ? null : chevron,
+                  onTap: open == null
+                      ? null
+                      : () => open(row.connection, row.item),
+                ),
+            ],
+          ),
+          const _Heading(title: ScopedList.named),
+        ] else
+          const SizedBox(height: 14),
+        OutlinedButton(
+          key: const ValueKey('add-scoped'),
+          onPressed: !_idle
+              ? null
+              : () => _pick(
+                  ScopePick.add(
+                    kind,
+                    project: project,
+                    projects: projects,
+                    hosts: hosts,
+                    repos: widget.loaded.repos,
+                  ),
+                ),
+          child: Text(kind.addButton),
+        ),
+        if (groups.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 14),
+            child: Text(ScopedList.nothing, style: mutedText),
+          ),
+        for (final group in groups) ...[
+          _Heading(
+            key: ValueKey('scope-${group.place.scope}-${group.place.id ?? ''}'),
+            pill: ScopedList.label(group.place),
+            title: group.title,
+            sub: group.who,
+          ),
+          AccountCard(
+            rows: [
+              for (final row in group.rows)
+                Opacity(
+                  opacity: row.unused ? .55 : 1,
+                  child: AccountRow(
+                    key: ValueKey('scoped-${row.item.id}'),
+                    title: row.item.name,
+                    // A fact's sentence wraps. A credential's name is one word.
+                    wrapTitle: kind != ScopedKind.credential,
+                    pills: [
+                      if (row.item.service case final service?)
+                        AccountPill(
+                          row.item.isDefault ? 'Default $service' : service,
+                          plain: !row.item.isDefault,
+                        ),
+                    ],
+                    sub: row.detail,
+                    wrap: true,
+                    trailing: chevron,
+                    onTap: _idle ? () => _open(row.item) : null,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// A group's heading: its scope, its name, and who gets what it holds.
+class _Heading extends StatelessWidget {
+  const _Heading({super.key, this.pill, required this.title, this.sub});
+  final String? pill, sub;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(2, 18, 2, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (pill != null) ...[AccountPill(pill!), const SizedBox(width: 6)],
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        if (sub != null) ...[
+          const SizedBox(height: 2),
+          Text(sub!, style: smallText),
+        ],
+      ],
+    ),
+  );
+}
+
+/// Add, Change scope and Copy to: a new item's fields, and one scope to pick.
+class _ScopeSheet extends StatefulWidget {
+  const _ScopeSheet({
+    required this.pick,
+    required this.items,
+    required this.onSave,
+  });
+  final ScopePick pick;
+
+  /// The account's items of the same kind.
+  final List<ScopedItem> items;
+  final Future<String?> Function(ScopedChange change, String? reason) onSave;
+
+  @override
+  State<_ScopeSheet> createState() => _ScopeSheetState();
+}
+
+class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
+  String name = '', value = '', description = '', service = '';
+
+  /// The row picked.
+  late String? scope = widget.pick.initial;
+
+  /// Each row's choice.
+  late final chosen = {
+    for (final row in widget.pick.rows) row.scope: ?row.initial,
+  };
+
+  void _save() {
+    final edit = widget.pick.edit(
+      name: name,
+      value: value,
+      description: description,
+      service: service,
+      to: chosen[scope],
+      among: widget.items,
+    );
+    final change = edit.change;
+    if (change == null && edit.refusal == null) {
+      // Its own scope again, so there is nothing to confirm.
+      Navigator.pop(context, false);
+      return;
+    }
+    run(
+      () async => change == null
+          ? edit.refusal
+          : await widget.onSave(change, edit.reason),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pick = widget.pick;
+    return AccountSheet(
+      title: pick.title,
+      text: pick.text,
+      problem: problem,
+      button: pick.checked ? '${pick.button} with $deviceCheck' : pick.button,
+      onSave: saving ? null : _save,
+      children: [
+        if (pick.mode == ScopeMode.add) ..._fields(pick.kind),
+        const SizedBox(height: 6),
+        RadioGroup<String>(
+          groupValue: scope,
+          onChanged: (picked) => setState(() => scope = picked),
+          child: Column(children: [for (final row in pick.rows) _row(row)]),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _fields(ScopedKind kind) {
+    Widget field(
+      String key,
+      String hint,
+      ValueChanged<String> onChanged, {
+      bool secret = false,
+      bool sentence = false,
+      int? limit,
+    }) => Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: TextField(
+        key: ValueKey(key),
+        autofocus: key == 'scoped-name',
+        obscureText: secret,
+        autocorrect: sentence,
+        enableSuggestions: sentence,
+        inputFormatters: [
+          if (limit != null) LengthLimitingTextInputFormatter(limit),
+        ],
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(hintText: hint),
+        onChanged: onChanged,
+      ),
+    );
+    final credential = kind == ScopedKind.credential;
+    return [
+      const SizedBox(height: 4),
+      field(
+        'scoped-name',
+        kind.hint,
+        (text) => name = text,
+        sentence: !credential,
+      ),
+      if (credential) ...[
+        field('scoped-value', 'Value', (text) => value = text, secret: true),
+        field(
+          'scoped-description',
+          'Description, for agents',
+          (text) => description = text,
+          sentence: true,
+          limit: ConnectionDescription.limit,
+        ),
+        field(
+          'scoped-service',
+          'Service, e.g. Fish Audio (optional)',
+          (text) => service = text,
+        ),
+      ],
+    ];
+  }
+
+  Widget _row(ScopeRow row) {
+    final place = chosen[row.scope];
+    final who = [
+      for (final choice in row.choices)
+        if (choice.place == place) choice.who,
+    ].firstOrNull;
+    return RadioListTile<String>(
+      key: ValueKey('scope-${row.scope}'),
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      controlAffinity: ListTileControlAffinity.leading,
+      value: row.scope,
+      enabled: row.choices.isNotEmpty,
+      title: Text(row.title, style: const TextStyle(fontSize: 14)),
+      subtitle: Text(who ?? row.empty, style: smallText),
+      // Global has nothing to choose.
+      secondary: place == null || place == ConnectionPlace.global
+          ? null
+          : Container(
+              width: 150,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.line),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: DropdownButton<ConnectionPlace>(
+                key: ValueKey('scope-menu-${row.scope}'),
+                value: place,
+                isDense: true,
+                isExpanded: true,
+                underline: const SizedBox.shrink(),
+                style: const TextStyle(
+                  fontFamily: 'PlexSans',
+                  fontSize: 14,
+                  color: AppColors.ink,
+                ),
+                items: [
+                  for (final choice in row.choices)
+                    DropdownMenuItem(
+                      value: choice.place,
+                      child: Text(
+                        choice.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                // Choosing from a row's menu picks the row.
+                onChanged: (picked) => setState(() {
+                  chosen[row.scope] = picked!;
+                  scope = row.scope;
+                }),
+              ),
+            ),
+    );
+  }
+}

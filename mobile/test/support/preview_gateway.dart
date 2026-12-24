@@ -4,6 +4,7 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/scoped_item.dart';
 
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
@@ -166,6 +167,61 @@ class PreviewGateway implements AstationGateway {
     connectionReasons.add(reason);
     this.connections = [...connections];
     connectionNames = names.toJson();
+  }
+
+  /// The account's credentials, facts and vaults, as last saved.
+  List<ScopedItem> scoped = [];
+
+  /// Each change to them, in order, and the device check's reason for it:
+  /// null for a fact or a vault.
+  final scopedChanges = <ScopedChange>[];
+  final scopedReasons = <String?>[];
+
+  /// What the next change to them fails with, as a declined check does.
+  String? scopedFailure;
+
+  @override
+  Future<List<ScopedItem>> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  ) async => [
+    for (final item in scoped)
+      if (item.kind == kind) item,
+  ];
+  @override
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  ) async {
+    final failure = scopedFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    scopedChanges.add(change);
+    scopedReasons.add(reason);
+    final item = change.item, added = 'new-${scopedChanges.length}';
+    scoped = switch (change.op) {
+      ScopedOp.add => [...scoped, item.copyWith(id: added)],
+      ScopedOp.move => [
+        for (final row in scoped)
+          row.id == item.id ? row.copyWith(scope: change.to) : row,
+      ],
+      ScopedOp.copy => [
+        ...scoped,
+        item.copyWith(id: added, scope: change.to, isDefault: false),
+      ],
+      ScopedOp.makeDefault => [
+        for (final row in scoped)
+          row.service == item.service
+              ? row.copyWith(isDefault: row.id == item.id)
+              : row,
+      ],
+      ScopedOp.delete => [
+        for (final row in scoped)
+          if (row.id != item.id) row,
+      ],
+    };
   }
 
   @override

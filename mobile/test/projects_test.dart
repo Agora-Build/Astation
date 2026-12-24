@@ -429,10 +429,11 @@ void main() {
     final repo = _key('project-repo-$_astation');
     expect(_in(repo, 'agora-build/astation'), findsOneWidget);
     expect(_in(repo, 'Hosts use their own checkout'), findsOneWidget);
-    // Nothing for the parts that wait on Atem.
-    for (final later in ['Credentials', 'Memory', 'Vault', 'Activity']) {
-      expect(find.text(later), findsNothing);
+    // It opens on Overview, beside what its agents can use.
+    for (final tab in ['Overview', 'Credentials', 'Memory', 'Vault']) {
+      expect(find.text(tab), findsOneWidget);
     }
+    expect(find.text('Activity'), findsNothing);
 
     await _tap(tester, _key('projects-back'));
     expect(_key('project-p1'), findsOneWidget);

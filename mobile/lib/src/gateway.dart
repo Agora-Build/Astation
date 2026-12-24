@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'account_connection.dart';
 import 'account_project.dart';
 import 'models.dart';
+import 'scoped_item.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
@@ -301,6 +302,23 @@ abstract class AstationGateway {
     List<AccountConnection> connections,
     ConnectionNames names,
     String reason,
+  );
+
+  /// Every credential, fact or vault on the account, in every scope.
+  Future<List<ScopedItem>> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  );
+
+  /// One change to the scoped lists. A credential's is made once the device's
+  /// check showing [reason] passes. A fact's or a vault's has no reason and
+  /// is saved at once.
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
   );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -763,6 +781,39 @@ class NativeGateway implements AstationGateway {
     'connections': [for (final connection in connections) connection.toJson()],
     'names': names.toJson(),
     'reason': reason,
+  });
+
+  @override
+  Future<List<ScopedItem>> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  ) async {
+    final data = await _invoke<Map>('scopedItems', {
+      'context': context,
+      'account': account,
+      'kind': kind.name,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open the page again.');
+    }
+    return [
+      for (final row in (data['items'] as List).cast<Map>())
+        ScopedItem.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  ) => _invoke<void>('saveScopedItem', {
+    'context': context,
+    'account': account,
+    'change': change.toJson(),
+    'reason': ?reason,
   });
 
   @override

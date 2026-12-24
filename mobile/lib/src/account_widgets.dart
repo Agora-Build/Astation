@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'controller.dart';
 import 'models.dart';
 import 'reveal.dart';
 import 'theme.dart';
@@ -12,6 +13,22 @@ const sheetTitleText = TextStyle(fontSize: 22, fontWeight: FontWeight.w500);
 /// What a save button calls the device's check.
 String get deviceCheck =>
     defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
+
+/// Still the manager and account [reviewed] was read on.
+bool managesAccount(
+  WorkspaceController controller,
+  WorkspaceSnapshot reviewed,
+) {
+  final state = controller.snapshot;
+  return controller.foreground &&
+      state != null &&
+      state.enrolled &&
+      state.managesDeviceList &&
+      state.context == reviewed.context &&
+      state.deviceId == reviewed.deviceId &&
+      state.account?.id == reviewed.account?.id &&
+      state.deviceListGenesis == reviewed.deviceListGenesis;
+}
 
 /// A host's row title: its short name, with its ID when another host has the
 /// same one.
@@ -100,6 +117,7 @@ class AccountRow extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.wrap = false,
+    this.wrapTitle = false,
   });
   final String title, sub;
 
@@ -111,12 +129,15 @@ class AccountRow extends StatelessWidget {
   /// [sub] is a sentence, which may take more than one line.
   final bool wrap;
 
+  /// So is [title].
+  final bool wrapTitle;
+
   @override
   Widget build(BuildContext context) {
     final name = Text(
       title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+      maxLines: wrapTitle ? null : 1,
+      overflow: wrapTitle ? null : TextOverflow.ellipsis,
       style: const TextStyle(fontWeight: FontWeight.w600),
     );
     return InkWell(
@@ -158,6 +179,30 @@ class AccountRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// "Default" on a row, or a quieter one when [plain].
+class AccountPill extends StatelessWidget {
+  const AccountPill(this.text, {super.key, this.plain = false});
+  final String text;
+  final bool plain;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+    decoration: BoxDecoration(
+      color: plain ? const Color(0xFFEFEEE8) : AppColors.sage,
+      borderRadius: BorderRadius.circular(9),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        color: plain ? AppColors.muted : AppColors.deep,
+      ),
+    ),
+  );
 }
 
 /// A sheet's layout: its title, what it says, its fields, why it didn't save,

@@ -56,18 +56,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   WorkspaceController get controller => widget.controller;
 
   /// Still the manager and account the page opened on.
-  bool get _current {
-    final state = controller.snapshot, reviewed = widget.reviewed;
-    return mounted &&
-        controller.foreground &&
-        state != null &&
-        state.enrolled &&
-        state.managesDeviceList &&
-        state.context == reviewed.context &&
-        state.deviceId == reviewed.deviceId &&
-        state.account?.id == reviewed.account?.id &&
-        state.deviceListGenesis == reviewed.deviceListGenesis;
-  }
+  bool get _current => mounted && managesAccount(controller, widget.reviewed);
 
   bool get _idle => _current && !_busy;
 
@@ -248,7 +237,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                     item,
                     loaded.projects,
                   ))
-                    _Pill(pill, plain: !item.isDefault),
+                    AccountPill(pill, plain: !item.isDefault),
                 ],
                 sub: ConnectionRules.summary(item, loaded.projects, hosts),
                 wrap: true,
@@ -425,30 +414,6 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       ),
     ];
   }
-}
-
-/// "Default" on a row, or "Default in truck-genie" when [plain].
-class _Pill extends StatelessWidget {
-  const _Pill(this.text, {required this.plain});
-  final String text;
-  final bool plain;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-    decoration: BoxDecoration(
-      color: plain ? const Color(0xFFEFEEE8) : AppColors.sage,
-      borderRadius: BorderRadius.circular(9),
-    ),
-    child: Text(
-      text,
-      style: TextStyle(
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        color: plain ? AppColors.muted : AppColors.deep,
-      ),
-    ),
-  );
 }
 
 class _Yes extends StatelessWidget {

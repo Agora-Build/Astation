@@ -10,16 +10,33 @@ import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
 import 'reveal.dart';
+import 'scoped_item.dart';
+import 'scoped_items.dart';
 import 'workspace.dart' show HostListWatch, HostStatusDot;
 
+enum _Tab {
+  overview('Overview'),
+  credentials('Credentials', ScopedKind.credential),
+  memory('Memory', ScopedKind.fact),
+  vault('Vault', ScopedKind.vault);
+
+  const _Tab(this.label, [this.kind]);
+  final String label;
+
+  /// What the tab lists. Null for Overview.
+  final ScopedKind? kind;
+}
+
 /// Account › Projects: the project list, and one project's messaging, hosts
-/// and repos. Every save is one signed device-list change.
+/// and repos, with what its agents can use. Every save in Overview is one
+/// signed device-list change.
 class ProjectsPage extends StatefulWidget {
   const ProjectsPage({
     super.key,
     required this.controller,
     required this.reviewed,
     required this.onBack,
+    this.onConnection,
   });
   final WorkspaceController controller;
 
@@ -28,6 +45,7 @@ class ProjectsPage extends StatefulWidget {
 
   /// Back to Account.
   final VoidCallback onBack;
+  final OpenConnection? onConnection;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -39,24 +57,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   /// The project whose page shows; null for the list.
   String? _open;
+  _Tab _tab = _Tab.overview;
   String? _problem;
   bool _busy = false;
 
   WorkspaceController get controller => widget.controller;
 
   /// Still the manager and account the page opened on.
-  bool get _current {
-    final state = controller.snapshot, reviewed = widget.reviewed;
-    return mounted &&
-        controller.foreground &&
-        state != null &&
-        state.enrolled &&
-        state.managesDeviceList &&
-        state.context == reviewed.context &&
-        state.deviceId == reviewed.deviceId &&
-        state.account?.id == reviewed.account?.id &&
-        state.deviceListGenesis == reviewed.deviceListGenesis;
-  }
+  bool get _current => mounted && managesAccount(controller, widget.reviewed);
 
   bool get _idle => _current && !_busy;
 
@@ -145,8 +153,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
         },
       ),
     );
-    if (created != null && mounted) setState(() => _open = created);
+    if (created != null && mounted) _show(created!);
   }
+
+  /// A project's page opens on Overview.
+  void _show(String project) => setState(() {
+    _open = project;
+    _tab = _Tab.overview;
+  });
 
   Future<void> _turnOff(AccountProject project) async {
     final failure = await _set(ProjectRules.turnOff(project));
@@ -316,7 +330,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             title: project.name,
             sub: project.summary,
             trailing: const Icon(Icons.chevron_right, size: 17),
-            onTap: () => setState(() => _open = project.id),
+            onTap: () => _show(project.id),
           ),
       ],
     ),
@@ -336,7 +350,47 @@ class _ProjectsPageState extends State<ProjectsPage> {
     HostSummary? host(String id) =>
         hosts.where((row) => row.id == id).firstOrNull;
     final names = [for (final id in project.hosts) host(id)?.shortName ?? id];
+    final tabs = [
+      const SizedBox(height: 8),
+      SegmentedButton<_Tab>(
+        showSelectedIcon: false,
+        style: const ButtonStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6)),
+        ),
+        segments: [
+          for (final tab in _Tab.values)
+            ButtonSegment(
+              value: tab,
+              // The names fit one row at any text size.
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(tab.label, maxLines: 1),
+              ),
+            ),
+        ],
+        selected: {_tab},
+        onSelectionChanged: (picked) => setState(() => _tab = picked.first),
+      ),
+    ];
+    if (_tab.kind case final kind?) {
+      return [
+        ...tabs,
+        ScopedItems(
+          key: ValueKey('${kind.name}-${project.id}'),
+          controller: controller,
+          reviewed: widget.reviewed,
+          kind: kind,
+          project: project,
+          loaded: loaded,
+          hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
+          title: _title,
+          onConnection: widget.onConnection,
+        ),
+      ];
+    }
     return [
+      ...tabs,
+      const SizedBox(height: 16),
       AccountCard(
         rows: [
           AccountRow(
