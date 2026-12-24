@@ -233,7 +233,7 @@ final class PhoneDeviceInvitationViewController: UIViewController {
       action.isHidden = false
       action.setTitle("Add another device", for: .normal)
     case .deviceIDAlreadyUsed(let device):
-      message.text = "Device ID " + device + " was used on this list before. Check its access in Account > Trusted devices."
+      message.text = "Device ID " + device + " was used on this list before. Check its access in Account > Devices and Security."
       action.isHidden = false
       action.setTitle("Close invitation", for: .normal)
     case .expiredPending(let review):

@@ -9,11 +9,9 @@ import 'chat.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
 import 'device_access.dart';
-import 'device_verifier_check.dart';
-import 'station_servers.dart';
+import 'devices_security.dart';
 import 'station_selection.dart';
 import 'integrations.dart';
-import 'manager_offer.dart';
 import 'models.dart';
 import 'note.dart';
 import 'theme.dart';
@@ -1023,10 +1021,10 @@ class _AgentsHomeState extends State<AgentsHome> {
                       WorkspaceSnapshot(
                         managerSetup: 'waitingForHandoff' || 'staleHandoff',
                       ) =>
-                        'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
+                        'This phone has manager access. Open Devices and Security in Account and tap Finish Manager Setup to pair an Atem.',
                       WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
-                      WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Manager Access in Account to pair an Atem from this phone.',
+                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Devices and Security in Account and tap Manager Request Approved to finish setup.',
+                      WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
                       _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                     }, style: const TextStyle(color: AppColors.muted)),
                   ],
@@ -2179,32 +2177,6 @@ class _RecoveryRequests extends StatelessWidget {
   }
 }
 
-/// Opens the offer page: [offering] makes a new offer to that device; without
-/// it, the open offer to [device] is shown again.
-void _openManagerOffer(
-  BuildContext context,
-  WorkspaceController controller,
-  WorkspaceSnapshot state,
-  String device, {
-  TrustedDevice? offering,
-}) {
-  if (offering != null && !controller.canOfferManagerAccess(state, offering)) {
-    return;
-  }
-  unawaited(
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => ManagerOfferScreen(
-          controller: controller,
-          reviewed: state,
-          device: device,
-          offering: offering,
-        ),
-      ),
-    ),
-  );
-}
-
 class AccountHome extends StatefulWidget {
   const AccountHome({super.key, required this.controller});
   final WorkspaceController controller;
@@ -2215,32 +2187,6 @@ class AccountHome extends StatefulWidget {
 class _AccountHomeState extends State<AccountHome> {
   final _title = GlobalKey();
 
-  /// An in-app confirmation only: no biometric prompt.
-  Future<void> _leaveKeyRows(WorkspaceSnapshot reviewed, KeyStatus key) async {
-    final leave = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Leave ${key.rows} behind?'),
-        content: const Text(
-          "No host knows the project these rows belong to, so they can't move to the new key. They stay on Station, but no device or host can read them again. The key switch then finishes.",
-        ),
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Leave behind'),
-          ),
-        ],
-      ),
-    );
-    if (leave != true || !mounted) return;
-    await widget.controller.leaveKeyRowsBehind(reviewed);
-  }
-
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -2249,6 +2195,10 @@ class _AccountHomeState extends State<AccountHome> {
         ? controller.openTarget
         : null;
     checkOpenTarget(controller, WorkspaceTab.account, state);
+    if (controller.securityTab != null) {
+      return DevicesSecurityPage(controller: controller);
+    }
+    final requests = state.managesDeviceList ? state.managerRequests.length : 0;
     // Built in full, not lazily, so an open target's section far down the
     // page exists to take it.
     return RevealNewContent(
@@ -2315,175 +2265,17 @@ class _AccountHomeState extends State<AccountHome> {
               _RecoveryRequests(controller: controller),
             if (state.enrolled &&
                 state.managesDeviceList &&
-                state.recoveryKitAvailable &&
-                state.deviceListGenesis != null)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.key_outlined),
-                title: const Text('Show Recovery Kit'),
-                onTap: controller.busy || !controller.foreground
-                    ? null
-                    : () => controller.showRecoveryKit(state),
-              ),
-            if (state.enrolled &&
-                state.enrollmentAvailable &&
-                !state.preview &&
-                state.deviceId.isNotEmpty)
-              // Only scrolls: the screen answers verifier requests once open.
-              OpenTargetAnchor(
-                key: const ValueKey('open-device-compatibility'),
-                controller: controller,
-                target: OpenTarget.deviceCompatibility,
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.verified_user_outlined),
-                  title: const Text('Device compatibility'),
-                  onTap: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => DeviceVerifierScreen(
-                        controller: controller,
-                        reviewed: state,
-                      ),
+                state.integrationReviewAvailable)
+              _setting(
+                'Integrations',
+                Icons.extension_outlined,
+                () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => IntegrationsPage(
+                      controller: controller,
+                      reviewed: state,
                     ),
                   ),
-                ),
-              ),
-            if (state.enrolled &&
-                (state.managerRequestAvailable || state.managerSetupPending))
-              OpenTargetAnchor(
-                key: const ValueKey('open-manager-access'),
-                controller: controller,
-                target: OpenTarget.managerSetup,
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: Text(
-                    state.managerSetupPending
-                        ? 'Finish Manager Setup'
-                        : state.managerRequestApproved
-                        ? 'Manager Request Approved'
-                        : 'Manager Access',
-                  ),
-                  subtitle:
-                      state.managerOfferReceived && !state.managerSetupPending
-                      ? const Text(
-                          'A manager offered this phone manager access.',
-                          key: ValueKey('manager-offer-received'),
-                        )
-                      : null,
-                  onTap: controller.busy || !controller.foreground
-                      ? null
-                      : () => controller.requestManagerAccess(state),
-                ),
-              ),
-            if (state.enrolled && state.managesDeviceList && !state.preview)
-              ListTile(
-                key: const ValueKey('review-manager-requests'),
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.admin_panel_settings_outlined),
-                title: const Text('Review Manager Requests'),
-                trailing: state.managerRequests.isEmpty
-                    ? null
-                    : Text(
-                        '${state.managerRequests.length}',
-                        style: const TextStyle(color: AppColors.amber),
-                      ),
-                onTap: controller.busy || !controller.foreground
-                    ? null
-                    : () => controller.reviewManagerRequests(state),
-              ),
-            if (state.deviceInvitationAvailable)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.add_to_home_screen_rounded),
-                title: const Text('Add a trusted device'),
-                onTap: controller.busy
-                    ? null
-                    : () => controller.inviteDevice(state),
-              ),
-            if (state.enrolled && state.managesDeviceList)
-              if (state.managerOffer case final offer?)
-                ListTile(
-                  key: const ValueKey('open-manager-offer'),
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: Text('Manager offer to ${offer.device}'),
-                  subtitle: Text(
-                    offer.accepted
-                        ? 'Accepted. Open to finish.'
-                        : 'Waiting for the device to accept.',
-                  ),
-                  onTap: !controller.foreground
-                      ? null
-                      : () => _openManagerOffer(
-                          context,
-                          controller,
-                          state,
-                          offer.device,
-                        ),
-                ),
-            if (state.enrolled &&
-                state.managesDeviceList &&
-                state.trustedDevices.isNotEmpty)
-              OpenTargetAnchor(
-                key: const ValueKey('open-trusted-devices'),
-                controller: controller,
-                target: OpenTarget.trustedDevices,
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  initiallyExpanded: landing == OpenTarget.trustedDevices,
-                  leading: const Icon(Icons.devices_rounded),
-                  title: const Text('Trusted devices'),
-                  children: [
-                    for (final device in state.trustedDevices) ...[
-                      ListTile(title: SelectableText(device.device)),
-                      for (final role in TrustedDeviceRole.values)
-                        SwitchListTile(
-                          title: Text(switch (role) {
-                            TrustedDeviceRole.control => 'Control agents',
-                            TrustedDeviceRole.manage =>
-                              'Manage devices and account access',
-                          }),
-                          value: device.roles.contains(role.name),
-                          // Turning manage on makes an offer the device accepts.
-                          onChanged:
-                              controller.busy ||
-                                  !controller.foreground ||
-                                  state.managerOffer != null
-                              ? null
-                              : (allow) =>
-                                    role == TrustedDeviceRole.manage && allow
-                                    ? _openManagerOffer(
-                                        context,
-                                        controller,
-                                        state,
-                                        device.device,
-                                        offering: device,
-                                      )
-                                    : controller.changeDeviceRole(
-                                        state,
-                                        device,
-                                        role,
-                                        allow,
-                                      ),
-                        ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed:
-                              controller.busy ||
-                                  !controller.foreground ||
-                                  state.managerOffer != null
-                              ? null
-                              : () => controller.removeTrustedDevice(
-                                  state,
-                                  device,
-                                ),
-                          child: const Text('Remove device'),
-                        ),
-                      ),
-                    ],
-                  ],
                 ),
               ),
             if (state.enrolled &&
@@ -2547,6 +2339,48 @@ class _AccountHomeState extends State<AccountHome> {
                   ],
                 ),
               ),
+            ListTile(
+              key: const ValueKey('open-devices-security'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.verified_user_outlined,
+                size: 20,
+                color: AppColors.muted,
+              ),
+              title: const Text(
+                'Devices and Security',
+                style: TextStyle(fontSize: 13),
+              ),
+              subtitle: state.enrolled && state.managesDeviceList
+                  ? Text(
+                      state.trustedDevices.isEmpty
+                          ? '1 device'
+                          : '${state.trustedDevices.length + 1} devices',
+                      style: const TextStyle(fontSize: 11),
+                    )
+                  : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (requests > 0 || state.recoveryKeyStale)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        requests == 0
+                            ? 'Save new key'
+                            : '$requests ${requests == 1 ? 'needs' : 'need'} you',
+                        key: const ValueKey('security-needs'),
+                        style: const TextStyle(
+                          color: AppColors.amber,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  const Icon(Icons.chevron_right, size: 17),
+                ],
+              ),
+              onTap: () => controller.showSecurity(SecurityTab.devices),
+            ),
             _setting(
               'Agora.Build account',
               Icons.open_in_new,
@@ -2554,130 +2388,6 @@ class _AccountHomeState extends State<AccountHome> {
                 Uri.parse('${state.environment.portal}/account/'),
               ),
             ),
-            if (state.enrolled &&
-                state.managesDeviceList &&
-                state.integrationReviewAvailable)
-              _setting(
-                'Integrations',
-                Icons.extension_outlined,
-                () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => IntegrationsPage(
-                      controller: controller,
-                      reviewed: state,
-                    ),
-                  ),
-                ),
-              ),
-            OpenTargetAnchor(
-              key: const ValueKey('open-device-setup'),
-              controller: controller,
-              target:
-                  state.access == DeviceAccess.notEnrolled ||
-                      state.access == DeviceAccess.pending
-                  ? OpenTarget.managerSetup
-                  : null,
-              open: (context) => showDeviceAccess(context, controller),
-              child: _setting(
-                'Devices & security',
-                Icons.verified_user_outlined,
-                () => _info(context, 'Devices & security', [
-                  const Text(
-                    'Your trusted devices authorize access to your account’s Atem instances.',
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    state.access == DeviceAccess.revoked
-                        ? '$removedDeviceMessage $lostManagersHelp'
-                        : state.enrolled && !state.managesDeviceList
-                        ? '$managerOnlyHelp $lostManagersHelp'
-                        : 'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-                    style: const TextStyle(height: 1.7, color: AppColors.muted),
-                  ),
-                  if (state.access == DeviceAccess.revoked) ...[
-                    const SizedBox(height: 20),
-                    SetUpAsNewDeviceButton(controller: controller),
-                  ],
-                  if (state.access == DeviceAccess.notEnrolled ||
-                      state.access == DeviceAccess.pending) ...[
-                    const SizedBox(height: 20),
-                    DeviceAccessButton(controller: controller),
-                  ],
-                ]),
-              ),
-            ),
-            _setting(
-              'This device',
-              Icons.smartphone_rounded,
-              () => _info(context, 'This device', [
-                DeviceNameRow(controller: controller),
-                const SizedBox(height: 12),
-                Text(switch (state.access) {
-                  DeviceAccess.control => 'Verified · Control access',
-                  DeviceAccess.view => 'Verified · View access',
-                  DeviceAccess.notEnrolled => 'Not yet enrolled',
-                  DeviceAccess.pending => 'Device setup in progress',
-                  DeviceAccess.enrolled => 'Device enrollment saved',
-                  DeviceAccess.unavailable =>
-                    'Device access status unavailable',
-                  DeviceAccess.revoked => removedDeviceTitle,
-                }),
-                const SizedBox(height: 14),
-                if (state.deviceId.isNotEmpty)
-                  SelectableText(
-                    state.deviceId,
-                    style: const TextStyle(
-                      fontFamily: 'PlexMono',
-                      fontSize: 11,
-                    ),
-                  ),
-                if (state.access == DeviceAccess.notEnrolled ||
-                    state.access == DeviceAccess.pending) ...[
-                  const SizedBox(height: 18),
-                  DeviceAccessButton(controller: controller),
-                ],
-                if (state.access == DeviceAccess.revoked) ...[
-                  const SizedBox(height: 18),
-                  SetUpAsNewDeviceButton(controller: controller),
-                ],
-              ]),
-            ),
-            if (state.keyStatus case final key?)
-              ListTile(
-                key: const ValueKey('account-key-status'),
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lock_outline),
-                title: const Text('Account data encryption'),
-                subtitle: Text(key.text),
-              ),
-            if (state.keyStatus case final key?
-                when state.managesDeviceList && key.canLeaveRows)
-              ListTile(
-                key: const ValueKey('leave-key-rows'),
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.playlist_remove_rounded),
-                title: const Text('Leave rows behind'),
-                onTap: !controller.foreground || controller.busy
-                    ? null
-                    : () => _leaveKeyRows(state, key),
-              ),
-            if (state.managesDeviceList && state.keyStatus?.kid != null)
-              ListTile(
-                key: const ValueKey('show-encryption-recovery-key'),
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.key_outlined),
-                title: const Text('Show encryption recovery key'),
-                subtitle: state.recoveryKeyStale
-                    ? const Text(
-                        'The key changed. Your saved encryption recovery key is out of date. Show it to save the new one.',
-                        key: ValueKey('recovery-key-stale'),
-                        style: TextStyle(color: AppColors.amber),
-                      )
-                    : const Text('Recovers encrypted Atem data'),
-                onTap: !controller.foreground || controller.busy
-                    ? null
-                    : () => controller.showEncryptionRecoveryKey(state),
-              ),
             const SectionLabel('Preferences'),
             _setting(
               'Notifications',
@@ -2735,8 +2445,6 @@ class _AccountHomeState extends State<AccountHome> {
                     controller: controller,
                     reviewed: state,
                   ),
-                if (state.enrolled && state.managesDeviceList && !state.preview)
-                  StationServersTile(controller: controller, reviewed: state),
               ]),
             ),
             if (state.canChangeEnvironment) ...[

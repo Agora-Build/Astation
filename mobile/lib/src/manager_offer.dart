@@ -198,7 +198,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
     final (String title, String detail) = switch (result?.state) {
       null when unsent => (
         'Offer not sent',
-        problem ?? 'Make the offer again from Trusted devices.',
+        problem ?? 'Make the offer again from Devices and Security.',
       ),
       null => (
         widget.offering != null ? 'Offering manager access' : 'Checking…',
@@ -212,7 +212,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
       ),
       ManagerOfferState.waiting => (
         'Waiting for $device',
-        'On that device, open Account > Manager Access and accept. The offer '
+        'On that device, open Account > Devices and Security and accept. The offer '
             'expires at ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(result!.expires!.toLocal()))}. '
             "Keep this screen open until it's done.",
       ),

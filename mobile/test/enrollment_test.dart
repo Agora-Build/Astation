@@ -43,7 +43,7 @@ class EnrollmentGateway extends PreviewGateway {
 
 void main() {
   testWidgets(
-    'This device sheet fills the phone and stays centered on tablet',
+    'The About Astation sheet fills the phone and stays centered on tablet',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 844);
@@ -54,11 +54,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Open account'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('This device'));
+      await tester.ensureVisible(find.text('About Astation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('About Astation'));
       await tester.pumpAndSettle();
       final sheet = find
           .ancestor(
-            of: find.text('Device enrollment saved'),
+            of: find.text('Keep building. Anywhere. Your way.'),
             matching: find.byType(Material),
           )
           .first;
@@ -124,16 +126,18 @@ void main() {
 
     await tester.tap(find.byTooltip('Open account'));
     await tester.pumpAndSettle();
-    for (final entry in ['Devices & security', 'This device']) {
-      await tester.tap(find.text(entry));
+    await tester.tap(find.text('Devices and Security'));
+    await tester.pumpAndSettle();
+    for (final tab in ['Devices', 'This Phone']) {
+      await tester.tap(find.text(tab));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('View setup status'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('View setup status'));
       await tester.pumpAndSettle();
       expect(find.text(deviceSetupUnavailable), findsOneWidget);
       expect(find.text('Start device setup'), findsNothing);
       await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
-      Navigator.of(tester.element(find.text('View setup status'))).pop();
       await tester.pumpAndSettle();
     }
     expect(gateway.enrollmentCalls, 0);
@@ -186,7 +190,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open account'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Devices & security'));
+    await tester.tap(find.text('Devices and Security'));
     await tester.pumpAndSettle();
     expect(find.text('$managerOnlyHelp $lostManagersHelp'), findsOneWidget);
     expect(lostManagersHelp, contains('Restore from Recovery Kit'));
@@ -203,7 +207,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Open account'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Devices & security'));
+      await tester.tap(find.text('Devices and Security'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Set up access'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Set up access'));
       await tester.pumpAndSettle();

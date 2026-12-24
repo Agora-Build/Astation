@@ -90,7 +90,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
                 val shown = if (expired) ui.ask("Request expired",
                     "On the requesting device, tap Request Manager Access for a new code. Then tap Refresh here.", "Refresh")
                 else ui.ask("No pending requests",
-                    "On the other device, open Account and tap Request Manager Access. When it shows a code, tap Refresh here.", "Refresh")
+                    "On the other device, open Account > Devices and Security, tap Ask to be a manager, then Request Manager Access. When it shows a code, tap Refresh here.", "Refresh")
                 if (!shown) return
                 continue
             }
@@ -166,7 +166,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
         val outcome = try { reviewer.handOff(target) } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         return when (outcome) {
-            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "On $name, open Account and tap Finish Manager Setup."
+            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "On $name, open Account > Devices and Security and tap Finish Manager Setup."
             MobileHandoffOutcome.NO_KEYS -> "$name is now a manager, but this phone doesn't hold the current account keys. " +
                 "Open Review Manager Requests on another manager to send them."
             null -> "$name is now a manager, but its account keys weren't sent. Open Review Manager Requests again to send them."

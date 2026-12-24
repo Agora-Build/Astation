@@ -13,6 +13,13 @@ conversation switching, approved-profile selection, activity/receipt UI and
 responsive panes using actual window/display features. The mobile card has a
 phone icon. No terminal is exposed on mobile.
 
+**Account → Devices and Security** holds everything about devices, encryption
+and recovery on one page with four tabs: **Devices**, **Encryption**,
+**Recovery** and **This Phone**. Paired hosts stay on Account. When a device
+asks to be a manager, Account shows "1 needs you" beside the row and the
+request shows at the top of **Devices**. The Station checks sit at the bottom
+of **This Phone** until Projects replaces them.
+
 Both native projects load the same verified Atem SDK revision used by the Mac.
 iOS links `native-remote` (including its existing R9 adapter); Android links the
 published Kotlin/UniFFI wrapper and JNI libraries. Native browser-opening and
@@ -112,19 +119,19 @@ the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
 returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
 first host. You can also open pairing later from Chats or Agents.
-Later, use **Account → Show Recovery Kit** on the phone that created the list
+Later, use **Account → Devices and Security → Recovery → Show Recovery Kit** on the phone that created the list
 or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before
 showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
 device receives the full current set.
 
-On a manager phone, **Account** shows where the account data key stands: on,
+On a manager phone, **Account → Devices and Security → Encryption** shows where the account data key stands: on,
 rotating to a new key (with how many hosts are on it), rotation due, waiting
-for every account key, or why a rotation stopped. Open **Account → Show encryption recovery key** and confirm
+for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show encryption recovery key** and confirm
 with your device credential to see the current `AEK1` key or save it to a file.
 The Mac can import this key to recover encrypted Atem data. After the key
-changes, Account says the saved key is out of date until you show it again. The
+changes, Account shows **Save new key** beside Devices and Security until you show it again. The
 separate **Show Recovery Kit** action recovers the signed device list.
 
 The key changes on its own, with no prompt, after a manager removes a device or
@@ -143,32 +150,33 @@ access, and compare the safety codes. If the app closes, reopen setup to check
 the saved request. After approval, open **Agents** to choose a paired host.
 If the invitation closes while the phone is waiting, choose **Clear request and
 return to setup** on iPhone or **Cancel setup** on Android. If the manager
-already approved this phone, its access is listed under **Trusted devices**.
+already approved this phone, it is listed under **Devices and Security → Devices**.
 If a fresh invitation receives a device ID already used on the list, the
 manager can close that invitation immediately. A fresh invitation to the
 same ID cannot deliver keys missed after an earlier approval expired.
 
-On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
+On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
 safety codes, then confirm with your device credential. If the QR
 expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
-To change an enrolled native device's access, open **Account → Trusted devices**
-and match its ID to the one on the other device's Account screen. Turn
+To change an enrolled native device's access, open **Account → Devices and Security** and tap
+the device. Match its ID to the one under **This Phone** on the other device. Turn
 **Control agents** on to let it send prompts and answer agent approvals, or off
 to return it to viewing agents. Confirm the change on the managing phone.
 Refresh Account on the other device to read its new permissions.
 
 Turning **Manage devices and account access** on offers that device manager
-access. Confirm on the managing phone, then on the other device open **Account →
-Manager Access** and accept within five minutes. Keep the offer screen open
-until it says **Manager added**. Until the offer ends, this phone makes no
-other device-list change; **Withdraw offer** ends it. Turning the switch off
+access. Confirm on the managing phone, then on the other device open **Account → Devices and Security**,
+tap **Accept manager access** and accept within five minutes. Keep the offer screen open
+until it says **Manager added**. Until the offer ends, the device's row says it's
+waiting to be accepted and this phone makes no other device-list change;
+**Withdraw offer** ends it. Turning the switch off
 removes manager access after you confirm.
-To revoke the device's access entirely, choose **Remove device** under its
-ID and confirm on the managing phone. Each Atem enforces removal when it
+To revoke the device's access entirely, tap the device, choose **Remove device**
+and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired
@@ -176,7 +184,7 @@ hosts**, choose **Remove host** and confirm on the phone. The signed removal
 ends that host's current membership in every messaging project. Pairing it
 again requires a fresh verification and new project grants.
 
-During a manager's verifier check, open **Account → Device compatibility** on
+During a manager's verifier check, open **Account → Devices and Security → This Phone → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
 identify the row to review on the managing device. Keep the screen open to
 answer the manager's requests through the selected Station. The count advances
@@ -186,12 +194,13 @@ process ID. A failed open or poll shows its reason and retries every few
 seconds. Closing the screen ends the check. Reopen it after the device list or
 account changes.
 
-On a managing phone, open **Account → Station → Review Station servers**.
+On a managing phone, open **Account → Devices and Security → This Phone**. Under **Station**, tap
+**Review Station servers**.
 Check the server names and any removals, then approve the list with your
 device credential. The phone checks the selected Station and the signed
 device list again before saving. An offline server stays in the review.
 
-Open **Account → Station → Review device processes** to record which
+In the same list, open **Review device processes** to record which
 processes use a device or service key. Choose the member and enter the slot
 and process ID for each copy, including offline copies. The manager fills
 in its own phone process. Review any removed rows, then tap **Approve list**
@@ -205,12 +214,12 @@ If a different process answers for a slot, open the member to review the
 reported IDs, confirm the correct roster, and run a fresh check. Closing
 the page cancels a pending check.
 
-In the same Station settings, **Check paired hosts** opens a temporary
+In the same list, **Check paired hosts** opens a temporary
 authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions
 each host reported. Hosts without a current report remain in the list.
 
-On a managing iPhone or Android, open **Account → Station → Host sending access**.
+On a managing iPhone or Android, open **Account → Devices and Security → This Phone → Host sending access**.
 Each host shows its signed project memberships and whether it has a messaging peer.
 Tap **Check messaging setting** to ask that host whether messaging is on, off, or paused.
 Older hosts can advertise messaging without reporting their setting.
@@ -235,7 +244,7 @@ the same pending key. A signed change can be completed with **Finish**.
 This action requires fresh compatibility reports from the paired hosts,
 reviewed device processes, Station replicas, and any services whose keys a
 Station holds. Each previously reviewed Station needs its own authorized
-connection. On either phone, open **Account → Station → Review Station servers** and
+connection. On either phone, open **Account → Devices and Security → This Phone → Review Station servers** and
 tap the other Station's address to sign in for its compatibility checks. Use
 the same Agora.Build account. The app keeps its selected Station. The phone
 protects the additional grant with iOS Keychain or Android Keystore and
@@ -245,7 +254,7 @@ custody from the Portal.
 
 To let agents on two machines exchange messages, first enable host sending on
 each Atem and choose **Confirm messaging key** for each host in **Host sending
-access**. Then open **Account → Station → Messaging projects → Create project**.
+access**. Then open **Account → Devices and Security → This Phone → Messaging projects → Create project**.
 Name the project, choose the hosts, and confirm the listed permissions. Both
 hosts must be online with messaging enabled when you approve. Open an existing
 project to remove hosts or permissions, or select **Remove project** to end its
@@ -262,7 +271,7 @@ one on the replacement and review the requested roles. Choose **Approve** or
 **Decline** and confirm with the device credential. If the connection drops,
 retry the same decision. On the replacement, use **Continue setup** to check
 for approval or the SDK's 24-hour recovery decision. After activation, open **Agents** to reach hosts on
-that list. Once **Finish Manager Setup** opens the current keys with the kit, a
+that list. Once **Finish Manager Setup** in **Devices and Security** opens the current keys with the kit, a
 recovered phone can pair hosts as any manager does.
 
 If a manager requests consent to bind or transfer a device list, its current
@@ -400,7 +409,7 @@ As on the Mac, resolution uses the built-in dev Station and the exact
 `ASTATION_OUTCOME_TEST_HOST`, set in the iPhone dev app's launch environment. A control connection to
 another host advertising `host.alerts` can still read its outcomes.
 
-**Account → This device** shows the name this phone gives Station and new
+**Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the
 pencil to rename the phone; an empty name restores the phone's own. The
 phone's own name is the one set in Android's settings, else its model. iOS
@@ -499,10 +508,10 @@ never opens over another screen or sheet. An unknown target is ignored.
 | Target | Opens |
 | --- | --- |
 | `chats`, `agents`, `account` | That tab |
-| `trusted-devices` | **Account → Trusted devices**, expanded |
+| `trusted-devices` | **Account → Devices and Security**, on **Devices** |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
-| `device-compatibility` | **Account**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
-| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, it scrolls to **Manager Access** or **Finish Manager Setup** |
+| `device-compatibility` | **Account → Devices and Security → This Phone**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
+| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager** or **Finish Manager Setup** |
 | `custody` | **Chats**, scrolled to the unlock requests |
 
 On Android the device list loads after sign-in, so a section waits for it, for

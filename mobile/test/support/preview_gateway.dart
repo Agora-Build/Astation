@@ -664,7 +664,7 @@ class PreviewGateway implements AstationGateway {
   Future<void> inviteDevice(String context, String account) async =>
       throw const GatewayFailure(
         'preview',
-        'Open Devices & security on a manager.',
+        'Open Devices and Security on a manager.',
       );
   @override
   Future<void> changeDeviceRole(

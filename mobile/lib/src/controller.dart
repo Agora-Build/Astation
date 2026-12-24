@@ -8,6 +8,17 @@ import 'models.dart';
 
 enum WorkspaceTab { chats, agents, account }
 
+/// The tabs of Devices and Security, the page inside Account.
+enum SecurityTab {
+  devices('Devices'),
+  encryption('Encryption'),
+  recovery('Recovery'),
+  thisPhone('This Phone');
+
+  const SecurityTab(this.label);
+  final String label;
+}
+
 /// A screen a development build opens at launch, named by `--astation-open`
 /// on iOS or the `astation_open` extra on Android. Opening one only
 /// navigates, to where the same taps would go.
@@ -15,15 +26,22 @@ enum OpenTarget {
   chats('chats', WorkspaceTab.chats),
   agents('agents', WorkspaceTab.agents),
   account('account', WorkspaceTab.account),
-  trustedDevices('trusted-devices', WorkspaceTab.account),
+  trustedDevices('trusted-devices', WorkspaceTab.account, SecurityTab.devices),
   pairedHosts('paired-hosts', WorkspaceTab.account),
-  deviceCompatibility('device-compatibility', WorkspaceTab.account),
-  managerSetup('manager-setup', WorkspaceTab.account),
+  deviceCompatibility(
+    'device-compatibility',
+    WorkspaceTab.account,
+    SecurityTab.thisPhone,
+  ),
+  managerSetup('manager-setup', WorkspaceTab.account, SecurityTab.devices),
   custody('custody', WorkspaceTab.chats);
 
-  const OpenTarget(this.argument, this.tab);
+  const OpenTarget(this.argument, this.tab, [this.security]);
   final String argument;
   final WorkspaceTab tab;
+
+  /// The Devices and Security tab holding the target's section.
+  final SecurityTab? security;
 
   /// Something inside [tab] opens too, once the workspace shows it.
   bool get inTab => argument != tab.name;
@@ -56,6 +74,9 @@ class WorkspaceController extends ChangeNotifier {
   bool _openTargetChecked = false;
   AgentTarget? selected;
   String? selectedHost;
+
+  /// Devices and Security is open inside Account, on this tab.
+  SecurityTab? securityTab;
   String? error;
   bool loading = true;
   bool busy = false;
@@ -223,7 +244,10 @@ class WorkspaceController extends ChangeNotifier {
       _watchGeneration++;
       selected = null;
       selectedHost = null;
-      if (changedAccount) tab = WorkspaceTab.chats;
+      if (changedAccount) {
+        tab = WorkspaceTab.chats;
+        securityTab = null;
+      }
     }
     _revision = next.revision;
     snapshot = next;
@@ -303,7 +327,7 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  /// An unanswered offer past its expiry still holds Trusted devices until
+  /// An unanswered offer past its expiry still holds Devices until
   /// Station's answer is read, so read it once, as opening the offer would.
   void _settleEndedOffer(WorkspaceSnapshot next) {
     final offer = next.managerOffer;
@@ -380,6 +404,7 @@ class WorkspaceController extends ChangeNotifier {
     _watchGeneration++;
     selected = null;
     selectedHost = null;
+    securityTab = null;
     snapshot = null;
     notifyListeners();
     await operation();
@@ -647,6 +672,7 @@ class WorkspaceController extends ChangeNotifier {
     final target = openTarget;
     if (target == null || snapshot?.account == null) return;
     tab = target.tab;
+    securityTab = target.security;
     if (!target.inTab) {
       _dropOpenTarget();
     } else {
@@ -687,9 +713,17 @@ class WorkspaceController extends ChangeNotifier {
     if (openTarget == target) _dropOpenTarget();
   }
 
+  /// Shows Devices and Security inside Account on [value]; null goes back.
+  void showSecurity(SecurityTab? value) {
+    _dropOpenTarget();
+    securityTab = value;
+    notifyListeners();
+  }
+
   void selectTab(WorkspaceTab value) {
     _dropOpenTarget();
     tab = value;
+    securityTab = null;
     if (value == WorkspaceTab.agents) selectedHost = null;
     _leaveSelected();
     notifyListeners();

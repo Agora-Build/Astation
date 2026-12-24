@@ -409,7 +409,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       } catch RemoteDeviceEnrollmentTransportError.closed, RemoteDeviceEnrollmentTransportError.notFound,
               RemoteDeviceEnrollmentTransportError.conflict {
         guard valid(id) else { return }
-        show("This invitation is no longer available. If your manager approved this phone, check Trusted devices on the manager.",
+        show("This invitation is no longer available. If your manager approved this phone, check Devices and Security on the manager.",
           button: "Clear request and return to setup")
         unavailableRequest = request
       } catch {

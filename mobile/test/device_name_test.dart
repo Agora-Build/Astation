@@ -5,13 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/preview_gateway.dart';
 
 void main() {
-  Future<PreviewGateway> openThisDevice(WidgetTester tester) async {
+  Future<PreviewGateway> openThisPhone(WidgetTester tester) async {
     final gateway = PreviewGateway(signedIn: true);
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open account'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('This device'));
+    await tester.tap(find.text('Devices and Security'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('This Phone'));
     await tester.pumpAndSettle();
     return gateway;
   }
@@ -29,8 +31,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
-  testWidgets('a new name shows on This device at once', (tester) async {
-    final gateway = await openThisDevice(tester);
+  testWidgets('a new name shows on This Phone at once', (tester) async {
+    final gateway = await openThisPhone(tester);
     expect(find.text('Preview phone'), findsOneWidget);
 
     await rename(tester, '  Hai’s Wraith ');
@@ -38,13 +40,18 @@ void main() {
     expect(find.text('Device name'), findsNothing);
     expect(find.text('Hai’s Wraith'), findsOneWidget);
     expect(find.text('Device name saved'), findsOneWidget);
+    // The note sits under the page's title.
+    expect(
+      tester.getRect(find.byKey(const ValueKey('note'))).top,
+      greaterThan(tester.getRect(find.text('Devices and Security')).bottom),
+    );
     await tester.pump(const Duration(seconds: 3));
   });
 
   testWidgets('a refused name keeps the dialog open with the reason', (
     tester,
   ) async {
-    final gateway = await openThisDevice(tester);
+    final gateway = await openThisPhone(tester);
     await rename(tester, 'tab\there');
     expect(gateway.deviceName, isNull);
     expect(find.text('Device name'), findsOneWidget);
@@ -52,7 +59,7 @@ void main() {
   });
 
   testWidgets('an empty name restores the phone’s own', (tester) async {
-    final gateway = await openThisDevice(tester);
+    final gateway = await openThisPhone(tester);
     await rename(tester, 'Work phone');
     expect(find.text('Work phone'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));

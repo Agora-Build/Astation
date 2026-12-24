@@ -16,7 +16,7 @@ the signed device list depends on the choice in **Set up access**.
 | Choice | How the phone gets its trusted list and role |
 | --- | --- |
 | Create a device list | Station verifies the phone's room key and returns the data account. With owner confirmation, the phone signs the first entry as the first manager. It verifies the stored list, uploads an encrypted account-key backup and opens the fetched backup with the new Recovery Kit. The owner saves the kit before setup finishes. Existing lists keep their own hosts and members. |
-| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can later change `control` through **Trusted devices**, remove `manage` there, or offer manager access ([manager offers](../manager-offers.md)). |
+| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can later change `control` through **Devices and Security**, remove `manage` there, or offer manager access ([manager offers](../manager-offers.md)). |
 | Restore from Recovery Kit | The kit identifies the original list and recovery key. The replacement checks the current head with a host from that list and, after owner confirmation, submits its recovery entry. It follows the SDK's manager decision or recovery wait and verifies its membership before enabling access. |
 
 The first manager can then pair a host and use the ordinary encrypted member
@@ -336,13 +336,13 @@ accepts on-device and completes verification if needed
 ([manager offers](../manager-offers.md)). A surviving manager
 can revoke a lost device. Losing the last manager requires the Recovery Kit.
 Station implements the enrolled requester's inbox and decision receipt. An
-enrolled iPhone or Android phone can open **Account → Manager Access**, tap
-**Request Manager Access**, confirm locally, and show the six-digit code. On
+enrolled iPhone or Android phone can open **Account → Devices and Security**, tap
+**Ask to be a manager**, then **Request Manager Access**, confirm locally, and show the six-digit code. On
 reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
 **Settings → Security → Review Manager Requests**. On a manager phone, open
-**Account → Review Manager Requests**. Select the requesting device, enter its
+**Account → Devices and Security → Review Manager Requests**. Select the requesting device, enter its
 code and approve. Confirm with biometrics or the device passcode.
 Either device can read the signed decision again after a lost reply. Physical
 acceptance is tracked in
@@ -548,7 +548,7 @@ Android keeps each key in its protected home checkpoint, not in its custody
 record, while that copy is the floor.
 
 On the target (a promoted phone, or one restored from the Recovery Kit),
-**Account → Finish Manager Setup** refreshes the list, reads
+**Account → Devices and Security → Finish Manager Setup** refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Its
 signer must be a current manager. Before it first accepts manager authority,
 the device asks for Face ID. It saves the opened keys in device-only storage. A
