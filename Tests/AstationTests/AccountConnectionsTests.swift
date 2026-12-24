@@ -72,6 +72,12 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(some.hiddenLine, "Hidden from Atem: Sandbox", "ticking only some keeps new ones hidden")
         XCTAssertNil(AccountConnection.agora(projects: now, account: nil, saved: agora(seen: .all)).hiddenLine,
             "ticking the whole connection ticks new ones too")
+
+        XCTAssertNil(fresh.revision, "nothing saved yet")
+        var read = agora()
+        read.revision = "r4"
+        XCTAssertEqual(AccountConnection.agora(projects: now, account: nil, saved: read).revision, "r4",
+            "the revision read goes back with the next change")
     }
 
     // MARK: - What Atem reads
@@ -116,7 +122,7 @@ final class AccountConnectionsTests: XCTestCase {
     func testTheListOfNamesHasAnEntryForEachItemAtemSeesAndTheDefaults() {
         var both = playground
         both.places = [.global, .project("p1"), .host("Genie-3c4d"), .repo(atem)]
-        let names = ConnectionNames([agora(items: [dev, both, production, billing])])
+        let names = ConnectionNames([agora(items: [dev, both, production, billing])], projects: projects, hosts: hosts)
         XCTAssertEqual(names.entries, [
             .init(ref: "Agora:Astation dev", description: "Test calls for Astation", scopes: [.project("p1")]),
             .init(ref: "Agora:Playground", description: "Demos and experiments",
@@ -130,7 +136,46 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(names.entries[1].scopes.map(\.scope), ["global", "project", "host", "repo"])
         XCTAssertEqual(names.entries[1].scopes.map(\.id), [nil, "p1", "Genie-3c4d", atem])
 
-        XCTAssertEqual(ConnectionNames([agora(seen: .only([]))]), ConnectionNames([]))
+        XCTAssertEqual(ConnectionNames([agora(seen: .only([]))], projects: projects, hosts: hosts),
+            ConnectionNames([], projects: projects, hosts: hosts))
+    }
+
+    func testTheListOfNamesNamesOnlyPlacesThatStillExist() {
+        var item = dev
+        item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .host("Mini-5e6f"), .repo(astation),
+            .repo("git.example.com/team/tool"), .global]
+        item.defaultIn = ["deleted", "p2"]
+        let connection = agora(items: [item])
+        XCTAssertTrue(ConnectionPlace.repo(astation).isLive(projects: projects, hosts: hosts))
+        XCTAssertFalse(ConnectionPlace.repo(astation).isLive(projects: [app], hosts: hosts), "a repo no project holds reaches no host")
+        XCTAssertFalse(ConnectionPlace.host("Gone-0000").isLive(projects: projects, hosts: hosts))
+        XCTAssertFalse(ConnectionPlace.project("deleted").isLive(projects: projects, hosts: hosts))
+        XCTAssertTrue(ConnectionPlace.global.isLive(projects: [], hosts: []))
+
+        let names = ConnectionNames([connection], projects: projects, hosts: hosts)
+        XCTAssertEqual(names.entries.map(\.scopes), [[.project("p1"), .host("Mini-5e6f"), .repo(astation), .global]])
+        XCTAssertEqual(names.defaults, [
+            .init(service: "Agora", ref: "Agora:Astation dev", projectID: nil),
+            .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p2"),
+        ], "a deleted project has no default")
+
+        // What is saved next to the list drops them too, so a dead place can't come back with a later project.
+        let live = connection.live(projects: projects, hosts: hosts)
+        XCTAssertEqual(live.items[0].places, [.project("p1"), .host("Mini-5e6f"), .repo(astation), .global])
+        XCTAssertEqual(live.items[0].defaultIn, ["p2"])
+        XCTAssertEqual(agora().live(projects: projects, hosts: hosts), agora(), "nothing else changes")
+    }
+
+    func testTheListOfNamesCleansADescriptionWhereverItCameFrom() {
+        var item = dev
+        item.description = " Voice\ncalls\u{0} for\u{200B} the app\t"
+        var long = playground
+        long.description = String(repeating: "語", count: 120)
+        let names = ConnectionNames([agora(items: [item, long])], projects: projects, hosts: hosts)
+        XCTAssertEqual(names.entries.map(\.description), ["Voice calls for the app", String(repeating: "語", count: 85)],
+            "one line of at most 256 bytes with no control or format character")
+        XCTAssertEqual(ConnectionDescription.listed(String(repeating: "a", count: 200)).count, 200,
+            "the sheet's 120 characters are the sheet's, not the list's")
     }
 
     func testHidingAnItemTakesItsAccessAndItsDefaults() {
@@ -139,7 +184,14 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(connection.shown.map(\.name), ["Playground", "Billing"])
         XCTAssertEqual(connection.items[0], Item(id: "a1", name: "Astation dev", description: "Test calls for Astation"))
         XCTAssertEqual(connection.items[1], playground)
-        XCTAssertEqual(ConnectionNames([connection]).defaults, [.init(service: "Agora", ref: "Agora:Playground", projectID: "p2")])
+        XCTAssertEqual(ConnectionNames([connection], projects: projects, hosts: hosts).defaults,
+            [.init(service: "Agora", ref: "Agora:Playground", projectID: "p2")])
+    }
+
+    func testServiceNamesThatDifferOnlyInCaseAreOne() {
+        XCTAssertTrue(AccountConnection.sameService("Agora", "AGORA"))
+        XCTAssertTrue(AccountConnection.sameService("Open Router", "open router"))
+        XCTAssertFalse(AccountConnection.sameService("Agora", "Agora2"))
     }
 
     func testAServiceHasOneDefaultEverywhereAndOneInEachProject() {
@@ -152,7 +204,7 @@ final class AccountConnectionsTests: XCTestCase {
         connection.makeDefault("a1", in: "p1")
         connection.makeDefault("a1", in: "p1")
         XCTAssertEqual(connection.items.map(\.defaultIn), [["p2", "p1"], [], [], []])
-        XCTAssertEqual(ConnectionNames([connection]).defaults, [
+        XCTAssertEqual(ConnectionNames([connection], projects: projects, hosts: hosts).defaults, [
             .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p2"),
             .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p1"),
             .init(service: "Agora", ref: "Agora:Production", projectID: nil),
@@ -178,9 +230,8 @@ final class AccountConnectionsTests: XCTestCase {
         item.places = [.global, .host("Mini-5e6f"), .host("Gone-0000"), .project("p2"), .project("deleted"), .repo(astation),
             .host("Truck-1a2b"), .repo("git.example.com/team/tool")]
         XCTAssertEqual(ConnectionPage.chips(item, projects: projects, hosts: hosts).map { "\($0.scope) \($0.name)" }, [
-            "Git repo agora-build/astation", "Git repo git.example.com/team/tool", "Project Astation app", "Host Mac mini", "Host Truck",
-            "Global Every host",
-        ])
+            "Git repo agora-build/astation", "Project Astation app", "Host Mac mini", "Host Truck", "Global Every host",
+        ], "a repo no project holds is gone, like a deleted project or an unpaired host")
     }
 
     // MARK: - Choose What Atem Sees
@@ -193,6 +244,20 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts), "")
         XCTAssertEqual(pick.seen([agora()]), ["agora": .only(["a1", "a2", "a3"])])
         XCTAssertEqual(ConnectionPick.reason, "change what Atem can see")
+    }
+
+    func testSavingThePickSheetUntouchedKeepsAListThatCoversEverything() {
+        let full = agora(seen: .only(["a1", "a2", "a3", "a4"]))
+        var pick = ConnectionPick([full])
+        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, true])
+        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3", "a4"])], "it doesn't become \"and new ones later\"")
+        XCTAssertEqual(pick.say(full), "4 of 4. New ones stay hidden")
+
+        pick.groups[0].ticks[3].on = false
+        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3"])])
+        pick.groups[0].ticks[3].on = true
+        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3", "a4"])], "ticked back, it is as it was")
+        XCTAssertEqual(ConnectionPick([agora(seen: .all)]).seen([agora(seen: .all)]), ["agora": .all])
     }
 
     func testTickingEverythingIsTheWholeConnectionAndNewOnesLater() {
@@ -261,11 +326,23 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testChangeAccessStartsFromThePlacesStillOnOffer() {
         var item = dev
-        item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool")]
+        item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool"), .repo(atem)]
         let access = ConnectionAccess(item, of: agora(), projects: projects, hosts: hosts)
-        XCTAssertEqual(access.ticked(item), [.project("p1"), .repo("git.example.com/team/tool")])
-        XCTAssertEqual(access.groups[3].rows.map(\.title), ["git.example.com/team/tool", "agora-build/astation", "agora-build/atem"],
-            "a repo it already has stays on the list")
+        XCTAssertEqual(access.ticked(item), [.project("p1"), .repo(atem)])
+        XCTAssertEqual(access.groups[3].rows.map(\.title), ["agora-build/astation", "agora-build/atem"],
+            "a repo no project holds any more isn't offered, so saving can't keep it")
+        XCTAssertEqual(ConnectionPage.repos(projects: projects), [astation, atem])
+    }
+
+    func testChangeAccessTakesAsManyPlacesAsOneEntryOfTheListCanName() {
+        let many = (0..<65).map { ProjectHost(id: "host-\($0)", name: "Host \($0)", label: "Host \($0)", pairing: "Paired on Truck",
+            status: .connected, hasKey: true) }
+        let access = ConnectionAccess(dev, of: agora(), projects: projects, hosts: many)
+        let all = Set(many.map { ConnectionPlace.host($0.id) })
+        XCTAssertEqual(access.refusal(all), "Tick 64 places at most, or tick Every host.")
+        XCTAssertNil(access.refusal(all.subtracting([.host("host-0")])), "64 fit")
+        XCTAssertNil(access.refusal(all.union([.global])), "every host is saved alone")
+        XCTAssertNil(access.refusal([]))
     }
 
     func testChangeAccessSavesWhatIsTickedAndEveryHostAlone() {

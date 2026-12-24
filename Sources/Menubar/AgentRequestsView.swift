@@ -26,13 +26,18 @@ struct AgentRequestRows: View {
 
     var body: some View {
         let open = requests.on(page)
-        if !open.isEmpty {
+        // An answer to a request that had ended takes its row away, so the rows stay, even empty, while an alert is up.
+        if !open.isEmpty || requests.failure != nil || requests.notice != nil {
             VStack(spacing: 8) { ForEach(open, content: row) }
                 .sheet(item: $sheet, content: sheetView)
                 .alert("Couldn’t Send the Answer", isPresented: Binding(get: { requests.failure != nil },
                     set: { if !$0 { requests.failure = nil } })) {
                     Button("OK", role: .cancel) {}
                 } message: { Text(requests.failure ?? "") }
+                .alert("Request Ended", isPresented: Binding(get: { requests.notice != nil },
+                    set: { if !$0 { requests.notice = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: { Text(requests.notice ?? "") }
         }
     }
 

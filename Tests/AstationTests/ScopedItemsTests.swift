@@ -128,6 +128,23 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(groups[4].rows[0].detail, "Claude Code everywhere else")
     }
 
+    func testAtemsDirectoryOfRepoNamesIsNotListedAmongTheVaults() {
+        func vault(_ id: String, _ name: String, _ scope: ConnectionPlace) -> ScopedItem {
+            ScopedItem(id: id, kind: .vault, name: name, scope: scope)
+        }
+        let vaults = [vault("v1", "Release notes draft", .project("p1")), vault("v2", "atem.repos", .global), vault("v3", "Runbook", .global)]
+        XCTAssertTrue(ScopedList.isRepoDirectory(vaults[1]))
+        XCTAssertEqual(groups(vaults, in: nil).flatMap(\.rows).map(\.item.id), ["v1", "v3"])
+        XCTAssertEqual(groups(vaults, in: truckGenie, filter: "global").flatMap(\.rows).map(\.item.id), ["v3"])
+        XCTAssertFalse(ScopedList.isRepoDirectory(credential("c", "atem.repos", .global)), "only the vault is Atem's")
+
+        XCTAssertEqual(pick(.add(.vault)).edit(name: " atem.repos ", to: .global, among: vaults),
+            .refused("Atem keeps its list of repo names under that name. Pick another."))
+        XCTAssertEqual(pick(.add(.vault)).edit(name: "Atem.Repos", to: .project("p1"), among: []), .refused(ScopePick.vaultReserved))
+        XCTAssertEqual(pick(.add(.fact)).edit(name: "atem.repos", to: .global, among: []),
+            .save(.add(ScopedItem(kind: .fact, name: "atem.repos", scope: .global), value: nil), reason: nil), "a fact may say it")
+    }
+
     func testFactsAndVaultsShowEveryScopeThatApplies() {
         let facts = [fact("m1", "Relay tests need Valkey on :56379", .repo(astation)),
             fact("m2", "Run the delegated tests with one test thread", .repo(atem)),
@@ -151,10 +168,17 @@ final class ScopedItemsTests: XCTestCase {
         let repo = credential("r", "ANTHROPIC_API_KEY", .repo(astation)), other = credential("o", "ANTHROPIC_API_KEY", .repo(atem))
 
         XCTAssertEqual(hidden(everywhere, [everywhere, project]), "Not used here: truck-genie has its own", "ASCII case doesn't count")
-        XCTAssertEqual(hidden(onGenie, [onGenie, project, repo]), "Not used here: truck-genie has its own")
+        XCTAssertEqual(hidden(onGenie, [onGenie, project, repo]), "Not used here: agora-build/astation and truck-genie have their own",
+            "every closer scope that has its own is named, in the lookup's order")
+        XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, project, repo]),
+            "Not used here: agora-build/astation, truck-genie and Genie have their own")
+        XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, project]), "Not used here: truck-genie and Genie have their own")
         XCTAssertEqual(hidden(project, [everywhere, project, onGenie]), nil, "the project's wins over the host's and Global")
         XCTAssertEqual(hidden(project, [project, repo]), "Except in agora-build/astation: the repo has its own")
-        XCTAssertEqual(hidden(everywhere, [everywhere, repo, onGenie]), "Except in agora-build/astation: the repo has its own")
+        XCTAssertEqual(hidden(everywhere, [everywhere, repo, onGenie]), "Except in agora-build/astation and on Genie: each has its own",
+            "the host's own is named too, not only the repo's")
+        XCTAssertEqual(hidden(everywhere, [everywhere, repo, onGenie, onTruck]),
+            "Except in agora-build/astation and on Genie and Truck: each has its own")
         XCTAssertEqual(hidden(onGenie, [onGenie, repo]), "Except in agora-build/astation: the repo has its own")
         XCTAssertEqual(hidden(everywhere, [everywhere, onGenie]), "Except on Genie: the host has its own")
         XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, onTruck]), "Except on Genie and Truck: the host has its own")
@@ -307,18 +331,54 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertNil(refused("NPM_TOKEN", service: " Fish Audio "))
     }
 
-    func testTheFirstKeySavedForAServiceIsItsDefault() {
+    func testAValueIsSavedAsTypedWithinWhatAtemSeals() {
         let add = pick(.add(.credential), in: truckGenie)
-        func added(_ service: String) -> ScopedItem? {
+        func edit(_ value: String) -> ScopedEdit { add.edit(name: "DEPLOY_KEY", value: value, to: .project("p1"), among: []) }
+        func saved(_ value: String) -> String? {
+            if case .save(.add(_, let kept), _) = edit(value) { return kept }
+            return nil
+        }
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQ\r\nIBADAN\n-----END PRIVATE KEY-----\n"
+        XCTAssertEqual(saved(pem), pem, "a pasted key keeps its line breaks")
+        XCTAssertEqual(saved("  padded  "), "  padded  ")
+
+        // Atem seals {"v":1,"kind":"value","value":"…"}, and its 65,536 bytes count that: 33 bytes around the value.
+        XCTAssertEqual(ScopePick.sealed(value: "a\"b\n"), #"{"kind":"value","v":1,"value":"a\"b\n"}"#)
+        XCTAssertEqual(ScopePick.sealed(value: "")?.utf8.count, 33)
+        XCTAssertNotNil(saved(String(repeating: "a", count: 65_503)), "the longest plain value that fits")
+        XCTAssertEqual(edit(String(repeating: "a", count: 65_504)),
+            .refused("That value is too long. Atem keeps at most 65,536 bytes, counting what it adds to store it."))
+        XCTAssertNotNil(saved(String(repeating: "a\n", count: 21_834)), "a line break is two bytes sealed")
+        XCTAssertEqual(edit(String(repeating: "a\n", count: 21_835)), .refused(ScopePick.valueTooLong),
+            "65,505 bytes of value, which sealing makes too long")
+        XCTAssertNotNil(saved(String(repeating: "語", count: 21_834)))
+        XCTAssertEqual(edit(String(repeating: "語", count: 21_835)), .refused(ScopePick.valueTooLong))
+    }
+
+    func testTheFirstKeySavedForAServiceIsItsDefault() {
+        typealias Item = AccountConnection.Item
+        let add = pick(.add(.credential), in: truckGenie)
+        func added(_ service: String, connections: [AccountConnection] = []) -> ScopedItem? {
             if case .save(.add(let item, _), _) = add.edit(name: "NEW_KEY", value: "secret", service: service, to: .project("p1"),
-                among: credentials) { return item }
+                among: credentials, connections: connections) { return item }
             return nil
         }
         XCTAssertEqual(added(" ElevenLabs ")?.service, "ElevenLabs")
         XCTAssertEqual(added("ElevenLabs")?.isDefault, true)
         XCTAssertEqual(added("Fish Audio")?.isDefault, false, "Fish Audio has its default")
+        XCTAssertEqual(added("fish audio")?.isDefault, false, "a service's name doesn't count ASCII case")
         XCTAssertNil(added("")?.service)
         XCTAssertEqual(added("")?.isDefault, false)
+
+        // A service has one default for the account, whether its keys are named values or come from a connection.
+        let agora = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", seen: .only(["a1"]),
+            items: [Item(id: "a1", name: "Astation dev", isDefault: true), Item(id: "a2", name: "Billing")])
+        XCTAssertEqual(added("Agora", connections: [agora])?.isDefault, false, "the connection's keys came first")
+        XCTAssertEqual(added("AGORA", connections: [agora])?.isDefault, false)
+        XCTAssertEqual(added("ElevenLabs", connections: [agora])?.isDefault, true)
+        var unseen = agora
+        unseen.see(.only([]))
+        XCTAssertEqual(added("Agora", connections: [unseen])?.isDefault, true, "a connection Atem sees nothing of has no key yet")
     }
 
     func testAFactOrAVaultIsSavedAtOnce() {

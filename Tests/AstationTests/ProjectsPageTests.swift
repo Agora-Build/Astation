@@ -43,14 +43,51 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(AccountProject.address(from: "Astation 2"), "Astation-2")
     }
 
-    func testARemoteIsKeptWithoutItsSchemeOrGitEndingInLowercase() {
+    func testARepoKeyIsWhatTheSharedCoreMakesOfARemote() {
+        XCTAssertEqual(AccountProject.repo("git@github.com:Agora-Build/Atem.git"), atem, "the contract's example")
         XCTAssertEqual(AccountProject.repo(" https://github.com/Agora-Build/Astation.git "), astation)
-        XCTAssertEqual(AccountProject.repo("github.com/agora-build/astation"), astation)
+        XCTAssertEqual(AccountProject.repo("github.com/agora-build/astation"), astation, "typed with no scheme")
+        XCTAssertEqual(AccountProject.repo("git@github.com:org/repo"), "github.com/org/repo", "an scp-style remote")
+        XCTAssertEqual(AccountProject.repo("ssh://git@github.com:2222/Org/Repo.git"), "github.com/org/repo", "no port")
+        XCTAssertEqual(AccountProject.repo("https://git.example.com:8443/Team/Tool/"), "git.example.com/team/tool",
+            "no port and no slash at the end")
+        XCTAssertEqual(AccountProject.repo("https://github.com/org/repo.git/"), "github.com/org/repo")
+        XCTAssertEqual(AccountProject.repo("github.com/org/repo.git/"), "github.com/org/repo")
         XCTAssertEqual(AccountProject.repo("http://git.example.com/Team/Tool"), "git.example.com/team/tool")
-        XCTAssertNil(AccountProject.repo("  "))
-        XCTAssertNil(AccountProject.repo("https://"))
+        XCTAssertEqual(AccountProject.repo(astation), astation, "a key stays as it is")
+        for nonsense in ["not a remote", "  ", "https://", "x", "github.com", "github.com/org/re po"] {
+            XCTAssertNil(AccountProject.repo(nonsense), nonsense)
+        }
+        XCTAssertNil(AccountProject.repo("local:astation"), "a folder with no remote is no project repo")
+        XCTAssertNil(AccountProject.repo(" Local:astation"))
+        XCTAssertEqual(ProjectPage.badRepo, "Enter a Git remote such as github.com/owner/repo.")
         XCTAssertEqual(AccountProject.shortName(repo: astation), "agora-build/astation")
         XCTAssertEqual(AccountProject.shortName(repo: "git.example.com/team/tool"), "git.example.com/team/tool")
+    }
+
+    func testCredentialsInARemoteNeverReachThePage() {
+        let key = AccountProject.repo("https://user:TOKEN@github.com/Org/Repo.git")
+        XCTAssertEqual(key, "github.com/org/repo")
+        XCTAssertNil(AccountProject.repo("user:TOKEN@github.com/org/repo.git"),
+            "with no scheme the core reads an scp remote, and its key would hold the token")
+
+        let project = project()
+        var draft = ProjectDraft()
+        draft.keep(repo: key ?? "", true, in: project)
+        let save = ProjectSave(project, draft: draft, mode: .changes, hosts: hosts)
+        let shown = [AccountProject.shortName(repo: key ?? ""), ProjectPage.badRepo, ProjectPage.unsaved(draft, hosts: hosts) ?? "",
+            ProjectPage.repoDetail(key ?? "", ticked: project.hosts, hosts: hosts, seen: [key ?? "": ["Truck-1a2b"]]),
+            ProjectPage.example(project, ticked: project.hosts, repos: [key ?? ""]) ?? "", save.text, save.reason]
+            + save.lines.map(\.title) + save.project.repos
+        for text in shown {
+            XCTAssertFalse(text.lowercased().contains("token") || text.contains("user"), text)
+        }
+        XCTAssertEqual(save.project.repos, [astation, "github.com/org/repo"])
+    }
+
+    func testOnlyReposAProjectCanHoldAreSuggested() {
+        XCTAssertEqual(ProjectPage.repos(seen: [atem: ["Truck-1a2b"], "local:scratch": ["Genie-3c4d"], astation: []]), [astation, atem],
+            "a folder with no remote isn't offered")
     }
 
     // MARK: - Hosts
@@ -82,9 +119,9 @@ final class ProjectsPageTests: XCTestCase {
 
     func testOfflineHostsStayBehindTheLinkUnlessTicked() {
         let project = project(hosts: ["Truck-1a2b", "CI-7a8b"])
-        XCTAssertEqual(ProjectPage.shown(hosts, draft: ProjectDraft(project), showOffline: false).map(\.name),
+        XCTAssertEqual(ProjectPage.shown(hosts, ticked: project.hosts, showOffline: false).map(\.name),
             ["Truck", "Genie", "Mac mini", "CI Runner"])
-        XCTAssertEqual(ProjectPage.shown(hosts, draft: ProjectDraft(project), showOffline: true), hosts)
+        XCTAssertEqual(ProjectPage.shown(hosts, ticked: project.hosts, showOffline: true), hosts)
         XCTAssertEqual(ProjectPage.offered(hosts).map(\.name), ["Truck", "Genie", "Mac mini", "CI Runner"],
             "Add Project offers an offline host only with its key on file")
     }
@@ -93,52 +130,89 @@ final class ProjectsPageTests: XCTestCase {
 
     func testUnsavedSaysWhatTheTicksChange() {
         let project = project()
-        var draft = ProjectDraft(project)
-        XCTAssertNil(ProjectPage.unsaved(project, draft: draft, hosts: hosts))
-        draft.tick("Truck-1a2b", false)
-        draft.tick("Truck-1a2b", true)
-        XCTAssertEqual(draft.hosts, ["Genie-3c4d", "Truck-1a2b"])
-        XCTAssertFalse(draft.changes(project), "the same hosts in another order change nothing")
-        XCTAssertNil(ProjectPage.unsaved(project, draft: draft, hosts: hosts))
-        draft = ProjectDraft(project)
-        draft.tick("Mini-5e6f", true)
-        XCTAssertTrue(draft.changes(project))
-        XCTAssertEqual(ProjectPage.unsaved(project, draft: draft, hosts: hosts), "Unsaved: Adding Mac mini.")
-        draft.tick("Truck-1a2b", false)
-        draft.tick("Genie-3c4d", false)
-        draft.add(repo: atem)
-        draft.add(repo: atem)
-        draft.repos.removeAll { $0 == astation }
-        XCTAssertEqual(draft.repos, [atem])
-        XCTAssertEqual(ProjectPage.unsaved(project, draft: draft, hosts: hosts),
+        var draft = ProjectDraft()
+        XCTAssertNil(ProjectPage.unsaved(draft, hosts: hosts))
+        draft.tick("Truck-1a2b", false, in: project)
+        XCTAssertEqual(draft.hosts(in: project), ["Genie-3c4d"])
+        draft.tick("Truck-1a2b", true, in: project)
+        XCTAssertTrue(draft.isEmpty, "ticking a host back leaves nothing to save")
+        XCTAssertEqual(draft.hosts(in: project), project.hosts)
+        XCTAssertNil(ProjectPage.unsaved(draft, hosts: hosts))
+
+        draft.tick("Mini-5e6f", true, in: project)
+        XCTAssertFalse(draft.isEmpty)
+        XCTAssertEqual(draft.hosts(in: project), ["Truck-1a2b", "Genie-3c4d", "Mini-5e6f"])
+        XCTAssertEqual(ProjectPage.unsaved(draft, hosts: hosts), "Unsaved: Adding Mac mini.")
+        draft.tick("Truck-1a2b", false, in: project)
+        draft.tick("Genie-3c4d", false, in: project)
+        draft.keep(repo: atem, true, in: project)
+        draft.keep(repo: atem, true, in: project)
+        draft.keep(repo: astation, false, in: project)
+        XCTAssertEqual(draft.repos(in: project), [atem])
+        XCTAssertEqual(ProjectPage.unsaved(draft, hosts: hosts),
             "Unsaved: Adding Mac mini, removing Truck and Genie, adding 1 repo, removing 1 repo.")
         XCTAssertEqual(ProjectPage.names(["Truck", "Genie", "Mac mini"]), "Truck, Genie and Mac mini")
         XCTAssertEqual(ProjectPage.names(["gone-host"], in: hosts), "gone-host", "a host this Mac can't name shows its ID")
     }
 
+    func testADraftIsAppliedToTheProjectAsItNowIs() {
+        let project = project(hosts: ["Truck-1a2b", "Genie-3c4d"], repos: [astation])
+        var draft = ProjectDraft()
+        draft.tick("Mini-5e6f", true, in: project)
+        draft.tick("Genie-3c4d", false, in: project)
+        draft.keep(repo: atem, true, in: project)
+        draft.keep(repo: astation, false, in: project)
+        let paired = hosts.map(\.id)
+
+        // Another device added CI Runner and a repo meanwhile: both stay, and the owner's edits still apply.
+        let vox = "github.com/agora-build/vox"
+        let grown = self.project(hosts: ["Truck-1a2b", "Genie-3c4d", "CI-7a8b"], repos: [astation, vox])
+        let onGrown = draft.current(for: grown, paired: paired)
+        XCTAssertEqual(onGrown, draft)
+        XCTAssertEqual(onGrown.hosts(in: grown), ["Truck-1a2b", "CI-7a8b", "Mini-5e6f"])
+        XCTAssertEqual(onGrown.repos(in: grown), [atem, vox])
+        XCTAssertEqual(ProjectSave(grown, draft: draft, mode: .changes, hosts: hosts).project.hosts, ["Truck-1a2b", "CI-7a8b", "Mini-5e6f"],
+            "the save doesn't take CI Runner out again")
+
+        // Another device did the same edits: nothing is left to save.
+        let same = self.project(hosts: ["Truck-1a2b", "Mini-5e6f"], repos: [atem])
+        XCTAssertTrue(draft.current(for: same, paired: paired).isEmpty)
+        XCTAssertNil(ProjectPage.unsaved(draft.current(for: same, paired: paired), hosts: hosts))
+
+        // Mac mini was unpaired and Genie revoked meanwhile: both edits fall out by themselves.
+        let fewer = self.project(hosts: ["Truck-1a2b"], repos: [astation])
+        let left = draft.current(for: fewer, paired: paired.filter { $0 != "Mini-5e6f" && $0 != "Genie-3c4d" })
+        XCTAssertEqual(left.addedHosts, [])
+        XCTAssertEqual(left.removedHosts, [])
+        XCTAssertEqual(left.hosts(in: fewer), ["Truck-1a2b"])
+        XCTAssertEqual(ProjectPage.unsaved(left, hosts: hosts), "Unsaved: Adding 1 repo, removing 1 repo.")
+        let unpaired = hosts.filter { $0.id != "Mini-5e6f" }
+        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: unpaired).project.hosts, ["Truck-1a2b"],
+            "a host that is no longer paired is never signed into a project")
+    }
+
     func testMessagingSaysWhoCanMessageOrWhatItNeeds() {
         let on = project()
-        XCTAssertEqual(ProjectPage.messaging(on, draft: ProjectDraft(on), hosts: hosts), "Truck and Genie can send each other "
+        XCTAssertEqual(ProjectPage.messaging(on, ticked: on.hosts, hosts: hosts), "Truck and Genie can send each other "
             + "messages and tasks. Controlled here, with nothing to set on the hosts. Encrypted to the receiving host; "
             + "Station only relays it.")
         let off = project(hosts: ["Truck-1a2b"], messaging: false)
-        var draft = ProjectDraft(off)
-        XCTAssertEqual(ProjectPage.messaging(off, draft: draft, hosts: hosts), "Tick at least two hosts above, then enable messaging.")
-        draft.tick("Genie-3c4d", true)
-        XCTAssertEqual(ProjectPage.messaging(off, draft: draft, hosts: hosts), "Let Truck and Genie send each other messages and tasks.")
+        XCTAssertEqual(ProjectPage.messaging(off, ticked: off.hosts, hosts: hosts), "Tick at least two hosts above, then enable messaging.")
+        XCTAssertEqual(ProjectPage.messaging(off, ticked: ["Truck-1a2b", "Genie-3c4d"], hosts: hosts),
+            "Let Truck and Genie send each other messages and tasks.", "Enable Messaging… turns it on between the ticked hosts")
     }
 
     func testARepoSaysWhereItIsCheckedOutOnceHostsReport() {
-        let draft = ProjectDraft(project())
-        XCTAssertEqual(ProjectPage.repoDetail(astation, draft: draft, hosts: hosts, seen: [:]), astation,
+        let ticked = project().hosts
+        XCTAssertEqual(ProjectPage.repoDetail(astation, ticked: ticked, hosts: hosts, seen: [:]), astation,
             "with no repo reports, nothing is claimed")
         let seen = [astation: ["Truck-1a2b", "Genie-3c4d", "Mini-5e6f"], atem: ["Mini-5e6f"]]
-        XCTAssertEqual(ProjectPage.repoDetail(astation, draft: draft, hosts: hosts, seen: seen),
+        XCTAssertEqual(ProjectPage.repoDetail(astation, ticked: ticked, hosts: hosts, seen: seen),
             astation + " · checked out on Truck, Genie")
-        XCTAssertEqual(ProjectPage.repoDetail(atem, draft: draft, hosts: hosts, seen: seen),
+        XCTAssertEqual(ProjectPage.repoDetail(atem, ticked: ticked, hosts: hosts, seen: seen),
             atem + " · not checked out on these hosts yet")
-        XCTAssertEqual(ProjectPage.example(project(), draft: draft), "truck-genie/Genie-3c4d/astation")
-        XCTAssertNil(ProjectPage.example(project(), draft: ProjectDraft(hosts: ["Truck-1a2b"], repos: [])))
+        XCTAssertEqual(ProjectPage.example(project(), ticked: ticked, repos: [astation]), "truck-genie/Genie-3c4d/astation")
+        XCTAssertNil(ProjectPage.example(project(), ticked: ["Truck-1a2b"], repos: []))
     }
 
     // MARK: - What the sheets save
@@ -161,32 +235,86 @@ final class ProjectsPageTests: XCTestCase {
         guard case .save(let made, _) = ProjectPage.create(name: "Fresh", hosts: [], repos: [], messaging: false, existing: [])
         else { return XCTFail("a project needs no hosts") }
         XCTAssertNotNil(UUID(uuidString: made.id))
+        XCTAssertNil(made.revision, "a new project has no revision to pass back")
+    }
+
+    func testAProjectStaysWithinTheDeviceListsBounds() {
+        func create(hosts: Int = 2, repos: Int = 1, existing: Int = 1) -> ProjectEdit {
+            ProjectPage.create(name: "Portal release", hosts: (0..<hosts).map { "host-\($0)" },
+                repos: (0..<repos).map { "github.com/org/repo-\($0)" }, messaging: false,
+                existing: (0..<existing).map { self.project("project \($0)") }, id: "new-id")
+        }
+        func saved(_ edit: ProjectEdit) -> Bool { if case .save = edit { return true } else { return false } }
+        XCTAssertTrue(saved(create(hosts: 64, repos: 256, existing: 63)))
+        XCTAssertEqual(create(hosts: 65), .refused("A project can have 64 hosts at most."))
+        XCTAssertEqual(create(repos: 257), .refused("A project can have 256 repos at most."))
+        XCTAssertEqual(create(existing: 64), .refused("An account can have 64 projects. Delete one before you add another."))
+
+        // The same bounds hold for what Save Changes… signs.
+        let many = (0..<65).map { ProjectHost(id: "host-\($0)", name: "Host \($0)", label: "Host \($0)", pairing: "Paired on Truck",
+            status: .connected, hasKey: true) }
+        let project = project(hosts: many.prefix(63).map(\.id), repos: (0..<255).map { "github.com/org/repo-\($0)" })
+        var draft = ProjectDraft()
+        draft.tick("host-63", true, in: project)
+        draft.keep(repo: "github.com/org/repo-255", true, in: project)
+        XCTAssertNil(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "64 hosts and 256 repos fit")
+        draft.keep(repo: "github.com/org/repo-256", true, in: project)
+        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A project can have 256 repos at most.")
+        draft.tick("host-64", true, in: project)
+        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A project can have 64 hosts at most.")
     }
 
     func testEnableMessagingSavesTheTickedHostsWithMessagingOn() {
-        let project = project(hosts: ["Truck-1a2b"], messaging: false)
-        var draft = ProjectDraft(project)
-        draft.tick("Genie-3c4d", true)
-        draft.add(repo: atem)
-        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts)
+        var project = project(hosts: ["Truck-1a2b", "Mini-5e6f"], messaging: false)
+        project.revision = "r7"
+        var draft = ProjectDraft()
+        draft.tick("Genie-3c4d", true, in: project)
+        draft.tick("Mini-5e6f", false, in: project)
+        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts, credentials: ["NPM_TOKEN"])
         XCTAssertEqual(save.title, "Enable messaging in truck-genie")
         XCTAssertEqual(save.text, "Truck and Genie will be able to send each other messages and tasks. Each host gets the others’ "
             + "public keys from your signed device list.")
         XCTAssertEqual(save.lines, [
             .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
             .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link", status: .available),
-            .init(mark: .added, title: atem),
-        ])
+            .init(mark: .removed, title: "Mac mini (Mini-5e6f)", note: "Leaves the project. It stays paired. It could read "
+                + "NPM_TOKEN: change it at the provider if you don’t trust this host."),
+        ], "the sheet lists every host the change signs: the ticked ones, and the one unticked")
         XCTAssertEqual(save.button, "Continue with Touch ID")
         XCTAssertEqual(save.reason, "turn on messaging in truck-genie")
         XCTAssertEqual(save.project, AccountProject(id: project.id, name: "truck-genie", address: "truck-genie",
-            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation, atem]))
+            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation], revision: "r7"),
+            "the ticked hosts with messaging on; the revision read goes back with the change")
+        XCTAssertNil(save.refusal)
         XCTAssertEqual(ProjectSave.note, "One Touch ID signs everything as one change.")
+    }
+
+    func testEnableMessagingListsAndSignsTheRepoEdits() {
+        let project = project(hosts: ["Truck-1a2b"], messaging: false)
+        var draft = ProjectDraft()
+        draft.tick("Genie-3c4d", true, in: project)
+        draft.keep(repo: atem, true, in: project)
+        draft.keep(repo: astation, false, in: project)
+
+        let save = ProjectSave(project, draft: draft, mode: .enable, hosts: hosts)
+        XCTAssertEqual(save.lines, [
+            .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
+            .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link", status: .available),
+            .init(mark: .added, title: atem),
+            .init(mark: .removed, title: astation),
+        ], "the sheet lists every host and every repo edit the change signs")
+        XCTAssertEqual(save.project, AccountProject(id: project.id, name: "truck-genie", address: "truck-genie",
+            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [atem]), "the whole draft, with messaging on")
+        XCTAssertTrue(draft.current(for: save.project, paired: hosts.map(\.id)).isEmpty, "once it is saved nothing is left unsaved")
     }
 
     func testTurnOffKeepsTheProjectAndItsHosts() {
         let project = project()
-        let save = ProjectSave(project, draft: ProjectDraft(project), mode: .turnOff, hosts: hosts)
+        var draft = ProjectDraft()
+        draft.tick("Mini-5e6f", true, in: project)
+        draft.tick("Genie-3c4d", false, in: project)
+        draft.keep(repo: astation, false, in: project)
+        let save = ProjectSave(project, draft: draft, mode: .turnOff, hosts: hosts)
         XCTAssertEqual(save.title, "Turn off messaging in truck-genie")
         XCTAssertEqual(save.text, "Truck and Genie will stop accepting messages and tasks from each other. The project and its hosts stay.")
         XCTAssertEqual(save.lines, [])
@@ -194,14 +322,14 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(save.reason, "turn off messaging in truck-genie")
         var saved = project
         saved.messaging = false
-        XCTAssertEqual(save.project, saved)
+        XCTAssertEqual(save.project, saved, "it signs the project as it is saved, with none of the unsaved ticks")
     }
 
     func testSaveChangesListsWhatJoinsAndLeaves() {
         let project = project()
-        var draft = ProjectDraft(project)
-        draft.tick("Genie-3c4d", false)
-        draft.repos = []
+        var draft = ProjectDraft()
+        draft.tick("Genie-3c4d", false, in: project)
+        draft.keep(repo: astation, false, in: project)
         let fewer = ProjectSave(project, draft: draft, mode: .changes, hosts: hosts)
         XCTAssertEqual(fewer.title, "Save changes to truck-genie")
         XCTAssertEqual(fewer.text, "Messaging turns off, because it needs at least two hosts.")
@@ -213,9 +341,10 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(fewer.reason, "update truck-genie")
         XCTAssertFalse(fewer.project.messaging)
         XCTAssertEqual(fewer.project.hosts, ["Truck-1a2b"])
+        XCTAssertNil(fewer.refusal)
 
-        draft = ProjectDraft(project)
-        draft.tick("Mini-5e6f", true)
+        draft = ProjectDraft()
+        draft.tick("Mini-5e6f", true, in: project)
         let more = ProjectSave(project, draft: draft, mode: .changes, hosts: hosts)
         XCTAssertTrue(more.text.hasPrefix("Truck, Genie and Mac mini will be able to send each other messages and tasks."))
         XCTAssertEqual(more.lines.last, .init(mark: .added, title: "Mac mini (Mini-5e6f)",
@@ -225,6 +354,23 @@ final class ProjectsPageTests: XCTestCase {
         let quiet = self.project(messaging: false)
         XCTAssertEqual(ProjectSave(quiet, draft: draft, mode: .changes, hosts: hosts).text, "These hosts and repos will make up the project.")
         XCTAssertNil(ProjectSave(quiet, draft: draft, mode: .changes, hosts: hosts).lines.first?.note, "no key lines with messaging off")
+    }
+
+    func testAHostThatLeavesIsListedWithTheCredentialsItCouldRead() {
+        let project = project(hosts: ["Truck-1a2b", "Genie-3c4d", "Mini-5e6f"])
+        var draft = ProjectDraft()
+        draft.tick("Genie-3c4d", false, in: project)
+        func note(_ credentials: [String]) -> String? {
+            ProjectSave(project, draft: draft, mode: .changes, hosts: hosts, credentials: credentials).lines.last?.note
+        }
+        XCTAssertEqual(note(["ANTHROPIC_API_KEY", "FISH_AUDIO_API_KEY"]), "Leaves the project. It stays paired. It could read "
+            + "ANTHROPIC_API_KEY, FISH_AUDIO_API_KEY: change them at the provider if you don’t trust this host.")
+        XCTAssertEqual(note(["NPM_TOKEN"]),
+            "Leaves the project. It stays paired. It could read NPM_TOKEN: change it at the provider if you don’t trust this host.")
+        XCTAssertEqual(note([]), "Leaves the project. It stays paired.", "a project with no credentials of its own")
+        draft.tick("Mini-5e6f", true, in: project)
+        XCTAssertNil(ProjectSave(project, draft: ProjectDraft(), mode: .changes, hosts: hosts, credentials: ["NPM_TOKEN"]).lines
+            .first { $0.note?.contains("NPM_TOKEN") ?? false }, "a host that stays isn't told about")
     }
 
     func testRenameChangesTheNameAndItsAddressOnly() {
@@ -241,7 +387,27 @@ final class ProjectsPageTests: XCTestCase {
         recased.address = "Truck-Genie"
         XCTAssertEqual(ProjectPage.rename(project, to: "Truck-Genie", existing: [project, other]),
             .save(recased, reason: "rename truck-genie to Truck-Genie"), "a project's own name doesn't block it")
-        XCTAssertEqual(ProjectPage.deleteReason(project), "delete truck-genie")
-        XCTAssertEqual(ProjectPage.deleteText, "Its hosts stay paired and its repos aren’t touched.")
+        var read = project
+        read.revision = "r7"
+        guard case .save(let again, _) = ProjectPage.rename(read, to: "Night shift", existing: [read, other]) else { return XCTFail() }
+        XCTAssertEqual(again.revision, "r7", "the revision read goes back with the change")
+    }
+
+    func testDeleteProjectSaysWhatGoesAndAsksAboutItsMemoryAndVaults() {
+        XCTAssertEqual(ProjectPage.deleteText(credentials: 2),
+            "Its hosts stay paired and its repos aren’t touched. Its 2 credentials are deleted.")
+        XCTAssertEqual(ProjectPage.deleteText(credentials: 1),
+            "Its hosts stay paired and its repos aren’t touched. Its 1 credential is deleted.")
+        XCTAssertEqual(ProjectPage.deleteText(credentials: nil),
+            "Its hosts stay paired and its repos aren’t touched. Its credentials are deleted.", "when they couldn't be counted")
+        XCTAssertEqual(ProjectMemory.allCases.map(\.label), ["Move its memory and vaults to Global", "Delete its memory and vaults too"],
+            "moving them to Global comes first, and is picked first")
+        XCTAssertEqual(ProjectPage.deleteReason(project(), memory: .moveToGlobal),
+            "delete truck-genie and move its memory and vaults to Global")
+        XCTAssertEqual(ProjectPage.deleteReason(project(), memory: .delete), "delete truck-genie with its memory and vaults")
+    }
+
+    func testAStaleSaveSaysThatItChangedElsewhere() {
+        XCTAssertEqual(StaleRevision.text, "This changed on another device. Check it and try again.")
     }
 }

@@ -129,10 +129,13 @@ struct ActivityEntry: Equatable {
 
     /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it. A reader
     /// keeps the highest `n`. At the same `n` the later status is a host's own record: Sent then Relayed before
-    /// the target's first receipt, or a cancel.
-    func replaces(_ listed: ActivityEntry) -> Bool {
+    /// the target's first receipt, or a cancel. At the same `n` and status only the host that listed the row
+    /// has something newer, its reason: `itsHostsLater` says this entry is that host's, with a later `seq`.
+    func replaces(_ listed: ActivityEntry, itsHostsLater: Bool = false) -> Bool {
         guard row == listed.row, kind == listed.kind else { return false }
-        return n != listed.n ? n > listed.n : status.order > listed.status.order
+        if n != listed.n { return n > listed.n }
+        if status != listed.status { return status.order > listed.status.order }
+        return itsHostsLater
     }
 }
 
@@ -162,15 +165,30 @@ struct ActivityReading {
 /// A project's messages and tasks, newest first, with one row for an item on each of its targets.
 struct ActivityList: Equatable {
     private(set) var entries: [ActivityEntry] = []
+    /// The host each row's entry came from, and its `seq` there.
+    private var listed: [String: Listing] = [:]
 
-    /// An entry as a host lists it: a new row, or a listed row's newer state.
-    mutating func take(_ entry: ActivityEntry) {
+    private struct Listing: Equatable {
+        let host: String
+        let seq: UInt64
+    }
+
+    /// An entry as `host` lists it: a new row, or a listed row's newer state.
+    mutating func take(_ entry: ActivityEntry, from host: String) {
         if let index = entries.firstIndex(where: { $0.row == entry.row }) {
-            if entry.replaces(entries[index]) { entries[index] = entry }
+            let later = listed[entry.row].map { $0.host == host && entry.seq > $0.seq } ?? false
+            guard entry.replaces(entries[index], itsHostsLater: later) else { return }
+            entries[index] = entry
         } else {
             entries.append(entry)
             entries.sort { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.row < $1.row }
         }
+        listed[entry.row] = Listing(host: host, seq: entry.seq)
+    }
+
+    /// `host` counts its `seq` from the start again, so what it lists next is later than what it listed before.
+    mutating func restart(_ host: String) {
+        for (row, listing) in listed where listing.host == host { listed[row] = Listing(host: host, seq: 0) }
     }
 }
 
@@ -194,7 +212,11 @@ final class ActivityModel: ObservableObject {
     @Published var failure: (title: String, text: String)?
     /// The `seq` each host has been read up to.
     private var cursors: [String: UInt64] = [:]
-    private var loading = false
+    /// Hosts whose paged read reached its last page. Only their pushed entries move the cursor.
+    private var caughtUp: Set<String> = []
+    /// The read in flight. A later `load()` waits for it and then reads on, so reads never overlap and one that
+    /// was cancelled doesn't keep the next from running.
+    private var loading: Task<Void, Never>?
 
     init(project: String, hosts: [String], reading: ActivityReading) {
         self.project = project
@@ -205,15 +227,24 @@ final class ActivityModel: ObservableObject {
     /// Reads each host on from its cursor: everything at first, and what changed since when this Mac attaches
     /// to a host again.
     func load() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
+        let earlier = loading
+        let task = Task {
+            await earlier?.value
+            await readHosts()
+        }
+        loading = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// A cancelled read says nothing: the list stays as it is, for the next one.
+    private func readHosts() async {
         if hosts.isEmpty { read = true }
         for host in hosts {
             do {
                 try await read(host)
             } catch ActivityReadError.staleTarget {
                 cursors[host] = 0
+                list.restart(host)
                 try? await read(host)
             } catch is CancellationError {
                 return
@@ -224,21 +255,27 @@ final class ActivityModel: ObservableObject {
 
     /// Pages are in ascending `seq`, so the newest items are on the last one: the read goes on to the end.
     private func read(_ host: String) async throws {
+        caughtUp.remove(host)
         while true {
             let after = cursors[host] ?? 0
             let answer = try await reading.list(host, project, after)
             read = true
-            answer.entries.forEach { list.take($0) }
+            answer.entries.forEach { list.take($0, from: host) }
             cursors[host] = max(after, answer.next)
+            guard answer.more else {
+                caughtUp.insert(host)
+                return
+            }
             // A cursor that doesn't move would read the same page again.
-            guard answer.more, answer.next > after else { return }
+            guard answer.next > after else { return }
         }
     }
 
-    /// `activity_changed {entry}` from a host this Mac is attached to.
+    /// `activity_changed {entry}` from a host this Mac is attached to. It moves the cursor only once the paged
+    /// read of that host has caught up: before, the entries between the last page and this one are still unread.
     func take(_ entry: ActivityEntry, from host: String) {
-        list.take(entry)
-        cursors[host] = max(cursors[host] ?? 0, entry.seq)
+        list.take(entry, from: host)
+        if caughtUp.contains(host) { cursors[host] = max(cursors[host] ?? 0, entry.seq) }
     }
 
     func perform(_ action: MessageAction, on entry: ActivityEntry) async {
