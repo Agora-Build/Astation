@@ -43,8 +43,10 @@ struct AgentRequest: Equatable, Identifiable {
     var expiresAt: Date?
 
     /// "Claude Code on Genie". From a terminal, the host alone.
-    func who(hosts: [ProjectHost]) -> String {
-        let host = hosts.first { $0.id == self.host }?.name ?? self.host
+    func who(hosts: [ProjectHost]) -> String { Self.who(agent: agent, host: host, hosts: hosts) }
+
+    static func who(agent: String?, host: String, hosts: [ProjectHost]) -> String {
+        let host = hosts.first { $0.id == host }?.name ?? host
         return agent.map { "\($0) on \(host)" } ?? host
     }
 
@@ -100,14 +102,17 @@ final class AgentRequests: ObservableObject {
     /// Said when the host answers that the request had already ended.
     @Published var notice: String?
     private let store: AgentRequestStore
+    /// Credentials' list of what agents have for one session, which an approval for this session adds to.
+    private let sessions: SessionAccesses?
     private let now: () -> Date
     /// Requests answered or ended in this run. A read that began before never brings one back.
     private var settled: Set<String> = []
     /// Reads are numbered, so one that answers after a newer one changes nothing.
     private var reads = 0, shown = 0
 
-    init(store: AgentRequestStore, now: @escaping () -> Date = Date.init) {
+    init(store: AgentRequestStore, sessions: SessionAccesses? = nil, now: @escaping () -> Date = Date.init) {
         self.store = store
+        self.sessions = sessions
         self.now = now
     }
 
@@ -129,9 +134,10 @@ final class AgentRequests: ObservableObject {
         open = requests.filter { !settled.contains($0.id) }
     }
 
-    /// Approve where `answer` says, or deny.
+    /// Approve where `answer` says, or deny. Once an approval for this session went, the list of those is read again.
     func answer(_ request: AgentRequest, _ answer: AgentRequest.Answer, reason: String?) async {
-        await send(request) { try await self.store.answer(request, answer, reason) }
+        let outcome = await send(request) { try await self.store.answer(request, answer, reason) }
+        if answer == .session, outcome == .recorded { await sessions?.read() }
     }
 
     func reply(_ request: AgentRequest, _ text: String) async {
@@ -142,8 +148,9 @@ final class AgentRequests: ObservableObject {
     }
 
     /// The request leaves the list once its answer went, and when the host says it had already ended, which the
-    /// owner is told. One the owner doesn't confirm stays open.
-    private func send(_ request: AgentRequest, _ answer: () async throws -> AgentRequest.Outcome) async {
+    /// owner is told. One the owner doesn't confirm stays open. nil when the answer didn't go.
+    @discardableResult
+    private func send(_ request: AgentRequest, _ answer: () async throws -> AgentRequest.Outcome) async -> AgentRequest.Outcome? {
         busy = true
         defer { busy = false }
         do {
@@ -151,9 +158,11 @@ final class AgentRequests: ObservableObject {
             settled.insert(request.id)
             open.removeAll { $0.id == request.id }
             if outcome == .ended { notice = Self.ended }
+            return outcome
         } catch is CancellationError {} catch {
             failure = error.localizedDescription
         }
+        return nil
     }
 }
 
