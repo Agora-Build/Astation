@@ -478,24 +478,169 @@ final class RemoteCredentialCustodianTests: XCTestCase {
 
     // MARK: - Conflicts, lost answers and the floor
 
-    func testAConflictBuildsAgainWithAFreshConfirmation() async throws {
+    func testAConflictWithNothingMovedIsLeftToTheCaller() async throws {
         let station = try await certified()
         let signer = CredTestSigner()
-        let custodian = custodian(station, signer: signer)
-        try await custodian.save("TOKEN", "one")
-        station.locked { station.faults = [.conflict] }
-        try await custodian.save("TOKEN", "two")
-        XCTAssertEqual(signer.summaries.count, 3)
-        XCTAssertEqual(signer.summaries[2].details.first, "The Station changed while saving; approve again.")
-        XCTAssertEqual(station.directoryStatement?.counter, 2)
-        XCTAssertEqual(try station.hostValue("TOKEN"), "two")
+        let storage = CredMemoryStorage()
+        let custodian = custodian(station, storage: storage, signer: signer)
+        // The Station no longer admits the commit's grant: a 409, and its directory stays as it was.
+        let certificates = station.locked { station.certificates }
+        station.locked { station.beforeCommit = { station.certificates = [:] } }
+        do { try await custodian.save("TOKEN", "one"); XCTFail("built again") } catch RemoteCredentialError.refused(let detail) {
+            XCTAssertEqual(detail, "The Station refused this change (grant: no certificate). Its credentials are as they were; nothing was saved.")
+        }
+        XCTAssertEqual(signer.summaries.count, 1, "one confirmation, no second variant")
+        XCTAssertEqual(station.locked { station.commitBodies.count }, 1)
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertNil(station.directory)
+        station.locked { (station.beforeCommit, station.certificates) = (nil, certificates) }
 
-        station.locked { station.faults = [.conflict, .conflict, .conflict] }
+        // The owner's own retry signs directory 1 again: taking the next counter waits for Atem's builder.
+        try await custodian.save("TOKEN", "one")
+        XCTAssertEqual(station.directoryStatement?.counter, 1)
+
+        // A routine commit signs its three statements once, not once per attempt.
+        try await custodian.connect(openRouter, connection(key: "sk-or-1"), in: [.global])
+        let routine = signer.routine, asked = signer.summaries.count
+        station.locked { station.faults = [.conflict] }
+        do { try await custodian.connect(openRouter, connection(key: "sk-or-2"), in: [.global]); XCTFail("built again") }
+        catch RemoteCredentialError.refused(let detail) { XCTAssertTrue(detail.hasPrefix("The Station refused this change"), detail) }
+        XCTAssertEqual(signer.routine, routine + 3)
+        XCTAssertEqual(signer.summaries.count, asked)
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(try station.hostRead(.global, openRouter), connection(key: "sk-or-1"))
+    }
+
+    func testAConflictAfterTheDirectoryMovedBuildsAgainWithAFreshConfirmation() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let storage = CredMemoryStorage()
+        let custodian = custodian(station, storage: storage, signer: signer)
+        try await custodian.save("TOKEN", "one")
+        // Directories 2 to 5, kept to land as another write's each time this Mac, back at directory 1, commits.
+        let first = station.locked { (station.directory, station.manifests, station.rows) }
+        let keystore = try XCTUnwrap(storage.read())
+        var later: [(RemoteCredentialSigned?, [String: RemoteCredentialSigned], [String: [String: RemoteCredentialRowWire]])] = []
+        for value in ["two", "three", "four", "five"] {
+            try await custodian.save("OTHER", value)
+            later.append(station.locked { (station.directory, station.manifests, station.rows) })
+        }
+        station.locked {
+            (station.directory, station.manifests, station.rows) = first
+            station.beforeCommit = { if !later.isEmpty { (station.directory, station.manifests, station.rows) = later.removeFirst() } }
+        }
+        try storage.write(keystore)
+
+        let asked = signer.summaries.count
+        let held = later.removeLast()
         do {
-            try await custodian.save("TOKEN", "three")
+            try await custodian.save("TOKEN", "new")
             XCTFail("kept retrying")
         } catch RemoteCredentialError.stationKeptChanging {}
-        XCTAssertEqual(try station.hostValue("TOKEN"), "two")
+        XCTAssertEqual(signer.summaries.count, asked + 3)
+        XCTAssertEqual(signer.summaries.last?.details.first, "The Station changed while saving; approve again.")
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(station.directoryStatement?.counter, 4)
+
+        // It moves once more, to directory 5: the commit is built again on it and lands as directory 6.
+        later = [held]
+        try await custodian.save("TOKEN", "new")
+        XCTAssertEqual(signer.summaries.count, asked + 5)
+        XCTAssertEqual(signer.summaries.last?.details.first, "The Station changed while saving; approve again.")
+        XCTAssertEqual(station.directoryStatement?.counter, 6)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "new")
+        XCTAssertEqual(try station.hostValue("OTHER"), "five")
+    }
+
+    func testAConflictAfterTheCommitLandedAppliesItAndKeepsItsNewKey() async throws {
+        let station = try await certified()
+        let signer = CredTestSigner()
+        let storage = CredMemoryStorage()
+        let view = projectView
+        let custodian = custodian(station, storage: storage, signer: signer, view: { _ in view })
+        try await custodian.save("TOKEN", "one")
+
+        // The Station holds the commit and answers 409, as it does to the same bytes sent twice.
+        station.locked { station.faults = [.applyThenConflict] }
+        try await custodian.save("GITHUB_TOKEN", "ghp", in: CredVectors.repo)
+        XCTAssertEqual(signer.summaries.count, 2, "nothing was built again")
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(try storage.keystore().directory?.counter, 2)
+        let copied = try await custodian.content(scope: CredVectors.repo, reference: "GITHUB_TOKEN")
+        XCTAssertEqual(copied, .value(value: "ghp", sessions: []))
+
+        // The same on a resend: the first send's answer was lost, and the commit lands before the second is weighed.
+        station.locked { station.faults = [.loseBeforeApply, .applyThenConflict] }
+        do { try await custodian.save("DEPLOY_TOKEN", "deploy", in: .host("dev-1")); XCTFail("no error") }
+        catch RemoteCredentialStationError.unavailable {}
+        XCTAssertNotNil(try storage.keystore().pending)
+        let overview = try await custodian.overview()
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(signer.summaries.count, 3)
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, .host("dev-1"), CredVectors.repo])
+        XCTAssertEqual(overview.grantsDue, 0)
+        XCTAssertEqual(try station.hostValue("DEPLOY_TOKEN", in: .host("dev-1")), "deploy")
+    }
+
+    func testAnOlderOrWithheldStateKeepsThePendingCommit() async throws {
+        let station = try await certified()
+        let storage = CredMemoryStorage()
+        let view = projectView
+        let custodian = custodian(station, storage: storage, view: { _ in view })
+        try await custodian.save("TOKEN", "one")
+        let first = station.locked { (station.directory, station.manifests, station.rows) }
+        try await custodian.save("TOKEN", "two")
+        // Directory 3 lands with a new scope's key, and its answer is lost.
+        station.locked { station.faults = [.applyThenLose] }
+        do { try await custodian.save("GITHUB_TOKEN", "ghp", in: CredVectors.repo); XCTFail("no error") }
+        catch RemoteCredentialStationError.unavailable {}
+        let landed = station.locked { (station.directory, station.manifests, station.rows) }
+        let pending = try XCTUnwrap(storage.keystore().pending)
+
+        // A read the floor refuses shows neither the commit nor its base, and proves nothing about it.
+        station.locked { (station.directory, station.manifests, station.rows) = first }
+        do { _ = try await custodian.overview(); XCTFail("rolled back") } catch RemoteCredentialError.stale {}
+        XCTAssertEqual(try storage.keystore().pending, pending)
+        station.locked { station.directory = nil }
+        do { _ = try await custodian.overview(); XCTFail("withheld") } catch RemoteCredentialError.withheld(let floor) {
+            XCTAssertEqual(floor, 2)
+        }
+        XCTAssertEqual(try storage.keystore().pending, pending)
+
+        station.locked { (station.directory, station.manifests, station.rows) = landed }
+        let overview = try await custodian.overview()
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(overview.scopes.map(\.scope), [.global, CredVectors.repo])
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "ghp")
+    }
+
+    func testACommitTooLargeForTheStationIsNeverKeptToResend() async throws {
+        let station = try await certified()
+        let storage = CredMemoryStorage()
+        let custodian = custodian(station, storage: storage)
+        try await custodian.save("TOKEN", "one")
+        // 210 values of 64,000 bytes seal to more than the 16 MiB of one commit.
+        var list = try await custodian.names()
+        var changes: [RemoteCredentialChange] = []
+        let value = String(repeating: "v", count: 64_000)
+        for number in 0..<210 {
+            list.entries.append(CredListEntry(reference: "BIG_\(number)", service: nil, description: "", scopes: [.global]))
+            changes.append(.put(scope: .global, reference: "BIG_\(number)", content: .value(value: value, sessions: [])))
+        }
+        let sent = station.locked { station.commitBodies.count }
+        do { try await custodian.apply(changes + [.names(list)]); XCTFail("sent") } catch RemoteCredentialStationError.tooLarge {}
+        XCTAssertEqual(station.locked { station.commitBodies.count }, sent)
+        XCTAssertNil(try storage.keystore().pending)
+        let overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["TOKEN"]])
+
+        // A pending commit the Station answers 413 on its resend is dropped, so the read goes on.
+        station.locked { station.faults = [.loseBeforeApply, .tooLarge] }
+        do { try await custodian.save("TOKEN", "two"); XCTFail("no error") } catch RemoteCredentialStationError.unavailable {}
+        XCTAssertNotNil(try storage.keystore().pending)
+        _ = try await custodian.overview()
+        XCTAssertNil(try storage.keystore().pending)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "one")
     }
 
     func testALostAnswerIsRecognizedAndAnUnappliedCommitResendsTheSameBytes() async throws {
