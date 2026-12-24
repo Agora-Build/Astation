@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'account_connection.dart';
 import 'account_project.dart';
 import 'models.dart';
 
@@ -281,6 +282,24 @@ abstract class AstationGateway {
     String context,
     String account,
     String project,
+    String reason,
+  );
+
+  /// The account's connections, each with what it brings and what was chosen
+  /// for it.
+  Future<List<AccountConnection>> accountConnections(
+    String context,
+    String account,
+  );
+
+  /// Every key row and the list of names in one write, made once the device's
+  /// check showing [reason] passes. [connections] are the choices to keep,
+  /// each item's ID finding its key; [names] is what hosts read of them.
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
     String reason,
   );
   Future<void> removeRevokedIntegration(
@@ -710,6 +729,39 @@ class NativeGateway implements AstationGateway {
     'context': context,
     'account': account,
     'id': project,
+    'reason': reason,
+  });
+
+  @override
+  Future<List<AccountConnection>> accountConnections(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('accountConnections', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open Connections again.');
+    }
+    return [
+      for (final row in (data['connections'] as List).cast<Map>())
+        AccountConnection.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+  ) => _invoke<void>('saveAccountConnections', {
+    'context': context,
+    'account': account,
+    'connections': [for (final connection in connections) connection.toJson()],
+    'names': names.toJson(),
     'reason': reason,
   });
 

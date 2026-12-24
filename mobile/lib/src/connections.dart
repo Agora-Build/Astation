@@ -1,0 +1,689 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'account_connection.dart';
+import 'account_project.dart';
+import 'account_widgets.dart';
+import 'controller.dart';
+import 'gateway.dart';
+import 'models.dart';
+import 'note.dart';
+import 'reveal.dart';
+import 'theme.dart';
+
+typedef _Loaded = ({
+  List<AccountConnection> connections,
+  List<AccountProject> projects,
+});
+
+/// Account › Connections: each connection with what Atem sees of it, and one
+/// item's description, default and access. Every save is one write of the
+/// whole list.
+class ConnectionsPage extends StatefulWidget {
+  const ConnectionsPage({
+    super.key,
+    required this.controller,
+    required this.reviewed,
+    required this.onBack,
+  });
+  final WorkspaceController controller;
+
+  /// The manager's state the page opened on.
+  final WorkspaceSnapshot reviewed;
+
+  /// Back to Account.
+  final VoidCallback onBack;
+
+  @override
+  State<ConnectionsPage> createState() => _ConnectionsPageState();
+}
+
+class _ConnectionsPageState extends State<ConnectionsPage> {
+  final _title = GlobalKey();
+  _Loaded? _loaded;
+
+  /// The item whose page shows; null for the list.
+  ({String connection, String item})? _open;
+  String? _problem;
+  bool _busy = false;
+
+  /// A save went through since the last sheet opened.
+  bool _saved = false;
+
+  WorkspaceController get controller => widget.controller;
+
+  /// Still the manager and account the page opened on.
+  bool get _current {
+    final state = controller.snapshot, reviewed = widget.reviewed;
+    return mounted &&
+        controller.foreground &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        state.context == reviewed.context &&
+        state.deviceId == reviewed.deviceId &&
+        state.account?.id == reviewed.account?.id &&
+        state.deviceListGenesis == reviewed.deviceListGenesis;
+  }
+
+  bool get _idle => _current && !_busy;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    if (!_current) return;
+    final reviewed = widget.reviewed, account = reviewed.account!.id;
+    try {
+      final connections = await controller.gateway.accountConnections(
+        reviewed.context,
+        account,
+      );
+      final projects = await controller.gateway.accountProjects(
+        reviewed.context,
+        account,
+      );
+      if (!_current) return;
+      setState(() {
+        _loaded = (connections: connections, projects: projects.projects);
+        _problem = null;
+      });
+    } catch (error) {
+      if (!_current) return;
+      setState(
+        () => _problem = error is GatewayFailure
+            ? error.message
+            : 'Connections didn’t load.',
+      );
+    }
+  }
+
+  /// One save of the whole list, with [change] made to [connection], then the
+  /// list read again. Null once saved, else why not.
+  Future<String?> _save(
+    String reason,
+    AccountConnection Function(AccountConnection) change, {
+    AccountConnection? connection,
+  }) async {
+    if (!_idle) return 'Go back and open Connections again.';
+    final reviewed = widget.reviewed, now = _loaded!.connections;
+    final next = [
+      for (final row in now)
+        connection == null || row.id == connection.id ? change(row) : row,
+    ];
+    // Nothing changed, so there is nothing to confirm.
+    if (listEquals(next, now)) return null;
+    setState(() => _busy = true);
+    try {
+      await controller.gateway.saveAccountConnections(
+        reviewed.context,
+        reviewed.account!.id,
+        next,
+        ConnectionNames(next),
+        reason,
+      );
+    } catch (error) {
+      return error is GatewayFailure
+          ? error.message
+          : 'The change wasn’t saved. Try again.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    _saved = true;
+    await _load();
+    return null;
+  }
+
+  /// Shows [sheet], and then [saved] under the title when it saved a change.
+  Future<void> _sheet(Widget sheet, String saved) async {
+    _saved = false;
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => sheet,
+    );
+    if (_saved && mounted) showNote(context, saved, below: _title);
+  }
+
+  /// Agora.Build, where you sign in to a service and out of it.
+  void _openPortal() => unawaited(
+    controller.openExternal(
+      Uri.parse('${widget.reviewed.environment.portal}/account/'),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      final loaded = _loaded;
+      final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
+      final hosts = {
+        for (final host in paired) host.id: hostTitle(host, paired),
+      };
+      final connection = loaded?.connections
+          .where((row) => row.id == _open?.connection)
+          .firstOrNull;
+      final item = connection?.shown
+          .where((row) => row.id == _open?.item)
+          .firstOrNull;
+      return RevealNewContent(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: const ValueKey('connections-back'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsetsDirectional.only(end: 12),
+                  ),
+                  onPressed: item == null
+                      ? widget.onBack
+                      : () => setState(() => _open = null),
+                  icon: const Icon(Icons.chevron_left),
+                  label: Text(item == null ? 'Account' : 'Connections'),
+                ),
+              ),
+              Text(
+                item == null ? 'Connections' : connection!.fullName(item),
+                key: _title,
+                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+              ),
+              const SizedBox(height: 8),
+              if (!_current)
+                const Text(
+                  'Go back and open Connections again.',
+                  style: mutedText,
+                )
+              else if (loaded == null) ...[
+                if (_problem case final problem?) ...[
+                  Text(problem, style: mutedText),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: _load,
+                      child: const Text('Try again'),
+                    ),
+                  ),
+                ] else
+                  const LinearProgressIndicator(),
+              ] else if (item == null)
+                ..._list(loaded, hosts)
+              else
+                ..._item(connection!, item, loaded, hosts),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  List<Widget> _list(_Loaded loaded, Map<String, String> hosts) => [
+    const Text(ConnectionRules.lead, style: mutedText),
+    if (loaded.connections.isEmpty) ...[
+      const SizedBox(height: 14),
+      const Text(ConnectionRules.empty, style: mutedText),
+    ],
+    for (final connection in loaded.connections) ...[
+      SectionLabel(connection.service),
+      if (connection.shown.isNotEmpty)
+        AccountCard(
+          rows: [
+            for (final item in connection.shown)
+              AccountRow(
+                key: ValueKey('connection-${connection.id}-${item.id}'),
+                title: item.name,
+                pills: [
+                  for (final pill in ConnectionRules.pills(
+                    item,
+                    loaded.projects,
+                  ))
+                    _Pill(pill, plain: !item.isDefault),
+                ],
+                sub: ConnectionRules.summary(item, loaded.projects, hosts),
+                wrap: true,
+                trailing: const Icon(Icons.chevron_right, size: 17),
+                onTap: () => setState(
+                  () => _open = (connection: connection.id, item: item.id),
+                ),
+              ),
+          ],
+        ),
+      if (connection.hiddenLine case final hidden?)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            hidden,
+            key: ValueKey('hidden-${connection.id}'),
+            style: mutedText,
+          ),
+        ),
+    ],
+    const SizedBox(height: 14),
+    FilledButton(
+      key: const ValueKey('choose-seen'),
+      onPressed: !_idle || loaded.connections.isEmpty
+          ? null
+          : () => _sheet(
+              _PickSheet(
+                loaded: loaded,
+                hosts: hosts,
+                onSave: (pick) => _save(ConnectionPick.reason, pick.apply),
+              ),
+              ConnectionPick.saved,
+            ),
+      child: const Text('Choose what Atem sees'),
+    ),
+    const SizedBox(height: 14),
+    OutlinedButton(
+      key: const ValueKey('add-connection'),
+      onPressed: _openPortal,
+      child: const Text('Add a connection'),
+    ),
+    const SizedBox(height: 12),
+    const Text(ConnectionRules.footer, style: mutedText),
+  ];
+
+  List<Widget> _item(
+    AccountConnection connection,
+    ConnectionItem item,
+    _Loaded loaded,
+    Map<String, String> hosts,
+  ) {
+    final projects = loaded.projects;
+    Future<String?> save(
+      String reason,
+      ConnectionItem Function(ConnectionItem) change,
+    ) => _save(
+      reason,
+      (row) => row.update(item.id, change),
+      connection: connection,
+    );
+    return [
+      if (connection.does.isNotEmpty)
+        Text('${connection.does}.', style: mutedText),
+      const SizedBox(height: 14),
+      AccountCard(
+        rows: [
+          AccountRow(
+            key: const ValueKey('connection-description'),
+            title: 'Description',
+            sub: item.description.isEmpty
+                ? ConnectionRules.noDescription
+                : item.description,
+            wrap: true,
+            trailing: TextButton(
+              key: const ValueKey('change-description'),
+              onPressed: !_idle
+                  ? null
+                  : () => _sheet(
+                      _DescriptionSheet(
+                        description: item.description,
+                        onSave: (text) => save(
+                          ConnectionDescription.reason(item, connection),
+                          (row) => row.copyWith(description: text),
+                        ),
+                      ),
+                      ConnectionDescription.saved,
+                    ),
+              child: const Text('Change'),
+            ),
+          ),
+          AccountRow(
+            key: const ValueKey('connection-default'),
+            title: 'Default ${connection.service}',
+            sub: ConnectionRules.defaultLine(item, projects),
+            wrap: true,
+            trailing: item.isDefault
+                ? const _Yes()
+                : TextButton(
+                    key: const ValueKey('make-default'),
+                    onPressed: !_idle
+                        ? null
+                        : () => _sheet(
+                            _DefaultSheet(
+                              choice: ConnectionDefault(
+                                item,
+                                connection,
+                                projects,
+                                hosts,
+                              ),
+                              onSave: (row) => _save(
+                                row.reason,
+                                (now) => now.makeDefault(
+                                  item.id,
+                                  project: row.project,
+                                ),
+                                connection: connection,
+                              ),
+                            ),
+                            ConnectionDefault.saved,
+                          ),
+                    child: const Text('Make default'),
+                  ),
+          ),
+          AccountRow(
+            key: const ValueKey('connection-key'),
+            title: 'Key',
+            sub: ConnectionRules.keyLine(connection),
+            wrap: true,
+          ),
+        ],
+      ),
+      AccountSection(
+        'Access',
+        button: const ValueKey('change-access'),
+        onChange: !_idle
+            ? null
+            : () {
+                final access = ConnectionAccess(
+                  item,
+                  connection,
+                  projects,
+                  hosts,
+                );
+                _sheet(
+                  _AccessSheet(
+                    access: access,
+                    item: item,
+                    onSave: (places) => save(
+                      access.reason,
+                      (row) => row.copyWith(places: places),
+                    ),
+                  ),
+                  ConnectionAccess.saved,
+                );
+              },
+      ),
+      AccountCard(
+        empty: ConnectionRules.noAccess,
+        rows: [
+          for (final place in ConnectionRules.places(item, projects, hosts))
+            AccountRow(
+              key: ValueKey('place-${place.scope}-${place.id ?? ''}'),
+              title: ConnectionRules.placeTitle(place, projects, hosts),
+              sub: ConnectionRules.who(place, projects, hosts),
+              wrap: true,
+            ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      OutlinedButton(
+        key: const ValueKey('manage-connection'),
+        onPressed: _openPortal,
+        child: const Text('Manage on Agora.Build'),
+      ),
+    ];
+  }
+}
+
+/// "Default" on a row, or "Default in truck-genie" when [plain].
+class _Pill extends StatelessWidget {
+  const _Pill(this.text, {required this.plain});
+  final String text;
+  final bool plain;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+    decoration: BoxDecoration(
+      color: plain ? const Color(0xFFEFEEE8) : AppColors.sage,
+      borderRadius: BorderRadius.circular(9),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        color: plain ? AppColors.muted : AppColors.deep,
+      ),
+    ),
+  );
+}
+
+class _Yes extends StatelessWidget {
+  const _Yes();
+
+  @override
+  Widget build(BuildContext context) => const Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.check, size: 15, color: AppColors.live),
+      SizedBox(width: 4),
+      Text('Yes', style: TextStyle(color: AppColors.live, fontSize: 13)),
+    ],
+  );
+}
+
+class _PickSheet extends StatefulWidget {
+  const _PickSheet({
+    required this.loaded,
+    required this.hosts,
+    required this.onSave,
+  });
+  final _Loaded loaded;
+  final Map<String, String> hosts;
+  final Future<String?> Function(ConnectionPick) onSave;
+
+  @override
+  State<_PickSheet> createState() => _PickSheetState();
+}
+
+class _PickSheetState extends State<_PickSheet> with SheetSaving {
+  late final pick = ConnectionPick(widget.loaded.connections);
+
+  @override
+  Widget build(BuildContext context) {
+    final (:connections, :projects) = widget.loaded;
+    final note = pick.note(connections, projects, widget.hosts);
+    return AccountSheet(
+      title: ConnectionPick.title,
+      text: ConnectionPick.text,
+      problem: problem,
+      button: 'Save with $deviceCheck',
+      onSave: saving ? null : () => run(() => widget.onSave(pick)),
+      children: [
+        const SizedBox(height: 6),
+        for (final connection in connections) ...[
+          SheetTick(
+            key: ValueKey('see-${connection.id}'),
+            title: connection.source,
+            sub: pick.say(connection),
+            value: pick.all(connection),
+            onChanged: connection.nameable.isEmpty
+                ? null
+                : (_) => setState(
+                    () =>
+                        pick.tickAll(connection, pick.all(connection) != true),
+                  ),
+          ),
+          for (final item in connection.items)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 28),
+              child: SheetTick(
+                key: ValueKey('see-${connection.id}-${item.id}'),
+                title: item.name,
+                sub: ConnectionPick.detail(item, projects, widget.hosts),
+                value: pick.ticked(connection, item),
+                // One Atem can't refer to can't be ticked.
+                onChanged: connection.nameable.contains(item.id)
+                    ? (on) => setState(() => pick.tick(connection, item, on))
+                    : null,
+              ),
+            ),
+        ],
+        if (note.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            note,
+            key: const ValueKey('pick-note'),
+            style: const TextStyle(color: AppColors.amber, fontSize: 13),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _AccessSheet extends StatefulWidget {
+  const _AccessSheet({
+    required this.access,
+    required this.item,
+    required this.onSave,
+  });
+  final ConnectionAccess access;
+  final ConnectionItem item;
+  final Future<String?> Function(List<ConnectionPlace>) onSave;
+
+  @override
+  State<_AccessSheet> createState() => _AccessSheetState();
+}
+
+class _AccessSheetState extends State<_AccessSheet> with SheetSaving {
+  late final ticked = widget.access.ticked(widget.item);
+
+  @override
+  Widget build(BuildContext context) {
+    final access = widget.access;
+    final everywhere = ticked.contains(ConnectionPlace.global);
+    return AccountSheet(
+      title: access.title,
+      text: ConnectionAccess.text,
+      problem: problem,
+      button: 'Save with $deviceCheck',
+      onSave: saving
+          ? null
+          : () => run(() => widget.onSave(access.places(ticked))),
+      children: [
+        const SizedBox(height: 6),
+        for (final group in access.groups) ...[
+          if (group.title.isNotEmpty) SectionLabel(group.title),
+          for (final row in group.rows)
+            SheetTick(
+              key: ValueKey('access-${row.place.scope}-${row.place.id ?? ''}'),
+              title: row.title,
+              sub: row.detail,
+              value: ticked.contains(row.place),
+              // Every host covers the rest.
+              onChanged: everywhere && row.place != ConnectionPlace.global
+                  ? null
+                  : (on) => setState(
+                      () =>
+                          on ? ticked.add(row.place) : ticked.remove(row.place),
+                    ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _DefaultSheet extends StatefulWidget {
+  const _DefaultSheet({required this.choice, required this.onSave});
+  final ConnectionDefault choice;
+  final Future<String?> Function(DefaultRow) onSave;
+
+  @override
+  State<_DefaultSheet> createState() => _DefaultSheetState();
+}
+
+class _DefaultSheetState extends State<_DefaultSheet> with SheetSaving {
+  /// Everywhere, until a project is picked.
+  String? project;
+
+  @override
+  Widget build(BuildContext context) {
+    final choice = widget.choice;
+    return AccountSheet(
+      title: choice.title,
+      text: choice.text,
+      problem: problem,
+      button: 'Make default',
+      onSave: saving
+          ? null
+          : () => run(
+              () => widget.onSave(
+                choice.rows.firstWhere((row) => row.project == project),
+              ),
+            ),
+      children: [
+        const SizedBox(height: 6),
+        RadioGroup<String>(
+          groupValue: project ?? '',
+          onChanged: (picked) =>
+              setState(() => project = picked == '' ? null : picked),
+          child: Column(
+            children: [
+              for (final row in choice.rows)
+                RadioListTile<String>(
+                  key: ValueKey('default-in-${row.project ?? ''}'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: row.project ?? '',
+                  title: Text(
+                    row.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                  subtitle: Text(row.detail, style: smallText),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DescriptionSheet extends StatefulWidget {
+  const _DescriptionSheet({required this.description, required this.onSave});
+  final String description;
+  final Future<String?> Function(String) onSave;
+
+  @override
+  State<_DescriptionSheet> createState() => _DescriptionSheetState();
+}
+
+class _DescriptionSheetState extends State<_DescriptionSheet> with SheetSaving {
+  late String description = widget.description;
+
+  @override
+  Widget build(BuildContext context) => AccountSheet(
+    title: ConnectionDescription.title,
+    text: ConnectionDescription.text,
+    problem: problem,
+    button: 'Save',
+    onSave: saving
+        ? null
+        : () => run(
+            () => widget.onSave(ConnectionDescription.clean(description)),
+          ),
+    children: [
+      const SizedBox(height: 14),
+      TextFormField(
+        key: const ValueKey('connection-description-field'),
+        initialValue: description,
+        autofocus: true,
+        inputFormatters: [
+          LengthLimitingTextInputFormatter(ConnectionDescription.limit),
+        ],
+        textInputAction: TextInputAction.done,
+        decoration: const InputDecoration(
+          hintText: ConnectionDescription.placeholder,
+        ),
+        onChanged: (value) => description = value,
+      ),
+    ],
+  );
+}

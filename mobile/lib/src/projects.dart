@@ -1,31 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account_project.dart';
+import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'note.dart';
 import 'reveal.dart';
-import 'theme.dart';
 import 'workspace.dart' show HostListWatch, HostStatusDot;
-
-const _muted = TextStyle(color: AppColors.muted, fontSize: 13, height: 1.5);
-const _small = TextStyle(color: AppColors.muted, fontSize: 12);
-
-/// What a save button calls the device's check.
-String get _check =>
-    defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
-
-/// A host's row title: its short name, with its ID when another host has the
-/// same one.
-String _hostTitle(HostSummary host, List<HostSummary> all) =>
-    all.where((other) => other.shortName == host.shortName).length > 1
-    ? host.displayName
-    : host.shortName;
 
 /// Account › Projects: the project list, and one project's messaging, hosts
 /// and repos. Every save is one signed device-list change.
@@ -184,7 +169,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(project.name, style: _sheetTitle),
+            Text(project.name, style: sheetTitleText),
             const SizedBox(height: 14),
             OutlinedButton(
               key: const ValueKey('project-rename'),
@@ -216,7 +201,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         _ConfirmSheet(
           title: 'Delete ${project.name}?',
           text: ProjectRules.deleteText,
-          button: 'Delete with $_check',
+          button: 'Delete with $deviceCheck',
           destructive: true,
           onSave: () async {
             final failure = await _save(
@@ -291,10 +276,13 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 ),
                 const SizedBox(height: 8),
                 if (!_current)
-                  const Text('Go back and open Projects again.', style: _muted)
+                  const Text(
+                    'Go back and open Projects again.',
+                    style: mutedText,
+                  )
                 else if (loaded == null) ...[
                   if (_problem case final problem?) ...[
-                    Text(problem, style: _muted),
+                    Text(problem, style: mutedText),
                     Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: TextButton(
@@ -317,13 +305,13 @@ class _ProjectsPageState extends State<ProjectsPage> {
   );
 
   List<Widget> _list(AccountProjects loaded, List<HostSummary> hosts) => [
-    const Text(ProjectRules.lead, style: _muted),
+    const Text(ProjectRules.lead, style: mutedText),
     const SizedBox(height: 14),
-    _Card(
+    AccountCard(
       empty: ProjectRules.noProjects,
       rows: [
         for (final project in loaded.projects)
-          _Row(
+          AccountRow(
             key: ValueKey('project-${project.id}'),
             title: project.name,
             sub: project.summary,
@@ -349,9 +337,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
         hosts.where((row) => row.id == id).firstOrNull;
     final names = [for (final id in project.hosts) host(id)?.shortName ?? id];
     return [
-      _Card(
+      AccountCard(
         rows: [
-          _Row(
+          AccountRow(
             key: const ValueKey('project-messaging'),
             title: 'Messaging',
             sub: ProjectRules.messaging(project, names),
@@ -372,7 +360,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                             _ConfirmSheet(
                               title: 'Enable messaging?',
                               text: ProjectRules.enableText(names),
-                              button: 'Enable with $_check',
+                              button: 'Enable with $deviceCheck',
                               onSave: () =>
                                   _set(ProjectRules.enable(project, names)),
                             ),
@@ -383,7 +371,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           ),
         ],
       ),
-      _Section(
+      AccountSection(
         'Atem hosts',
         button: const ValueKey('change-hosts'),
         onChange: !_idle
@@ -398,14 +386,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 'Hosts saved.',
               ),
       ),
-      _Card(
+      AccountCard(
         empty: 'No hosts yet.',
         rows: [
           for (final id in project.hosts)
-            _Row(
+            AccountRow(
               key: ValueKey('project-host-$id'),
               title: switch (host(id)) {
-                final row? => _hostTitle(row, hosts),
+                final row? => hostTitle(row, hosts),
                 null => id,
               },
               sub: switch (host(id)?.pairedOn) {
@@ -416,7 +404,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ),
         ],
       ),
-      _Section(
+      AccountSection(
         'Git repos',
         button: const ValueKey('change-repos'),
         onChange: !_idle
@@ -426,11 +414,11 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 'Repos saved.',
               ),
       ),
-      _Card(
+      AccountCard(
         empty: 'No repos yet.',
         rows: [
           for (final repo in project.repos)
-            _Row(
+            AccountRow(
               key: ValueKey('project-repo-$repo'),
               title: AccountProject.shortName(repo),
               sub: 'Hosts use their own checkout',
@@ -439,126 +427,6 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
     ];
   }
-}
-
-/// A section's label and line, as [SectionLabel] draws them, with Change at
-/// the end of the line.
-class _Section extends StatelessWidget {
-  const _Section(this.text, {required this.button, required this.onChange});
-  final String text;
-  final Key button;
-  final VoidCallback? onChange;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 18, bottom: 6),
-    child: Row(
-      children: [
-        Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-            fontFamily: 'PlexMono',
-            fontSize: 10,
-            letterSpacing: 1,
-            color: AppColors.muted,
-          ),
-        ),
-        const SizedBox(width: 12),
-        const Expanded(child: Divider()),
-        TextButton(
-          key: button,
-          style: TextButton.styleFrom(
-            padding: const EdgeInsetsDirectional.only(start: 12),
-            minimumSize: const Size(44, 44),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            alignment: AlignmentDirectional.centerEnd,
-          ),
-          onPressed: onChange,
-          child: const Text('Change'),
-        ),
-      ],
-    ),
-  );
-}
-
-/// Rows in one card with a line between them, or [empty] when there are none.
-class _Card extends StatelessWidget {
-  const _Card({required this.rows, this.empty});
-  final List<Widget> rows;
-  final String? empty;
-
-  @override
-  Widget build(BuildContext context) => QuietCard(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (rows.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(empty ?? '', style: _muted),
-          ),
-        for (final (index, row) in rows.indexed) ...[
-          if (index > 0) const Divider(height: 1),
-          row,
-        ],
-      ],
-    ),
-  );
-}
-
-class _Row extends StatelessWidget {
-  const _Row({
-    super.key,
-    required this.title,
-    required this.sub,
-    this.trailing,
-    this.onTap,
-    this.wrap = false,
-  });
-  final String title, sub;
-  final Widget? trailing;
-  final VoidCallback? onTap;
-
-  /// [sub] is a sentence, which may take more than one line.
-  final bool wrap;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onTap,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 60),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  if (sub.isNotEmpty)
-                    Text(
-                      sub,
-                      maxLines: wrap ? null : 1,
-                      overflow: wrap ? null : TextOverflow.ellipsis,
-                      style: _small,
-                    ),
-                ],
-              ),
-            ),
-            if (trailing != null) ...[const SizedBox(width: 12), trailing!],
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 class _Status extends StatelessWidget {
@@ -571,142 +439,17 @@ class _Status extends StatelessWidget {
     children: [
       HostStatusDot(status: status),
       const SizedBox(width: 6),
-      Text(status?.label ?? '', maxLines: 1, style: _small),
+      Text(status?.label ?? '', maxLines: 1, style: smallText),
     ],
   );
 }
 
-const _sheetTitle = TextStyle(fontSize: 22, fontWeight: FontWeight.w500);
-
-/// A sheet's layout: its title, what it says, its fields, why it didn't save,
-/// then the saving button and Cancel.
-class _SheetBody extends StatelessWidget {
-  const _SheetBody({
-    required this.title,
-    this.text,
-    this.children = const [],
-    required this.problem,
-    required this.button,
-    required this.onSave,
-    this.destructive = false,
-  });
-  final String title, button;
-  final String? text, problem;
-  final List<Widget> children;
-  final bool destructive;
-
-  /// Null while a save runs.
-  final VoidCallback? onSave;
-
-  @override
-  Widget build(BuildContext context) => RevealNewContent(
-    child: SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        22,
-        6,
-        22,
-        26 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: _sheetTitle),
-          if (text != null) ...[
-            const SizedBox(height: 8),
-            Text(text!, style: _muted),
-          ],
-          ...children,
-          if (problem != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              problem!,
-              key: const ValueKey('project-sheet-problem'),
-              style: const TextStyle(color: AppColors.amber, fontSize: 13),
-            ),
-          ],
-          const SizedBox(height: 14),
-          FilledButton(
-            key: const ValueKey('project-sheet-save'),
-            style: destructive
-                ? FilledButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.error,
-                  )
-                : null,
-            onPressed: onSave,
-            child: Text(button),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-/// A sheet that saves: a refusal or a failure stays on it, and a save closes
-/// it.
-mixin _Saving<T extends StatefulWidget> on State<T> {
-  String? problem;
-  bool saving = false;
-
+extension on SheetSaving {
+  /// Saves [edit], or shows why it was refused.
   Future<void> save(
     ProjectEdit edit,
     Future<String?> Function(ProjectEdit) onSave,
-  ) => _run(() async => edit.project == null ? edit.text : await onSave(edit));
-
-  Future<void> _run(Future<String?> Function() change) async {
-    setState(() {
-      saving = true;
-      problem = null;
-    });
-    final failure = await change();
-    if (!mounted) return;
-    if (failure == null) {
-      Navigator.pop(context, true);
-    } else {
-      setState(() {
-        saving = false;
-        problem = failure;
-      });
-    }
-  }
-}
-
-Widget _label(String text) => Padding(
-  padding: const EdgeInsets.only(top: 16),
-  child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600)),
-);
-
-class _Tick extends StatelessWidget {
-  const _Tick({
-    super.key,
-    required this.title,
-    required this.sub,
-    required this.value,
-    required this.onChanged,
-  });
-  final String title, sub;
-  final bool value;
-  final ValueChanged<bool>? onChanged;
-
-  @override
-  Widget build(BuildContext context) => CheckboxListTile(
-    contentPadding: EdgeInsets.zero,
-    controlAffinity: ListTileControlAffinity.leading,
-    dense: true,
-    title: Text(
-      title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 14),
-    ),
-    subtitle: sub.isEmpty ? null : Text(sub, style: _small),
-    value: value,
-    onChanged: onChanged == null ? null : (on) => onChanged!(on == true),
-  );
+  ) => run(() async => edit.project == null ? edit.text : await onSave(edit));
 }
 
 /// One tick for each paired host. A host Station doesn't reach, with no
@@ -718,9 +461,9 @@ List<Widget> _hostTicks(
   void Function(String host, bool on) tick,
 ) => [
   for (final host in hosts)
-    _Tick(
+    SheetTick(
       key: ValueKey('tick-host-${host.id}'),
-      title: _hostTitle(host, hosts),
+      title: hostTitle(host, hosts),
       sub: [
         ?host.status?.label,
         if (!_canJoin(host, keys)) ProjectRules.cannotJoin,
@@ -749,17 +492,17 @@ class _AddProjectSheet extends StatefulWidget {
   State<_AddProjectSheet> createState() => _AddProjectSheetState();
 }
 
-class _AddProjectSheetState extends State<_AddProjectSheet> with _Saving {
+class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
   String name = '';
   final hosts = <String>[];
   final repos = <String>[];
   bool messaging = true;
 
   @override
-  Widget build(BuildContext context) => _SheetBody(
+  Widget build(BuildContext context) => AccountSheet(
     title: 'Add project',
     problem: problem,
-    button: 'Create with $_check',
+    button: 'Create with $deviceCheck',
     onSave: saving
         ? null
         : () => save(
@@ -787,7 +530,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with _Saving {
         onChanged: (value) => name = value,
       ),
       if (widget.hosts.isNotEmpty) ...[
-        _label('Hosts'),
+        sheetLabel('Hosts'),
         ..._hostTicks(
           widget.hosts,
           widget.loaded.keys,
@@ -797,9 +540,9 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with _Saving {
         ),
       ],
       if (widget.loaded.repos.isNotEmpty) ...[
-        _label('Git repos'),
+        sheetLabel('Git repos'),
         for (final repo in widget.loaded.repos)
-          _Tick(
+          SheetTick(
             key: ValueKey('tick-repo-$repo'),
             title: AccountProject.shortName(repo),
             sub: 'Seen on your hosts',
@@ -809,7 +552,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with _Saving {
           ),
       ],
       const SizedBox(height: 8),
-      _Tick(
+      SheetTick(
         key: const ValueKey('project-messaging-tick'),
         title: 'Enable messaging between these hosts',
         sub: '',
@@ -836,7 +579,7 @@ class _HostsSheet extends StatefulWidget {
   State<_HostsSheet> createState() => _HostsSheetState();
 }
 
-class _HostsSheetState extends State<_HostsSheet> with _Saving {
+class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
   late final ticked = [...widget.project.hosts];
 
   @override
@@ -848,11 +591,11 @@ class _HostsSheetState extends State<_HostsSheet> with _Saving {
       for (final id in widget.project.hosts)
         if (!widget.hosts.any((host) => host.id == id)) id,
     ];
-    return _SheetBody(
+    return AccountSheet(
       title: 'Hosts in ${widget.project.name}',
       text: ProjectRules.hostsText,
       problem: problem,
-      button: 'Save with $_check',
+      button: 'Save with $deviceCheck',
       onSave: saving
           ? null
           : () =>
@@ -861,7 +604,7 @@ class _HostsSheetState extends State<_HostsSheet> with _Saving {
         const SizedBox(height: 6),
         ..._hostTicks(widget.hosts, widget.keys, ticked, tick),
         for (final id in unlisted)
-          _Tick(
+          SheetTick(
             key: ValueKey('tick-host-$id'),
             title: id,
             sub: '',
@@ -889,18 +632,18 @@ class _ReposSheet extends StatefulWidget {
   State<_ReposSheet> createState() => _ReposSheetState();
 }
 
-class _ReposSheetState extends State<_ReposSheet> with _Saving {
+class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
   late final ticked = [...widget.project.repos];
   String added = '';
 
   @override
   Widget build(BuildContext context) {
     final repos = {...widget.seen, ...widget.project.repos}.toList()..sort();
-    return _SheetBody(
+    return AccountSheet(
       title: 'Repos in ${widget.project.name}',
       text: ProjectRules.reposText,
       problem: problem,
-      button: 'Save with $_check',
+      button: 'Save with $deviceCheck',
       onSave: saving
           ? null
           : () => save(
@@ -910,7 +653,7 @@ class _ReposSheetState extends State<_ReposSheet> with _Saving {
       children: [
         const SizedBox(height: 6),
         for (final repo in repos)
-          _Tick(
+          SheetTick(
             key: ValueKey('tick-repo-$repo'),
             title: AccountProject.shortName(repo),
             sub: widget.seen.contains(repo) ? 'Seen on your hosts' : '',
@@ -946,15 +689,15 @@ class _RenameSheet extends StatefulWidget {
   State<_RenameSheet> createState() => _RenameSheetState();
 }
 
-class _RenameSheetState extends State<_RenameSheet> with _Saving {
+class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
   late String name = widget.project.name;
 
   @override
-  Widget build(BuildContext context) => _SheetBody(
+  Widget build(BuildContext context) => AccountSheet(
     title: 'Rename project',
     text: ProjectRules.renameText,
     problem: problem,
-    button: 'Save with $_check',
+    button: 'Save with $deviceCheck',
     onSave: saving
         ? null
         : () => save(
@@ -992,14 +735,14 @@ class _ConfirmSheet extends StatefulWidget {
   State<_ConfirmSheet> createState() => _ConfirmSheetState();
 }
 
-class _ConfirmSheetState extends State<_ConfirmSheet> with _Saving {
+class _ConfirmSheetState extends State<_ConfirmSheet> with SheetSaving {
   @override
-  Widget build(BuildContext context) => _SheetBody(
+  Widget build(BuildContext context) => AccountSheet(
     title: widget.title,
     text: widget.text,
     problem: problem,
     button: widget.button,
     destructive: widget.destructive,
-    onSave: saving ? null : () => _run(widget.onSave),
+    onSave: saving ? null : () => run(widget.onSave),
   );
 }

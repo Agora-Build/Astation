@@ -1,0 +1,1065 @@
+import 'dart:async';
+
+import 'package:astation_mobile/src/account_connection.dart';
+import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/connections.dart';
+import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'open_target_test.dart' show ManagerGateway;
+
+const _truck = 'Truck-1a2b3c4d';
+const _genie = 'genie-preview';
+const _studio = 'studio-preview';
+const _astation = 'github.com/agora-build/astation';
+const _atem = 'github.com/agora-build/atem';
+
+const _truckGenie = AccountProject(
+  id: 'p1',
+  name: 'truck-genie',
+  address: 'truck-genie',
+  hosts: [_truck, _genie],
+  messaging: true,
+  repos: [_astation],
+);
+const _app = AccountProject(
+  id: 'p2',
+  name: 'Astation app',
+  address: 'Astation-app',
+  hosts: [],
+  messaging: false,
+  repos: [_atem],
+);
+const _projects = [_truckGenie, _app];
+const _hosts = {_genie: 'Genie', _studio: 'Studio', _truck: 'Truck'};
+
+const _dev = ConnectionItem(
+  id: 'a1',
+  name: 'Astation dev',
+  ref: 'Agora:Astation dev',
+  description: 'Test calls for Astation',
+  places: [ConnectionPlace.project('p1')],
+  isDefault: true,
+);
+const _playground = ConnectionItem(
+  id: 'a2',
+  name: 'Playground',
+  ref: 'Agora:Playground',
+  description: 'Demos and experiments',
+  places: [ConnectionPlace.host(_genie)],
+  defaultIn: ['p2'],
+);
+const _production = ConnectionItem(
+  id: 'a3',
+  name: 'Production',
+  ref: 'Agora:Production',
+);
+const _billing = ConnectionItem(
+  id: 'a4',
+  name: 'Billing',
+  ref: 'Agora:Billing',
+  description: 'Invoices for live customers',
+);
+
+AccountConnection _agora({
+  Set<String>? only = const {'a1', 'a2', 'a3'},
+  List<ConnectionItem> items = const [_dev, _playground, _production, _billing],
+}) => AccountConnection(
+  id: 'agora',
+  source: 'Agora Console',
+  service: 'Agora',
+  does: 'Get RTC and RTM tokens',
+  only: only,
+  items: items,
+);
+
+/// The page as Account would show it, on a manager phone with Genie, Studio
+/// and Truck.
+class _Page extends StatefulWidget {
+  const _Page(this.gateway, this.backs);
+  final ManagerGateway gateway;
+  final List<String> backs;
+
+  @override
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  late final controller = WorkspaceController(widget.gateway);
+  WorkspaceSnapshot? reviewed;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(controller.start());
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    theme: astationTheme(),
+    home: Scaffold(
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            reviewed ??= controller.snapshot;
+            final opened = reviewed;
+            return opened == null
+                ? const SizedBox.shrink()
+                : ConnectionsPage(
+                    controller: controller,
+                    reviewed: opened,
+                    onBack: () => widget.backs.add('account'),
+                  );
+          },
+        ),
+      ),
+    ),
+  );
+}
+
+ManagerGateway _gateway({List<AccountConnection>? connections}) =>
+    ManagerGateway()
+      ..extraHosts = const [
+        HostSummary(
+          id: _truck,
+          name: 'Truck',
+          platform: 'macOS',
+          status: HostStatus.available,
+        ),
+      ]
+      ..projects = _projects
+      ..connections = connections ?? [_agora()];
+
+Future<List<String>> _open(WidgetTester tester, ManagerGateway gateway) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final backs = <String>[];
+  await tester.pumpWidget(_Page(gateway, backs));
+  await tester.pumpAndSettle();
+  return backs;
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+/// Taps the sheet's button and stops while the note a save leaves still
+/// shows.
+Future<void> _save(WidgetTester tester) async {
+  await tester.ensureVisible(_saveButton);
+  await tester.pumpAndSettle();
+  await tester.tap(_saveButton);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+Finder _key(String key) => find.byKey(ValueKey(key));
+Finder _in(Finder row, String text) =>
+    find.descendant(of: row, matching: find.text(text));
+final _saveButton = _key('sheet-save');
+CheckboxListTile _tickBox(WidgetTester tester, Finder tick) => tester.widget(
+  find.descendant(of: tick, matching: find.byType(CheckboxListTile)),
+);
+
+void main() {
+  group('a connection', () {
+    test('shows only what Atem sees', () {
+      final connection = _agora();
+      expect(
+        [for (final item in connection.shown) item.name],
+        ['Astation dev', 'Playground', 'Production'],
+      );
+      expect(connection.hiddenLine, 'Hidden from Atem: Billing');
+      expect(connection.fullName(_dev), 'Agora: Astation dev');
+
+      expect(_agora(only: null).shown, hasLength(4));
+      expect(_agora(only: null).hiddenLine, isNull);
+      final none = _agora(only: const {});
+      expect(none.shown, isEmpty);
+      expect(
+        none.hiddenLine,
+        'Hidden from Atem: Astation dev, Playground, Production, Billing',
+      );
+    });
+
+    test('lets Atem see only what it can refer to', () {
+      const twin = ConnectionItem(
+        id: 'a5',
+        name: 'astation DEV',
+        ref: 'agora:astation DEV',
+      );
+      const unnamed = ConnectionItem(id: 'a6', name: 'Bad\u0007name');
+      final connection = _agora(
+        only: null,
+        items: const [_dev, twin, unnamed, _billing],
+      );
+      // References that differ only in ASCII case are one: the first keeps it.
+      expect(connection.nameable, {'a1', 'a4'});
+      expect([for (final item in connection.shown) item.id], ['a1', 'a4']);
+      expect(connection.sees(twin), isFalse);
+
+      final pick = ConnectionPick([connection]);
+      expect(pick.say(connection), 'All of it, and new ones later');
+      // A tick on one Atem can't refer to doesn't count.
+      pick.tick(connection, twin, true);
+      expect(pick.ticked(connection, twin), isFalse);
+      expect(pick.apply(connection).only, isNull);
+      pick.tick(connection, _billing, false);
+      expect(pick.apply(connection).only, {'a1'});
+
+      // Only other letters differing isn't a repeat.
+      const accented = ConnectionItem(id: 'a7', name: 'É', ref: 'Agora:É');
+      const lower = ConnectionItem(id: 'a8', name: 'é', ref: 'Agora:é');
+      expect(_agora(items: const [accented, lower]).nameable, {'a7', 'a8'});
+
+      // One with nothing to tick yet keeps what it had.
+      final nothing = _agora(only: const {'gone'}, items: const [unnamed]);
+      expect(ConnectionPick([nothing]).apply(nothing), nothing);
+    });
+
+    test('hides an item with its access and its defaults', () {
+      final connection = _agora().see(const {'a2', 'a4'});
+      expect(
+        [for (final item in connection.shown) item.name],
+        ['Playground', 'Billing'],
+      );
+      expect(
+        connection.items[0],
+        const ConnectionItem(
+          id: 'a1',
+          name: 'Astation dev',
+          ref: 'Agora:Astation dev',
+          description: 'Test calls for Astation',
+        ),
+      );
+      expect(connection.items[1], _playground);
+      expect(ConnectionNames([connection]).defaults, [
+        {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
+      ]);
+    });
+
+    test('has one default everywhere and one in each project', () {
+      var connection = _agora().makeDefault('a3');
+      expect(
+        [for (final item in connection.items) item.isDefault],
+        [false, false, true, false],
+      );
+      // A project's own default stays.
+      expect(connection.items[1].defaultIn, ['p2']);
+
+      connection = connection
+          .makeDefault('a1', project: 'p2')
+          .makeDefault('a1', project: 'p1')
+          .makeDefault('a1', project: 'p1');
+      expect(
+        [for (final item in connection.items) item.defaultIn],
+        [
+          ['p2', 'p1'],
+          <String>[],
+          <String>[],
+          <String>[],
+        ],
+      );
+      expect(ConnectionNames([connection]).defaults, [
+        {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p2'},
+        {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p1'},
+        {'service': 'Agora', 'ref': 'Agora:Production'},
+      ]);
+
+      connection = connection.update(
+        'a3',
+        (item) => item.copyWith(description: 'Live calls'),
+      );
+      expect(connection.items[2].description, 'Live calls');
+    });
+
+    test('hands over a name for each item Atem sees, and the defaults', () {
+      final everywhere = _playground.copyWith(
+        places: const [
+          ConnectionPlace.global,
+          ConnectionPlace.project('p1'),
+          ConnectionPlace.host(_genie),
+          ConnectionPlace.repo(_atem),
+        ],
+      );
+      final names = ConnectionNames([
+        _agora(items: [_dev, everywhere, _production, _billing]),
+      ]);
+      // Billing isn't ticked, so it has no entry.
+      expect(names.toJson(), {
+        'entries': [
+          {
+            'ref': 'Agora:Astation dev',
+            'description': 'Test calls for Astation',
+            'scopes': [
+              {'scope': 'project', 'id': 'p1'},
+            ],
+          },
+          {
+            'ref': 'Agora:Playground',
+            'description': 'Demos and experiments',
+            'scopes': [
+              {'scope': 'global'},
+              {'scope': 'project', 'id': 'p1'},
+              {'scope': 'host', 'id': _genie},
+              {'scope': 'repo', 'id': _atem},
+            ],
+          },
+          {'ref': 'Agora:Production', 'description': '', 'scopes': <Object?>[]},
+        ],
+        'defaults': [
+          {'service': 'Agora', 'ref': 'Agora:Astation dev'},
+          {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
+        ],
+      });
+      expect(ConnectionNames([_agora(only: const {})]).toJson(), {
+        'entries': <Object?>[],
+        'defaults': <Object?>[],
+      });
+    });
+
+    test('reads back what it writes, and refuses anything else', () {
+      for (final connection in [_agora(), _agora(only: null)]) {
+        expect(AccountConnection.fromJson(connection.toJson()), connection);
+      }
+      final json = _agora().toJson();
+      Map<String, Object?> item(Map<String, Object?> change) => {
+        ...json,
+        'items': [
+          {..._dev.toJson(), ...change},
+        ],
+      };
+      for (final bad in [
+        {...json, 'id': ''},
+        {...json, 'all': null},
+        {
+          ...json,
+          'only': [1],
+        },
+        {...json}..remove('items'),
+        item({'isDefault': 'yes'}),
+        item({'ref': 7}),
+        item({
+          'places': [
+            {'scope': 'session', 'id': 'ses-1'},
+          ],
+        }),
+        item({
+          'places': [
+            {'scope': 'host'},
+          ],
+        }),
+        item({
+          'places': [
+            {'scope': 'global', 'id': 'x'},
+          ],
+        }),
+      ]) {
+        expect(() => AccountConnection.fromJson(bad), throwsFormatException);
+      }
+    });
+  });
+
+  group('the page’s rules', () {
+    test('a row says where it is the default', () {
+      expect(ConnectionRules.pills(_dev, _projects), ['Default']);
+      expect(ConnectionRules.pills(_playground, _projects), [
+        'Default in Astation app',
+      ]);
+      // A deleted project isn't named.
+      expect(ConnectionRules.pills(_playground, const [_truckGenie]), isEmpty);
+      expect(ConnectionRules.pills(_production, _projects), isEmpty);
+      // The default everywhere says only that.
+      expect(
+        ConnectionRules.pills(
+          _dev.copyWith(defaultIn: const ['p2']),
+          _projects,
+        ),
+        ['Default'],
+      );
+
+      expect(
+        ConnectionRules.defaultLine(_dev, _projects),
+        'Agents get this one when they don’t name one',
+      );
+      expect(
+        ConnectionRules.defaultLine(_playground, _projects),
+        'Only in Astation app',
+      );
+      expect(
+        ConnectionRules.defaultLine(_production, _projects),
+        'Agents have to ask for it by name',
+      );
+    });
+
+    test(
+      'a row lists its places by scope and leaves out ones that are gone',
+      () {
+        expect(ConnectionRules.places(_production, _projects, _hosts), isEmpty);
+        expect(
+          ConnectionRules.summary(_production, _projects, _hosts),
+          'No access yet',
+        );
+        expect(
+          ConnectionRules.summary(_dev, _projects, _hosts),
+          'Test calls for Astation · truck-genie',
+        );
+
+        final item = _production.copyWith(
+          places: const [
+            ConnectionPlace.global,
+            ConnectionPlace.host(_studio),
+            ConnectionPlace.host('Gone-0000'),
+            ConnectionPlace.project('p2'),
+            ConnectionPlace.project('deleted'),
+            ConnectionPlace.repo(_astation),
+            ConnectionPlace.host(_truck),
+            ConnectionPlace.repo('git.example.com/team/tool'),
+          ],
+        );
+        final places = ConnectionRules.places(item, _projects, _hosts);
+        expect(
+          [
+            for (final place in places)
+              ConnectionRules.placeTitle(place, _projects, _hosts),
+          ],
+          [
+            'Git repo: agora-build/astation',
+            'Git repo: git.example.com/team/tool',
+            'Project: Astation app',
+            'Host: Studio',
+            'Host: Truck',
+            'Every host',
+          ],
+        );
+        expect(
+          [
+            for (final place in places)
+              ConnectionRules.who(place, _projects, _hosts),
+          ],
+          [
+            'Truck and Genie',
+            'No hosts yet: add the repo to a project',
+            'No hosts yet',
+            'Only Studio',
+            'Only Truck',
+            'All agents on your account',
+          ],
+        );
+        expect(
+          ConnectionRules.summary(item, _projects, _hosts),
+          'agora-build/astation, git.example.com/team/tool, Astation app, Studio, Truck, Every host',
+        );
+      },
+    );
+
+    test('the pick sheet starts from what Atem sees now', () {
+      final connection = _agora();
+      final pick = ConnectionPick([connection]);
+      expect(
+        [for (final item in connection.items) pick.ticked(connection, item)],
+        [true, true, true, false],
+      );
+      expect(pick.all(connection), isNull);
+      expect(pick.say(connection), '3 of 4. New ones stay hidden');
+      expect(pick.note([connection], _projects, _hosts), '');
+      expect(pick.apply(connection), connection);
+      expect(ConnectionPick.reason, 'Change what Atem can see');
+    });
+
+    test('ticking everything is the whole connection, and new ones later', () {
+      final connection = _agora();
+      final pick = ConnectionPick([connection])
+        ..tick(connection, _billing, true);
+      expect(pick.all(connection), isTrue);
+      expect(pick.say(connection), 'All of it, and new ones later');
+      expect(pick.apply(connection).only, isNull);
+
+      pick.tickAll(connection, false);
+      expect(pick.all(connection), isFalse);
+      expect(pick.say(connection), 'Hidden from Atem');
+      expect(pick.apply(connection).only, isEmpty);
+      expect(pick.apply(connection).items[0].places, isEmpty);
+
+      pick.tickAll(connection, true);
+      expect(pick.apply(connection).only, isNull);
+    });
+
+    test('the pick sheet says what unticking takes away', () {
+      final connection = _agora();
+      final pick = ConnectionPick([connection])
+        ..tick(connection, _playground, false);
+      expect(
+        pick.note([connection], _projects, _hosts),
+        'Agents lose Agora: Playground.',
+      );
+      pick.tick(connection, _dev, false);
+      expect(
+        pick.note([connection], _projects, _hosts),
+        'Agents lose Agora: Astation dev. Agents lose Agora: Playground. Agora will have no default.',
+      );
+      // With nothing left there is no default to miss.
+      pick.tick(connection, _production, false);
+      expect(
+        pick.note([connection], _projects, _hosts),
+        'Agents lose Agora: Astation dev. Agents lose Agora: Playground.',
+      );
+      // Nobody could use Production.
+      final unused = ConnectionPick([connection])
+        ..tick(connection, _production, false);
+      expect(unused.note([connection], _projects, _hosts), '');
+    });
+
+    test('a pick row says where it is used, else its description', () {
+      expect(
+        ConnectionPick.detail(
+          _dev.copyWith(
+            places: const [
+              ConnectionPlace.global,
+              ConnectionPlace.project('p1'),
+            ],
+          ),
+          _projects,
+          _hosts,
+        ),
+        'Used in truck-genie, every host',
+      );
+      expect(
+        ConnectionPick.detail(_playground, _projects, _hosts),
+        'Used in Genie',
+      );
+      expect(
+        ConnectionPick.detail(_billing, _projects, _hosts),
+        'Invoices for live customers',
+      );
+      expect(
+        ConnectionPick.detail(_production, _projects, _hosts),
+        'No description',
+      );
+    });
+
+    test('Change access lists every host, the projects, hosts and repos', () {
+      final access = ConnectionAccess(_dev, _agora(), _projects, _hosts);
+      expect(access.title, 'Access for Agora: Astation dev');
+      expect(access.reason, 'Change where agents can use Agora: Astation dev');
+      expect(
+        [for (final group in access.groups) group.title],
+        ['', 'Projects', 'Hosts', 'Git repos'],
+      );
+      expect(access.groups[0].rows, [
+        (
+          place: ConnectionPlace.global,
+          title: 'Every host',
+          detail: 'All agents on your account',
+        ),
+      ]);
+      expect(access.groups[1].rows, [
+        (
+          place: const ConnectionPlace.project('p1'),
+          title: 'truck-genie',
+          detail: 'Truck and Genie',
+        ),
+        (
+          place: const ConnectionPlace.project('p2'),
+          title: 'Astation app',
+          detail: 'No hosts yet',
+        ),
+      ]);
+      expect(
+        [for (final row in access.groups[2].rows) row.title],
+        ['Genie', 'Studio', 'Truck'],
+      );
+      expect(access.groups[3].rows, [
+        (
+          place: const ConnectionPlace.repo(_astation),
+          title: 'agora-build/astation',
+          detail: 'Agents working in this repo',
+        ),
+        (
+          place: const ConnectionPlace.repo(_atem),
+          title: 'agora-build/atem',
+          detail: 'Agents working in this repo',
+        ),
+      ]);
+
+      // A group with nothing to tick isn't listed.
+      final bare = ConnectionAccess(_dev, _agora(), const [], const {});
+      expect(bare.groups, hasLength(1));
+    });
+
+    test('Change access starts from the places still on offer', () {
+      final item = _dev.copyWith(
+        places: const [
+          ConnectionPlace.project('p1'),
+          ConnectionPlace.project('deleted'),
+          ConnectionPlace.host('Gone-0000'),
+          ConnectionPlace.repo('git.example.com/team/tool'),
+        ],
+      );
+      final access = ConnectionAccess(item, _agora(), _projects, _hosts);
+      expect(access.ticked(item), {
+        const ConnectionPlace.project('p1'),
+        const ConnectionPlace.repo('git.example.com/team/tool'),
+      });
+      // A repo it already has stays on the list.
+      expect(
+        [for (final row in access.groups[3].rows) row.title],
+        [
+          'git.example.com/team/tool',
+          'agora-build/astation',
+          'agora-build/atem',
+        ],
+      );
+    });
+
+    test('Change access saves what is ticked, and Every host alone', () {
+      final access = ConnectionAccess(_dev, _agora(), _projects, _hosts);
+      expect(
+        access.places({
+          const ConnectionPlace.repo(_astation),
+          const ConnectionPlace.host(_genie),
+          const ConnectionPlace.project('p2'),
+        }),
+        const [
+          ConnectionPlace.project('p2'),
+          ConnectionPlace.host(_genie),
+          ConnectionPlace.repo(_astation),
+        ],
+      );
+      // Every host covers the rest.
+      expect(
+        access.places({
+          ConnectionPlace.global,
+          const ConnectionPlace.project('p1'),
+          const ConnectionPlace.host(_truck),
+        }),
+        const [ConnectionPlace.global],
+      );
+      expect(access.places({}), isEmpty);
+    });
+
+    test('Make default offers everywhere or one project', () {
+      final choice = ConnectionDefault(
+        _playground,
+        _agora(),
+        _projects,
+        _hosts,
+      );
+      expect(choice.title, 'Make Playground the default Agora?');
+      expect(
+        choice.text,
+        'Agents that ask for Agora without a name get the default. They still need access to it.',
+      );
+      expect(choice.rows, [
+        (
+          project: null,
+          title: 'Everywhere',
+          detail: 'Unless a project has its own',
+          reason: 'Make Playground the default Agora',
+        ),
+        (
+          project: 'p1',
+          title: 'Only in truck-genie',
+          detail: 'Truck and Genie',
+          reason: 'Make Playground the default Agora in truck-genie',
+        ),
+        (
+          project: 'p2',
+          title: 'Only in Astation app',
+          detail: 'No hosts yet',
+          reason: 'Make Playground the default Agora in Astation app',
+        ),
+      ]);
+    });
+
+    test('a description is one line within Atem’s bounds', () {
+      expect(
+        ConnectionDescription.reason(_dev, _agora()),
+        'Change the description of Agora: Astation dev',
+      );
+      expect(
+        ConnectionDescription.clean('  Test calls for Astation \n'),
+        'Test calls for Astation',
+      );
+      expect(
+        ConnectionDescription.clean('Demos\nand\texperiments'),
+        'Demos and experiments',
+      );
+      expect(ConnectionDescription.clean('a' * 130), 'a' * 120);
+      expect(ConnectionDescription.clean('   '), '');
+      // No control or format character.
+      expect(
+        ConnectionDescription.clean('Live\u0000 calls\u200B\u007F'),
+        'Live calls',
+      );
+      // At most 256 bytes, cut between characters.
+      expect(ConnectionDescription.clean('語' * 120), '語' * 85);
+      expect(ConnectionDescription.clean('🇯🇵' * 40), '🇯🇵' * 32);
+    });
+  });
+
+  testWidgets('the list names what Atem sees, and Account is one tap back', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    final backs = await _open(tester, gateway);
+    expect(find.text('Connections'), findsOneWidget);
+    expect(find.text(ConnectionRules.lead), findsOneWidget);
+    expect(find.text('AGORA'), findsOneWidget);
+    final dev = _key('connection-agora-a1');
+    expect(_in(dev, 'Astation dev'), findsOneWidget);
+    expect(_in(dev, 'Default'), findsOneWidget);
+    expect(_in(dev, 'Test calls for Astation · truck-genie'), findsOneWidget);
+    final playground = _key('connection-agora-a2');
+    expect(_in(playground, 'Default in Astation app'), findsOneWidget);
+    expect(_in(playground, 'Demos and experiments · Genie'), findsOneWidget);
+    expect(_in(_key('connection-agora-a3'), 'No access yet'), findsOneWidget);
+    expect(_key('connection-agora-a4'), findsNothing);
+    expect(find.text('Hidden from Atem: Billing'), findsOneWidget);
+    expect(find.text(ConnectionRules.footer), findsOneWidget);
+    expect(find.text(ConnectionRules.empty), findsNothing);
+
+    await _tap(tester, _key('connections-back'));
+    expect(backs, ['account']);
+    await gateway.dispose();
+
+    final none = _gateway(connections: const []);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _open(tester, none);
+    expect(find.text(ConnectionRules.empty), findsOneWidget);
+    expect(tester.widget<FilledButton>(_key('choose-seen')).onPressed, isNull);
+    await none.dispose();
+  });
+
+  testWidgets('an item’s page shows its description, default, key and access', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a1'));
+    expect(find.text('Agora: Astation dev'), findsOneWidget);
+    expect(find.text('Connections'), findsOneWidget); // the way back
+    expect(find.text('Get RTC and RTM tokens.'), findsOneWidget);
+    expect(
+      _in(_key('connection-description'), 'Test calls for Astation'),
+      findsOneWidget,
+    );
+    final isDefault = _key('connection-default');
+    expect(_in(isDefault, 'Default Agora'), findsOneWidget);
+    expect(
+      _in(isDefault, 'Agents get this one when they don’t name one'),
+      findsOneWidget,
+    );
+    expect(_in(isDefault, 'Yes'), findsOneWidget);
+    expect(_key('make-default'), findsNothing);
+    expect(
+      _in(
+        _key('connection-key'),
+        'Comes from Agora Console. Agents never see it.',
+      ),
+      findsOneWidget,
+    );
+    final place = _key('place-project-p1');
+    expect(_in(place, 'Project: truck-genie'), findsOneWidget);
+    expect(_in(place, 'Truck and Genie'), findsOneWidget);
+
+    await _tap(tester, _key('connections-back'));
+    await _tap(tester, _key('connection-agora-a3'));
+    expect(find.text('Agora: Production'), findsOneWidget);
+    expect(
+      _in(_key('connection-description'), ConnectionRules.noDescription),
+      findsOneWidget,
+    );
+    expect(
+      _in(_key('connection-default'), 'Agents have to ask for it by name'),
+      findsOneWidget,
+    );
+    expect(_key('make-default'), findsOneWidget);
+    expect(find.text(ConnectionRules.noAccess), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('Choose what Atem sees saves every tick in one change', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('choose-seen'));
+    expect(find.text(ConnectionPick.title), findsOneWidget);
+    expect(find.text(ConnectionPick.text), findsOneWidget);
+    final all = _key('see-agora');
+    expect(_in(all, 'Agora Console'), findsOneWidget);
+    expect(_in(all, '3 of 4. New ones stay hidden'), findsOneWidget);
+    expect(_tickBox(tester, all).value, isNull);
+    expect(_in(_key('see-agora-a1'), 'Used in truck-genie'), findsOneWidget);
+    expect(
+      _in(_key('see-agora-a4'), 'Invoices for live customers'),
+      findsOneWidget,
+    );
+    expect(_key('pick-note'), findsNothing);
+
+    await _tap(tester, _key('see-agora-a2'));
+    await _tap(tester, _key('see-agora-a4'));
+    expect(
+      tester.widget<Text>(_key('pick-note')).data,
+      'Agents lose Agora: Playground.',
+    );
+    expect(gateway.connectionReasons, isEmpty);
+    await _save(tester);
+    expect(gateway.connectionReasons, ['Change what Atem can see']);
+    final saved = gateway.connections.single;
+    expect(saved.only, {'a1', 'a3', 'a4'});
+    // Playground is hidden, so it lost its access and its default.
+    expect(saved.items[1].places, isEmpty);
+    expect(saved.items[1].defaultIn, isEmpty);
+    expect(
+      [
+        for (final entry in gateway.connectionNames!['entries'] as List)
+          entry['ref'],
+      ],
+      ['Agora:Astation dev', 'Agora:Production', 'Agora:Billing'],
+    );
+
+    expect(_saveButton, findsNothing);
+    expect(find.text(ConnectionPick.saved), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(_key('connection-agora-a2'), findsNothing);
+    expect(_key('connection-agora-a4'), findsOneWidget);
+    expect(find.text('Hidden from Atem: Playground'), findsOneWidget);
+
+    // The connection's own tick takes all of it, and new ones later.
+    await _tap(tester, _key('choose-seen'));
+    await _tap(tester, _key('see-agora'));
+    expect(_tickBox(tester, _key('see-agora')).value, isTrue);
+    expect(
+      _in(_key('see-agora'), 'All of it, and new ones later'),
+      findsOneWidget,
+    );
+    await _tap(tester, _saveButton);
+    expect(gateway.connections.single.only, isNull);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hidden from Atem'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('an item Atem can’t refer to can’t be ticked', (tester) async {
+    const twin = ConnectionItem(
+      id: 'a5',
+      name: 'astation DEV',
+      ref: 'Agora:astation DEV',
+    );
+    final gateway = _gateway(
+      connections: [
+        _agora(items: const [_dev, _playground, _production, _billing, twin]),
+      ],
+    );
+    await _open(tester, gateway);
+    expect(
+      find.text('Hidden from Atem: Billing, astation DEV'),
+      findsOneWidget,
+    );
+    await _tap(tester, _key('choose-seen'));
+    final tick = _tickBox(tester, _key('see-agora-a5'));
+    expect(tick.value, isFalse);
+    expect(tick.onChanged, isNull);
+    expect(
+      _in(_key('see-agora'), '3 of 5. New ones stay hidden'),
+      findsOneWidget,
+    );
+    await gateway.dispose();
+  });
+
+  testWidgets('Change access saves the ticked places, and Every host alone', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a1'));
+    await _tap(tester, _key('change-access'));
+    expect(find.text('Access for Agora: Astation dev'), findsOneWidget);
+    expect(find.text(ConnectionAccess.text), findsOneWidget);
+    expect(_tickBox(tester, _key('access-project-p1')).value, isTrue);
+    expect(
+      _in(_key('access-host-$_truck'), 'All agents on this host'),
+      findsOneWidget,
+    );
+    expect(
+      _in(_key('access-repo-$_atem'), 'Agents working in this repo'),
+      findsOneWidget,
+    );
+
+    await _tap(tester, _key('access-host-$_truck'));
+    await _tap(tester, _key('access-repo-$_atem'));
+    await _save(tester);
+    expect(gateway.connectionReasons, [
+      'Change where agents can use Agora: Astation dev',
+    ]);
+    expect(gateway.connections.single.items[0].places, const [
+      ConnectionPlace.project('p1'),
+      ConnectionPlace.host(_truck),
+      ConnectionPlace.repo(_atem),
+    ]);
+    expect(find.text(ConnectionAccess.saved), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(_in(_key('place-host-$_truck'), 'Host: Truck'), findsOneWidget);
+    expect(_in(_key('place-host-$_truck'), 'Only Truck'), findsOneWidget);
+    expect(
+      _in(_key('place-repo-$_atem'), 'No hosts yet: add the repo to a project'),
+      findsOneWidget,
+    );
+
+    // Every host covers the rest: the others can't be changed, and aren't
+    // saved.
+    await _tap(tester, _key('change-access'));
+    await _tap(tester, _key('access-global-'));
+    expect(_tickBox(tester, _key('access-project-p1')).onChanged, isNull);
+    expect(_tickBox(tester, _key('access-global-')).onChanged, isNotNull);
+    await _tap(tester, _saveButton);
+    expect(gateway.connections.single.items[0].places, const [
+      ConnectionPlace.global,
+    ]);
+    await tester.pumpAndSettle();
+    final everywhere = _key('place-global-');
+    expect(_in(everywhere, 'Every host'), findsOneWidget);
+    expect(_in(everywhere, 'All agents on your account'), findsOneWidget);
+    expect(_key('place-project-p1'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('Make default sets it everywhere, or in one project', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a3'));
+    await _tap(tester, _key('make-default'));
+    expect(find.text('Make Production the default Agora?'), findsOneWidget);
+    expect(
+      _in(_key('default-in-'), 'Unless a project has its own'),
+      findsOneWidget,
+    );
+    expect(_in(_key('default-in-p1'), 'Truck and Genie'), findsOneWidget);
+    await _tap(tester, _key('default-in-p2'));
+    await _save(tester);
+    expect(gateway.connectionReasons, [
+      'Make Production the default Agora in Astation app',
+    ]);
+    var items = gateway.connections.single.items;
+    expect(items[2].defaultIn, ['p2']);
+    // The project has one default, and the one everywhere stays.
+    expect(items[1].defaultIn, isEmpty);
+    expect(items[0].isDefault, isTrue);
+    expect(find.text(ConnectionDefault.saved), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(
+      _in(_key('connection-default'), 'Only in Astation app'),
+      findsOneWidget,
+    );
+
+    // Everywhere is picked until a project is.
+    await _tap(tester, _key('make-default'));
+    await _tap(tester, _saveButton);
+    expect(gateway.connectionReasons.last, 'Make Production the default Agora');
+    items = gateway.connections.single.items;
+    expect(
+      [for (final item in items) item.isDefault],
+      [false, false, true, false],
+    );
+    expect(gateway.connectionNames!['defaults'], [
+      {'service': 'Agora', 'ref': 'Agora:Production'},
+      {'service': 'Agora', 'ref': 'Agora:Production', 'project_id': 'p2'},
+    ]);
+    await tester.pumpAndSettle();
+    expect(_in(_key('connection-default'), 'Yes'), findsOneWidget);
+    expect(_key('make-default'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('a description is saved as one trimmed line', (tester) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a3'));
+    await _tap(tester, _key('change-description'));
+    expect(find.text(ConnectionDescription.text), findsOneWidget);
+    expect(find.text(ConnectionDescription.placeholder), findsOneWidget);
+    await tester.enterText(
+      _key('connection-description-field'),
+      '  Live calls for customers ',
+    );
+    await _save(tester);
+    expect(gateway.connectionReasons, [
+      'Change the description of Agora: Production',
+    ]);
+    expect(
+      gateway.connections.single.items[2].description,
+      'Live calls for customers',
+    );
+    expect(find.text(ConnectionDescription.saved), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(
+      _in(_key('connection-description'), 'Live calls for customers'),
+      findsOneWidget,
+    );
+    await gateway.dispose();
+  });
+
+  testWidgets('a change that isn’t confirmed stays on its sheet, unsaved', (
+    tester,
+  ) async {
+    final gateway = _gateway()..connectionFailure = 'Nothing was saved.';
+    await _open(tester, gateway);
+    await _tap(tester, _key('connection-agora-a1'));
+    await _tap(tester, _key('change-access'));
+    await _tap(tester, _key('access-host-$_truck'));
+    await _tap(tester, _saveButton);
+    expect(
+      tester.widget<Text>(_key('sheet-problem')).data,
+      'Nothing was saved.',
+    );
+    expect(gateway.connections.single, _agora());
+
+    // The same sheet saves once the check passes.
+    gateway.connectionFailure = null;
+    await _tap(tester, _saveButton);
+    expect(gateway.connections.single.items[0].places, hasLength(2));
+    expect(_saveButton, findsNothing);
+    await tester.pumpAndSettle();
+
+    // Saving with nothing changed asks for no check.
+    await _tap(tester, _key('change-access'));
+    await _save(tester);
+    expect(gateway.connectionReasons, hasLength(1));
+    expect(find.text(ConnectionAccess.saved), findsNothing);
+    await tester.pumpAndSettle();
+    expect(_saveButton, findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('Add a connection and Manage open Agora.Build', (tester) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    final account = Uri.parse('https://dev.agora.build/account/');
+    await _tap(tester, _key('add-connection'));
+    expect(gateway.lastExternal, account);
+    gateway.lastExternal = null;
+    await _tap(tester, _key('connection-agora-a1'));
+    await _tap(tester, _key('manage-connection'));
+    expect(gateway.lastExternal, account);
+    await gateway.dispose();
+  });
+}

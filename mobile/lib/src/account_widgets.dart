@@ -1,0 +1,292 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import 'models.dart';
+import 'reveal.dart';
+import 'theme.dart';
+
+const mutedText = TextStyle(color: AppColors.muted, fontSize: 13, height: 1.5);
+const smallText = TextStyle(color: AppColors.muted, fontSize: 12);
+const sheetTitleText = TextStyle(fontSize: 22, fontWeight: FontWeight.w500);
+
+/// What a save button calls the device's check.
+String get deviceCheck =>
+    defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
+
+/// A host's row title: its short name, with its ID when another host has the
+/// same one.
+String hostTitle(HostSummary host, List<HostSummary> all) =>
+    all.where((other) => other.shortName == host.shortName).length > 1
+    ? host.displayName
+    : host.shortName;
+
+/// A section's label and line, as [SectionLabel] draws them, with Change at
+/// the end of the line.
+class AccountSection extends StatelessWidget {
+  const AccountSection(
+    this.text, {
+    super.key,
+    required this.button,
+    required this.onChange,
+  });
+  final String text;
+  final Key button;
+  final VoidCallback? onChange;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 18, bottom: 6),
+    child: Row(
+      children: [
+        Text(
+          text.toUpperCase(),
+          style: const TextStyle(
+            fontFamily: 'PlexMono',
+            fontSize: 10,
+            letterSpacing: 1,
+            color: AppColors.muted,
+          ),
+        ),
+        const SizedBox(width: 12),
+        const Expanded(child: Divider()),
+        TextButton(
+          key: button,
+          style: TextButton.styleFrom(
+            padding: const EdgeInsetsDirectional.only(start: 12),
+            minimumSize: const Size(44, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            alignment: AlignmentDirectional.centerEnd,
+          ),
+          onPressed: onChange,
+          child: const Text('Change'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Rows in one card with a line between them, or [empty] when there are none.
+class AccountCard extends StatelessWidget {
+  const AccountCard({super.key, required this.rows, this.empty});
+  final List<Widget> rows;
+  final String? empty;
+
+  @override
+  Widget build(BuildContext context) => QuietCard(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (rows.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(empty ?? '', style: mutedText),
+          ),
+        for (final (index, row) in rows.indexed) ...[
+          if (index > 0) const Divider(height: 1),
+          row,
+        ],
+      ],
+    ),
+  );
+}
+
+class AccountRow extends StatelessWidget {
+  const AccountRow({
+    super.key,
+    required this.title,
+    required this.sub,
+    this.pills = const [],
+    this.trailing,
+    this.onTap,
+    this.wrap = false,
+  });
+  final String title, sub;
+
+  /// Shown after the title.
+  final List<Widget> pills;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  /// [sub] is a sentence, which may take more than one line.
+  final bool wrap;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    );
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 60),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (pills.isEmpty)
+                      name
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [name, ...pills],
+                      ),
+                    if (sub.isNotEmpty)
+                      Text(
+                        sub,
+                        maxLines: wrap ? null : 1,
+                        overflow: wrap ? null : TextOverflow.ellipsis,
+                        style: smallText,
+                      ),
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A sheet's layout: its title, what it says, its fields, why it didn't save,
+/// then the saving button and Cancel.
+class AccountSheet extends StatelessWidget {
+  const AccountSheet({
+    super.key,
+    required this.title,
+    this.text,
+    this.children = const [],
+    required this.problem,
+    required this.button,
+    required this.onSave,
+    this.destructive = false,
+  });
+  final String title, button;
+  final String? text, problem;
+  final List<Widget> children;
+  final bool destructive;
+
+  /// Null while a save runs.
+  final VoidCallback? onSave;
+
+  @override
+  Widget build(BuildContext context) => RevealNewContent(
+    child: SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        22,
+        6,
+        22,
+        26 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: sheetTitleText),
+          if (text != null) ...[
+            const SizedBox(height: 8),
+            Text(text!, style: mutedText),
+          ],
+          ...children,
+          if (problem != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              problem!,
+              key: const ValueKey('sheet-problem'),
+              style: const TextStyle(color: AppColors.amber, fontSize: 13),
+            ),
+          ],
+          const SizedBox(height: 14),
+          FilledButton(
+            key: const ValueKey('sheet-save'),
+            style: destructive
+                ? FilledButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                  )
+                : null,
+            onPressed: onSave,
+            child: Text(button),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// A sheet that saves: a refusal or a failure stays on it, and a save closes
+/// it.
+mixin SheetSaving<T extends StatefulWidget> on State<T> {
+  String? problem;
+  bool saving = false;
+
+  /// [change] gives null once saved, else why not.
+  Future<void> run(Future<String?> Function() change) async {
+    setState(() {
+      saving = true;
+      problem = null;
+    });
+    final failure = await change();
+    if (!mounted) return;
+    if (failure == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        saving = false;
+        problem = failure;
+      });
+    }
+  }
+}
+
+Widget sheetLabel(String text) => Padding(
+  padding: const EdgeInsets.only(top: 16),
+  child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600)),
+);
+
+class SheetTick extends StatelessWidget {
+  const SheetTick({
+    super.key,
+    required this.title,
+    required this.sub,
+    required this.value,
+    required this.onChanged,
+  });
+  final String title, sub;
+
+  /// Null draws a dash: only some of what it stands for is ticked.
+  final bool? value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => CheckboxListTile(
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    dense: true,
+    title: Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 14),
+    ),
+    subtitle: sub.isEmpty ? null : Text(sub, style: smallText),
+    tristate: value == null,
+    value: value,
+    onChanged: onChanged == null ? null : (on) => onChanged!(on == true),
+  );
+}

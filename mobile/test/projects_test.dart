@@ -117,7 +117,7 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 Finder _key(String key) => find.byKey(ValueKey(key));
 Finder _in(Finder row, String text) =>
     find.descendant(of: row, matching: find.text(text));
-final _saveButton = _key('project-sheet-save');
+final _saveButton = _key('sheet-save');
 CheckboxListTile _tickBox(WidgetTester tester, Finder tick) => tester.widget(
   find.descendant(of: tick, matching: find.byType(CheckboxListTile)),
 );
@@ -626,7 +626,7 @@ void main() {
     await _tap(tester, _key('tick-host-$_truck'));
     await _tap(tester, _saveButton);
     expect(
-      tester.widget<Text>(_key('project-sheet-problem')).data,
+      tester.widget<Text>(_key('sheet-problem')).data,
       'Nothing was signed.',
     );
     expect(gateway.projects.single, _project());

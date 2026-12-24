@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
@@ -133,6 +134,38 @@ class PreviewGateway implements AstationGateway {
       for (final row in projects)
         if (row.id != project) row,
     ];
+  }
+
+  /// The account's connections, as last saved.
+  List<AccountConnection> connections = [];
+
+  /// The list of names handed over with the last save.
+  Map<String, Object?>? connectionNames;
+
+  /// The device check's reason for each connection save, in order.
+  final connectionReasons = <String>[];
+
+  /// What the next connection save fails with, as a declined check does.
+  String? connectionFailure;
+
+  @override
+  Future<List<AccountConnection>> accountConnections(
+    String context,
+    String account,
+  ) async => [...connections];
+  @override
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+  ) async {
+    final failure = connectionFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    connectionReasons.add(reason);
+    this.connections = [...connections];
+    connectionNames = names.toJson();
   }
 
   @override
