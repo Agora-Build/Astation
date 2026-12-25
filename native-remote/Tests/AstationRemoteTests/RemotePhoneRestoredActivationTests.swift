@@ -328,6 +328,29 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         XCTAssertNil(handed?.keys, "and hands no keys")
     }
 
+    /// A phone that set up the account keeps no handoff: it opens the credential keys of the one the Station holds
+    /// for it, and one it can't use leaves it waiting.
+    @MainActor
+    func testAPhoneThatKeepsNoHandoffOpensTheCredentialKeysOfTheStations() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let keys = RemoteCredentialKeySet.sample()
+        func handed(_ handoff: RemoteManagerHandoff?) async throws -> [RemoteCredentialKeySet] {
+            try await RemotePhoneEnrollment.stationCredentialKeys(in: f.list.log, identity: f.identity.publicIdentity,
+                read: { handoff }, decrypt: { try f.identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3) })
+        }
+        let mine = try await handed(f.list.seal(keys: [f.key], target: f.phoneID, credentials: keys))
+        XCTAssertEqual(mine, [keys])
+        let none = try await handed(nil)
+        XCTAssertEqual(none, [])
+        let without = try await handed(f.list.seal(keys: [f.key], target: f.phoneID))
+        XCTAssertEqual(without, [], "a handoff with no credential keys")
+        let sealed = try f.list.seal(keys: [f.key], target: f.phoneID, credentials: keys)
+        try f.demote()
+        let unusable = try await handed(sealed)
+        XCTAssertEqual(unusable, [], "one that doesn't verify on the list as it is now")
+    }
+
     /// Another manager wrote the credentials: the phone waits for its keys, reads the newer handoff that carries
     /// them when the page asks again, and then reads and writes.
     @MainActor

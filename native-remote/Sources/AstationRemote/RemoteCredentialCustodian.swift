@@ -665,7 +665,7 @@ public actor RemoteCredentialCustodian {
                 guard case .directory(let parsed)? = try? credStatementParse(kind: .directory, statement: signed.statement),
                       parsed.account == account else { throw RemoteCredentialError.invalidStation(detail) }
                 if let mine = keystore.directory, parsed.counter <= mine.counter {
-                    throw RemoteCredentialError.stale("directory \(parsed.counter) isn't above this Mac's \(mine.counter)")
+                    throw RemoteCredentialError.stale("directory \(parsed.counter) isn't above this device's \(mine.counter)")
                 }
                 return (.foreign(readCounter: parsed.counter, signer: parsed.signer), nil)
             default:
@@ -697,7 +697,7 @@ public actor RemoteCredentialCustodian {
             }
             if let own = keystore.manifests[pin.scopeHmac],
                verified.counter < own.counter || (verified.counter == own.counter && manifest.hash != own.hash) {
-                throw RemoteCredentialError.stale("manifest \(verified.counter) isn't this Mac's \(own.counter)")
+                throw RemoteCredentialError.stale("manifest \(verified.counter) isn't this device's \(own.counter)")
             }
             keystore.manifests[pin.scopeHmac] = RemoteCredentialFloorRecord(counter: verified.counter, hash: manifest.hash)
             manifests[pin.scopeHmac] = (manifest, verified)

@@ -240,12 +240,12 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .keystoreUnreadable: return "This Mac's credential keys are unreadable. They were kept; nothing was changed."
-        case .notManager(let detail): return "This Mac can't sign Atem credentials: \(detail)"
-        case .withheld(let floor): return "The Station holds no credentials, but this Mac already saw directory \(floor). The Station may be withholding them; nothing was changed."
-        case .stale(let detail): return "The Station's credentials are older than this Mac's record (\(detail)). Nothing was changed."
+        case .keystoreUnreadable: return "This device's credential keys are unreadable. They were kept; nothing was changed."
+        case .notManager(let detail): return "This device can't sign Atem credentials: \(detail)"
+        case .withheld(let floor): return "The Station holds no credentials, but this device already saw directory \(floor). The Station may be withholding them; nothing was changed."
+        case .stale(let detail): return "The Station's credentials are older than this device's record (\(detail)). Nothing was changed."
         case .invalidStation(let detail): return "The Station's credentials didn't verify (\(detail)). Nothing was trusted or changed."
-        case .takeoverRequired: return "Another manager, or an earlier setup of this Mac, wrote this account's credentials. This Mac doesn't hold their keys."
+        case .takeoverRequired: return "Another manager, or an earlier setup of this device, wrote this account's credentials. This device doesn't hold their keys."
         case .waitingForKeys: return "This device is waiting for the credential keys from another manager of this account. Nothing was changed."
         case .localProject: return "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."
         case .invalidProject: return "Enter a Git remote or a project key such as github.com/owner/repo."

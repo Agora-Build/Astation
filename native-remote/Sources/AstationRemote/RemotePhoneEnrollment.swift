@@ -654,6 +654,26 @@ public final class RemotePhoneEnrollment {
         try promotedAuthority(in: log)?.credentials.map { [$0] } ?? []
     }
 
+    /// The credential keys handed to this phone. One that became a manager later reads its saved handoff. One that
+    /// set up the account keeps none, so it opens the one the Station holds for it now, as the Mac does.
+    func credentialKeysHanded(in log: MembershipLog) async throws -> [RemoteCredentialKeySet] {
+        guard try !promotedCheckpoint() else { return try handedCredentialKeys(in: log) }
+        return try await Self.stationCredentialKeys(in: log, identity: identity.publicIdentity,
+            read: { try await self.transport.managerHandoff(log: log, target: self.deviceID) },
+            decrypt: { try self.identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3) })
+    }
+
+    /// The credential keys in the handoff `read` answers, sealed to `identity`. One that doesn't verify or open
+    /// gives none, so the phone goes on waiting.
+    static func stationCredentialKeys(in log: MembershipLog, identity: RemoteDevicePublicIdentity,
+        read: () async throws -> RemoteManagerHandoff?,
+        decrypt: (Data, Data, Data, Data) throws -> Data) async throws -> [RemoteCredentialKeySet] {
+        guard let handoff = try await read() else { return [] }
+        let keys = try? handoff.credentials(log: log, device: identity.deviceID, authKey: identity.authKey,
+            encryptionKey: identity.encryptionKey, decrypt: decrypt)
+        return (keys ?? nil).map { [$0] } ?? []
+    }
+
     /// The custodian took the saved handoff's copies: they are dropped from it, so each handoff's copies (and
     /// their plain keys) are taken once. A newer handoff brings its own.
     public func custodyBridgeTaken(in log: MembershipLog) throws {
@@ -2560,7 +2580,7 @@ public final class RemotePhoneEnrollment {
                 try self.requireHomeManager(in: log)
                 return log.snapshot()
             }, signing: signer,
-            handedKeys: { @MainActor [weak self] log in try self?.handedCredentialKeys(in: log) ?? [] },
+            handedKeys: { @MainActor [weak self] log in try await self?.credentialKeysHanded(in: log) ?? [] },
             keysChanged: { [weak self] in
                 Task { @MainActor in
                     // Only a phone that holds the account keys can seal a handoff.
