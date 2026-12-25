@@ -2,7 +2,7 @@ import AstationRemote
 import SwiftUI
 
 enum AtemClientListModel {
-    /// One format for every host row and prompt: the name in an isolate beside the atem_id, else the atem_id.
+    /// The name in an isolate beside the atem_id, else the atem_id.
     static func displayName(displayName: String? = nil, atemId: String?, fallbackId: String) -> String {
         guard let atemId, !atemId.isEmpty else { return String(fallbackId.prefix(8)) + "…" }
         return HostDisplayName.label(name: displayName, atemID: atemId)
@@ -54,6 +54,7 @@ enum AtemClientListModel {
     struct HostRow: Identifiable, Equatable {
         let atemId: String
         let clientID: String
+        /// The host's name, with its ID beside it when another row has the same name.
         let label: String
         /// nil until Station first answers for a host this Mac reaches only through Station.
         let status: RemoteHostStatus?
@@ -91,15 +92,21 @@ enum AtemClientListModel {
             if asks(row.atemId) { row.waiting += 1 }
             return row
         }
+        let others = onList.subtracting(onlineAtemIds(online))
+        let names = (online.map(\.displayName) + others.map(displayName)).compactMap(HostDisplayName.read)
+        func label(_ name: String?, atemId: String?, fallbackId: String) -> String {
+            if let name = HostDisplayName.read(name), names.filter({ $0 == name }).count == 1 { return HostDisplayName.isolated(name) }
+            return Self.displayName(displayName: name, atemId: atemId, fallbackId: fallbackId)
+        }
         var rows = online.map { client in
             HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
-                label: Self.displayName(displayName: client.displayName, atemId: client.atemId, fallbackId: client.id),
+                label: label(client.displayName, atemId: client.atemId, fallbackId: client.id),
                 status: status(client.id), pairing: pairing(client.atemId ?? client.id))
         }
-        rows += onList.subtracting(onlineAtemIds(online)).map { host in
+        rows += others.map { host in
             let id = StationHostSessions.clientID(host)
             return HostRow(atemId: host, clientID: id,
-                label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id),
+                label: label(displayName(host), atemId: host, fallbackId: host), status: status(id),
                 pairing: pairing(host))
         }
         rows = rows.map(counted)
@@ -316,7 +323,7 @@ private struct HostRowView: View {
                     Text(row.label)
                         .fontWeight(.semibold)
                         .lineLimit(2)
-                        .help(row.label)
+                        .help(row.atemId)
                     if isPinned {
                         Image(systemName: "star.fill")
                             .font(.caption2)

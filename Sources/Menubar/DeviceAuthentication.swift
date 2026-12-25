@@ -77,7 +77,7 @@ enum DeviceAuthentication {
         return constantTimeEqual(candidate.lowercased(), expected)
     }
 
-    /// How a pairing prompt names a host: the same label as every list row.
+    /// How a pairing prompt names a host: always with its ID.
     static func deviceTitle(displayName: String?, atemId: String) -> String {
         HostDisplayName.label(name: displayName, atemID: atemId)
     }

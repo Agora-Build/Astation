@@ -33,8 +33,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
     private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
-    /// Opens the Agents window, for the Projects page.
-    var showAgents: (() -> Void)?
+    /// Opens the Agents window for the Projects page, on one host's page when it is named.
+    var showAgents: ((String?) -> Void)?
     private var portalUrlField = NSTextField()
     private var accountServerStatus = NSTextField(wrappingLabelWithString: "")
     private var stationUrlField: NSTextField!
@@ -157,7 +157,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
         let (projects, connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
-            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?() })
+            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?($0) })
         tabs.addTabViewItem(projects)
         tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
@@ -1775,7 +1775,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// Settings › Projects, Connections and Credentials, on the same projects. Each has a way to the ones it names.
     static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages, projects: AccountProjects,
-        showAgents: @escaping () -> Void = {}) -> (projects: NSTabViewItem, connections: NSTabViewItem, credentials: NSTabViewItem) {
+        showAgents: @escaping (String?) -> Void = { _ in }) -> (projects: NSTabViewItem, connections: NSTabViewItem, credentials: NSTabViewItem) {
         let projectsItem = NSTabViewItem(identifier: "projects")
         let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
         projectsItem.label = "Projects"
@@ -1783,9 +1783,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         credentials.label = "Credentials"
         func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
         projectsItem.viewController = MainActor.assumeIsolated {
-            // The Agents window opens on its hosts: it has no way to be opened on one of them.
             NSHostingController(rootView: ProjectsPane(hubManager: hubManager, pages: pages, projects: projects,
-                showAgents: { _ in showAgents() }, showConnections: show(connections)))
+                showAgents: showAgents, showConnections: show(connections)))
         }
         connections.viewController = MainActor.assumeIsolated {
             NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, projects: projects,
@@ -1834,6 +1833,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func windowWillClose(_ notification: Notification) {
         integrationController.cancelPending()
         recordingController.setPageVisible(false)
+        MainActor.assumeIsolated { hubManager.hostListVisible(false, in: "settings") }
         shortcutsController.cancelRecording()
         devicesTimer?.invalidate()
         devicesTimer = nil
@@ -1856,6 +1856,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
         if tabViewItem.identifier as? String == "security" { securityShown() }
+        MainActor.assumeIsolated { hubManager.hostListVisible(tabViewItem.identifier as? String == "projects", in: "settings") }
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)
         if sidebarTable?.selectedRow != index {

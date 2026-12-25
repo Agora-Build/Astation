@@ -11,7 +11,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var settingsWindowController: SettingsWindowController = {
         let settings = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
                                                 recordingManager: recordingManager, dictationManager: dictationManager)
-        settings.showAgents = { [weak self] in self?.agentsWindowController.showAndFocus() }
+        settings.showAgents = { [weak self] host in MainActor.assumeIsolated { self?.agentsWindowController.show(host: host) } }
         return settings
     }()
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)

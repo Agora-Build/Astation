@@ -214,6 +214,10 @@ class _ChatsHomeState extends State<ChatsHome> {
               const SizedBox(height: 20),
               RemovedDeviceCard(controller: controller),
             ],
+            if (controller.snapshot!.recoveryRequests.isNotEmpty)
+              _RecoveryRequests(controller: controller),
+            if (state.managerRequests.isNotEmpty)
+              ManagerRequestNotices(controller: controller),
             if (locks != null ||
                 state.hostRemovals.isNotEmpty ||
                 state.custodyNotices.isNotEmpty)
@@ -242,10 +246,6 @@ class _ChatsHomeState extends State<ChatsHome> {
                   ],
                 ),
               ),
-            if (controller.snapshot!.recoveryRequests.isNotEmpty)
-              _RecoveryRequests(controller: controller),
-            if (state.managerRequests.isNotEmpty)
-              ManagerRequestNotices(controller: controller),
             if (controller.pendingApprovals.isNotEmpty)
               ApprovalDeck(controller: controller)
             else if (controller.snapshot!.recoveryRequests.isEmpty &&

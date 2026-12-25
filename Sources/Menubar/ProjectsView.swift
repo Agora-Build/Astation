@@ -5,6 +5,7 @@ import SwiftUI
 struct ProjectsPage: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var inbox: ApprovalInbox
+    @ObservedObject var locks: HostLocks
     let projects: [AccountProject]
     /// When each project was first saved, by its ID.
     var created: [String: Date] = [:]
@@ -38,11 +39,19 @@ struct ProjectsPage: View {
         }, keys: hostKeys)
         ProjectsView(projects: projects, created: created, hosts: hosts,
             agents: Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first }),
+            locks: Dictionary(hosts.compactMap { host in locks.badge(host).map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
             unread: unread, saving: saving, connections: connections, items: items,
             activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
                 changes: hubManager.activityChanges.eraseToAnyPublisher()),
-            showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
+            showAgents: showAgents, showConnections: showConnections, changeLock: changeLock,
+            revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
+    }
+
+    /// The Agents window has the lock's sheets.
+    private func changeLock(_ host: ProjectHost) {
+        showAgents(host.id)
+        if locks.badge(host)?.locked == true { Task { await locks.unlock(host) } } else { locks.sheet = .lock(host) }
     }
 }
 
@@ -107,6 +116,8 @@ struct ProjectsView: View {
     let hosts: [ProjectHost]
     /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
     var agents: [String: String] = [:]
+    /// Locked or Unlocked, by host ID, for the hosts whose lock is known.
+    var locks: [String: HostLockBadge] = [:]
     var unread: String?
     /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
     var repoSeen: [String: [String]] = [:]
@@ -117,6 +128,8 @@ struct ProjectsView: View {
     /// Opens the Agents window, at a host when one is given.
     var showAgents: (String?) -> Void = { _ in }
     var showConnections: () -> Void = {}
+    /// Lock Host… or Unlock Host…, whichever the menu offers.
+    var changeLock: (ProjectHost) -> Void = { _ in }
     var revokeHost: (ProjectHost) -> Void = { _ in }
 
     @State private var selected: String?
@@ -354,11 +367,12 @@ struct ProjectsView: View {
                 .labelsHidden()
                 .disabled(busy || (!ticked && !host.canJoin))
             VStack(alignment: .leading, spacing: 2) {
-                Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(host.id)
                 Text([host.detail, agents[host.id]].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
+            if let lock = locks[host.id] { HostLockBadgeView(badge: lock) }
             StatusLabel(status: host.status)
             Menu {
                 if ticked {
@@ -367,6 +381,7 @@ struct ProjectsView: View {
                     Button("Add to Project") { tick(host, true, project) }.disabled(!host.canJoin)
                 }
                 Button("Show in Agents") { showAgents(host.id) }
+                Button(locks[host.id]?.locked == true ? "Unlock Host…" : "Lock Host…") { changeLock(host) }
                 Divider()
                 Button("Revoke Host from Account…", role: .destructive) { revokeHost(host) }
             } label: {
@@ -695,7 +710,7 @@ struct ProjectAddSheet: View {
                                 Toggle(isOn: binding($ticked, host.id)) {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                            Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(host.id)
                                             Text(host.pairing).font(.caption).foregroundStyle(.secondary)
                                         }
                                         Spacer(minLength: 8)

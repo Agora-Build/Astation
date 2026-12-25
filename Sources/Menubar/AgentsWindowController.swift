@@ -46,6 +46,12 @@ class AgentsWindowController: NSWindowController {
         else { terminal?.close() }
     }
 
+    /// On `host`'s page, when one is named.
+    @MainActor func show(host: String?) {
+        showAndFocus()
+        if let hubManager, let host { terminal?.selectedClientId = hubManager.clientID(host: host) }
+    }
+
     func showAndFocus() {
         MainActor.assumeIsolated { hubManager?.hostListVisible(true) }
         showWindow(nil)

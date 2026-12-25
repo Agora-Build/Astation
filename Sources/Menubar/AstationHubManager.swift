@@ -1307,7 +1307,8 @@ class AstationHubManager: ObservableObject {
     @MainActor private var listedGenesis: String?
     private struct PresenceScope: Equatable { let owner: String, origin: String, genesis: String }
     @MainActor private var stationPresence: (scope: PresenceScope, presence: RemoteHostPresence)?
-    @MainActor private var hostListShown = false
+    /// What shows the hosts now: the Agents window, and Settings › Projects.
+    @MainActor private var hostLists: Set<String> = []
     private let injectedPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)?
     private lazy var hostNames = HostNameCache(defaults: accountDefaults)
     @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
@@ -3008,10 +3009,10 @@ class AstationHubManager: ObservableObject {
     }
 
     /// Station is asked which listed hosts it reaches only while a host list is on screen.
-    @MainActor func hostListVisible(_ visible: Bool) {
+    @MainActor func hostListVisible(_ visible: Bool, in list: String = "agents") {
         // Phones can rename themselves on Station, so reread the device names each time the list opens.
-        if visible, !hostListShown { requestRelayAccountState() }
-        hostListShown = visible
+        if visible, hostLists.isEmpty { requestRelayAccountState() }
+        if visible { hostLists.insert(list) } else { hostLists.remove(list) }
         updateStationPresence()
     }
 
@@ -3024,7 +3025,7 @@ class AstationHubManager: ObservableObject {
             stationPresence?.presence.stop()
             stationPresence = scope.flatMap { scope in (try? makeStationPresence(scope)).map { (scope, $0) } }
         }
-        if hostListShown { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
+        if !hostLists.isEmpty { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
         publishStationPresence()
     }
 

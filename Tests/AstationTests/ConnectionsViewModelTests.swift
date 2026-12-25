@@ -104,7 +104,17 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(rows.map(\.pairing), [nil, "Paired on another device", "Paired on Truck", "Paired on another device"],
             "a host off the list has no pairing label")
         XCTAssertEqual(rows.map(\.route), [.relay, .station, .thisMac, .station])
-        XCTAssertEqual(rows.last?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-listed"))
+        XCTAssertEqual(rows.last?.label, HostDisplayName.isolated("Studio"))
+    }
+
+    func testARowShowsTheHostsIDOnlyWithoutANameOfItsOwn() {
+        let linked = ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), displayName: "Genie", atemId: "a")
+        let names = ["b": "Genie", "c": "Truck", "d": "a\u{202E}b"]
+        let rows = AtemClientListModel.hostRows(online: [linked], listed: ["a", "b", "c", "d"], displayName: { names[$0] },
+            status: { _ in .available })
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.atemId, $0.label) }),
+            ["a": HostDisplayName.label(name: "Genie", atemID: "a"), "b": HostDisplayName.label(name: "Genie", atemID: "b"),
+             "c": HostDisplayName.isolated("Truck"), "d": "d"])
     }
 
     func testAConnectedHostCountsItsAgentsAndPutsWhatNeedsTheOwnerFirst() {

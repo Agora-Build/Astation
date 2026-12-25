@@ -551,6 +551,12 @@ final class AtemSessionClient {
         return chat.snapshot(target, maximumMessages: 500, maximumBytes: 8_388_608)
     }
 
+    /// The iPhone's chat shows these.
+    func activityRequests(_ target: AtemSessionTarget) -> [AtemSessionRequestRecord] {
+        guard target == self.target(sessionId: target.session_id, process: target.process_gen) else { return [] }
+        return journal.snapshot.requests.filter { $0.target == target }.reversed()
+    }
+
     func readChat(_ target: AtemSessionTarget, retryFailed: Bool = false) -> AtemSessionChat.Snapshot? {
         guard features.contains("chat.history_end"), registry[target.session_id]?.state == "running",
               registry[target.session_id]?.capabilities.contains("chat-v1") == true,

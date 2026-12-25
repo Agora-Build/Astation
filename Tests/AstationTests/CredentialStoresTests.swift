@@ -1053,7 +1053,7 @@ final class CredentialPagesTests: XCTestCase {
         let list = try ProjectListFixture(), store = AccountProjects(access: list.access)
         var agents = 0
         let (projects, connections, credentials) = SettingsWindowController.credentialTabItems(
-            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store, showAgents: { agents += 1 })
+            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store, showAgents: { _ in agents += 1 })
         XCTAssertEqual([projects, connections, credentials].map { $0.identifier as? String }, ["projects", "connections", "credentials"])
         XCTAssertEqual([projects, connections, credentials].map(\.label), ["Projects", "Connections", "Credentials"])
         XCTAssertEqual(SettingsWindowController.sidebarSymbol("projects"), "folder")
