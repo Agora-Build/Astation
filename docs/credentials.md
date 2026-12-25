@@ -1,131 +1,88 @@
 # Atem Credentials
 
-Open Astation Settings and select **Credentials**. This editor keeps named API
-keys, passwords, PEM text and JSON values for your Atem hosts, end-to-end
-encrypted. The Mac encrypts each value and signs every change; the Station keeps
-only ciphertext, signed statements and HMAC'd names; and only the hosts you grant
-a scope can open its values, with `atem cred get`.
+**Settings › Credentials** keeps named API keys, passwords, PEM text and JSON
+values for your Atem hosts, end-to-end encrypted. The Mac encrypts each value
+and signs every change. The Station keeps only ciphertext, signed statements and
+HMAC'd names. Every paired host sees the names and descriptions; a value goes
+only to the hosts of its scope.
 
-The panel needs three things, and says which one is missing:
+The page needs three things, and says which one is missing:
 
 - You are signed in to your Agora.Build account for the selected Station.
 - The account has a device list on this Mac (pair a host or set up recovery).
 - This Mac is a current manager of that list with a P-256 (Secure Enclave) key.
 
 The scope keys live only in this Mac's protected Keychain (a provisioned build,
-this device only, never synced), not in the Recovery Kit. If they are lost, or
-another manager wrote the account's credentials, the panel offers to take over:
-new keys at counters far above the old ones. Hosts can fetch again once granted,
-but earlier values cannot be read and must be entered again.
+this device only, never synced), not in the Recovery Kit. A manager sends them
+by itself to another manager that lacks them while both run; until then that one
+says it is waiting for them. If no manager holds them any more, saving is
+refused.
 
-## Add and update
+## Scopes
 
-1. Click **Add Credential** and enter a name such as `OPENAI_API_KEY`. Names use
+Each credential is in one scope, and an agent gets the closest one: Git repo,
+project, host, then Global.
+
+| Scope | Which hosts get it |
+| --- | --- |
+| Git repo | The hosts of every project that has the repo |
+| Project | The project's hosts |
+| Host | That host |
+| Global | Every paired host |
+
+No hosts are ticked per credential. A host that joins or leaves a project gains
+or loses its credentials with the same Touch ID, and a scope that loses a host
+gets a new key. Projects, their hosts and their repos are set in
+**Settings › Projects**. See
+[scopes](../designs/projects/README.md#21-scopes-git-repo-project-host-global).
+
+## Add and change
+
+1. Click **Add Credential…** and enter a name such as `OPENAI_API_KEY`. Names use
    letters, digits, `.`, `_` or `-`, start with a letter or digit and are at most
    64 characters.
-2. Leave **Use project scope** unchecked for Global. For a project credential,
-   check it and choose a project from the editable list, or enter the Git remote or normalized key, such as
-   `github.com/owner/repo`. HTTPS, SSH and `git@host:owner/repo.git` forms
-   normalize to the same scope. A `local:` project has no scope.
-3. Paste the value. **Show multiline value** opens a text editor for PEM, JSON
-   or multiline values. Values retain their exact whitespace and may contain
-   up to 64 KiB of UTF-8 text. `ANTHROPIC_BASE_URL` must be an `https://` URL
-   with a DNS host name; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` must be
-   visible ASCII, and a scope holds only one of the two. For Codex, save
-   `OPENAI_API_KEY` and, for a gateway, `OPENAI_BASE_URL`: an `https://` URL with
-   a DNS host name that includes `/v1`, such as `https://openrouter.ai/api/v1`.
-   Without it Codex uses `https://api.openai.com/v1`. Codex never receives the
-   key; Atem's local key proxy adds it.
-4. Click **Save Securely**. Touch ID or your Mac login password approves the
-   change; the prompt names it and the hosts that receive grants. The value is
-   encrypted on this Mac before anything leaves it.
+2. Enter the value. It is kept exactly as typed, line breaks included, up to
+   64 KiB. `ANTHROPIC_BASE_URL` must be an `https://` URL with a DNS host name;
+   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` must be visible ASCII, and a
+   scope holds only one of the two. For Codex, save `OPENAI_API_KEY` and, for a
+   gateway, `OPENAI_BASE_URL`, which includes `/v1`, such as
+   `https://openrouter.ai/api/v1`. Codex never receives the key; Atem's local key
+   proxy adds it.
+3. Add a description that tells agents what to use it for, and a service if
+   several keys are for the same one.
+4. Pick the scope and click **Save with Touch ID**.
 
-To replace a value, select its row and click **Update**. The saved value is not
-displayed in the editor; enter a replacement. The version increases with every
-save and is never reused, even after a delete. **Last Fetched By** shows the
-newest host fetch from the Station's fetch log.
+A credential's ⋯ menu has **Change Scope…**, **Copy To…**, **Change Value…**,
+**Make Default** for its service and **Delete Credential…**. Each asks for Touch
+ID or your Mac login password. Cancelling changes nothing. The saved value is
+never shown. The version increases with every save and is never reused, and each
+row says which host last fetched it.
 
-## Host access
+If the Station changed while you were approving, Astation reads it again and
+asks you to approve the rebuilt change. If the Station answers with credentials
+older than ones this Mac already saw, nothing is trusted or changed.
 
-Selecting a credential shows its scope's hosts. Each current host of the account
-is listed with its state:
+Agora Console's projects are shared in **Settings › Connections**, and are listed
+above the named values.
 
-- **Granted**: it can fetch this scope's values.
-- **Not yet granted**: it is ticked, but holds no grant yet. Click **Grant Missing**.
-- **Not granted**: it is not ticked for this scope.
-- **Needs verification**: the Station holds no certificate this Mac can check for
-  it. Run `atem pair verify` on that host; Astation uploads the new certificate.
-  Hosts verified before this version have no stored certificate and need this once.
+## On a host
 
-Tick or untick hosts and click **Save Access**. Adding a host sends its grant.
-Removing one gives the scope a new key, encrypts its values again under it, and
-grants the remaining hosts in the same change; the removed host gets nothing new.
-A new Global scope is granted to every current host; a new project scope to the
-hosts that reported that project only; when none did, no host is ticked until you
-tick one.
+Agents read a value with `atem cred get` while the host is unlocked. To pair a
+host on another machine:
 
-## Project suggestions from Atem
-
-The project list combines repositories reported by verified Atem devices with
-scopes already used by saved credentials. You can always type another Git remote
-to add a credential for a project that is not listed; no connected Atem is needed.
-
-### Pair and report from another machine
-
-1. On the Mac, run a current, provisioned Astation build, sign in, and confirm
-   its account/relay connection is available.
-2. On the Linux machine or other Mac, run `atem pair`.
+1. On the Mac, run a current, provisioned Astation build and sign in.
+2. On the other machine, run `atem pair`.
 3. Approve pairing in Astation and compare the complete safety codes. Type `y`
-   in Atem; on the Mac click **Pair with Touch ID**, then use Touch ID in that window
-   or click **Use Mac Password...** for macOS authentication.
-   Either side can finish first. Save and confirm the complete recovery kit
-   if requested, and approve the unlock when Atem first asks for its storage key.
-4. Check `atem status`: the device must be verified, and its key agent
-   must be unlocked before reporting projects. **Connected** or **Paired with
-   Astation** alone does not establish either state.
-5. In the Git repository on the Atem machine, run:
+   in Atem; on the Mac click **Pair with Touch ID**, or **Use Mac Password...**.
+   Either side can finish first. Save and confirm the Recovery Kit if asked.
+4. Check `atem status`: the device must be verified. **Connected** alone doesn't
+   say so.
 
-   ```sh
-   atem cred unlock
-   atem cred projects
-   ```
-
-Unlock approval happens on the home Astation Mac, even when Atem runs on Linux.
-Keep the command open while approving on the Mac; the wait is bounded to five
-minutes. Saving shared sign-in does not unlock device keys indefinitely.
-Open Settings > Credentials on the Mac, click **Add Credential**, enable
-**Use project scope**, and select the repository. Use **Refresh** if needed.
-
-### Client and key-agent versions
-
-Use the updated Atem build with an unlocked key agent. Atem reports its current
-Git repository and the projects it has remembered for this account when it
-connects. Astation also requests an update when opening Credentials, opening an
-editor or clicking Refresh. New suggestions do not replace the project or value
-you are editing. A repo with no usable Git remote is not a project scope.
-
-Older builds may report lowercase project names or lack reporting entirely.
-After updating, run `atem cred lock` and `atem cred unlock` with the updated
-binary to replace an older unlocked key agent, then run `atem cred projects`
-in your repository or use the Atem TUI. The lock command wipes keys and stops
-the agent; unlock starts the updated agent and asks this Mac for approval.
-An older unlocked agent is never replaced automatically. Reporting does
-not prompt for Touch ID or unlock keys automatically. Accepted suggestions can
-remain available after a short-lived CLI disconnects, until Astation quits;
-saved scopes remain available after relaunch.
-
-Check `atem --version` and `atem cred --help` on the Atem machine. GitHub `main`
-can be newer than the latest release; the npm package downloads the binary for
-its published version. If a command is missing, install a release containing it
-or build current `main` using the [Atem source instructions](https://github.com/Agora-Build/Atem#build-from-source).
-Run the source binary explicitly, such as `./target/release/atem`, for every
-upgrade command; building alone does not replace a global npm installation.
-`atem status` marks an older running agent as **older build**.
-
-Project names are encrypted to the verified Astation even when memory encryption
-is off. They are suggestions, not device permissions. See the
-[discovery protocol](../designs/credential-project-discovery.md) for trust and
-revocation rules.
+A host is Locked or Unlocked, shown on its page in the Agents window. Its ⋯ menu
+has **Lock Host…** or **Unlock Host…**, and **Unlock Automatically**. On the
+host, `atem cred unlock` asks your managers and waits up to five minutes, and
+`atem cred lock` wipes the keys. See
+[device verification](atem-device-verification.md).
 
 ## Account key
 
@@ -147,22 +104,6 @@ ciphertext sizes remain visible. Migration cannot prove erasure of old
 plaintext backups. Encryption stays on once an account has it; it does not
 alter Atem credentials. Atem's local `knowledge.db` remains plaintext with
 mode 0600.
-
-## Copy and delete
-
-Select a row and click **Copy Value**, then approve with Touch ID or your Mac
-login password. Astation reads the value from the Station, checks its signed
-row, manifest and directory, and opens it with this Mac's scope key. The
-clipboard clears after 30 seconds or app termination, provided it still
-contains that copy. A later clipboard change is retained.
-
-Select **Delete**, confirm and approve to remove the credential; hosts can no
-longer fetch it. Deleting a scope's last credential removes the scope and its
-host access too. Cancelling or failing authentication changes nothing.
-
-If the Station changed while you were approving, Astation reads it again and
-asks you to approve the rebuilt change. If the Station answers with credentials
-older than ones this Mac already saw, nothing is trusted or changed.
 
 ## Boundaries
 

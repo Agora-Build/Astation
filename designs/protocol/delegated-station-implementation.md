@@ -1,15 +1,13 @@
 # Delegated Station implementation (#79)
 
-This is implementation status against the agreed Atem Step 4 contract, pinned
-to `ee3352e1c05eee4de97359809d57e0be4fed86f4` (published SDK
-`atem-client-sdk-ee3352e1c05e`). It includes the recovery signer-report
-predicate and the native manager's Station binding proof.
-The feature is **not ready for activation**. This change does not enable
-delegated execution or new native membership/control signing.
+What the Station's delegated store does today: its control feeds, the ownership
+of a device list, reporting to Portal, and recovery fencing. The shared core is
+the pin in `relay-server/Cargo.toml`. The Mac's delegated controls (a signed stop
+of an integration, and Control Activity) stay off in production: the app gives
+them no authorization until the joint checks in #79 pass.
 
 ## Implemented
 
-- Apple, Android and relay shared-core pins; published artifact hashes checked.
 - One durable own feed per Station/account/genesis, including an empty feed.
   Membership, record append, signing high-water and shared ACK ledger use the
   same recovery-root transaction and lock. Failed commits expose no record or
@@ -22,8 +20,7 @@ delegated execution or new native membership/control signing.
 - Queued control responses carry their original host association, checked
   again under the membership lock at the socket write. Trust generation is
   captured at admission, including when a generation changes without a key
-  change. Old stored routes without a generation require a fresh proof.
-  Obsolete control frames are discarded during close flushing too; they cannot
+  change. Obsolete control frames are discarded during close flushing too; they cannot
   prevent an independently authorized #80 verification completion from flushing.
 - Durable shared-ledger report outbox with stable IDs/bodies, per-host effect
   evidence, retry pacing, explicit refusal and report-client stop/resume.
@@ -42,118 +39,6 @@ delegated execution or new native membership/control signing.
   Reporting holds the fence through actual HTTP delivery and commits ledger
   settlement together with its global delivery marker. This implements fencing,
   not complete snapshot reconstruction or reopening after a restore.
-
-## Native Portal Station discovery
-
-The shared native transport implements the directory agreed in
-[Portal #40](https://github.com/Agora-Build/Portal/issues/40#issuecomment-7082465418),
-against merged Portal #42 (`d81bda5`). It uses a Portal-audience native bearer
-with `integrations:read` at `GET /api/v1/stations`, without a browser cookie or
-an unversioned fallback. Read-only credentials can list Stations; consent and
-revoke writes still require `integrations:approve` before token acquisition.
-
-The strict page reader retains built-in, owned, shared, removed and ended
-entries. It rejects ambiguous JSON, unknown fields, inconsistent access/state
-fields, invalid origins and oversized pages. Traversal follows opaque cursors,
-up to 100 rows per page, 41 pages and 4,096 rows locally. A failed page, repeated
-identity, cursor cycle or exceeded bound yields no successful prefix. A stale
-or explicitly incomplete response remains incomplete. Cancellation retires a
-pending traversal rather than publishing its partial result.
-
-This directory is discovery metadata. Its mutable keyset traversal is not an
-atomic security inventory, an R9 grant or proof that every verifier is present.
-Neither a lost-access row nor an omission removes a previously reviewed route
-or verifier obligation. It does not authorize a new control destination.
-The Mac reads the directory when a manager prepares a host interruption. The
-picker shows the selected Station and lets the manager add individual
-destinations. New candidates require a complete, fresh listing. The picker also
-remembers destinations the manager previously confirmed for this host across
-Station selection changes. Removed or ended entries stay visible. An
-unavailable entry can only be chosen again if already known through an
-independent source. A directory failure still allows review of known routes.
-The protected draft freezes the choices before owner confirmation. Each
-delivery and retry uses that destination's own Station bearer. Discovery and
-selection do not contact candidate Stations. Account-wide participant
-enumeration and signing activation are separate work.
-
-## November 22 shared-contract responses
-
-- [Astation #101](https://github.com/Agora-Build/Astation/issues/101#issuecomment-7082464613):
-  typed loaded-core verifier reports agreed for implementation. The consuming
-  signing gate requires the exact current head, expected signer/slot and a
-  continuously measured lease that includes token/challenge delays and sleep.
-  Report carriage and production adoption are not implemented by discovery.
-- [Astation #114](https://github.com/Agora-Build/Astation/issues/114#issuecomment-7082464868):
-  service signing ceilings and native-stop retention readings agreed; complete
-  author-journal collection through publication still needs a durable exact-plan
-  barrier or reconciled continuation. Hashing the received imports alone cannot
-  prove that a later signed stop has arrived. Recovery remains fenced.
-- [Atem #120](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7082465179):
-  result/status signing while sender-revoked, immutable first-resolved task IDs
-  and typed `required_version` shape confirmed. Requested a new immutable SDK
-  covering #190 and #191-#195, plus owner `reply_query` for selector tasks as a
-  separate follow-up. No SDK pin is changed by this increment.
-- [Portal #41](https://github.com/Agora-Build/Portal/issues/41#issuecomment-7082465658):
-  binding grammar confirmed. A changes cursor alone does not version binding
-  rows, which can change without a feed event. Exact binding content/versions
-  must join locked recovery evidence; D27 release/invalidation is still pending.
-
-## November 23 SDK adoption and review resolutions
-
-Atem's responses crossed the November 22 status update. Its immutable
-`de7ec29882f2` SDK was the initial Apple, Android and Station verifier-report pin. The release's
-combined manifest was verified before selecting the individual asset hashes;
-the consumers download published release assets, validate every consumed hash
-and source record, and retain an offline bundle option with the same checks.
-They no longer depend on expiring Actions artifacts. Native/Android test
-fixtures remain byte-bound to the published vectors; the supplemental signed
-membership fixture is pinned to the same source commit.
-
-The native gate now invokes the shared `membershipRequiredVersion`, removing
-the provisional local action/scope classifier. Its `nil` result waives only
-this upgrade check, never another authorization or signing boundary. The
-production participant provider remains absent and new signing remains off.
-
-The review answers are posted on
-[#101](https://github.com/Agora-Build/Astation/issues/101#issuecomment-7089434853),
-[#114](https://github.com/Agora-Build/Astation/issues/114#issuecomment-7089435073)
-and [Atem #120](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7089435308):
-
-- The verifier challenge has a 4,096-byte bound; a mismatched configured origin
-  is `origin_mismatch`; the client's log has frozen, not host-held, state.
-  No extra reporter-wall-clock future-`issued_at` bound is requested. Native
-  authorization requires its own exact single-use challenge and ContinuousClock
-  deadline, captured before token work, with sleep/delay consuming at most 30 s.
-- Atem #207 introduced the shared recovery signer report.
-  Its immutable signer-report request binds the confirmed signature to the
-  reviewed recovery plan and journal contents. Its verifier checks the signed
-  report against the challenge and exported records.
-- On Mac, ordinary stops, manager re-signs and recovery copies use a protected
-  journal shared across Station origins. The physical member key has one
-  process lock. The account checkpoint pins the journal ID. Each signing
-  attempt saves the exact body before key use and the signed record before
-  outbox delivery. If the outbox still shows a draft, offline evidence
-  export checks the independent journal and can recover the exact signed
-  record. Cancellation checks the same journal. An attempted or legacy
-  stop whose signature is missing requires review. A missing pinned journal
-  leaves recovery incomplete.
-- Report-time draft inventory, the durable plan barrier, journal range
-  coverage and Station verification of complete history still precede
-  recovery publication.
-- Valid retained Station-own stops may be carried unchanged, as may a current
-  manager's. Covers/holds/releases are new signatures. The shared snapshot
-  checker reports consistency only, never complete history or clocks.
-- Routine key rotation uses the separate `host_enc_key_new` op, one persistent
-  pending key, refusal rather than re-sealing on immediate retirement, and an
-  advisory with explicit confirmation before shortening a previous window.
-  Crash replay cannot extend the previous key's 24-hour lifetime. Rotation's
-  host/shared implementation and native UI remain separate work.
-
-All previously requested Atem inputs are supplied and these review questions
-are answered. They must not be reported as unanswered external blockers.
-Package adoption does not implement Station report carriage, complete process
-enumeration, author barriers, production recovery publication or VII.A.
-Shared-host WAIT, #176 hold and disabled delegated activation remain.
 
 ## Exact Portal recovery source
 
@@ -339,202 +224,13 @@ integration authorization as the approval screen, without opening a sign-in
 prompt in the background. These receipts never imply host application.
 
 The production constructor supplies no delegated signing authorization, so
-these controls and retries remain off. This is not the separate all-verifier
-gate for the five new membership actions; that gate also stays off, and
-host-sender Readmit is not implemented by the service-stop UI.
-
-## Native host-sender reviews and verifier authorization
-
-Devices and Security > This Mac opens a separate Host Sending Access window. Its rows come
-from the locally anchored shared device list, including the sending state and
-projects of removed hosts. Removing or replacing a host's key does not readmit it.
-Revoke reviews the exact host and interruption choice (off by default); Readmit
-explains that only newly sent work is accepted and cancelled tasks do not return.
-The view distinguishes a committed device-list entry from receiving-host
-application. Host senders have no Pause/Resume controls.
-
-`RemoteHostSenderReview` uses the shared action builders, publisher and signing
-purposes, without adding a wire format. The account's existing serialized writer
-durably saves the exact review before confirmation and the signature before
-append. Pending reviews exclude other membership writers. Signing checks current
-manager authority and the exact head before and after fresh owner confirmation,
-then checks verifier authorization again at the actual protected-key boundary.
-Neither the ordinary key provider nor a direct identity call can sign the five
-new actions without the additional authorization callback.
-
-A restart or lost append reply resumes the saved publication, reconciling its
-exact entry against the verified chain before sending anything. A signed retry
-reuses its signature. A write that might have committed fences the account writer
-until protected reload. A losing compare-and-swap is archived rather than
-automatically re-signed at another head. Another manager's noninterrupting revoke
-cannot satisfy an interrupting intent; that case requires a fresh review.
-The archive is bounded to 16 losing publications; exhausting it requires review,
-never silent evidence deletion. Complete retention tooling remains open.
-
-`RemoteVerifierSigningGate` is an authorization adapter for an independently
-enumerated account, genesis and exact device-list head. The roster must include
-all active signed-list members and current hosts, at least one Station replica,
-and the caller's complete replica/other-SDK inventory. It cannot establish that
-external inventory's completeness or authenticity itself. Omitting/removing an
-obsolete verifier is not automatic discovery and requires an explicit manager
-decision. The production application does not yet supply this authority.
-
-The shared `required_version` helper is published and adopted through
-`membershipRequiredVersion`; native code no longer duplicates its action/scope
-classification. The actual loaded production core is pinned with that helper.
-Complete roster discovery, authenticated non-host report carriage and lifecycle
-invalidation remain Astation work before a production authorizer can be supplied.
-
-The native service-approval path also keeps new launch/message/notify signatures
-closed while that all-verifier authorizer is absent. Existing host feature
-checks remain necessary but do not establish complete account compatibility.
-For these operations the exact enrollment request is checked before owner
-confirmation, after refreshing membership following confirmation, and again in
-the protected key provider. The provider applies a supplied authorizer to an
-enrollment request as well as the five new membership actions. This reuses the
-existing product consent review; it does not adopt a second production minimum-
-version classifier. Saved signatures still resume delivery without a new
-signature or owner prompt, and existing view/prompt grants remain unchanged.
-
-The next increment adds explicit durable Station-replica rosters, finite
-process reports, fenced account-private HTTP and a native reader/evidence
-adapter: [Station verifier inventory](station-verifier-inventory.md).
-The production participant provider remains unset. This does not establish
-authenticated reports for other native/SDK members or authorize signing.
-
-Each consumer starts unconfirmed. Reports are scoped to fresh connection tokens;
-reconnect, missing inventory, offline status, malformed inventory, lower versions
-and narrower action sets invalidate confirmation. Delayed reports/disconnects
-from retired connections cannot restore or invalidate a newer one. Host reports
-must be taken from the shared-core-authenticated welcome, matching account, head
-and host trust generation. The channel owner must retire that evidence on closure,
-authorization expiry or identity change. Non-host reports require their own
-authenticated source. Nothing is confirmed from presence, release version, cached
-inventories or a host feature flag, and no confirmation survives a process restart.
-
-The gate also checks each host welcome's monotonic authorization deadline at the
-signing boundary, independently of timers or channel-close callbacks. A deferred
-welcome must carry its original receipt time; a future time, an expired welcome
-or deadline overflow cannot confirm the host. Reobserving that connection's
-welcome cannot extend its first deadline, even after a missing report. A new
-authenticated connection needs fresh evidence. This does not discover the roster
-or replace the channel owner's invalidation duties.
-
-The first finite deadline is also retained when the initial welcome arrives too
-late to be accepted. Same-connection replay cannot revive that authorization.
-The default evidence clock is `ContinuousClock`, so system sleep consumes the
-authorization lifetime. Deferred callbacks must capture their receipt timestamp
-with the gate's clock rather than mixing clock origins. These expiry protections
-are merged in #91, main `fbd9c90`, after all six required checks passed.
-
-The native r9 connection and shared channel/router now accept an optional gate
-from the authoritative roster owner. Opening a channel retires the previous
-connection's report before the handshake. Only the shared core's verified welcome
-can supply new host evidence, synchronously before the ready callback. Closure,
-link loss, handshake/read/write failure, authorization expiry and disposal retire
-it. A fence or changed host membership head invalidates evidence before observers
-receive the event; an unchanged head leaves it usable. Late callbacks or closure
-from a retired channel cannot alter its replacement's evidence. A missing or
-unsupported inventory keeps signing off while the ordinary channel remains usable.
-
-This lifecycle plumbing does not enumerate the account, authenticate a Station
-replica/non-host report or supply the production gate. The normal native factory
-still passes no gate. Its roster provider and the remaining account-wide source
-invalidations are required before new-action signing can be enabled. Tests drive
-the adapter with controlled channel events and a real shared-verifier membership
-log. The native adapter regression uses the actual shared-core init and a refused
-accept to verify gate forwarding and failure cleanup. All 298 shared Swift tests
-(one optional skip) and 11 native-channel tests pass, without failures. These tests
-do not constitute a real host handshake or joint-check pass.
-
-All five actions require version 2 and the requested action in every live report.
-The adapter also implements the proposed version-1 rule for service scopes with
-launch/message/notify, including the prospective service's verifier on add. This
-does not change the existing hosted integration enrollment path: migrating it to
-the all-consumer gate still requires actual non-host inventory carriage and joint
-verification. A version number does not substitute for the reported actions.
-
-### Later host interruption
-
-The native connection also carries retained, already-signed host interrupts over
-its authenticated r9 channel. The coordinator supplies only durable signatures
-that still verify against that connection's exact account/genesis/head; unsigned
-reviews, service records, uncertain storage and superseded-manager signatures
-cannot enter this path. The ordinary application supplies this journal source,
-but it returns no records while delegated controls are disabled.
-
-`RemoteControlCarriage` sends missing membership first through the shared SDK's
-typed `sendMembership` method, in pages bounded to 64 entries and 256 KiB. It waits
-for the authenticated head before sending host records. Its `control_records`
-message preserves the saved signed objects and goes through the shared
-`sendJson` reader, feature checks and request/result correlation. Each message is
-bounded to 64 records and 256 KiB, with at most one outstanding call and 256
-retained records. A missing answer closes the channel after 30 seconds.
-
-A pending result or request error retains the exact signature for a later call
-under a new request ID. Applied/duplicate/refused results settle only this
-connection's delivery attempt; reconnect starts again from the durable journal.
-No channel result creates a Station receipt, ACK-ledger evidence or Portal
-report. Even a record already stored at every Station is still eligible for the
-native channel. The coordinator notifies live connections only after its durable
-account operation releases its lock; new records do not wait for another window
-or reconnect. Account/Station changes and retired channels retain the existing
-connection fences. Actual native/Atem carriage remains part of VII.A.
-
-Host Sending Access also provides a separate Interrupt review after a sender has
-been revoked. It selects the latest historical `host_sender_revoke` from the
-anchored device list, including after Readmit or removal of the host key. The
-shared record binds `host:<host_id>` and that exact `revoke_seq`; it has no
-service key, feed, origin or integration fields. The receiving host applies it
-only to tasks admitted before that revoke. New work accepted after Readmit is
-unaffected.
-
-The selected Station reserves the timestamp. The existing protected control
-journal saves the exact unsigned review before confirmation, then the signature
-before delivery. Closing the window or restarting restores the review. A changed
-head, manager demotion, changed account/Station or denied owner authentication
-cannot sign it. A lost receipt or uncertain signature write resumes the exact
-record and signature after protected reload, without reusing an owner approval
-to sign again. Signed pending deliveries use the account's existing background
-retry path, without a Portal revocation request. An unsigned review may be
-cancelled; a signed intent remains retained.
-
-The protected journal and coordinator can deliver a host interrupt to the selected
-Station and up to 63 additional reviewed Stations. Each additional Station uses
-a separate transport with a bearer scoped to its exact origin. The Mac offers
-Portal directory discovery during interrupt preparation. A manager selects
-the destinations for each new record.
-
-The exact sorted destination set is retained before confirmation and displayed
-with the revoke sequence and record ID. A changed review cannot redirect or narrow
-it. One signature is stored before delivery and the exact bytes are sent through
-the existing publication API, without a new wire format. Each Station has an
-independent durable receipt. A missing destination or failed request remains
-pending; a newly configured origin cannot receive an earlier saved review. A lost
-reply retries only the pending destinations with the same signature. An unavailable
-primary does not prevent delivery through another Station: each attempt refreshes
-and verifies membership from that destination against the independently anchored
-chain. Current manager authority and the current roster are rechecked before
-publication. Uncertain receipt writes fence the account writer until reload.
-
-The UI distinguishes every reviewed Station's storage receipt from host application.
-Removed-manager records use the fresh re-sign workflow below; their copies retain
-the original destination set but never inherit its receipts. Ordinary service
-records remain bound to their one Station and cannot use this fanout. This is not
-an account-wide delivery claim: authoritative Station discovery, adding new routes
-to retained intents, native-channel carriage and the real joint checks remain.
-
-The normal app constructor supplies neither new-action inventory authorization
-nor delegated-control authorization. The view is read-only and the new signing
-paths remain OFF. This increment does not implement authoritative non-host roster
-discovery or authoritative Station roster carriage, project/host-key
-signing UI, account-wide re-sign/application alerts or VII.A.
+these controls and retries remain off. This is separate from the
+[device check](station-verifier-inventory.md) for device-list changes.
 
 ### Control activity and signer alerts
 
-Settings -> Devices and Security -> This Mac -> Review Control Activity lists
-this Mac's retained
-service and host stops for the selected Station, including unsigned reviews and
+The Control Activity window, opened from a control reminder, lists this Mac's
+retained service stops for its Station, including unsigned reviews and
 already-stored records. Each row identifies its exact record ID, principal and
 signer. The protected journal survives restart; a storage receipt never removes
 the record from this view. The shared verifier identifies a signed stop whose
@@ -591,8 +287,7 @@ review obligation. The banner opens Control Activity for a new verified review;
 it carries no approval or signing action. Context changes clear the banner.
 
 This is bounded discovery and local notification for the selected Station, not
-complete multi-Station/account-wide discovery or a new APNs payload. Its
-production activation remains tied to the delegated gate and VII.A.
+complete multi-Station/account-wide discovery or a new APNs payload.
 
 ### Retrying retained stops
 
@@ -605,8 +300,8 @@ owner confirmation and never enter this delivery path.
 
 Delivery uses the original bytes and only the destinations retained by the
 confirmed review. Changing selection cannot redirect a service stop to another
-Station or add a new host-interrupt destination. An exact-origin transport uses
-the existing silent account authorization; its origin must match before reading
+Station. An exact-origin transport uses the
+existing silent account authorization; its origin must match before reading
 membership or sending a record. Each destination refreshes the independently
 anchored membership and verifies the retained signature against current manager
 authority. A removed manager leaves a review obligation, never permission to
@@ -621,18 +316,10 @@ delivery update only for their own integration and Station origin.
 
 ### Monitoring retained Stations
 
-Background monitoring also rotates through the authenticated additional Station
-roster and origins already retained in the account's protected control journals
-or accepted server-list reviews. Only reviews for the current genesis count.
-This includes the destinations in a locally signed host interruption, even
-after a restart if the delivery receipt is missing and the destination has
-no local journal yet. An unsigned choice in the interrupt picker adds no
-monitor. Before signing a new service enrollment with launch, message or
-notify, the Mac also requires a reviewed replica roster for each such Station.
-This discovers no new URL from presence, a notification, or a server's claim.
-The union is bounded to 64 origins; exhausting the bound requires review and
-never silently discards a retained destination. The interrupt picker uses the Portal directory for new
-destinations. Background monitoring continues to use its retained origins.
+Background monitoring also rotates through the origins retained in the account's
+protected control journals. It discovers no new URL from presence, a
+notification or a server's claim. The union is bounded to 64 origins; exhausting
+the bound requires review and never silently discards a retained destination.
 
 One origin gets one bounded feed page and status refresh per lifecycle tick.
 Each origin keeps its own cursor and protected journal. Even identical feed IDs
@@ -657,10 +344,6 @@ for another origin cannot dismiss the current banner. Reviewing a secondary
 Station is read-only until the owner selects that Station; monitoring never
 changes the selected relay or routes a signature through another origin.
 
-The existing delegated authorization gate remains required. This adds retained-
-origin monitoring and production token carriage, not a complete account
-directory, signing activation, new APNs payload, or VII.A evidence.
-
 ### Fresh manager review of retained stops
 
 Control Activity can discover other managers' removed-signer stops in the selected
@@ -684,12 +367,11 @@ request a signature or substitute for this evidence.
 The owner selects a stop and reviews a saved copy naming the original and new
 record IDs, current manager, selected Station and exact interruption choice.
 The draft is durable before confirmation. Its fresh UUID v4 and reserved Station
-timestamp preserve the original principal, key, action, reason, integration and
-historical host `revoke_seq`; a host stop still has no service fields. The shared
-verifier checks current authority and the exact membership head before and after
-fresh owner authentication. Denial, a retired account/Station context or a changed
-head produces no signature. An unsigned copy can be cancelled without removing
-the original stop.
+timestamp preserve the original principal, key, action, reason and integration.
+The shared verifier checks current authority and the exact membership head
+before and after fresh owner authentication. Denial, a retired account/Station
+context or a changed head produces no signature. An unsigned copy can be
+cancelled without removing the original stop.
 
 The original signature and its independently approved Portal mirror remain
 retained. The fresh copy has no Portal mirror. Once the replacement is signed,
@@ -769,9 +451,8 @@ Replies for older challenges cannot consume the replacement. A suspended host
 receives its suspension response, and an ownerless connection must prove its
 route within the original deadline.
 
-This requires a host build that accepts the second challenge after native
-authentication. Atem 0.8.6 and the original VII.A test binary answer one
-challenge per relay connection. [Atem and Station agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7273981239)
+The host accepts the second challenge after native authentication.
+[Atem and Station agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7273981239)
 
 ## Station links
 
@@ -786,24 +467,9 @@ Every Station build includes the delegated store. It runs only with the exact
 `STATION_DELEGATED_HOST_WORK=true` runtime setting, a normalized
 `PUBLIC_BASE_URL` and externally maintained
 `STATION_DELEGATED_RECOVERY_GENERATION`.
-New native signing/device-list compatibility gates remain off.
 
-Still required before activation:
+Still open:
 
-- Authoritative replica/non-host verifier inventory carriage, wiring all live
-  inventory invalidations, and complete multi-Station Interrupt routing. The
-  protected per-Station fanout/retry adapter and native route review are implemented.
-  Complete account participant verification is still required. Native-channel carriage
-  from the durable signed journal is implemented with separate channel-only
-  results; its real-host checks remain part of VII.A.
-  Native host-sender
-  Revoke/Readmit reviews, their UI and the inventory authorization adapter are
-  implemented but remain gated, as are the selected-Station host Interrupt flow
-  and the service Revoke/Interrupt journal.
-  Selected-Station activity, bounded discovery of other managers' removed-signer
-  stops and fresh protected re-sign reviews are implemented and gated off.
-  Background discovery and protected in-app reminders now cover the selected
-  Station. Complete account-wide alert discovery remains required.
 - Complete restore/reset tooling: a restored database must never reuse a
   `feed_id`. A reset must reissue a complete latest-state snapshot, including
   native records needing a manager. The present storage UUID is restart-stable;
@@ -815,8 +481,9 @@ Still required before activation:
   preserve required stops, high-water and at least 30 days of records. The
   implementation requirements and recovery sequence are recorded in
   [delegated-station-restore.md](delegated-station-restore.md).
-- Account ownership/mailbox integration and all real Station/native/Atem/Portal joint checks listed
-  in #79. Passing fake-host/isolated tests is not activation evidence.
+- The real Station/native/Atem/Portal joint checks listed in #79, before the Mac's
+  delegated controls are turned on. Passing fake-host/isolated tests is not
+  activation evidence.
 
 ### Android delegated conformance
 
@@ -836,95 +503,6 @@ before adopting one. Portal-side database assertions remain external; this
 runner does not model or claim their success. Full membership-action,
 host-envelope and push verification, complete inventory and the real joint
 checks remain separate requirements before a signing gate may open.
-
-Local Android 16 arm64 emulator validation: all 22 connected tests (including
-the nine delegated tests) and eight JVM unit tests pass without skips; Android
-lint passes. Eight SDK-integrity/tooling tests pass. APK inspection confirms
-all 11 verified delegated fixture files are in the instrumentation APK and none
-are in the application APK. All six required checks passed at `f199a18`; #90 is
-squash-merged as `ccef00f` with an identical tree. These tests do not establish
-real joint behavior or Portal database effects.
-
-## Host Mail Follow-up
-
-Part I (#79) stays first. The owner confirmed that Atem-to-Atem messages will
-use host senders with sealed, signed mail, skipping the Station-integration
-stage for Atem hosts. Astation reviewed and agreed to the H-0 contract at
-Atem PR #168 `527a7c89e647bdaecc16bde5b2ac9f02578108d6`, with no Critical or
-High contract finding. The agreement covers mailbox put/stored/sync/done and
-heads, status forms, result_id, select only in host envelopes, D3's host
-encryption-key signature in the normal verification ceremony under the same
-owner authentication, and D4's first version without a vault directory.
-The exact review is in
-[Atem #120 comment 6903887341](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6903887341).
-
-The shared mailbox wire in [Atem #173](https://github.com/Agora-Build/Atem/pull/173#issuecomment-6919736991)
-is signed off at `ec7ca2a6dd7e960fcf9601c043314131e84883c4` (496 independent
-checker cases pass and applicable exact-head CI is green). H-4/H-5 can proceed.
-It subsequently merged as `7a7cbb81b1c86189b6e00f57f90bce9d6523fad0`, with the
-three agreed readings recorded in documentation at head `6511067`.
-Agreed readings: malformed sealed shape is dropped unanswered; invalid put
-lifetimes get `expired`; deterministic result ID validation follows strict
-plaintext parsing and precedes outbox correlation regardless of sender standing.
-This is source/contract sign-off without SDK adoption. The reference mailbox,
-mailbox-call vectors, Station storage and real VII.B remain follow-ups.
-
-The reference model in [Atem #178](https://github.com/Agora-Build/Atem/pull/178)
-is source-signed-off at `5f7c951`; all eight readings are agreed, as recorded in
-[the original reply](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6930157163).
-The later [#177/#179 receiving-client readings and item-15 extension](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6938206284)
-are also agreed. Reset cursor/dones/pending-position changes commit before
-fetch. Deferred admission or result storage never causes a premature done;
-rewind is permitted, furthest-read state is retained, and deferred results do
-not hold the admission gate. Retained results use their exact fetched bytes and
-the sender's own result reader. Bounded storage follows the documented clock
-and expiry qualifications.
-
-Station's mailbox implementation must serialize pages and heads delivered to
-each verified host association across replicas: within one mailbox history, an
-older queued head cannot follow a newer answered page. Replica notifications
-only trigger a fresh authoritative store read, and history/association must be
-checked at the write boundary. A genuine reset fences obsolete jobs and links;
-it must not be concealed with a maximum of old and new heads. Delayed heads,
-replica switching and reset races require real storage/socket tests. This is an
-agreed implementation obligation, not deployed mailbox evidence.
-
-The required D3 ceremony wire change in Atem #176 remains held until the matching
-native implementation and partial-commit joint tests are ready. It is a separate
-coordinated change, with no compatibility fallback and no signing activation.
-
-### Remaining November 19 readings
-
-[Astation's latest contract response](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7028723996)
-reviews Atem main `e8551409ad2072120ab4218f60dfc58ae5082bcc` (#189). The
-independent shared-vector checker passes 669 cases. The admission, result,
-completion and launch readings are agreed subject to the explicit durable
-staging, authorization, no-disclosure and dispatch fences in that response.
-This is contract review, without adopting that SDK or claiming VII.B.
-
-Two follow-ups remain explicit. Owner-channel query, resolution and interruption
-must support host-selector UUIDv5 tasks with recorded host-sender provenance;
-CLI-only resolution does not meet the mobile requirement. The proposed
-final-head-only project narrowing is not agreed: removing/narrowing permission
-and restoring it before catch-up currently lets old queued work survive, unlike
-the prior per-entry rule. Keep the prior requirement until the owner decides.
-Routine host encryption-key rotation also needs a separate reviewed operation;
-get is not rotation, and unsupported in-place re-verification is not a substitute.
-
-The isolated VII.A artifact is already built: `bin/atem.3cc0cc9`, SHA-256
-`47002a5871d9378e67df2254412042b5361d357fe4c009212e8e0c58b2db1c47`.
-The owner's decision to wait before switching the shared host still applies.
-The response specifies disposable service-principal cases, native-manager cases,
-scripted-profile coverage and the separate real Codex and local/LAN checks.
-Astation must publish exact readiness/builds and a run sheet before requesting
-that joint slot. No runtime, pairing or credential-agent change is authorized
-by these agreements.
-
-Next, build the Station host-mail mailbox (reuse enrollment mailbox
-storage only where the authority/retention semantics actually fit), native
-project/host-key signing and host-sender Revoke/Readmit, and the complete verifier
-inventory check before new signed actions. VII.B follows VII.A. None of this
-authorizes new signing or displaces the remaining Part I implementation.
 
 ## Pairing Test Scope
 
@@ -951,26 +529,3 @@ binding, lifecycle concurrency and expiry, historical coverage, HTTP retries,
 failed stop/marker commits and explicit one-shot resumption. Outcome tests of the
 shared SDK cover all four pages, failure/timeout recovery, stale confirmation and
 late scan/query races, and explicit receipt confirmation.
-
-Recovery-fence validation: default relay 604 passed/145 ignored; combined
-`host-work-api,delegated-host-work` 611 passed/166 ignored; all isolated Postgres
-tests in that combined build 97 passed, including all 19 delegated Postgres
-tests. The default Postgres build passes 76 tests. The existing background-poll
-test now asserts its readiness reason for both hosted build-gate states.
-The actual operator binary passes isolated status/fence, generation increase,
-stale-generation refusal and invalid-configuration checks without creating a
-feed. These results do not establish complete snapshot recovery or VII.A.
-
-The working branch's exact commands/results are recorded in its PR. Real
-protected owner ceremonies and native local transport remain joint checks.
-
-The native fanout adapter passes the full shared Swift suite (287 executed,
-one optional skip, zero failures) and all 102 recovery-coordinator tests. Added
-cases exercise two real HTTP transports with separate origin credentials and a
-wrong-record receipt, independent receipts, exact lost-reply/restart retry,
-primary outage, an absent or changed roster, a mislabeled transport, manager
-demotion at a destination, uncertain receipt writes and re-sign destination
-preservation. A selected-Station application report cannot hide a removed-manager
-warning while another destination's host application is unconfirmed, even when
-that Station stored the record. These are isolated adapter tests, not VII.A/VII.B evidence or
-authoritative Station-inventory coverage.
