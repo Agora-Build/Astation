@@ -3212,7 +3212,14 @@ async fn handle_ws(
                                 flush_writer = true;
                                 break;
                             }
-                            Ok(Err(crate::remote_api::recovery::HostRouteError::Refused(refusal))) => {
+                            Ok(Err(crate::remote_api::recovery::HostRouteError::Removed(refusal, removal))) if !carrier_a => {
+                                local.send(&connection_id, refusal.to_string());
+                                removal.serve(&local, &connection_id, &mut ws_stream, &mut reader_close).await;
+                                flush_writer = true;
+                                break;
+                            }
+                            Ok(Err(crate::remote_api::recovery::HostRouteError::Refused(refusal)
+                                | crate::remote_api::recovery::HostRouteError::Removed(refusal, _))) => {
                                 if !carrier_a {
                                     local.send(&connection_id, refusal.to_string());
                                     flush_writer = true;

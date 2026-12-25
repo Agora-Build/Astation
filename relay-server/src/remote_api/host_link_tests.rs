@@ -7,7 +7,7 @@ use crate::{
         ConnRef, StoreError,
     },
     relay::{
-        tests::{spawn_relay, TestSocket},
+        tests::{next_client_json, send_json, spawn_relay, TestSocket},
         HubParts, HOST_COPY_PROBE_WAIT,
     },
     remote_api::{
@@ -848,6 +848,50 @@ async fn postgres_host_copy_an_ordinary_reconnect_does_not_mark_the_host() {
     assert!(!marked(app, list).await);
     s.done().await;
     closes(current).await;
+    server.abort();
+}
+
+/// The link a removed host may still read its removal on (`removed_host.rs`).
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_link_and_copy_know_nothing_of_a_removed_hosts_link() {
+    let s = station().await;
+    let (base, server) = spawn_relay(s.state.clone()).await;
+    let list = s.genesis.as_str();
+    // The link it had as a host still answers pings: another route of the host would mark a copy.
+    let earlier = running(s.proved(&base, "203.0.113.7").await);
+    let removed = s.state.recovery.append_test_entry(list, "alice", s.f.remove_host(), s.f.log.head()).await;
+    assert_eq!(removed, StatusCode::OK);
+    let rows = || async {
+        let link: (String, Option<Vec<u8>>, bool) =
+            sqlx::query_as("SELECT link, link_network, copies FROM station_host_links")
+                .fetch_one(&s.db.pool)
+                .await
+                .unwrap();
+        let root: Value = sqlx::query_scalar("SELECT state FROM remote_recovery_roots")
+            .fetch_one(&s.db.pool)
+            .await
+            .unwrap();
+        (link, root)
+    };
+    let before = rows().await;
+
+    let mut host = connect_from(&base, Some("198.51.100.9")).await;
+    let challenge = next_client_json(&mut host).await.to_string();
+    let challenge = HostChallenge::parse(challenge.as_bytes()).unwrap();
+    let proof = proof(&s.f.keys, &s.f.host_key, &s.f.log, &challenge, "host-a");
+    send_json(&mut host, proof).await;
+    assert_eq!(next_client_json(&mut host).await["code"], "unknown_host");
+    tokio::time::sleep(HOST_COPY_PROBE_WAIT + Duration::from_millis(500)).await;
+    send_json(&mut host, json!({"type":"relay","op":"membership_fetch","after":0})).await;
+    let page = next_client_json(&mut host).await;
+    assert_eq!(page["head"]["seq"], s.f.log.head().seq + 1);
+    assert_eq!(rows().await, before);
+    let uri = format!("/api/remote/v1/hosts/presence?genesis={list}");
+    let (_, presence) = call(&s.app, Method::GET, &uri, Some("Bearer alice"), &[], None).await;
+    assert_eq!(presence, json!({"connected": [], "copies": []}));
+    s.done().await;
+    closes(earlier).await;
     server.abort();
 }
 
