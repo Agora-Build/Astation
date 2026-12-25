@@ -259,9 +259,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             presenceJob?.cancel()
             presenceJob = null
             presence = scope to MobileHostPresence(read = {
-                active.hostPresence(owner, genesis) {
-                    foreground && account === active && active.subject == owner && deviceListGenesis == genesis
-                }
+                fun current() = foreground && account === active && active.subject == owner && deviceListGenesis == genesis
+                val answer = active.hostPresence(owner, genesis, ::current)
+                if (managesList) accountScope.launch { if (current()) custody.secondCopies(answer.copies) }
+                answer.connected
             }, now = android.os.SystemClock::elapsedRealtime, changed = { revision++; events?.success(snapshot()) })
         }
         updatePresencePolling()
@@ -673,6 +674,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
+            "hostLock", "lockHost", "endHostSessions", "unlockHost", "denyHostUnlock", "setAutomaticUnlock" -> hostLock(call, result)
             "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval" -> {
                 val host = call.argument<String>("host")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || host == null || host.toByteArray().size > 128) {
@@ -907,6 +909,43 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    /** A host's lock, on its page. */
+    private fun hostLock(call: MethodCall, result: MethodChannel.Result) {
+        val host = call.argument<String>("host")
+        fun current() = foreground && managesList && custodyScope() != null && call.argument<String>("context") == contextId &&
+            call.argument<String>("account") == account?.subject
+        if (!current() || host == null || host !in hostDirectory) {
+            result.error("context_changed", "Open the page again.", null); return
+        }
+        accountScope.launch {
+            try {
+                when (call.method) {
+                    "hostLock" -> { result.success(custody.hostLock(host)); return@launch }
+                    // End Now is a lock by hand: no call ends one session's unlock alone.
+                    "lockHost", "endHostSessions" -> custody.lockHost(host)
+                    "unlockHost" -> {
+                        val reason = requireNotNull(call.argument<String>("reason"))
+                        if (call.argument<String>("session") != null) throw MobileHostLocks.unsupported()
+                        custody.unlockHost(host, reason)
+                    }
+                    "denyHostUnlock" -> custody.denyHostUnlock(host, requireNotNull(call.argument<String>("request")))
+                    else -> {
+                        val on = requireNotNull(call.argument<Boolean>("on"))
+                        val reason = call.argument<String>("reason")
+                        custody.setAutomaticUnlock(host, on) {
+                            current() && confirmOwner("Unlock automatically", requireNotNull(reason)) && current()
+                        }
+                    }
+                }
+                result.success(null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                val (code, message) = MobileHostLocks.failure(error)
+                result.error(code, message, null)
+            }
+        }
+    }
+
     private fun custodyScope(): MobileCustody.Scope? {
         val active = account ?: return null
         val scope = custodyKnown ?: return null
@@ -1027,7 +1066,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 check(current())
                 val channel = MobileCustodyChannel(relay, client, info.head)
-                events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features))
+                events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.json))
                 accountScope.launch { channel.serve(receivedAt + info.authorizationMsLeft.toLong(), events) }
                 return channel
             } catch (failure: Exception) {
@@ -1041,6 +1080,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             agentWorkspace?.takeIf { it.host == host && it.welcomed }?.hostName ?: hostNames.get(host)
 
         override suspend fun authenticate(reason: String) = foreground && confirmOwner("Approve unlock", reason)
+
+        override fun inFront() = foreground
+
+        override suspend fun signHostLock(scope: MobileCustody.Scope, request: uniffi.atem_client_ffi.SignRequest,
+            log: uniffi.atem_client_ffi.MembershipLog, confirmed: Boolean): ByteArray =
+            withManager(scope, requireNotNull(account)) { _, identity ->
+                if (!foreground) throw MobileDeviceIdentityFailure("context_changed")
+                identity.signHostLock(request, log, confirmed)
+            }
+
+        override fun sendHostLock(host: String, message: String) {
+            agentWorkspace?.takeIf { it.host == host }?.sendHostLock(message)
+        }
 
         override suspend fun revoke(host: String, generation: ULong): Boolean {
             val (scope, active) = scoped()
@@ -1267,7 +1319,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, ::current) { publish() }
+        workspace = MobileAgentWorkspace(owner, host, trust, ::current, { message ->
+            accountScope.launch { custody.credReported(host, message) }
+        }) { publish() }
         agentWorkspace = workspace
         publish()
         agentJob = accountScope.launch {
@@ -2355,7 +2409,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                             val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                             val pairing = MobileHostPairing(active, owner, identity, manager, custody.keyController::pairingItems,
-                                credentials, ::current)
+                                credentials, clearLock = { host ->
+                                    // Approved with the pairing. One that can't be cleared leaves the host locked, as its page shows.
+                                    try {
+                                        manager.custodyMembership(refresh = false, ::current).use { log ->
+                                            custody.clearPairedLock(host, log) { request, _, confirmed ->
+                                                check(current() && foreground)
+                                                identity.signHostLock(request, log, confirmed)
+                                            }
+                                        }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                    catch (_: Exception) {}
+                                }, ::current)
                             paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                                 waiting.setMessage("Waiting for the host's safety code…")
                                 dialog("Pair with $name?", "Atem host: $id", "Continue")
@@ -2384,6 +2449,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 paired?.let { joined ->
                     val host = requireNotNull(joined.paired).host
                     startHome(active, owner, homeHosts + host, joined)
+                    custody.hostPaired(host)
                 }
                 refreshHosts()
             }

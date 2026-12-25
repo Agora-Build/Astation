@@ -13,7 +13,8 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** The Station's credential routes on the JVM (the cases of native-remote's RemoteCredentialHTTPTests), against a loopback socket. */
+/** The Station's credential routes on the JVM (the cases of native-remote's RemoteCredentialHTTPTests), and the host lock's,
+ * against a loopback socket. */
 class MobileCredentialHTTPTest {
     private val genesis = "ab".repeat(32)
     private val scope = "cd".repeat(32)
@@ -239,5 +240,68 @@ class MobileCredentialHTTPTest {
             assertEquals("POST", station.calls.last().method)
             assertEquals("/api/remote/v1/logs/$genesis/cred/grants", station.calls.last().target)
         }
+    }
+
+    // The host lock (designs/projects/host-lock-station.md)
+
+    private val lock = MobileCredentialSigned("statement".toByteArray(), ByteArray(64) { 7 })
+    private val lockRoute = "/api/remote/v1/logs/$genesis/hosts/dev-1/lock"
+
+    private fun <T> custody(answer: (Call) -> Pair<Int, String>, block: suspend (MobileCustodyStation) -> T): Pair<Result<T>, List<Call>> =
+        Station(answer).use { station ->
+            val custody = MobileCustodyStation(station.origin.replace("ws://", "http://").removeSuffix("/ws")) { "test-account-token" }
+            runBlocking { runCatching { block(custody) } } to station.calls.toList()
+        }
+
+    @Test fun aHostsLockIsReadAndStoredOnItsRoute() {
+        val (read, reads) = custody({ 200 to JSONObject().put("lock", signed).toString() }) { it.hostLock(genesis, "dev-1") }
+        assertEquals("statement", String(requireNotNull(read.getOrThrow()).statement))
+        assertEquals("GET $lockRoute", "${reads.single().method} ${reads.single().target}")
+        assertEquals("Bearer test-account-token", reads.single().headers["authorization"])
+        assertNull(custody({ 200 to """{"lock":null}""" }) { it.hostLock(genesis, "dev-1") }.first.getOrThrow())
+
+        val (stored, stores) = custody({ 200 to """{"counter":3}""" }) { it.storeHostLock(genesis, "dev-1", lock) }
+        assertEquals(MobileHostLockStore.Stored(3uL), stored.getOrThrow())
+        assertEquals("PUT $lockRoute", "${stores.single().method} ${stores.single().target}")
+        val sent = MobileCredentialSigned.parse(JSONObject(String(stores.single().body)))
+        assertArrayEquals(lock.statement, sent.statement)
+        assertArrayEquals(lock.signature, sent.signature)
+    }
+
+    @Test fun aLockConflictCarriesWhatTheStationHolds() {
+        val conflict = """{"error":{"code":"lock_conflict"},"lock":"""
+        val held = custody({ 409 to "$conflict$signed}" }) { it.storeHostLock(genesis, "dev-1", lock) }.first.getOrThrow()
+        assertEquals("statement", String(requireNotNull((held as MobileHostLockStore.Conflict).lock).statement))
+        val none = custody({ 409 to "${conflict}null}" }) { it.storeHostLock(genesis, "dev-1", lock) }.first.getOrThrow()
+        assertNull((none as MobileHostLockStore.Conflict).lock)
+
+        for ((status, body) in listOf(409 to """{"error":{"code":"lock_conflict"}}""", 409 to """{"error":{"code":"other"},"lock":null}""",
+            403 to """{"error":{"code":"lock_refused"}}""", 503 to """{"error":{"code":"lock_unavailable"}}""", 200 to "{}",
+            200 to """{"counter":"3"}""", 200 to """{"counter":3,"lock":null}""")) {
+            assertTrue(body, custody({ status to body }) { it.storeHostLock(genesis, "dev-1", lock) }.first.isFailure)
+        }
+        for (body in listOf("{}", """{"lock":"x"}""", """{"lock":{"statement":"c3Q="}}""", """{"lock":null,"copies":false}"""))
+            assertTrue(body, custody({ 200 to body }) { it.hostLock(genesis, "dev-1") }.first.isFailure)
+    }
+
+    @Test fun anUnlockIsReportedWithTheChallengesProofAndNoBody() {
+        val challenge = "C".repeat(43)
+        val signature = ByteArray(64) { 0xfb.toByte() }
+        val (reported, calls) = custody({ 204 to "" }) { it.unlocked(genesis, "dev-1", "dev-phone", challenge, signature) }
+        reported.getOrThrow()
+        val call = calls.single()
+        assertEquals("POST /api/remote/v1/logs/$genesis/hosts/dev-1/custody/dev-phone/unlocked", "${call.method} ${call.target}")
+        assertEquals(0, call.body.size)
+        assertEquals(challenge, call.headers["astation-custody-challenge"])
+        assertEquals("the proof is base64url without padding", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(signature),
+            call.headers["astation-custody-signature"])
+
+        val absent = custody({ 409 to """{"error":{"code":"host_not_connected"}}""" }) {
+            it.unlocked(genesis, "dev-1", "dev-phone", challenge, signature)
+        }.first.exceptionOrNull()
+        assertEquals("host_not_connected", (absent as MobileCustodyStationFailure).code)
+        assertTrue("only 204 says it", custody({ 200 to "{}" }) {
+            it.unlocked(genesis, "dev-1", "dev-phone", challenge, signature)
+        }.first.isFailure)
     }
 }

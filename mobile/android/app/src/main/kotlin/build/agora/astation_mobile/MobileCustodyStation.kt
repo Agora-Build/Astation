@@ -1,6 +1,6 @@
 package build.agora.astation_mobile
 
-import android.util.Base64
+import com.google.crypto.tink.subtle.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -10,6 +10,7 @@ import uniffi.atem_client_ffi.UnlockDeniedCode
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.custodyReadLabel
 import uniffi.atem_client_ffi.encodeFields
+import uniffi.atem_client_ffi.hostUnlockedLabel
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -25,10 +26,23 @@ internal interface MobileCustodyStationApi {
     suspend fun messageHints(genesis: String, device: String): List<String>
     /** K rotation v2's `key_needed` hints for this custodian. */
     suspend fun keyHints(genesis: String, device: String): List<String>
+    /** [host]'s newest lock statement, unchecked; null when it has none (designs/projects/host-lock-station.md). */
+    suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned?
+    suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore
+    /** Records the network of [host]'s link: this device's grant opened it, or this device just paired it. */
+    suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray)
 }
 
-internal class MobileCustodyStationFailure(val status: Int, val code: String) : IOException("The Station refused ($status${
-    if (code.isEmpty()) "" else ", $code"}).")
+/** What the Station did with a host's lock statement. */
+internal sealed class MobileHostLockStore {
+    data class Stored(val counter: ULong) : MobileHostLockStore()
+    /** Its counter isn't one above that of [lock], which the Station holds. */
+    class Conflict(val lock: MobileCredentialSigned?) : MobileHostLockStore()
+}
+
+/** [body] is the refusal's own reply, for a call that needs more of it than its code. */
+internal class MobileCustodyStationFailure(val status: Int, val code: String, val body: String = "") :
+    IOException("The Station refused ($status${if (code.isEmpty()) "" else ", $code"}).")
 
 internal class MobileCustodyStation(private val station: String, private val token: suspend () -> String) : MobileCustodyStationApi,
     MobileKeyStation {
@@ -48,14 +62,40 @@ internal class MobileCustodyStation(private val station: String, private val tok
     }
 
     override suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray): String? {
-        require(signature.size == 64)
         return try {
-            call(url(genesis, "hosts", host, "custody", device), "GET", null, MAXIMUM_COPY, mapOf(
-                "Astation-Custody-Challenge" to challenge,
-                "Astation-Custody-Signature" to Base64.encodeToString(signature, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)))
+            call(url(genesis, "hosts", host, "custody", device), "GET", null, MAXIMUM_COPY, proof(challenge, signature))
         } catch (refused: MobileCustodyStationFailure) {
             if (refused.status == 404 && refused.code == "custody_not_found") null else throw refused
         }
+    }
+
+    override suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) {
+        call(url(genesis, "hosts", host, "custody", device, "unlocked"), "POST", null, 4096, proof(challenge, signature), expected = 204)
+    }
+
+    private fun proof(challenge: String, signature: ByteArray): Map<String, String> {
+        require(signature.size == 64)
+        return mapOf("Astation-Custody-Challenge" to challenge,
+            "Astation-Custody-Signature" to Base64.encodeToString(signature, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP))
+    }
+
+    override suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned? =
+        lock(JSONObject(call(url(genesis, "hosts", host, "lock"), "GET", null, MAXIMUM_LOCK)), setOf("lock"))
+
+    override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore = try {
+        val reply = JSONObject(call(url(genesis, "hosts", host, "lock"), "PUT",
+            MobileCredentialWire.encode(lock.wire).toString(Charsets.UTF_8), MAXIMUM_LOCK))
+        val counter = MobileCredentialWire.counter(reply.opt("counter"))
+        if (reply.length() != 1 || counter == null) throw IOException("The Station's host lock is invalid.")
+        MobileHostLockStore.Stored(counter)
+    } catch (refused: MobileCustodyStationFailure) {
+        if (refused.status != 409 || refused.code != "lock_conflict") throw refused
+        MobileHostLockStore.Conflict(lock(JSONObject(refused.body), setOf("error", "lock")))
+    }
+
+    private fun lock(reply: JSONObject, names: Set<String>): MobileCredentialSigned? {
+        if (MobileCredentialWire.names(reply) != names) throw IOException("The Station's host lock is invalid.")
+        return if (reply.isNull("lock")) null else MobileCredentialSigned.parse(reply.get("lock"))
     }
 
     override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
@@ -92,7 +132,8 @@ internal class MobileCustodyStation(private val station: String, private val tok
         }
     }
 
-    private suspend fun call(url: String, method: String, body: String?, limit: Int, headers: Map<String, String> = emptyMap()): String {
+    private suspend fun call(url: String, method: String, body: String?, limit: Int, headers: Map<String, String> = emptyMap(),
+        expected: Int = 200): String {
         val access = token()
         require(access.isNotEmpty() && access.all { it.code in 0x21..0x7e })
         return withContext(Dispatchers.IO) {
@@ -124,10 +165,10 @@ internal class MobileCustodyStation(private val station: String, private val tok
                     output.toByteArray()
                 } ?: ByteArray(0)
                 val text = MobileTokenValidator.utf8(bytes)
-                if (status != 200) {
+                if (status != expected) {
                     val code = runCatching { JSONObject(text).optJSONObject("error")?.optString("code").orEmpty() }.getOrDefault("")
                         .filter { it == '_' || it.isLetterOrDigit() && it.code < 128 }.take(64)
-                    throw MobileCustodyStationFailure(status, code)
+                    throw MobileCustodyStationFailure(status, code, text)
                 }
                 text
             } finally { connection.disconnect() }
@@ -137,14 +178,15 @@ internal class MobileCustodyStation(private val station: String, private val tok
     companion object {
         const val MAXIMUM_COPY = 65_536
         const val MAXIMUM_HINTS = 1 shl 20
+        const val MAXIMUM_LOCK = 16_384
     }
 }
 
 internal object MobileCustodyRead {
-    /** `enc(["astation-custody-read-v1", jcs({challenge, device_id, genesis_hash, host_id})])`. */
-    fun input(challenge: String, device: String, genesis: String, host: String): ByteArray {
+    /** `enc([label, jcs({challenge, device_id, genesis_hash, host_id})])`: a read's label, or that of [unlocked]. */
+    fun input(challenge: String, device: String, genesis: String, host: String, label: String = custodyReadLabel()): ByteArray {
         val body = JSONObject().put("challenge", challenge).put("device_id", device).put("genesis_hash", genesis).put("host_id", host)
-        return encodeFields(listOf(custodyReadLabel().toByteArray(Charsets.UTF_8), canonicalJson(body.toString()).toByteArray(Charsets.UTF_8)))
+        return encodeFields(listOf(label.toByteArray(Charsets.UTF_8), canonicalJson(body.toString()).toByteArray(Charsets.UTF_8)))
     }
 
     /** Reads `device`'s copy of `host` with a fresh challenge. `sign` is the routine `auth_key` signature, raw low S. */
@@ -153,6 +195,13 @@ internal object MobileCustodyRead {
         val challenge = station.challenge(genesis, device)
         val signature = sign(input(challenge, device, genesis, host))
         return station.copy(genesis, host, device, challenge, signature)
+    }
+
+    /** Reports that [host] accepted an unlock, signed as a read is under its own label (`astation-host-unlocked-v1`). */
+    suspend fun unlocked(station: MobileCustodyStationApi, genesis: String, host: String, device: String,
+        sign: suspend (ByteArray) -> ByteArray) {
+        val challenge = station.challenge(genesis, device)
+        station.unlocked(genesis, host, device, challenge, sign(input(challenge, device, genesis, host, hostUnlockedLabel())))
     }
 }
 
