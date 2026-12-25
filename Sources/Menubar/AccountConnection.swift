@@ -1,4 +1,4 @@
-import AtemClient
+import AstationRemote
 import Foundation
 
 /// One of Atem's four scopes. What a connection brings can be used in several; a credential, a fact or a vault is in one.
@@ -77,28 +77,16 @@ struct AccountConnection: Equatable, Identifiable {
     var revision: String?
 
     /// Atem's rule for a service's name: 1 to 32 letters, digits, spaces, `.`, `_` or `-`, with a letter or digit at each end.
-    static func isService(_ name: String) -> Bool {
-        name.wholeMatch(of: #/[A-Za-z0-9]([A-Za-z0-9 ._\-]{0,30}[A-Za-z0-9])?/#) != nil
-    }
+    static func isService(_ name: String) -> Bool { RemoteAccountConnection.isService(name) }
 
     /// Service names that differ only in ASCII case are one to Atem, as references are.
-    static func sameService(_ one: String, _ other: String) -> Bool { one.lowercased() == other.lowercased() }
+    static func sameService(_ one: String, _ other: String) -> Bool { RemoteAccountConnection.sameService(one, other) }
 
     /// Atem's reference to an item, `Service:name`. nil when the service or the item's name can't be part of one.
-    func ref(_ item: Item) -> String? {
-        guard Self.isService(service),
-              let name = displayNameCheck(input: item.name.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
-        else { return nil }
-        return "\(service):\(name)"
-    }
+    func ref(_ item: Item) -> String? { RemoteAccountConnection.reference(service: service, name: item.name) }
 
     /// The items Atem can refer to. References that differ only in ASCII case are one to Atem, so the first keeps it.
-    var nameable: Set<String> {
-        var taken: Set<String> = []
-        return Set(items.filter { item in
-            ref(item).map { taken.insert(String($0.map { $0.isASCII ? Character($0.lowercased()) : $0 })).inserted } ?? false
-        }.map(\.id))
-    }
+    var nameable: Set<String> { RemoteAccountConnection.nameable(service: service, items: items.map { ($0.id, $0.name) }) }
 
     /// What Atem can see: what is ticked, of the items it can refer to.
     private var visible: Set<String> {
