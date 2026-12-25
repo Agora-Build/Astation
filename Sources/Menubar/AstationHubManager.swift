@@ -2603,8 +2603,13 @@ class AstationHubManager: ObservableObject {
             }?.items
         }
     }
-    /// `activity_changed` from a host, for the `ActivityModel` that reads it.
-    @MainActor var activityChanged: ((ActivityEntry, _ host: String) -> Void)?
+    /// The hosts it reaches now.
+    @MainActor var activityHosts: Set<String> {
+        Set(r9Connections.values.filter { $0.isCurrent && $0.context.account == e2eDataAccount && $0.items != nil }
+            .map(\.context.device))
+    }
+    /// Each `activity_changed`, with the host it came from.
+    let activityChanges = PassthroughSubject<(entry: ActivityEntry, host: String), Never>()
 
     @MainActor func canReviewHostOutcomes(for clientID: String) -> Bool {
         guard let client = nativeSessionClients[clientID] else { return false }
@@ -2886,7 +2891,7 @@ class AstationHubManager: ObservableObject {
                     }
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
-                    self.activityChanged?(ActivityEntry(entry), context.device)
+                    self.activityChanges.send((ActivityEntry(entry), context.device))
                 }, transport: StationHostSessions.host(clientID: context.route.clientId) != nil ? .relay : nil,
                 generation: generation)
             r9Connections[context.route.clientId] = link

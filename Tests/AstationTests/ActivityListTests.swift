@@ -171,6 +171,13 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(entry(kind: .message, to: nil).route(name: name), "Truck → Astation")
     }
 
+    func testAProjectsPageNamesItsHostsAndTheOwnersDevicesAsAstation() {
+        let names = ["host:truck": "Truck"]
+        XCTAssertEqual(entry().route { ProjectActivityView.name($0, names: names) }, "Truck → genie")
+        XCTAssertEqual(entry(from: "member:mac-1", to: "truck").route { ProjectActivityView.name($0, names: names) }, "Astation → Truck")
+        XCTAssertEqual(ProjectActivityView.name("service:ci", names: names), "service:ci")
+    }
+
     func testTheBarShowsAMessagesFourStepsAndATasksSix() {
         let message = entry(kind: .message, status: .delivered, reason: "agent not ready", n: 1)
         XCTAssertEqual(message.steps, [.sent, .relayed, .delivered, .consumed])

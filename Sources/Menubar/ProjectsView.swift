@@ -30,6 +30,8 @@ struct ProjectsPage: View {
 
     var body: some View {
         ProjectsView(projects: projects, hosts: hosts, unread: unread, saving: saving, connections: connections, items: items,
+            activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
+                changes: hubManager.activityChanges.eraseToAnyPublisher()),
             showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
     }
@@ -88,6 +90,7 @@ struct ProjectsView: View {
     let saving: ProjectSaving
     var connections: [AccountConnection] = []
     let items: ScopedItemStore
+    let activity: ActivitySource
     /// Opens the Agents window, at a host when one is given.
     var showAgents: (String?) -> Void = { _ in }
     var showConnections: () -> Void = {}
@@ -111,13 +114,14 @@ struct ProjectsView: View {
 
     private enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview", credentials = "Credentials", memory = "Memory", vault = "Vault"
+        case activity = "Activity"
 
         var id: Self { self }
 
-        /// What the tab lists. Overview has the hosts, messaging and repos.
+        /// What the tab lists by scope. Overview has the hosts, messaging and repos.
         var kind: ScopedItem.Kind? {
             switch self {
-            case .overview: return nil
+            case .overview, .activity: return nil
             case .credentials: return .credential
             case .memory: return .fact
             case .vault: return .vault
@@ -233,6 +237,10 @@ struct ProjectsView: View {
                     ScopedItemsView(kind: kind, project: project, projects: projects, hosts: hosts, connections: connections,
                         store: items, showConnections: showConnections)
                         .id(project.id + tab.rawValue)
+                } else if tab == .activity {
+                    ProjectActivityView(project: project, hosts: hosts, source: activity)
+                        // The list is of one project and its saved hosts.
+                        .id(project.hosts.reduce(project.id) { $0 + " " + $1 })
                 } else {
                     hostsSection(project, ticked)
                     section("Messaging") { messagingBox(project, ticked) }
