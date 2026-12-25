@@ -1,5 +1,8 @@
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/account_widgets.dart'
+    show AccountPill, changedElsewhere;
 import 'package:astation_mobile/src/device_access.dart';
+import 'package:astation_mobile/src/gateway.dart' show GatewayFailure;
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,12 +57,77 @@ class _Gateway extends ManagerGateway {
   @override
   Future<void> takeManagerKeys(String context, String account) async =>
       calls.add('keys');
+
+  /// Why the next change to a device fails.
+  String? refuse;
+
+  Future<void> _change(String call) async {
+    calls.add(call);
+    if (refuse case final reason?) {
+      throw GatewayFailure('device_decision', reason);
+    }
+  }
+
   @override
   Future<void> removeTrustedDevice(
     String context,
     String account,
     TrustedDevice device,
-  ) async => calls.add('remove ${device.device}');
+  ) => _change('remove ${device.device}');
+  @override
+  Future<void> changeDeviceRole(
+    String context,
+    String account,
+    TrustedDevice device,
+    TrustedDeviceRole role,
+    bool allow,
+  ) => _change('role ${role.name} $allow');
+  @override
+  Future<void> reviewManagerRequests(
+    String context,
+    String account, {
+    String? request,
+  }) async => calls.add('review $request');
+}
+
+TrustedDevice _listed(
+  List<String> roles, {
+  String id = _mac,
+  String name = 'Truck',
+  bool online = false,
+  DateTime? lastSeen,
+}) => TrustedDevice(
+  '1' * 64,
+  '2' * 64,
+  id,
+  ['view', ...roles],
+  name: name,
+  online: online,
+  lastSeen: lastSeen,
+);
+
+final _row = find.byKey(const ValueKey('device-$_mac'));
+final _sheet = find.byType(BottomSheet);
+
+/// Taps the device's row, which opens its sheet.
+Future<void> _open(WidgetTester tester) async {
+  await tester.tap(_row);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tapIn(WidgetTester tester, String text) async {
+  await tester.tap(_in(_sheet, text));
+  await tester.pumpAndSettle();
+}
+
+/// Taps [button], which closes the sheet and drops in a note saying [note].
+Future<void> _noted(WidgetTester tester, String button, String note) async {
+  await tester.tap(_in(_sheet, button));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  expect(find.text(note), findsOneWidget);
+  await tester.pumpAndSettle(const Duration(seconds: 5));
+  expect(_sheet, findsNothing);
 }
 
 Finder _in(Finder of, String text) =>
@@ -85,6 +153,11 @@ void main() {
 
     await openSecurity(tester);
     final card = find.byKey(ValueKey('manager-request-$id'));
+    expect(_in(card, 'Hai Pixel asks to be a manager'), findsOneWidget);
+    expect(_in(card, 'Type the code it shows to approve it.'), findsOneWidget);
+    await tester.tap(_in(card, 'Review'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['review $id']);
     expect(
       tester.getTopLeft(card).dy,
       lessThan(
@@ -130,69 +203,261 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('a device opens in place to change or remove it', (tester) async {
+  testWidgets('a device opens its sheet, where its access is changed', (
+    tester,
+  ) async {
+    final gateway = _Gateway()
+      ..devices = [
+        _listed(['control'], online: true),
+      ];
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester);
+    expect(_in(_row, 'Can control agents'), findsOneWidget);
+    await _open(tester);
+    expect(_in(_sheet, 'Truck'), findsOneWidget);
+    expect(_in(_sheet, 'Online'), findsOneWidget);
+    expect(find.text(_mac), findsNothing);
+    for (final text in [
+      'View only',
+      'Reads chats only',
+      'Can control agents',
+      'Chats with agents and answers approvals',
+      'Manager',
+      'Also changes devices, hosts, projects and credentials',
+    ]) {
+      expect(_in(_sheet, text), findsOneWidget, reason: text);
+    }
+
+    // The access it has: nothing to sign.
+    await _tapIn(tester, 'Save access');
+    expect(_sheet, findsNothing);
+    expect(gateway.calls, isEmpty);
+
+    await _open(tester);
+    await _tapIn(tester, 'View only');
+    expect(gateway.calls, isEmpty);
+    await _noted(tester, 'Save access', 'Truck: view only.');
+    expect(gateway.calls, ['role control false']);
+    await gateway.dispose();
+  });
+
+  testWidgets('a failed change stays on the sheet', (tester) async {
+    final gateway = _Gateway()
+      ..devices = [_listed([])]
+      ..refuse = 'Device access change cancelled.';
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester);
+    await _open(tester);
+    await _tapIn(tester, 'Can control agents');
+    await _tapIn(tester, 'Save access');
+    expect(gateway.calls, ['role control true']);
+    expect(_in(_sheet, 'Device access change cancelled.'), findsOneWidget);
+    // Only there, not on the page too.
+    expect(controllerOf(tester).error, isNull);
+
+    gateway.refuse = null;
+    await _noted(tester, 'Remove device', 'Truck removed.');
+    expect(gateway.calls, ['role control true', 'remove $_mac']);
+    await gateway.dispose();
+  });
+
+  testWidgets('a manager is offered only the access one signed change gives', (
+    tester,
+  ) async {
     final gateway = _Gateway();
     await launch(tester, gateway, 'account');
     await openSecurity(tester);
-    expect(find.byType(SwitchListTile), findsNothing);
-    final row = find.byKey(const ValueKey('device-$_device'));
-    expect(_in(row, 'Can control agents'), findsOneWidget);
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile), findsNWidgets(2));
-    await tester.tap(find.text('Remove device'));
-    await tester.pumpAndSettle();
-    expect(gateway.calls, ['remove $_device']);
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile), findsNothing);
-
-    await tester.tap(find.text('Add a device'));
-    await tester.pumpAndSettle();
-    expect(gateway.calls, ['remove $_device', 'invite']);
+    for (final (roles, kept, left, call) in [
+      (
+        ['control', 'manage'],
+        'Can control agents',
+        'View only',
+        'role manage false',
+      ),
+      (['manage'], 'View only', 'Can control agents', 'role manage false'),
+    ]) {
+      gateway
+        ..calls.clear()
+        ..devices = [_listed(roles)]
+        ..emit();
+      await tester.pumpAndSettle();
+      expect(_in(_row, 'Manager'), findsOneWidget);
+      await _open(tester);
+      expect(_in(_sheet, left), findsNothing);
+      await _tapIn(tester, kept);
+      await _noted(tester, 'Save access', 'Truck: ${kept.toLowerCase()}.');
+      expect(gateway.calls, [call]);
+    }
     await gateway.dispose();
   });
 
-  testWidgets('a device shows Station’s name, and acts on its ID', (
+  testWidgets('a device changed elsewhere closes its sheet unsaved', (
     tester,
   ) async {
-    TrustedDevice mac([String name = '']) =>
-        TrustedDevice('1' * 64, '2' * 64, _mac, const ['view'], name: name);
-    final gateway = _Gateway()..devices = [mac('Truck')];
+    final gateway = _Gateway()..devices = [_listed([])];
     await launch(tester, gateway, 'account');
     await openSecurity(tester);
-    final row = find.byKey(const ValueKey('device-$_mac'));
-    expect(_in(row, 'Truck'), findsOneWidget);
-    expect(find.text(_mac), findsNothing);
-
-    await tester.tap(row);
+    await _open(tester);
+    await _tapIn(tester, 'Can control agents');
+    gateway
+      ..devices = [
+        _listed(['control', 'manage']),
+      ]
+      ..emit();
     await tester.pumpAndSettle();
-    expect(find.text(_mac), findsNothing);
-    await tester.tap(find.text('Remove device'));
-    await tester.pumpAndSettle();
-    expect(gateway.calls, ['remove $_mac']);
+    await _noted(tester, 'Save access', changedElsewhere);
+    expect(gateway.calls, isEmpty);
     await gateway.dispose();
   });
 
-  testWidgets('a name that arrives later keeps every row where it was', (
+  testWidgets('a row says what Station said of the device, or nothing', (
     tester,
   ) async {
-    TrustedDevice device(String id, [String name = '']) =>
-        TrustedDevice('1' * 64, '2' * 64, id, const ['view'], name: name);
-    final gateway = _Gateway()..devices = [device(_mac), device(_device)];
-    // Large text, so the rows are taller than a list row's smallest height.
-    await launch(tester, gateway, 'account', scale: 1.5);
+    final gateway = _Gateway();
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester);
+    final line = find.descendant(
+      of: _row,
+      matching: find.textContaining(RegExp('Online|Last seen')),
+    );
+    for (final (past, shown) in [
+      (const Duration(seconds: 20), 'just now'),
+      (const Duration(minutes: 1), '1 minute ago'),
+      (const Duration(hours: 6, minutes: 30), '6 hours ago'),
+      (const Duration(days: 40), '40 days ago'),
+    ]) {
+      gateway
+        ..devices = [_listed([], lastSeen: DateTime.now().subtract(past))]
+        ..emit();
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(line)
+            .textSpan!
+            .toPlainText(includePlaceholders: false),
+        'Last seen $shown',
+      );
+    }
+    gateway
+      ..devices = [_listed([])]
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(line, findsNothing);
+    await gateway.dispose();
+  });
+
+  test('a device takes Station’s word only when it reads', () {
+    TrustedDevice read(Map<String, Object?> said) => TrustedDevice.fromJson({
+      'genesis': '1' * 64,
+      'head': '2' * 64,
+      'device': _mac,
+      'roles': ['view'],
+      ...said,
+    });
+    final device = read({'online': true, 'lastSeen': 1_800_000_000});
+    expect(device.online, isTrue);
+    expect(device.lastSeen, DateTime.utc(2027, 1, 15, 8));
+    for (final said in <Map<String, Object?>>[
+      {},
+      {'online': 'yes', 'lastSeen': '1800000000'},
+      {'lastSeen': 0},
+      {'lastSeen': 9007199254740991},
+    ]) {
+      expect(read(said).online, isFalse, reason: '$said');
+      expect(read(said).lastSeen, isNull, reason: '$said');
+    }
+  });
+
+  testWidgets('Add a device opens the invitation', (tester) async {
+    final gateway = _Gateway();
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester);
+    await tester.tap(find.text('Add a device'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['invite']);
+    await gateway.dispose();
+  });
+
+  testWidgets('This Phone says what it asks for and what runs by itself', (
+    tester,
+  ) async {
+    final gateway = _Gateway();
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester, SecurityTab.thisPhone);
+    expect(find.text('Fingerprint'), findsOneWidget);
+    expect(find.text('Device checks'), findsOneWidget);
+    final pills = [
+      for (final pill in tester.widgetList<AccountPill>(
+        find.byType(AccountPill),
+      ))
+        pill.text,
+    ];
+    expect(pills, ['Manager', 'Verified', 'Always', 'On']);
+    final right = tester.getRect(find.text('Verified')).right;
+    for (final pill in pills) {
+      expect(tester.getRect(find.text(pill)).right, closeTo(right, .1));
+    }
+    await gateway.dispose();
+  });
+
+  testWidgets('the iPhone names Face ID, and no check it doesn’t run', (
+    tester,
+  ) async {
+    final gateway = _Gateway();
+    await launch(tester, gateway, 'account');
+    await openSecurity(tester, SecurityTab.thisPhone);
+    expect(find.text('Face ID'), findsOneWidget);
+    expect(find.text('Device checks'), findsNothing);
+    await gateway.dispose();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('the card fits a small phone with large text', (tester) async {
+    final gateway = _Gateway()
+      ..devices = [
+        _listed(
+          ['control'],
+          name: 'A Mac with quite a long name',
+          lastSeen: DateTime.now().subtract(const Duration(hours: 6)),
+        ),
+      ];
+    await launch(
+      tester,
+      gateway,
+      'account',
+      size: const Size(320, 640),
+      scale: 2,
+    );
+    // The app's header, whose letters are wider in the tests' font.
+    tester.takeException();
+    await openSecurity(tester);
+    await tester.ensureVisible(_row);
+    await tester.pumpAndSettle();
+    await _open(tester);
+    expect(tester.takeException(), isNull);
+    await gateway.dispose();
+  });
+
+  testWidgets('what Station says later keeps every row where it was', (
+    tester,
+  ) async {
+    final gateway = _Gateway()
+      ..devices = [_listed([], name: ''), _listed([], id: _device, name: '')];
+    // Large text, so the rows are taller than a row's smallest height.
+    await launch(tester, gateway, 'account', scale: 1.2);
     await openSecurity(tester);
     final first = find.byKey(const ValueKey('device-$_mac'));
     final second = find.byKey(const ValueKey('device-$_device'));
     // Without a name the row shows the ID, on one line however long it is.
     expect(_in(first, _mac), findsOneWidget);
-    expect(tester.getSize(first).height, greaterThan(72));
+    expect(tester.getSize(first).height, greaterThan(60));
     expect(tester.getSize(first).height, tester.getSize(second).height);
     final before = (tester.getRect(first), tester.getRect(second));
 
     gateway
-      ..devices = [device(_mac, 'Truck'), device(_device)]
+      ..devices = [
+        _listed([], online: true),
+        _listed([], id: _device, name: ''),
+      ]
       ..emit();
     await tester.pumpAndSettle();
     expect(_in(first, 'Truck'), findsOneWidget);
@@ -208,11 +473,10 @@ void main() {
     await launch(tester, gateway, 'account');
     await openSecurity(tester);
     expect(find.text('Ask to be a manager'), findsNothing);
+    final mine = find.byKey(const ValueKey('device-this-phone'));
+    expect(_in(mine, 'Manager'), findsOneWidget);
     expect(
-      _in(
-        find.byKey(const ValueKey('device-this-phone')),
-        'This phone · Manager',
-      ),
+      find.descendant(of: mine, matching: find.textContaining('This phone')),
       findsOneWidget,
     );
 

@@ -220,7 +220,7 @@ void main() {
     expect(find.text('Devices and Security'), findsOneWidget);
     expect(controllerOf(tester).securityTab, SecurityTab.devices);
     expect(onScreen(tester, find.text('phone-device-1')), isTrue);
-    expect(find.text('Control agents'), findsNothing);
+    expect(find.text('Save access'), findsNothing);
     expect(controllerOf(tester).openTarget, isNull);
     await gateway.dispose();
   });

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'account_widgets.dart';
@@ -7,11 +8,60 @@ import 'controller.dart';
 import 'device_access.dart';
 import 'manager_offer.dart';
 import 'models.dart';
+import 'note.dart';
 import 'reveal.dart';
 import 'theme.dart';
-import 'workspace.dart' show ManagerRequestNotices, OpenTargetAnchor;
+import 'workspace.dart' show HostStatusDot, OpenTargetAnchor;
 
 const _muted = TextStyle(color: AppColors.muted, height: 1.6);
+
+/// What a device may do, and what that covers.
+enum _Access {
+  view('View only', 'Reads chats only'),
+  control('Can control agents', 'Chats with agents and answers approvals'),
+  manager('Manager', 'Also changes devices, hosts, projects and credentials');
+
+  const _Access(this.label, this.covers);
+  final String label, covers;
+
+  static _Access of(TrustedDevice device) => device.roles.contains('manage')
+      ? manager
+      : device.roles.contains('control')
+      ? control
+      : view;
+
+  /// The one signed change that gives [device] this access, or null when it
+  /// would take two. Manager access is offered instead.
+  TrustedDeviceRole? changeFor(TrustedDevice device) {
+    final changed = TrustedDeviceRole.values.where(
+      (role) =>
+          device.roles.contains(role.name) !=
+          (this == control && role == TrustedDeviceRole.control),
+    );
+    return this != manager && changed.length == 1 ? changed.single : null;
+  }
+}
+
+/// What Station said of [device], or null when it said nothing.
+String? _presence(TrustedDevice device) {
+  if (device.online) return 'Online';
+  final seen = device.lastSeen;
+  if (seen == null) return null;
+  final past = DateTime.now().difference(seen);
+  if (past.inMinutes < 1) return 'Last seen just now';
+  final (count, unit) = past.inDays > 0
+      ? (past.inDays, 'day')
+      : past.inHours > 0
+      ? (past.inHours, 'hour')
+      : (past.inMinutes, 'minute');
+  return 'Last seen $count $unit${count == 1 ? '' : 's'} ago';
+}
+
+/// Narrow enough to leave the row's text its room at large text sizes.
+Widget _accessPill(_Access access) => ConstrainedBox(
+  constraints: const BoxConstraints(maxWidth: 130),
+  child: AccountPill(access.label, plain: access != _Access.manager),
+);
 
 /// Devices, encryption, recovery and this phone, on one page inside Account.
 class DevicesSecurityPage extends StatefulWidget {
@@ -24,9 +74,6 @@ class DevicesSecurityPage extends StatefulWidget {
 
 class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
   final _title = GlobalKey();
-
-  /// The device whose access is open for editing.
-  String? _open;
 
   WorkspaceController get controller => widget.controller;
   bool get _idle => controller.foreground && !controller.busy;
@@ -134,8 +181,25 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     final others = manager ? state.trustedDevices : const <TrustedDevice>[];
     final asks = state.managerRequestAvailable;
     return [
-      if (manager && state.managerRequests.isNotEmpty)
-        ManagerRequestNotices(controller: controller),
+      if (manager)
+        for (final request in state.managerRequests) ...[
+          _askCard(
+            key: ValueKey('manager-request-${request.id}'),
+            title: '${request.name} asks to be a manager',
+            text: 'Type the code it shows to approve it.',
+            button: FilledButton(
+              key: ValueKey('manager-request-review-${request.id}'),
+              onPressed: _idle
+                  ? () => controller.reviewManagerRequests(
+                      state,
+                      request: request.id,
+                    )
+                  : null,
+              child: const Text('Review'),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
       if (!manager || state.managerSetupPending) ...[
         OpenTargetAnchor(
           key: const ValueKey('open-manager-access'),
@@ -151,26 +215,28 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         key: const ValueKey('open-trusted-devices'),
         controller: controller,
         target: OpenTarget.trustedDevices,
-        child: Column(
-          children: [
-            ListTile(
+        child: AccountCard(
+          rows: [
+            _deviceRow(
               key: const ValueKey('device-this-phone'),
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.smartphone_rounded),
-              title: Text(state.deviceName),
-              subtitle: Text(
-                manager
-                    ? 'This phone · Manager'
-                    : state.access == DeviceAccess.control
-                    ? 'This phone · Can control agents'
-                    : state.access == DeviceAccess.view
-                    ? 'This phone · View only'
-                    : 'This phone',
-              ),
-              trailing: const Icon(Icons.chevron_right, size: 17),
+              name: state.deviceName,
+              access: _access(state),
+              line: 'This phone',
+              online: true,
               onTap: () => controller.showSecurity(SecurityTab.thisPhone),
             ),
-            for (final device in others) ..._deviceRow(state, device, offer),
+            for (final device in others)
+              if (offer?.device == device.device)
+                _offerRow(state, offer!, device)
+              else
+                _deviceRow(
+                  key: ValueKey('device-${device.device}'),
+                  name: _nameOf(device),
+                  access: _Access.of(device),
+                  line: _presence(device),
+                  online: device.online,
+                  onTap: () => _openDevice(state, device),
+                ),
             // An offer to a device the list no longer shows.
             if (offer != null &&
                 !others.any((row) => row.device == offer.device))
@@ -188,8 +254,8 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           child: const Text('Add a device'),
         ),
       ],
-      // Kept until a new manager gets the account keys by itself: opening
-      // this sends them.
+      // Kept while only opening this sends the account keys to a manager that
+      // is still without them, once its request's card is gone.
       if (manager && !state.preview)
         ListTile(
           key: const ValueKey('review-manager-requests'),
@@ -207,39 +273,52 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     ];
   }
 
+  /// A card that asks for something, with the button that answers it.
+  Widget _askCard({
+    Key? key,
+    required String title,
+    required String text,
+    Key? textKey,
+    Widget? button,
+  }) => QuietCard(
+    key: key,
+    color: AppColors.sage,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 9),
+        Text(
+          text,
+          key: textKey,
+          style: const TextStyle(
+            fontSize: 12,
+            height: 1.6,
+            color: AppColors.muted,
+          ),
+        ),
+        if (button != null) ...[const SizedBox(height: 12), button],
+      ],
+    ),
+  );
+
   Widget _managerCard(WorkspaceSnapshot state, bool asks) {
     final pending = state.managerSetupPending;
     final offered = state.managerOfferReceived && !pending;
-    return QuietCard(
-      color: AppColors.sage,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            pending
-                ? 'Waiting for the account keys'
-                : 'This phone isn’t a manager',
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 9),
-          Text(
-            pending
-                ? state.managerSetup == 'staleHandoff'
-                      ? managerKeysChangedHelp
-                      : managerKeysWaitingHelp
-                : offered
-                ? 'A manager offered this phone manager access.'
-                : managerOnlyHelp,
-            key: offered ? const ValueKey('manager-offer-received') : null,
-            style: const TextStyle(
-              fontSize: 12,
-              height: 1.6,
-              color: AppColors.muted,
-            ),
-          ),
-          if (asks) ...[
-            const SizedBox(height: 12),
-            FilledButton(
+    return _askCard(
+      title: pending
+          ? 'Waiting for the account keys'
+          : 'This phone isn’t a manager',
+      text: pending
+          ? state.managerSetup == 'staleHandoff'
+                ? managerKeysChangedHelp
+                : managerKeysWaitingHelp
+          : offered
+          ? 'A manager offered this phone manager access.'
+          : managerOnlyHelp,
+      textKey: offered ? const ValueKey('manager-offer-received') : null,
+      button: asks
+          ? FilledButton(
               key: const ValueKey('manager-access'),
               onPressed: _idle
                   ? () => controller.requestManagerAccess(state)
@@ -251,105 +330,123 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
                     ? 'Accept manager access'
                     : 'Ask to be a manager',
               ),
-            ),
-          ],
-        ],
-      ),
+            )
+          : null,
     );
   }
 
-  List<Widget> _deviceRow(
-    WorkspaceSnapshot state,
-    TrustedDevice device,
-    SentManagerOffer? offer,
-  ) {
-    if (offer?.device == device.device) {
-      return [_offerRow(state, offer!, device.name)];
-    }
-    final open = _open == device.device;
-    // One offer at a time: nothing else changes while it waits.
-    final enabled = _idle && offer == null;
-    return [
-      ListTile(
-        key: ValueKey('device-${device.device}'),
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.devices_other_rounded),
-        title: _deviceTitle(device.device, device.name),
-        subtitle: Text(
-          device.roles.contains('manage')
-              ? 'Manager'
-              : device.roles.contains('control')
-              ? 'Can control agents'
-              : 'View only',
-        ),
-        trailing: Icon(open ? Icons.expand_less : Icons.expand_more),
-        onTap: () => setState(() => _open = open ? null : device.device),
-      ),
-      if (open) ...[
-        for (final role in TrustedDeviceRole.values)
-          SwitchListTile(
-            title: Text(switch (role) {
-              TrustedDeviceRole.control => 'Control agents',
-              TrustedDeviceRole.manage => 'Manage devices and account access',
-            }),
-            value: device.roles.contains(role.name),
-            // Turning manage on makes an offer the device accepts.
-            onChanged: !enabled
-                ? null
-                : (allow) => role == TrustedDeviceRole.manage && allow
-                      ? _openManagerOffer(state, device.device, device)
-                      : controller.changeDeviceRole(state, device, role, allow),
-          ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: !enabled
-                ? null
-                : () => controller.removeTrustedDevice(state, device),
-            child: const Text('Remove device'),
-          ),
-        ),
-      ],
-    ];
-  }
+  /// Station's name for the device when it gave one, else the device ID.
+  String _nameOf(TrustedDevice device) =>
+      device.name.isEmpty ? device.device : device.name;
 
-  static const _deviceId = TextStyle(fontFamily: 'PlexMono', fontSize: 12);
-
-  /// Station's name for the device when it gave one, else the device ID. One
-  /// line of the title's height either way, so a name that arrives later
-  /// doesn't resize the row.
-  Widget _deviceTitle(String id, String name) => Builder(
-    builder: (context) => Text(
-      name.isEmpty ? id : name,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: name.isEmpty ? _deviceId : null,
-      strutStyle: StrutStyle.fromTextStyle(
-        DefaultTextStyle.of(context).style,
-        forceStrutHeight: true,
-      ),
+  /// A device in the card. [online] colors the dot; null draws none. Without
+  /// a [line] its place stays, so one that arrives later doesn't resize the
+  /// row.
+  Widget _deviceRow({
+    required Key key,
+    required String name,
+    _Access? access,
+    String? line,
+    bool? online,
+    VoidCallback? onTap,
+  }) => AccountRow(
+    key: key,
+    leading: const Icon(
+      Icons.devices_other_rounded,
+      size: 22,
+      color: AppColors.muted,
     ),
+    title: name,
+    dot: line == null || online == null
+        ? null
+        : HostStatusDot(
+            status: online ? HostStatus.connected : HostStatus.offline,
+          ),
+    sub: line ?? ' ',
+    wrap: true,
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (access != null) ...[_accessPill(access), const SizedBox(width: 8)],
+        const Icon(Icons.chevron_right, size: 17, color: AppColors.muted),
+      ],
+    ),
+    onTap: onTap,
   );
 
   Widget _offerRow(
     WorkspaceSnapshot state,
     SentManagerOffer offer, [
-    String name = '',
-  ]) => ListTile(
+    TrustedDevice? device,
+  ]) => _deviceRow(
     key: const ValueKey('open-manager-offer'),
-    contentPadding: EdgeInsets.zero,
-    leading: const Icon(Icons.devices_other_rounded),
-    title: _deviceTitle(offer.device, name),
-    subtitle: Text(
-      offer.accepted
-          ? 'Accepted. Open to finish.'
-          : 'Waiting for you to accept on it.',
-    ),
-    trailing: const Icon(Icons.chevron_right, size: 17),
+    name: device == null ? offer.device : _nameOf(device),
+    access: device == null ? null : _Access.of(device),
+    line: offer.accepted
+        ? 'Accepted. Open to finish.'
+        : 'Waiting for you to accept on it.',
     onTap: !controller.foreground
         ? null
         : () => _openManagerOffer(state, offer.device),
   );
+
+  Future<void> _openDevice(
+    WorkspaceSnapshot state,
+    TrustedDevice device,
+  ) async {
+    final name = _nameOf(device);
+    var saved = '';
+    var offering = false;
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _DeviceSheet(
+        device: device,
+        name: name,
+        onSave: (access) => _change(state, device, () async {
+          final change = access.changeFor(device);
+          if (change == null) {
+            offering = true;
+            return null;
+          }
+          saved = '$name: ${access.label.toLowerCase()}.';
+          return controller.changeDeviceRole(
+            state,
+            device,
+            change,
+            !device.roles.contains(change.name),
+          );
+        }),
+        onRemove: () => _change(state, device, () {
+          saved = '$name removed.';
+          return controller.removeTrustedDevice(state, device);
+        }),
+      ),
+    );
+    if (done != true || !mounted) return;
+    offering
+        ? _openManagerOffer(state, device.device, device)
+        : showNote(context, saved, below: _title);
+  }
+
+  /// Null once [change] is done, else why not.
+  Future<String?> _change(
+    WorkspaceSnapshot state,
+    TrustedDevice device,
+    Future<String?> Function() change,
+  ) async {
+    // One offer at a time: nothing else changes while it waits.
+    if (controller.snapshot?.managerOffer != null) {
+      return 'You offered manager access to a device. Withdraw the offer or wait for it to end, then try again.';
+    }
+    if (controller.busy) return WorkspaceController.notNow;
+    if (!controller.trustedDeviceCurrent(state, device)) {
+      showNote(context, changedElsewhere, problem: true, below: _title);
+      return changedElsewhere;
+    }
+    return change();
+  }
 
   /// Opens the offer page: [offering] makes a new offer to that device;
   /// without it, the open offer to [device] is shown again.
@@ -506,16 +603,12 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     ];
   }
 
-  /// What this phone may do, as Devices names it, and what that covers. Null
-  /// until a device list verifies the phone.
-  (String, String)? _access(WorkspaceSnapshot state) => state.managesDeviceList
-      ? ('Manager', 'Pairs hosts, changes devices, projects and credentials')
+  /// What this phone may do. Null until a device list verifies the phone.
+  _Access? _access(WorkspaceSnapshot state) => state.managesDeviceList
+      ? _Access.manager
       : switch (state.access) {
-          DeviceAccess.control => (
-            'Can control agents',
-            'Chats with agents and answers approvals',
-          ),
-          DeviceAccess.view => ('View only', 'Reads chats only'),
+          DeviceAccess.control => _Access.control,
+          DeviceAccess.view => _Access.view,
           _ => null,
         };
 
@@ -523,19 +616,35 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     AccountCard(
       rows: [
         DeviceNameRow(controller: controller, noteBelow: _title),
-        if (_access(state) case (final role, final covers)) ...[
+        if (_access(state) case final access?) ...[
           AccountRow(
             title: 'Access',
-            sub: covers,
+            sub: access == _Access.manager
+                ? 'Pairs hosts, changes devices, projects and credentials'
+                : access.covers,
             wrap: true,
-            pills: [AccountPill(role, plain: role != 'Manager')],
+            trailing: _accessPill(access),
           ),
           const AccountRow(
             title: 'Station',
             sub: 'This phone’s key is verified',
             wrap: true,
-            pills: [AccountPill('Verified')],
+            trailing: AccountPill('Verified'),
           ),
+          AccountRow(
+            title: '${deviceCheck[0].toUpperCase()}${deviceCheck.substring(1)}',
+            sub: 'For pairing, projects, messaging, credentials and devices',
+            wrap: true,
+            trailing: const AccountPill('Always'),
+          ),
+          // The iPhone doesn't run the check by itself yet.
+          if (defaultTargetPlatform == TargetPlatform.android)
+            const AccountRow(
+              title: 'Device checks',
+              sub: 'Run by themselves when a change is saved',
+              wrap: true,
+              trailing: AccountPill('On'),
+            ),
         ] else
           AccountRow(
             title: 'Access',
@@ -572,4 +681,74 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
       ),
     ],
   ];
+}
+
+/// One other device: what it may do, and removing it.
+class _DeviceSheet extends StatefulWidget {
+  const _DeviceSheet({
+    required this.device,
+    required this.name,
+    required this.onSave,
+    required this.onRemove,
+  });
+  final TrustedDevice device;
+  final String name;
+  final Future<String?> Function(_Access) onSave;
+  final Future<String?> Function() onRemove;
+
+  @override
+  State<_DeviceSheet> createState() => _DeviceSheetState();
+}
+
+class _DeviceSheetState extends State<_DeviceSheet> with SheetSaving {
+  late final before = _Access.of(widget.device);
+  late _Access picked = before;
+
+  @override
+  Widget build(BuildContext context) => AccountSheet(
+    title: widget.name,
+    text: _presence(widget.device),
+    problem: problem,
+    button: 'Save access',
+    onSave: saving
+        ? null
+        : picked == before
+        ? () => Navigator.pop(context, false)
+        : () => run(() => widget.onSave(picked)),
+    second: OutlinedButton(
+      key: const ValueKey('remove-device'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Theme.of(context).colorScheme.error,
+      ),
+      onPressed: saving ? null : () => run(widget.onRemove),
+      child: const Text('Remove device'),
+    ),
+    children: [
+      const SizedBox(height: 6),
+      RadioGroup<_Access>(
+        groupValue: picked,
+        onChanged: (access) => setState(() => picked = access ?? picked),
+        child: Column(
+          children: [
+            for (final access in _Access.values)
+              // One save is one signed change.
+              if (access == before ||
+                  access == _Access.manager ||
+                  access.changeFor(widget.device) != null)
+                RadioListTile<_Access>(
+                  key: ValueKey('access-${access.name}'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: access,
+                  title: Text(
+                    access.label,
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                  subtitle: Text(access.covers, style: smallText),
+                ),
+          ],
+        ),
+      ),
+    ],
+  );
 }
