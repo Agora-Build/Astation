@@ -97,4 +97,13 @@ final class OwnerConfirmation {
         at = now()
         return at
     }
+
+    /// The same, asking with Touch ID or the Mac's password under `reason`.
+    func answer(reason: String) async -> UInt64? {
+        await answer {
+            await withCheckedContinuation { done in
+                DeviceOwnerAuth.authenticate(reason: reason) { done.resume(returning: $0) }
+            }
+        }
+    }
 }

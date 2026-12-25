@@ -174,6 +174,17 @@ public final class RemoteDeviceCheck {
         if !silent.isEmpty { _ = try await ask(silent, in: log, station: station, origin: origin, current: current) }
     }
 
+    /// How many of the list's devices can read what this app itself reads, by the remembered answers: `device`,
+    /// this one, and the other members. Hosts aren't counted, and nothing is asked.
+    public func ready(in log: MembershipLog, device: String) throws -> (ready: Int, all: Int) {
+        guard covers(log) else { throw RemoteVerifierGateError.staleMembership }
+        let saved = try load(), own = verifierInventory(), others = others(than: device, in: log)
+        let ready = others.filter { member in
+            Self.answer(of: member, in: saved).map { $0.version >= own.version && Set(own.actions).isSubset(of: $0.actions) } == true
+        }
+        return (ready.count + 1, others.count + 1)
+    }
+
     /// One round: asks `members` what they read and collects at 5, 10 and 15 s. A device's one verified report
     /// replaces its remembered answer. The devices that answered from two app copies come back, nothing
     /// remembered for them.

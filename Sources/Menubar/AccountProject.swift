@@ -273,6 +273,21 @@ enum ProjectPage {
         }
     }
 
+    /// What says that a host was paired and the project chosen with it wasn't fully saved.
+    @MainActor static func notAdded(_ host: String, to project: String, _ error: Error) -> (title: String, text: String) {
+        if error as? AccountProjectsError == .credentialsNotUpdated {
+            return (AtemCredentialService.notUpdatedTitle, error.localizedDescription)
+        }
+        let text = "\(host) is paired, but it wasn’t added to \(project)."
+        let reason: String?
+        switch error {
+        case is CancellationError: reason = nil
+        case is StaleRevision: reason = StaleRevision.text
+        default: reason = error.localizedDescription
+        }
+        return ("Couldn’t Add \(host) to \(project)", [text, reason].compactMap { $0 }.joined(separator: " "))
+    }
+
     static func deleteReason(_ project: AccountProject, memory: ProjectMemory) -> String {
         "delete \(project.name) " + (memory == .moveToGlobal ? "and move its memory and vaults to Global" : "with its memory and vaults")
     }

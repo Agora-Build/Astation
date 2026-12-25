@@ -3037,6 +3037,13 @@ extension AstationRecoveryCoordinator {
         return member.status == .active && member.kind == "native"
     }
 
+    /// This Mac and the account's other devices, and how many of them are known to read what this Mac reads. nil
+    /// while this Mac isn't on a device list.
+    var devicesReady: (ready: Int, all: Int)? {
+        guard answersDeviceChecks, let log = membershipLog else { return nil }
+        return try? deviceCheck(for: log).ready(in: log, device: managerID)
+    }
+
     /// Answers the checks other devices asked of this Mac, with no prompt.
     func answerDeviceChecks(current: @escaping @MainActor @Sendable () -> Bool,
         transport: (@escaping @MainActor @Sendable () -> Bool) throws -> any RemoteVerifierReportTransport) async throws {

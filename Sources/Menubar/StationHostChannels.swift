@@ -57,6 +57,9 @@ final class StationHostChannels {
 
     var hosts: [String] { channels.keys.sorted() }
 
+    /// How long a change waits for a host's welcome.
+    nonisolated static let patience: Duration = .seconds(15)
+
     /// Channels stay open while any signing holds a lease.
     func retain() { leases += 1 }
 
@@ -70,7 +73,7 @@ final class StationHostChannels {
     /// own prompt, and declining throws `CancellationError`. `live` bounds the channels themselves; `current` bounds this call.
     func open(_ hosts: Set<String>, in log: MembershipLog, account: String, linked: Set<String>, deviceCheck: RemoteDeviceCheck,
               confirm: (() async -> Bool)? = nil, live: @escaping () -> Bool,
-              current: @escaping () -> Bool, timeout: Duration = .seconds(15)) async throws {
+              current: @escaping () -> Bool, timeout: Duration = patience) async throws {
         guard leases > 0 else { return }
         let held = channels.mapValues { Held(account: $0.connection.context.account, head: $0.connection.membershipHead) }
         var plan = Self.plan(listed: try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id),
@@ -79,16 +82,8 @@ final class StationHostChannels {
         plan.open.removeAll { !hosts.contains($0) }
         guard !plan.open.isEmpty else { return }
         let active = { current() && live() }
-        let signer = try self.signer()
         // Station drops a channel socket that doesn't open within 10 s, so the owner confirms first.
-        do { try await signer.prepare(isCurrent: active, confirm: confirm) }
-        catch let error as RemoteOwnerAuthenticationError {
-            switch error {
-            case .denied where confirm != nil: throw CancellationError()
-            case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
-            default: throw AccountLoginError.changed
-            }
-        }
+        let signer = try await confirmed(confirm, current: active)
         guard active(), leases > 0 else { throw AccountLoginError.changed }
         let makeSocket = try await connector(log.genesisHash(), active)
         guard active(), leases > 0 else { throw AccountLoginError.changed }
@@ -96,7 +91,31 @@ final class StationHostChannels {
             do { try start(host, log: log, socket: makeSocket(host), signer: signer, deviceCheck: deviceCheck, live: live) }
             catch { Log.warn("[R9] No Station channel to \(host): \(error.localizedDescription)") }
         }
-        await settle(Set(plan.open), timeout: timeout, current: active)
+        await settle(timeout: timeout, current: active) { plan.open.allSatisfy { self.channels[$0]?.welcomed != false } }
+    }
+
+    /// Waits until a host just paired welcomes the link this Mac opens to it itself, for as long as `open` waits.
+    /// `confirm` covers that link too when it hasn't asked the owner yet.
+    func firstWelcome(_ welcomed: @escaping () -> Bool, confirm: @escaping () async -> Bool, current: @escaping () -> Bool,
+                      timeout: Duration = patience) async throws {
+        _ = try await confirmed(confirm, current: current)
+        await settle(timeout: timeout, current: current, until: welcomed)
+    }
+
+    /// One of this Mac's own links was welcomed.
+    func linkWelcomed() { changed() }
+
+    private func confirmed(_ confirm: (() async -> Bool)?, current: @escaping () -> Bool) async throws -> AstationChannelSigner {
+        let signer = try self.signer()
+        do { try await signer.prepare(isCurrent: current, confirm: confirm) }
+        catch let error as RemoteOwnerAuthenticationError {
+            switch error {
+            case .denied where confirm != nil: throw CancellationError()
+            case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
+            default: throw AccountLoginError.changed
+            }
+        }
+        return signer
     }
 
     func membershipCommitted(_ head: LogHead) {
@@ -157,7 +176,7 @@ final class StationHostChannels {
         for waiter in waiters.values { waiter.yield() }
     }
 
-    private func settle(_ hosts: Set<String>, timeout: Duration, current: @escaping () -> Bool) async {
+    private func settle(timeout: Duration, current: @escaping () -> Bool, until done: () -> Bool) async {
         let id = UUID()
         let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         waiters[id] = continuation
@@ -173,7 +192,7 @@ final class StationHostChannels {
         continuation.yield()
         for await _ in events {
             guard !Task.isCancelled, current() else { return }
-            if hosts.allSatisfy({ channels[$0]?.welcomed != false }) { return }
+            if done() { return }
         }
     }
 }

@@ -49,6 +49,9 @@ private final class VerificationHarness {
     var pendingPublication: (() -> Void)?
     var publicationCount = 0
     var verifiedHosts: [(account: String, genesis: String, host: String, certificate: RemoteCredentialCertificate)] = []
+    /// The account's projects, and the one the owner chooses as they approve.
+    var projects: [ProjectInfo] = [], choice: ProjectInfo?
+    var chosen: [(host: String, project: ProjectInfo, confirmedAt: UInt64)] = []
     var genesis: RemoteRecoveryBootstrap?
     var log: MembershipLog?
     lazy var identity = AtemE2EIdentity(storage: storage, crypto: crypto)
@@ -91,6 +94,11 @@ private final class VerificationHarness {
         approve: { [unowned self] request, callback in
             XCTAssertEqual(request.deviceName, "Test Mac")
             XCTAssertEqual(request.safetyCode.count, 14)
+            XCTAssertEqual(request.projects, projects)
+            let callback = { [unowned self] (approved: Bool) in
+                if approved, let choice { request.chose(choice) }
+                callback(approved)
+            }
             approvals.append(callback)
             if let synchronousApproval { callback(synchronousApproval) }
             return { [unowned self] in approvalCancellations += 1; callback(false) }
@@ -123,11 +131,12 @@ private final class VerificationHarness {
                             } catch { reply(.failure(error)) }
                         }
                         if deferPublication { pendingPublication = publish } else { publish() }
-                    }, cancel: { publisher = nil })))
+                    }, cancel: { publisher = nil }, projects: projects)))
                 } catch { completion(.failure(error)) }
             }
             if deferPreparation { pendingPreparation = finish } else { finish() }
-        }, now: { [unowned self] in time }, verified: { [unowned self] in verifiedHosts.append(($0, $1, $2, $3)) })
+        }, now: { [unowned self] in time }, verified: { [unowned self] in verifiedHosts.append(($0, $1, $2, $3)) },
+        addToProject: { [unowned self] in chosen.append(($0.deviceId, $1, $2)) })
 
     func begin() throws {
         // The host commits to its channel key before learning the account and genesis.
@@ -186,6 +195,37 @@ final class AtemVerificationControllerTests: XCTestCase {
         try denied.begin()
         try XCTUnwrap(denied.approvals.last)(false)
         XCTAssertTrue(denied.verifiedHosts.isEmpty)
+    }
+
+    func testAProjectChosenOnTheSheetFollowsAPairingThatSucceeded() throws {
+        let web = ProjectInfo(id: UUID().uuidString.lowercased(), name: "Web", address: "Web", hosts: [], messaging: false, reposHash: nil)
+        func paired(_ choice: ProjectInfo?, approves: Bool = true, fails: Bool = false) throws -> VerificationHarness {
+            let h = VerificationHarness()
+            h.projects = [web]
+            h.choice = choice
+            h.deferPublication = fails
+            try h.begin()
+            try XCTUnwrap(h.approvals.last)(approves)
+            if fails { h.rejectStorage = true; h.pendingPublication?() }
+            return h
+        }
+        let before = AstationRecoveryCoordinator.clock().monoMs
+        let h = try paired(web)
+        XCTAssertEqual(h.certificates.count, 1)
+        XCTAssertEqual(h.publicationCount, 1, "the pairing signs what it always does")
+        let chosen = try XCTUnwrap(h.chosen.first)
+        XCTAssertEqual(h.chosen.count, 1)
+        XCTAssertEqual(chosen.host, h.route.deviceId)
+        XCTAssertEqual(chosen.project, web)
+        XCTAssertTrue((before...AstationRecoveryCoordinator.clock().monoMs).contains(chosen.confirmedAt), "the pairing's own answer")
+
+        let notNow = try paired(nil)
+        XCTAssertEqual(notNow.certificates.count, 1)
+        XCTAssertTrue(notNow.chosen.isEmpty)
+        for h in [try paired(web, approves: false), try paired(web, fails: true)] {
+            XCTAssertTrue(h.certificates.isEmpty)
+            XCTAssertTrue(h.chosen.isEmpty, "a host that wasn't paired is added to nothing")
+        }
     }
 
     func testAnAccountWithoutAKBackupCompletesCeremonyWithNoKeyItems() throws {

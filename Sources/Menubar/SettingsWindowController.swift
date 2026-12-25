@@ -64,6 +64,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var thisMacNameLabel: NSTextField?
     private var relayIdentityKeyStatusLabel: NSTextField?
     private var relayIdentityVerifiedState: NSView?
+    private var deviceChecksRow: NSView?
+    private var deviceChecksState: NSStackView?
     private var relayIdentityKeyRetryButton: NSButton?
     private var relayIdentityKeyRepairButton: NSButton?
     private var relayIdentityTrustResetButton: NSButton?
@@ -664,7 +666,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// Devices keeps itself current while it shows: Station is asked again every few seconds, and a removal or
     /// access change Station never answered is finished without asking.
     private func securityShown() {
-        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval() }
+        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval(); renderDeviceChecks() }
         guard shownSecurityTab == .devices else { return }
         hubManager.requestRelayAccountState()
         renderDevices()
@@ -862,14 +864,23 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         relayIdentityKeyStatusLabel = keyStatus
         let verified = state("Verified")
         relayIdentityVerifiedState = verified
+        let checks = NSStackView(), checksRow = column(spacing: 0), line = NSBox()
+        line.boxType = .separator
+        checks.setHuggingPriority(.required, for: .horizontal)
+        add(line, actionRow(title: rowTitle("Device checks"),
+            detail: labelled("Before a change is saved, Astation checks that your devices can read it"), trailing: [checks]), to: checksRow)
+        deviceChecksState = checks
+        deviceChecksRow = checksRow
+        let (box, rows) = group([
+            actionRow(title: name, detail: labelled("This Mac’s name, as your phones and other Macs show it"), trailing: [rename]),
+            actionRow(title: rowTitle("Station"), detail: keyStatus, trailing: [verified]),
+            actionRow(title: rowTitle("Touch ID for account changes"),
+                detail: labelled("Pairing, projects, messaging, credentials and removing devices"),
+                trailing: [pill("Always", .systemGreen)])
+        ])
+        add(checksRow, to: rows)
         add(lead("This Mac’s name, and the checks it does by itself. A repair button appears here only when something is wrong."),
-            group([
-                actionRow(title: name, detail: labelled("This Mac’s name, as your phones and other Macs show it"), trailing: [rename]),
-                actionRow(title: rowTitle("Station"), detail: keyStatus, trailing: [verified]),
-                actionRow(title: rowTitle("Touch ID for account changes"),
-                    detail: labelled("Pairing, projects, messaging, credentials and removing devices"),
-                    trailing: [pill("Always", .systemGreen)])
-            ]).box, to: content)
+            box, to: content)
         let retryKey = roundedButton("Retry Key Access", #selector(retryRelayIdentityKey))
         let repairKey = roundedButton("Repair Device Key…", #selector(repairRelayIdentityKey))
         let resetTrust = roundedButton("Recover Relay Trust…", #selector(resetRelayIdentityTrust))
@@ -895,7 +906,22 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         renderRelayIdentityKeyState()
     }
 
+    /// "3 devices ready", or "2 of 3 devices ready" while one hasn't said what it reads.
+    static func devicesReady(_ ready: Int, of all: Int) -> String {
+        (ready < all ? "\(ready) of " : "") + AccountProject.counted(all, "device") + " ready"
+    }
+
+    /// Off the device list there are no devices to check, and no row.
+    @MainActor private func renderDeviceChecks() {
+        guard let deviceChecksRow else { return }
+        let count = (try? hubManager.recoveryCoordinator())?.devicesReady
+        deviceChecksRow.isHidden = count == nil
+        guard let (ready, all) = count else { return }
+        deviceChecksState?.setViews([state(Self.devicesReady(ready, of: all), dot: ready < all ? .systemGray : .systemGreen)], in: .leading)
+    }
+
     private func renderRelayIdentityKeyState() {
+        MainActor.assumeIsolated { renderDeviceChecks() }
         thisMacNameLabel?.stringValue = hubManager.thisMacName ?? "This Mac"
         let problem = relayIdentityKeyActionMessage ?? hubManager.relayIdentityStatusMessage
         relayIdentityKeyStatusLabel?.stringValue = problem

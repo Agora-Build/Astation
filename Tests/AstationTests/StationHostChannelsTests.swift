@@ -190,6 +190,57 @@ final class StationHostChannelsTests: XCTestCase {
         channels.release()
     }
 
+    /// A host this Mac just paired welcomes the link this Mac opens to it itself, not a channel over Station.
+    func testAChangeForAHostJustPairedWaitsForItsFirstWelcome() async throws {
+        let f = try ListedHostsFixture(hosts: ["studio"])
+        let channels = try f.channels()
+        var welcomed = false, asked = 0, waited = false
+        let waiting = Task {
+            try await channels.firstWelcome({ welcomed }, confirm: { asked += 1; return true }, current: { true }, timeout: .seconds(5))
+            waited = true
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        channels.linkWelcomed()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(waited, "another host's link")
+        welcomed = true
+        channels.linkWelcomed()
+        try await waiting.value
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(f.confirmations, 0, "the change's answer covers the link too")
+        XCTAssertEqual(f.connects, 0)
+
+        // A host that never answers holds the change no longer than a save waits for one.
+        XCTAssertEqual(StationHostChannels.patience, .seconds(15))
+        try await channels.firstWelcome({ false }, confirm: { asked += 1; return true }, current: { true }, timeout: .milliseconds(50))
+        XCTAssertEqual(asked, 1, "a confirmed connection isn't confirmed again")
+
+        let declined = try f.channels()
+        do {
+            try await declined.firstWelcome({ true }, confirm: { false }, current: { true })
+            XCTFail("The owner declined")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+    }
+
+    /// The link to a host just paired asks to connect first. A change that follows in the same turn takes that question over.
+    func testTheChangeAsksInPlaceOfTheLinkThatOpenedJustBeforeIt() async throws {
+        let f = try ListedHostsFixture(hosts: ["studio"])
+        var asked = 0
+        let signer = try AstationChannelSigner(identity: f.identity, keyID: "manager-a", active: { true },
+            confirm: { f.confirmations += 1; return true }, restoreForeground: {})
+        let channels = StationHostChannels(connector: { _, _ in throw CancellationError() }, signer: { signer }, identity: {
+            ClientIdentity(kind: .native, deviceId: "manager-a", keyId: "manager-a", grantJson: nil)
+        })
+        let link = Task { try await signer.prepare(isCurrent: { true }) }
+        let change = Task {
+            try await channels.firstWelcome({ true }, confirm: { asked += 1; return true }, current: { true })
+        }
+        try await link.value
+        try await change.value
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(f.confirmations, 0)
+    }
+
     func testDeclinedOwnerConfirmationOpensNothing() async throws {
         let f = try ListedHostsFixture(hosts: ["phone-a"])
         f.confirm = false

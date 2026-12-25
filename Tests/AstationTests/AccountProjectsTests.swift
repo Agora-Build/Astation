@@ -13,7 +13,7 @@ final class ProjectListFixture {
 
     let now: HostClock
     private(set) var log: MembershipLog
-    private let channels = ["genie": Curve25519.Signing.PrivateKey(), "truck": Curve25519.Signing.PrivateKey()]
+    private var channels: [String: Curve25519.Signing.PrivateKey] = [:]
     /// The documents the Station keeps, by `repos_hash`.
     var documents: [String: [String]] = [:]
     /// Why the Station can't be read; nil while it can.
@@ -27,6 +27,8 @@ final class ProjectListFixture {
     var credentialsFollow: (UInt64) -> Bool = { _ in true }
     /// What a save did, in order.
     var events: [String] = []
+    /// The reasons the owner was asked under.
+    var asked: [String] = []
 
     init() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -37,10 +39,14 @@ final class ProjectListFixture {
         }
         now = HostClock(wallMs: ((file["now"] as! [String: Any])["wall_ms"] as! NSNumber).uint64Value, monoMs: 1000, bootId: "boot-1")
         log = try MembershipLog.verify(accountId: "acct-1", genesisHash: file["genesis_hash"] as! String, entries: entries, now: now)
-        for (host, channel) in channels.sorted(by: { $0.key < $1.key }) {
-            try append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
-                "host_key": ["alg": "ed25519", "pub": Self.base64URL(channel.publicKey.rawRepresentation)]]])
-        }
+        for host in ["genie", "truck"] { try pair(host) }
+    }
+
+    func pair(_ host: String) throws {
+        let channel = Curve25519.Signing.PrivateKey()
+        channels[host] = channel
+        try append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": Self.base64URL(channel.publicKey.rawRepresentation)]]])
     }
 
     private static func base64URL(_ data: Data) -> String {
@@ -101,10 +107,11 @@ final class ProjectListFixture {
                 guard linked.contains(host) else { throw AccountProjectsError.hostNotConnected(host) }
                 return try key(host)
             },
-            sign: { [unowned self] change, keys, head, reason in
+            sign: { [unowned self] change, keys, head, reason, owner in
                 guard head == log.head() else { throw StaleRevision() }
                 events.append("sign \((keys.map { $0.hostID + "’s key" } + ["the project"]).joined(separator: ", ")) at \(head.seq): \(reason)")
                 if let refusal { throw refusal }
+                _ = await owner.answer { self.asked.append(reason); return true }
                 for key in keys { try append(key.initialAction(in: log, signedAt: now.wallMs)) }
                 if let projectRefusal { throw projectRefusal }
                 let before = log.snapshot()
@@ -188,6 +195,7 @@ final class AccountProjectsTests: XCTestCase {
             "save repos \(astation)",
             "ask genie for its key at \(seq)", "ask truck for its key at \(seq)",
             "sign genie’s key, truck’s key, the project at \(seq): \(reason)", "credentials follow"])
+        XCTAssertEqual(list.asked, [reason])
         let saved = try XCTUnwrap(list.log.project(projectId: builders.id))
         XCTAssertEqual(saved.hosts, ["genie", "truck"], "sorted, as the entry signs them")
         XCTAssertTrue(saved.messaging)
@@ -389,6 +397,80 @@ final class AccountProjectsTests: XCTestCase {
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertEqual(list.events.suffix(1), ["sign genie’s key, truck’s key, the project at \(seq): \(reason)"])
         XCTAssertEqual(list.log.head().seq, seq)
+    }
+
+    /// The project chosen on the safety-code sheet: its save is an ordinary one, under the pairing's own answer.
+    func testAHostJustPairedIsAddedToItsProjectAsItNowIs() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (builders, reason) = try created("Builders", hosts: ["genie", "truck"], repos: [astation], messaging: true)
+        try await projects.saving.set(builders, reason)
+        // The host pairs, and another device renamed the project after the page read it.
+        try list.pair("studio")
+        list.linked.insert("studio")
+        let hash = try XCTUnwrap(list.log.project(projectId: builders.id)?.reposHash)
+        try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: builders.id, name: "Makers", address: "Makers",
+            hosts: ["genie", "truck"], messaging: true, reposHash: hash)).action(in: list.log, signedAt: list.now.wallMs))
+        list.events = []
+        list.asked = []
+
+        let seq = list.log.head().seq, owner = OwnerConfirmation(at: 1_000, now: { 25_999 })
+        try await projects.add("studio", to: builders.id, reason: "add studio to Makers", owner: owner)
+        XCTAssertEqual(list.events, ["credentials follow", "ask studio for its key at \(seq)",
+            "sign studio’s key, the project at \(seq): add studio to Makers", "credentials follow"])
+        XCTAssertEqual(list.asked, [], "the pairing's answer counts for it")
+        XCTAssertEqual(list.log.project(projectId: builders.id), ProjectInfo(id: builders.id, name: "Makers", address: "Makers",
+            hosts: ["genie", "studio", "truck"], messaging: true, reposHash: hash))
+        XCTAssertEqual(projects.projects.map(\.hosts), [["genie", "studio", "truck"]])
+
+        // Paired again, it is still in its project.
+        list.events = []
+        try await projects.add("studio", to: builders.id, reason: "add studio to Makers", owner: owner)
+        XCTAssertEqual(list.events, ["credentials follow"])
+    }
+
+    func testAPairingAnswerOlderThan25SecondsIsAskedForOnceMore() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (web, reason) = try created("Web", hosts: ["genie"])
+        try await projects.saving.set(web, reason)
+        list.asked = []
+        try await projects.add("truck", to: web.id, reason: "add truck to Web", owner: OwnerConfirmation(at: 1_000, now: { 26_000 }))
+        XCTAssertEqual(list.asked, ["add truck to Web"])
+        XCTAssertEqual(list.log.project(projectId: web.id)?.hosts, ["genie", "truck"])
+    }
+
+    func testAHostThatCouldNotBeAddedStaysPairedAndTheOwnerReadsWhy() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (web, reason) = try created("Web", hosts: ["genie"])
+        try await projects.saving.set(web, reason)
+        let title = "Couldn’t Add Mac Studio to Web", text = "Mac Studio is paired, but it wasn’t added to Web."
+        func notice(_ id: String) async -> (title: String, text: String)? {
+            do {
+                try await projects.add("truck", to: id, reason: "add truck to Web", owner: OwnerConfirmation(at: 1_000, now: { 1_000 }))
+                return nil
+            } catch { return ProjectPage.notAdded("Mac Studio", to: "Web", error) }
+        }
+        list.refusal = RemoteDeviceCheck.Blocker.deviceSilent("Wraith")
+        var told = await notice(web.id)
+        XCTAssertEqual(told?.title, title)
+        XCTAssertEqual(told?.text, text
+            + " Wraith hasn’t confirmed it can read this change. Open Astation on it, or remove it from the account.")
+        list.refusal = CancellationError()
+        told = await notice(web.id)
+        XCTAssertEqual(told?.text, text, "the owner knows they declined")
+        list.refusal = nil
+        told = await notice("another-project")
+        XCTAssertEqual(told?.text, text + " " + StaleRevision.text)
+        XCTAssertEqual(list.log.project(projectId: web.id)?.hosts, ["genie"])
+
+        // Added, with credentials that didn't follow: the notice doesn't say it is missing.
+        list.credentialsFollow = { _ in false }
+        told = await notice(web.id)
+        XCTAssertEqual(told?.title, AtemCredentialService.notUpdatedTitle)
+        XCTAssertEqual(told?.text, AccountProjectsError.credentialsNotUpdated.localizedDescription)
+        XCTAssertEqual(list.log.project(projectId: web.id)?.hosts, ["genie", "truck"])
     }
 
     func testDeleteSaysItIsNotAvailableYet() async throws {
