@@ -211,7 +211,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
     /** What this phone can read: not credentials whose keys it doesn't hold, or doesn't hold yet. */
     private suspend fun readable(): MobileCredentialOverview {
-        val overview = custodian.overview()
+        val overview = custodian.overview(holders = false)
         (overview.status as? MobileCredentialOverview.Status.TakeoverRequired)?.let {
             throw MobileCredentialFailure(if (overview.waitingForKeys) MobileCredentialFailure.WAITING_FOR_KEYS
                 else MobileCredentialFailure.TAKEOVER_REQUIRED, signer = it.signer)

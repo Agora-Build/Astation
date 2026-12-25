@@ -1042,11 +1042,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             if (managerJob != null) throw MobileDeviceIdentityFailure("busy")
             fun current() = current(scope, active) && (foreground || credential != null)
             val label = MobileHostName.label(hostName(host), host)
+            val credentials = credentialFollow(::current)
             val job = accountScope.async {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 withManager(scope, active) { manager, _ ->
-                    manager.revokeHost(host, generation, ::current) {
+                    manager.revokeHost(host, generation, ::current, credentials) {
                         current() && foreground && confirmOwner("Review device access",
                             "Remove $label from this device list and all its messaging projects?")
                     }
@@ -1059,6 +1060,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     throw MobileDeviceIdentityFailure("interrupted")
                 }
                 if (removed && current()) {
+                    if (credentials.missed) notice = "The host was removed. ${MobileCredentialFollow.UNCHANGED}"
                     if (agentWorkspace?.host == host) disconnectAgents()
                     hostDirectory = hostDirectory - host
                     homeHosts = homeHosts - host
@@ -1945,13 +1947,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
+        val credentials = credentialFollow(::current)
         managerJob = accountScope.launch {
             try {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current) {
+                        MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current, credentials = credentials) {
                             current() && foreground && confirmOwner("Review device access", membershipQuestion(row, allow))
                         }
                     }
@@ -1970,7 +1973,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         deviceListHead = null
                     }
                 }
-                result.success(null)
+                if (credentials.missed) result.error("credentials_unchanged", "The device list was changed. ${MobileCredentialFollow.UNCHANGED}", null)
+                else result.success(null)
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
                     "confirmation_required" -> "Device access change cancelled."
@@ -1985,6 +1989,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 refreshHosts()
             }
         }
+    }
+
+    /** How the credentials follow a device-list change made here: asked and handed on as the Credentials page's own. */
+    private fun credentialFollow(current: () -> Boolean): MobileCredentialFollow = MobileCredentialFollow(
+        inFront = { current() && foreground }, keysChanged = ::handOnCredentialKeys,
+        activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { summary ->
+        current() && foreground && confirmOwner("Change Atem credentials", summary)
     }
 
     /**
@@ -2109,6 +2120,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /**
      * The Projects page's read and its save ([MobileProjectsPage], [MobileHomeManager.setProject]): the projects are
      * the device list's, and a save signs one `project_set` once the owner's device check showing its reason passes.
+     * A save the credentials didn't follow says so, though the project is saved.
      */
     private fun accountProjects(call: MethodCall, result: MethodChannel.Result) {
         val active = account
@@ -2125,6 +2137,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
+        val credentials = credentialFollow(::current)
         val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 if (saving) {
@@ -2138,13 +2151,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (saving) {
                             manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, confirmConnections = {
                                 current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                            }) { current() && foreground && confirmOwner("Change projects", requireNotNull(reason)) }
+                            }, credentials) { current() && foreground && confirmOwner("Change projects", requireNotNull(reason)) }
                             null
                         } else manager.accountProjects(::current)
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                result.success(answer)
+                if (credentials.missed) result.error(MobileProjectsPage.UNAVAILABLE, "The project was saved. ${MobileCredentialFollow.UNCHANGED}", null)
+                else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
                 result.error(code, message, null)
@@ -2294,6 +2308,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
         disconnectAgents()
+        val credentials = credentialFollow(::current)
         managerJob = accountScope.launch {
             var waiting: AlertDialog? = null
             var paired: MobileHomeRelay.Connection? = null
@@ -2334,7 +2349,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     identityLock.withLock {
                         MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                             val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                            val pairing = MobileHostPairing(active, owner, identity, manager, custody.keyController::pairingItems, ::current)
+                            val pairing = MobileHostPairing(active, owner, identity, manager, custody.keyController::pairingItems,
+                                credentials, ::current)
                             paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                                 waiting.setMessage("Waiting for the host's safety code…")
                                 dialog("Pair with $name?", "Atem host: $id", "Continue")
@@ -2343,7 +2359,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code.$policy", "Codes match") &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
-                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem."
+                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
+                                if (credentials.missed) " ${MobileCredentialFollow.UNCHANGED}" else ""
                         }
                     }
                 }
