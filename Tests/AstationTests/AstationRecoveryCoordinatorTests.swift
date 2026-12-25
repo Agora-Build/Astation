@@ -7371,6 +7371,28 @@ extension AstationRecoveryCoordinatorTests {
             "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]], harness: h)
     }
 
+    func testEveryAppliedListEntryIsHandedOverInOrderWithTheListBeforeAndAfterIt() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let start = try XCTUnwrap(coordinator.committedHead).seq
+        var events: [String] = []
+        coordinator.onListEntry = { before, after in
+            events.append("\(before.head().seq) \(RemoteCredentialHostCheck.hosts(before)) > "
+                + "\(after.head().seq) \(RemoteCredentialHostCheck.hosts(after))")
+        }
+        coordinator.onMembershipCommit = { events.append("head \($0.seq)") }
+        // Two entries signed elsewhere reach this Mac in one read of the Station.
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]], harness: h)
+        try await append(["action": "remove_host", "host_id": "host-a"], harness: h)
+        XCTAssertTrue(events.isEmpty)
+        _ = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(events, ["\(start) [] > \(start + 1) [\"host-a\"]", "\(start + 1) [\"host-a\"] > \(start + 2) []",
+            "head \(start + 2)"])
+        _ = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(events.count, 3, "An unchanged list hands nothing over")
+    }
+
     func testHostSenderListBindingIsAskedOnlyOfAStationOfferingHostMessaging() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         try await senderHost(coordinator, harness: h)

@@ -295,6 +295,9 @@ final class AstationRecoveryCoordinator {
     var onControlDelivery: ((RemoteControlDelivery) -> Void)?
     /// Deliver only durable head changes, after the account operation releases its lock.
     var onMembershipCommit: ((LogHead) -> Void)?
+    /// Each device-list entry this Mac applies, as the list before and after it, in order and ahead of
+    /// `onMembershipCommit`.
+    var onListEntry: ((_ before: MembershipLog, _ after: MembershipLog) -> Void)?
     /// A `k_backup` this Mac committed lists this kid first, and its key is installed. True once the key
     /// controller durably recorded it; until then `announceCommittedKey` offers it again.
     var onKeyCommitted: ((String) -> Bool)?
@@ -310,6 +313,7 @@ final class AstationRecoveryCoordinator {
     /// committed list or nil, throwing while it can't.
     var dropHostPin: ((_ host: String, _ listed: HostInfo?) throws -> Void)? { didSet { sweepHostPins() } }
     private var pendingMembershipHead: LogHead?
+    private var pendingListEntries: [(before: MembershipLog, after: MembershipLog)] = []
     private var sweepingHostPins = false
     private var busy = false {
         didSet { notifyMembershipCommit(); sweepHostPins() }
@@ -492,18 +496,42 @@ final class AstationRecoveryCoordinator {
         do {
             let state = try log.storedJson()
             let entries = log.entries()
-            let headChanged = membershipLog?.head() != log.head()
+            let previous = membershipLog
+            let headChanged = previous?.head() != log.head()
             try persist { $0.entries = entries; $0.membership = state; change(&$0) }
             membershipLog = log.snapshot()
-            if headChanged { pendingMembershipHead = log.head() }
+            if headChanged {
+                pendingMembershipHead = log.head()
+                pendingListEntries += listEntries(from: previous, to: log)
+            }
             notifyMembershipCommit()
             sweepHostPins()
         } catch { uncertain = true; throw error }
     }
 
+    /// The list before and after each entry `log` adds to `previous`; none when `log` doesn't continue it.
+    private func listEntries(from previous: MembershipLog?, to log: MembershipLog) -> [(before: MembershipLog, after: MembershipLog)] {
+        guard let previous, previous.genesisHash() == log.genesisHash(), previous.head().seq < log.head().seq else { return [] }
+        var steps: [(before: MembershipLog, after: MembershipLog)] = []
+        var before = previous
+        for entry in log.entriesAfter(seq: previous.head().seq) {
+            let after = before.snapshot()
+            guard (try? after.extend(entries: [entry], now: now()))?.appended == 1 else {
+                Log.warn("[Membership] A committed device-list entry could not be replayed for the credentials")
+                break
+            }
+            steps.append((before, after))
+            before = after
+        }
+        return steps
+    }
+
     private func notifyMembershipCommit() {
         guard !busy, let head = pendingMembershipHead else { return }
         pendingMembershipHead = nil
+        let applied = pendingListEntries
+        pendingListEntries = []
+        for step in applied { onListEntry?(step.before, step.after) }
         onMembershipCommit?(head)
     }
 

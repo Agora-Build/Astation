@@ -1012,6 +1012,25 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertNotEqual(station.directoryStatement?.entries.first?.kid, global.kid)
         XCTAssertThrowsError(try station.hostValue("TOKEN"), "dev-1 holds no grant at the new kid")
     }
+
+    func testAnAppliedEntryIsReadThroughTheClientsOwnListView() async throws {
+        let station = try await certified()
+        let custodian = custodian(station)
+        try await custodian.save("TOKEN", "global")
+        let global = try XCTUnwrap(station.directoryStatement?.entries.first)
+        let before = log.snapshot()
+        try CredVectors.addHost("dev-2", to: log, now: now)
+        let joined = log.snapshot()
+        let join = try await custodian.listChanged(before: before, after: joined)
+        XCTAssertEqual(join, CredKeyChanges(indexKey: false, newKeys: [], deleted: []))
+        XCTAssertEqual(station.directoryStatement?.entries.first?.kid, global.kid)
+
+        try CredVectors.removeHost("dev-1", from: log, now: now)
+        let gone = try await custodian.listChanged(before: joined, after: log)
+        XCTAssertEqual(gone, CredKeyChanges(indexKey: true, newKeys: [.global], deleted: []))
+        XCTAssertNotEqual(station.directoryStatement?.entries.first?.kid, global.kid)
+        XCTAssertThrowsError(try station.hostValue("TOKEN"), "dev-1 holds no grant at the new kid")
+    }
 }
 
 final class RemoteCredentialHostCheckTests: XCTestCase {

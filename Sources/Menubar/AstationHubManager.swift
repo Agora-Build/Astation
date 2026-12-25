@@ -1068,6 +1068,11 @@ class AstationHubManager: ObservableObject {
                     return try await authorization.accessToken(relayURL: origin)
                 })
             })
+        coordinator.onListEntry = { [weak self, weak coordinator] before, after in
+            guard let self, let coordinator, self.accountRecovery === coordinator,
+                  self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
+            self.atemCredentials.listEntryApplied(before: before, after: after)
+        }
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
