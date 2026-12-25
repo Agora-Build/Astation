@@ -37,7 +37,9 @@ enum RemotePhoneManagerHandoffError: Error, Equatable {
 /// A manager phone's sealed handoffs (designs/protocol/mobile-device-enrollment.md, "Activating a promoted manager"):
 /// every current account key it holds, its custody copies and its credential keys, sealed to another
 /// manager as a Mac seals them. Another manager's handoff at the Station is left alone, since a Mac's may carry
-/// custody copies this phone couldn't read. This phone's own is sealed again once what it would send changes.
+/// custody copies this phone couldn't read; only a phone that signed the account's credentials seals over it, because
+/// it may hold keys the target can get from no one else. This phone's own is sealed again once what it would send
+/// changes.
 @MainActor
 struct RemotePhoneManagerHandoffs {
     let identity: RemoteAppleDeviceIdentity
@@ -46,8 +48,8 @@ struct RemotePhoneManagerHandoffs {
     /// hold them all.
     let keys: (MembershipLog) async throws -> [AccountKey]?
     let handover: (MembershipLog) async throws -> RemoteCustodyHanding?
-    /// This phone's credential keys (`RemoteCredentialCustodian.keySet`), or nil when it holds none.
-    let credentials: (MembershipLog) async throws -> RemoteCredentialKeySet?
+    /// This phone's credential keys (`RemoteCredentialCustodian.handing`), or nil when it holds none.
+    let credentials: (MembershipLog) async throws -> RemoteCredentialHanding?
     /// The marker this phone last sealed a target's handoff under, and saving it.
     let sealed: (String) throws -> String?
     let record: (String, String) throws -> Void
@@ -60,18 +62,20 @@ struct RemotePhoneManagerHandoffs {
     }
 
     /// Hands each of `targets` that is another current manager one sealed at `log`'s verified head, when the Station
-    /// holds none for it or holds this phone's under another marker. Returns those handed to.
+    /// holds none for it, or this phone hasn't sealed it one under this marker and the Station's is this phone's or
+    /// this phone signed the credentials. Returns those handed to.
     func handOff(to targets: [String], log: MembershipLog, check: () throws -> Void) async throws -> [String] {
         let signer = identity.publicIdentity.deviceID
-        let credentials = try await credentials(log)
+        let handing = try await credentials(log)
         try check()
+        let credentials = handing?.keys
         let marker = Self.marker(log, credentials: credentials)
         var contents: (keys: [AccountKey], handover: RemoteCustodyHanding?)?
         var sent: [String] = []
         for target in targets where target != signer && RemoteManagerHandoff.isManager(target, in: log) {
             try check()
             if let held = try await transport.managerHandoff(log: log, target: target) {
-                guard held.signer == signer, try sealed(target) != marker else { continue }
+                guard held.signer == signer || handing?.own == true, try sealed(target) != marker else { continue }
             }
             try check()
             if contents == nil {

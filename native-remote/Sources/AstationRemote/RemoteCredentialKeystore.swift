@@ -147,6 +147,9 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
     }
 }
 
+/// What a manager hands on: its credential keys, and whether it signed the account's credentials as they are now.
+public typealias RemoteCredentialHanding = (keys: RemoteCredentialKeySet, own: Bool)
+
 /// A manager's credential keys: the index key, each scope's key and the kids already used. Every
 /// manager holds them; one that makes or changes a key hands the others this set in its sealed handoff.
 public struct RemoteCredentialKeySet: Codable, Equatable, Sendable {

@@ -71,8 +71,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
     private func value(_ text: String) -> CredContent { .value(value: text, sessions: []) }
 
     private func keys(_ manager: Manager) async throws -> RemoteCredentialKeySet {
-        let held = try await manager.custodian.keySet()
-        return try XCTUnwrap(held)
+        let held = await manager.custodian.handing()
+        return try XCTUnwrap(held).keys
     }
 
     // MARK: - Two managers
@@ -80,8 +80,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
     func testASecondManagerWithTheFirstsKeysReadsAndWritesAndTheFirstBuildsOnIt() async throws {
         let station = try await certified()
         let first = manager("mgr-1", station), second = manager("mgr-2", station)
-        let none = try await first.custodian.keySet()
-        XCTAssertNil(none, "no index key yet")
+        let none = await first.custodian.handing()
+        XCTAssertNil(none?.keys, "no index key yet")
         try await first.custodian.save("TOKEN", "one")
         second.handed.sets = [try await keys(first)]
 
@@ -98,6 +98,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         var directory = try XCTUnwrap(station.directoryStatement)
         XCTAssertEqual([directory.signer, String(directory.counter)], ["mgr-2", "2"])
         XCTAssertEqual(try station.hostValue("TOKEN"), "two")
+        var signed = [await first.custodian.handing()?.own, await second.custodian.handing()?.own]
+        XCTAssertEqual(signed, [false, true], "the one that signed the directory hands its keys to everyone")
 
         // mgr-1 holds every key mgr-2's directory names: it reads and builds on it with no one asked.
         let back = try await first.custodian.content(scope: .global, reference: "TOKEN")
@@ -106,6 +108,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         directory = try XCTUnwrap(station.directoryStatement)
         XCTAssertEqual([directory.signer, String(directory.counter)], ["mgr-1", "3"])
         XCTAssertEqual(try station.hostValue("TOKEN"), "three")
+        signed = [await first.custodian.handing()?.own, await second.custodian.handing()?.own]
+        XCTAssertEqual(signed, [true, false])
         XCTAssertEqual(first.handed.asked, 0)
         let last = try await second.custodian.content(scope: .global, reference: "TOKEN")
         XCTAssertEqual(last, value("three"))
@@ -235,8 +239,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
             XCTAssertEqual(granted, 0)
             XCTAssertNil(try second.storage.keystore().index)
             XCTAssertEqual(second.handed.changed, 0)
-            let none = try await second.custodian.keySet()
-            XCTAssertNil(none)
+            let none = await second.custodian.handing()
+            XCTAssertNil(none?.keys)
         }
         XCTAssertEqual(station.locked { station.directory }, held)
         XCTAssertEqual(try station.hostValue("TOKEN"), "one")

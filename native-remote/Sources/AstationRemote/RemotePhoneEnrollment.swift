@@ -66,9 +66,9 @@ public final class RemotePhoneEnrollment {
     private var homeConnectionID: UUID?
     /// The custodian a home link hands its `unlockRequest`s to.
     public weak var custody: RemotePhoneCustody?
-    /// This phone's credential keys (`RemoteCredentialCustodian.keySet`), sealed into every manager handoff it
+    /// This phone's credential keys (`RemoteCredentialCustodian.handing`), sealed into every manager handoff it
     /// sends; a handoff is sealed again once they change. Nil, or a nil answer, hands none.
-    public var credentialKeys: (@MainActor (MembershipLog) async throws -> RemoteCredentialKeySet?)?
+    public var credentialKeys: (@MainActor (MembershipLog) async throws -> RemoteCredentialHanding?)?
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.

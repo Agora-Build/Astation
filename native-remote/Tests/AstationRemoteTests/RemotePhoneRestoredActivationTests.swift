@@ -205,7 +205,7 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         XCTAssertNil(try received())
 
         var held = RemoteCredentialKeySet.sample()
-        phone.credentialKeys = { _ in held }
+        phone.credentialKeys = { _ in (held, false) }
         sent = try await phone.sendMissingManagerHandoffs(current: { true })
         XCTAssertEqual(sent, ["manager-a"])
         XCTAssertEqual(try received(), held)

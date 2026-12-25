@@ -601,11 +601,12 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
 
     private func handoffs(_ f: PhoneManagerFixture, _ http: RemoteRecoveryHTTP, keys: [AccountKey]?,
         custody: RemoteCustodyHanding? = nil, keyReads: Counter? = nil, markers: Markers = Markers(),
-        credentials: RemoteCredentialKeySet? = nil) -> RemotePhoneManagerHandoffs {
+        credentials: RemoteCredentialKeySet? = nil, signedCredentials: Bool = false) -> RemotePhoneManagerHandoffs {
         RemotePhoneManagerHandoffs(identity: f.identity, transport: http, keys: { _ in
             keyReads?.value += 1
             return keys
-        }, handover: { _ in custody }, credentials: { _ in credentials }, sealed: { markers.saved[$0] },
+        }, handover: { _ in custody }, credentials: { _ in credentials.map { ($0, signedCredentials) } },
+            sealed: { markers.saved[$0] },
             record: { markers.saved[$0] = $1 })
     }
 
@@ -642,6 +643,33 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
         XCTAssertEqual(sent, [])
         XCTAssertEqual(station.puts, [])
         XCTAssertEqual(reads.value, 0, "keys are read only for a manager without a handoff")
+        XCTAssertEqual(station.stored["tablet"], mac)
+    }
+
+    func testAPhoneThatSignedTheCredentialsSealsOverAnotherManagersHandoffOnce() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let mac = try f.list.seal(keys: [f.list.accountKey], target: "tablet")
+        station.stored["tablet"] = mac
+        let markers = Markers(), held = RemoteCredentialKeySet.sample()
+
+        // Keys another manager made are that manager's to hand on.
+        var sent = try await handoffs(f, http, keys: [f.list.accountKey], markers: markers, credentials: held)
+            .handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(station.stored["tablet"], mac)
+
+        // This phone's own may be ones the tablet can get from no one else.
+        let own = handoffs(f, http, keys: [f.list.accountKey], markers: markers, credentials: held, signedCredentials: true)
+        sent = try await own.handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(station.stored["tablet"]?.signer, f.phone)
+        XCTAssertEqual(try open(station.stored["tablet"], f).credentials, held)
+
+        // The Mac seals its own again; this phone has handed these keys, so it leaves that one alone.
+        station.stored["tablet"] = mac
+        sent = try await own.handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, [])
         XCTAssertEqual(station.stored["tablet"], mac)
     }
 

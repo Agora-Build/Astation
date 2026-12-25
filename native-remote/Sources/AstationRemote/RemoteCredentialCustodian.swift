@@ -356,12 +356,16 @@ public actor RemoteCredentialCustodian {
         }
     }
 
-    /// This device's credential keys, for the handoff it seals to another manager. Nil while it holds
-    /// no index key.
-    public func keySet() async throws -> RemoteCredentialKeySet? {
+    /// This device's credential keys, for the handoff it seals to another manager, and whether it signed
+    /// the Station's directory: its keys may then be ones no other manager holds yet. Nil while it holds
+    /// no index key. A state that can't be read hands the saved keys as another's.
+    public func handing() async -> RemoteCredentialHanding? {
         await enter()
         defer { leave() }
-        return try readKeystore().keySet()
+        var own = false
+        if let loaded = try? await load(), case .mine(let mine) = loaded.base { own = mine.directory.signer == signer }
+        guard let keys = try? readKeystore().keySet() else { return nil }
+        return (keys, own)
     }
 
     /// Every fetch-log entry (a few pages at most).

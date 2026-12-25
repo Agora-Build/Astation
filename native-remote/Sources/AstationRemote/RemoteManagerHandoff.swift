@@ -52,7 +52,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     }
 
     /// `custody` is the bridge for `target` (`RemoteCustodyHandover.bridges`), already checked with the core and
-    /// `fit`. `credentials` is the signer's credential key set (`RemoteCredentialCustodian.keySet`). Account states
+    /// `fit`. `credentials` is the signer's credential key set (`RemoteCredentialCustodian.handing`). Account states
     /// aren't handed: the target reads them from the Station.
     @MainActor
     public static func seal(log: MembershipLog, signer: String, target: String, keys: [AccountKey],
