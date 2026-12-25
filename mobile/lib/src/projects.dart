@@ -496,7 +496,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     onPressed: !_idle
                         ? null
                         : () => _sheet(
-                            _ConfirmSheet(
+                            ConfirmSheet(
                               title: 'Enable messaging?',
                               text: ProjectRules.enableText(names),
                               button: 'Enable with $deviceCheck',
@@ -930,31 +930,5 @@ class _DeleteSheetState extends State<_DeleteSheet> with SheetSaving {
         ),
       ),
     ],
-  );
-}
-
-/// A sheet with nothing to fill in: what the change does, and its button.
-class _ConfirmSheet extends StatefulWidget {
-  const _ConfirmSheet({
-    required this.title,
-    required this.text,
-    required this.button,
-    required this.onSave,
-  });
-  final String title, text, button;
-  final Future<String?> Function() onSave;
-
-  @override
-  State<_ConfirmSheet> createState() => _ConfirmSheetState();
-}
-
-class _ConfirmSheetState extends State<_ConfirmSheet> with SheetSaving {
-  @override
-  Widget build(BuildContext context) => AccountSheet(
-    title: widget.title,
-    text: widget.text,
-    problem: problem,
-    button: widget.button,
-    onSave: saving ? null : () => run(widget.onSave),
   );
 }
