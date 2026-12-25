@@ -380,6 +380,43 @@ class MobileHostItemsTest {
         }
     }
 
+    @Test fun aTaskTheHostDidntAnswerIsSentAgainAsItWas() = runBlocking {
+        val tasks = tasks()
+        var at = created
+        fun channel() = MobileHostItems(::seal, { frames += it }, tasks, true, { published++ }, ::read,
+            { throw UnsupportedOperationException() }, { statuses[it.ordinal] }, { at })
+        fun sent() = plain(sealed.last().getJSONObject("data").getJSONObject("task")) as Map<*, *>
+        suspend fun send(words: String = "Check the build", to: String = session, answer: (MobileHostItems) -> Unit) {
+            val items = channel()
+            val target = JSONObject(target.toString()).put("session_id", to)
+            val sending = async { runCatching { items.send(target, words, 3_600_000) } }
+            yield()
+            answer(items)
+            sending.await()
+        }
+        val lost: (MobileHostItems) -> Unit = { it.disconnect() }
+        send(answer = lost)
+        val first = sent()
+        send("Something else", answer = lost)
+        assertNotEquals("other words", first["task_id"], sent()["task_id"])
+        send(to = other, answer = lost)
+        assertNotEquals("another session", first["task_id"], sent()["task_id"])
+        at += 60_000
+        send { it.receive(accepted) }
+        assertEquals("on a later channel, the very same request", first, sent())
+        assertEquals(first["task_id"], channel().rows(session).single()["id"])
+
+        send { it.refused(exchange, "busy") }
+        val second = sent()
+        assertNotEquals("the host answered that one", first["task_id"], second["task_id"])
+        send(answer = lost)
+        val third = sent()
+        assertNotEquals("the host refused that one", second["task_id"], third["task_id"])
+        at += 3_600_000
+        send(answer = lost)
+        assertNotEquals("that one ended", third["task_id"], sent()["task_id"])
+    }
+
     @Test fun aTaskStaysWithinAtemsLimits() = runBlocking {
         val items = items(makeId = { task })
         val failure = runCatching { items.send(target, "a".repeat(MobileHostItems.LONGEST_TASK + 1), 3_600_000) }.exceptionOrNull()

@@ -121,6 +121,7 @@ class MobileCustodyTest {
         var lockError: Exception? = null
         val reports = mutableListOf<String>()
         override suspend fun hostLock(genesis: String, host: String) = lock
+        override suspend fun hostLink(genesis: String, host: String) = MobileHostLink(true, lock)
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
             lockError?.let { throw it }
             val counter = hostLockParse(lock.statement).counter
