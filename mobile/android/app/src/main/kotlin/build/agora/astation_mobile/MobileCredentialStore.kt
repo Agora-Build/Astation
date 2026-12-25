@@ -187,9 +187,6 @@ internal data class MobileConnectionNames(val entries: List<Entry>, val defaults
 /** An Agora project's key, as Agora Console gives it. A project with no certificate has an empty one. */
 internal class MobileAgoraKey(val appId: String, val certificate: String)
 
-/** A fact or a vault: they wait for Atem's rows, so there is nowhere to save one yet. */
-internal class MobileCredentialNotYet : Exception("Credentials store: not yet")
-
 /** The account's credentials changed since the `revision` that a save is based on. */
 internal class MobileCredentialStaleRevision : Exception("Credentials store: stale revision")
 
@@ -220,11 +217,10 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     }
 
     /**
-     * Every item of a kind on the account, in every scope: its named values. Facts and vaults wait for Atem's rows, so
-     * there are none to read yet. [whenText] says a time (milliseconds since the Unix epoch): "at 21:40".
+     * Every credential on the account, in every scope: its named values. [whenText] says a time (milliseconds since the
+     * Unix epoch): "at 21:40".
      */
-    suspend fun items(kind: MobileScopedItem.Kind, whenText: (Long) -> String): List<MobileScopedItem> {
-        if (kind != MobileScopedItem.Kind.CREDENTIAL) return emptyList()
+    suspend fun items(whenText: (Long) -> String): List<MobileScopedItem> {
         val overview = readable()
         val list = overview.names
         return list.entries.mapNotNull { entry ->
@@ -246,8 +242,8 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     }
 
     /**
-     * One change, as one commit. The core says whether the owner confirms it; one they don't confirm throws
-     * [MobileCredentialFailure.CANCELLED]. A fact's or a vault's throws [MobileCredentialNotYet].
+     * One change to a credential, as one commit. The core says whether the owner confirms it; one they don't confirm
+     * throws [MobileCredentialFailure.CANCELLED].
      */
     suspend fun save(change: MobileScopedChange) = custodian.apply(changes(change))
 
@@ -269,7 +265,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     /** One change as the rows it writes and the list of names that describes them. */
     private suspend fun changes(change: MobileScopedChange): List<MobileCredentialChange> {
         val item = change.item
-        if (item.kind != MobileScopedItem.Kind.CREDENTIAL) throw MobileCredentialNotYet()
+        require(item.kind == MobileScopedItem.Kind.CREDENTIAL)
         val own = scope(item.scope)
         val list = custodian.names()
         val entries = list.entries.toMutableList()
@@ -490,7 +486,6 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
          * words of native-remote's errors. Never a value.
          */
         fun failure(error: Throwable, saving: Boolean): Pair<String, String> = when {
-            error is MobileCredentialNotYet -> UNAVAILABLE to "Memory and vaults can’t be saved from this phone yet."
             error is MobileCredentialStaleRevision -> STALE to "This changed on another device. Check it and try again."
             error is MobileCredentialFailure -> {
                 val gone = error.reason in setOf(MobileCredentialFailure.NOT_FOUND, MobileCredentialFailure.NO_SCOPE,

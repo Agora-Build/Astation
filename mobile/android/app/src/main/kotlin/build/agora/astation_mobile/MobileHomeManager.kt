@@ -8,8 +8,10 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.HostClock
@@ -1405,6 +1407,24 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /**
+     * Runs [use] on the account's memory and vaults ([MobileRowsStore]) at the refreshed list, as this manager. [name] is
+     * a host's or device's name. The Station's answers can be large and [use] opens and seals many texts, so it runs off
+     * the main thread, where [auth] stays.
+     */
+    suspend fun <T> withRows(current: () -> Boolean, name: (String) -> String?, use: suspend (MobileRowsStore) -> T): T =
+        withList(current) { state, log ->
+            val held = heldKeys(state, log)
+            try {
+                val kid = keyCurrentKid(log)
+                val key = held.firstOrNull { it.kid == kid } ?: throw MobileRowsFailure(MobileRowsFailure.MISSING_KEY)
+                val http = MobileRowsHTTP(station, identity.deviceId, log.genesisHash(), identity::signRowsRequest) {
+                    withContext(Dispatchers.Main.immediate) { auth.custodyToken(owner) }
+                }
+                withContext(Dispatchers.Default) { use(MobileRowsStore(http, identity.deviceId, key, held, name)) }
+            } finally { held.forEach { it.k.fill(0) } }
+        }
+
+    /**
      * This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is
      * signed. The handoff round that asks checks its own context.
      */
@@ -1751,6 +1771,27 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     confirm = ::asked)
             },
         ).save(project, revision)
+    }
+
+    /**
+     * `removeAccountProject` ([MobileProjectRemoving]) of [project], read at the list head [revision]. [confirm] shows
+     * the owner what is deleted, before anything changes; it is asked again when its answer no longer covers the
+     * `project_remove` ([MobileOwnerConfirmation.covers]), which is signed as [setProject]'s entry is.
+     */
+    suspend fun removeProject(project: String, revision: String, moveToGlobal: Boolean, current: () -> Boolean,
+        confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
+        var confirmed: HostClock? = null
+        suspend fun asked() = confirm().also { if (it) confirmed = now() }
+        MobileProjectRemoving(
+            list = { withList(current) { state, log -> projectList(state, log) } },
+            confirm = ::asked,
+            moveToGlobal = { id -> withRows(current, name = { null }) { it.moveToGlobal(id) } },
+            removeProject = { id ->
+                val review = withList(current) { _, log -> MobileProjectRemoval(log.genesisHash(), log.head().hash, id) }
+                decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,
+                    confirm = ::asked)
+            },
+        ).remove(project, revision, keep = moveToGlobal)
     }
 
     suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {

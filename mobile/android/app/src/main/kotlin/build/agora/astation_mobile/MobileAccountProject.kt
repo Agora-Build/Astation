@@ -7,10 +7,14 @@ import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.ProjectInfo
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.membershipRequiredVersion
+import uniffi.atem_client_ffi.projectRemoveAction
 import uniffi.atem_client_ffi.projectSetAction
 
 /** The projects changed since the read a save is based on: nothing more is signed. */
 internal class MobileProjectStale : Exception("Projects: stale")
+
+/** Something in a project to delete couldn't be moved to Global, so nothing was signed. */
+internal class MobileProjectMemoryNotMoved(cause: Exception) : Exception("Projects: memory not moved", cause)
 
 /**
  * A project as the Projects page reads and saves it (mobile/lib/src/account_project.dart): the signed `project_set`
@@ -75,6 +79,25 @@ internal data class MobileProjectSet(override val genesis: String, override val 
     }
 }
 
+/** `project_remove`: ends a project as one signed device-list change. */
+internal data class MobileProjectRemoval(override val genesis: String, override val head: String,
+    val project: String) : MobileMemberReview {
+    override val purpose = SigningPurpose.PROJECT
+
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "project_remove" &&
+        fields.opt("project_id") == project
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        val signer = requireNotNull(list.member(manager))
+        require(allow && list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
+            signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
+            list.project(project) != null)
+        val action = projectRemoveAction(project, stamp)
+        require(list.checkChange(action, stamp) == null)
+        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "project_remove") }
+    }
+}
+
 /**
  * What the Projects page needs of the device list: its head, its live projects and the hosts whose messaging key is
  * on it. [pending] is the project of a `project_set` this phone signed at that head that hasn't reached the Station.
@@ -128,6 +151,34 @@ internal class MobileProjectSaving(
     }
 }
 
+/**
+ * `removeAccountProject`: the owner's answer, then the project's memory to Global when it is kept, then `project_remove`.
+ * The Station erases what is still in the project when it stores the entry. Each step is a parameter, as in
+ * [MobileProjectSaving].
+ */
+internal class MobileProjectRemoving(
+    /** The refreshed device list. */
+    private val list: suspend () -> MobileProjectList,
+    /** The owner's device check; false when it is declined. */
+    private val confirm: suspend () -> Boolean,
+    /** [MobileRowsStore.moveToGlobal]. */
+    private val moveToGlobal: suspend (String) -> Unit,
+    /** Signs and appends the `project_remove`. */
+    private val removeProject: suspend (String) -> Unit,
+) {
+    /** [revision] is the list head the page read the projects at, and [keep] moves the project's memory to Global. */
+    suspend fun remove(project: String, revision: String, keep: Boolean) {
+        val before = list()
+        if (before.head != revision || before.projects.none { it.id == project }) throw MobileProjectStale()
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        if (keep) try { moveToGlobal(project) } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { throw MobileProjectMemoryNotMoved(error) }
+        // Moving takes a while; only a change to the projects meanwhile ends it.
+        if (list().projects != before.projects) throw MobileProjectStale()
+        removeProject(project)
+    }
+}
+
 /** The Projects page's answers, in the page's own JSON, codes and sentences. */
 internal object MobileProjectsPage {
     const val CONTEXT_CHANGED = "context_changed"
@@ -160,6 +211,8 @@ internal object MobileProjectsPage {
         val unknown = if (saving) "The change wasn’t saved. Try again." else "Projects didn’t load."
         return when {
             error is MobileProjectStale -> STALE to "This changed on another device. Check it and try again."
+            error is MobileProjectMemoryNotMoved -> UNAVAILABLE to
+                "The project wasn’t deleted because its memory couldn’t be moved to Global. Try again."
             error is MobileDeviceCheckBlocked -> UNAVAILABLE to blocked(error)
             error is CancellationException || reason == "context_changed" || (error as? MobileLoginFailure)?.code == "changed" ->
                 CONTEXT_CHANGED to "Open Projects again."

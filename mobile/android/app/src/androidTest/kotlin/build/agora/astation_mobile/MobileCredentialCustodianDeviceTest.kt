@@ -722,7 +722,7 @@ class MobileCredentialCustodianDeviceTest {
         val signer = Signer()
         val custodian = custodian(station, signer = signer, view = { projectView })
         val store = MobileCredentialStore(custodian)
-        suspend fun read() = store.items(MobileScopedItem.Kind.CREDENTIAL) { "at ${it / 1000}" }
+        suspend fun read() = store.items { "at ${it / 1000}" }
         val added = MobileScopedItem(kind = MobileScopedItem.Kind.CREDENTIAL, name = "FISH_AUDIO_API_KEY",
             scope = MobileConnectionPlace("global", null), service = "Fish Audio", isDefault = true)
 

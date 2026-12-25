@@ -36,7 +36,7 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         const val UNCHANGED = "The credentials weren’t changed."
 
         /** The entries that change which hosts hold which keys. */
-        private val actions = setOf("add_host", "remove_host", "project_set")
+        private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")
 
         fun follows(action: Any?) = action in actions
 

@@ -1,12 +1,5 @@
 package build.agora.astation_mobile
 
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.Collections
-import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -75,48 +68,7 @@ class MobileProjectReposTest {
         }
     }
 
-    private class Call(val method: String, val target: String, val headers: Map<String, String>, val body: ByteArray)
-
-    /** A loopback Station that gives each request [answer]'s status and body, and keeps the requests it got. */
-    private class Station(private val answer: (Call) -> Pair<Int, ByteArray>) : AutoCloseable {
-        private val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-        val origin = "http://127.0.0.1:${server.localPort}"
-        val calls: MutableList<Call> = Collections.synchronizedList(mutableListOf())
-        private val serving = thread {
-            while (!server.isClosed) try {
-                server.accept().use { socket ->
-                    val input = socket.getInputStream()
-                    val (method, target) = line(input).split(' ')
-                    val headers = generateSequence { line(input).takeIf(String::isNotEmpty) }
-                        .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
-                    val call = Call(method, target, headers, input.readNBytes(headers["content-length"]?.toInt() ?: 0))
-                    calls += call
-                    val (status, body) = answer(call)
-                    socket.getOutputStream().write(
-                        "HTTP/1.1 $status Answer\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
-                }
-            } catch (_: IOException) {}
-        }
-
-        private fun line(input: InputStream): String {
-            val bytes = ByteArrayOutputStream()
-            while (true) {
-                val byte = input.read()
-                if (byte < 0 || byte == '\n'.code) break
-                if (byte != '\r'.code) bytes.write(byte)
-            }
-            return bytes.toString()
-        }
-
-        val methods get() = calls.map { it.method }
-
-        override fun close() {
-            server.close()
-            serving.join()
-        }
-    }
-
-    private fun client(station: Station, token: String = "synthetic-test-token") = MobileProjectRepos(station.origin, { token },
+    private fun client(station: LoopbackStation, token: String = "synthetic-test-token") = MobileProjectRepos(station.origin, { token },
         core::build, core::seal, core::kid, core::open, core::accept, core::read)
 
     private fun sign(input: ByteArray): ByteArray {
@@ -126,17 +78,17 @@ class MobileProjectReposTest {
 
     private fun target(reposHash: String) = "/api/project-repos/$reposHash?id=dev-phone&genesis=$genesis"
 
-    private fun read(station: Station, project: String = this.project, reposHash: String = built.reposHash,
+    private fun read(station: LoopbackStation, project: String = this.project, reposHash: String = built.reposHash,
         keys: List<AccountKey> = listOf(key), device: String = this.device) =
         runBlocking { client(station).read(project, reposHash, keys, genesis, device) }
 
-    private fun reseal(station: Station, reposHash: String = built.reposHash) =
+    private fun reseal(station: LoopbackStation, reposHash: String = built.reposHash) =
         runBlocking { client(station).reseal(project, reposHash, listOf(key, spare), spare, genesis, device, time, ::sign) }
 
     private fun failure(block: () -> Unit) = assertThrows(MobileProjectReposFailure::class.java) { block() }
 
     @Test fun aSaveSendsOneSignedPutOfTheSealedDocument() {
-        Station { 204 to ByteArray(0) }.use { station ->
+        LoopbackStation { 204 to ByteArray(0) }.use { station ->
             val hash = runBlocking { client(station).save(project, repos, key, genesis, device, time, ::sign) }
             assertEquals("the hash of the document it stored", built.reposHash, hash)
 
@@ -156,7 +108,7 @@ class MobileProjectReposTest {
     }
 
     @Test fun aReadOpensTheCopyWithTheKeyItNamesAndAcceptsIt() {
-        Station { 200 to sealed }.use { station ->
+        LoopbackStation { 200 to sealed }.use { station ->
             assertEquals(repos.sorted(), read(station, keys = listOf(spare, key)))
 
             val call = station.calls.single()
@@ -173,7 +125,7 @@ class MobileProjectReposTest {
     }
 
     @Test fun aCopyIsAcceptedAgainstTheHashAndTheProjectAskedFor() {
-        Station { 200 to sealed }.use { station ->
+        LoopbackStation { 200 to sealed }.use { station ->
             val digest = "ab".repeat(32)
             var refusal = assertThrows(AtemException.Repos::class.java) { read(station, reposHash = digest) }
             assertEquals("not the document asked for", "digest_mismatch", refusal.code)
@@ -185,7 +137,7 @@ class MobileProjectReposTest {
     }
 
     @Test fun aCopyUnderAKeyTheCallerDoesntHoldNamesItsKid() {
-        Station { 200 to sealed }.use { station ->
+        LoopbackStation { 200 to sealed }.use { station ->
             val missing = failure { read(station, keys = listOf(spare)) }
             assertEquals("missing_key", missing.reason)
             assertEquals("0123abcd", missing.kid)
@@ -194,7 +146,7 @@ class MobileProjectReposTest {
     }
 
     @Test fun eachStationAnswerToAReadIsItsOwnResult() {
-        Station { 404 to """{"error":"repos document not found"}""".toByteArray() }.use { station ->
+        LoopbackStation { 404 to """{"error":"repos document not found"}""".toByteArray() }.use { station ->
             assertNull("the Station keeps no copy", read(station))
         }
         val unavailable = """{"error":"temporarily unavailable"}""".toByteArray()
@@ -208,7 +160,7 @@ class MobileProjectReposTest {
             Triple(200, sealed + 0xff.toByte(), "invalid_response"),
             Triple(200, large.toByteArray(), "invalid_response"),
             Triple(201, sealed, "invalid_response"),
-        )) Station { status to body }.use { station ->
+        )) LoopbackStation { status to body }.use { station ->
             val failed = failure { read(station) }
             assertEquals("$status", reason, failed.reason)
             assertEquals("$status", 403.takeIf { it == status }, failed.status)
@@ -216,7 +168,7 @@ class MobileProjectReposTest {
         }
         assertTrue("nothing over the limit is opened", core.opened.isEmpty())
 
-        val closed = Station { 200 to sealed }.also { it.close() }
+        val closed = LoopbackStation { 200 to sealed }.also { it.close() }
         assertEquals("unavailable", failure { read(closed) }.reason)
     }
 
@@ -225,14 +177,14 @@ class MobileProjectReposTest {
         val full = core.build(project, listOf("r".repeat(room)))
         val text = core.seal(key.kid, key.k, full.document)
         assertEquals(MobileProjectRepos.MAXIMUM_SEALED, text.length)
-        Station { 200 to text.toByteArray() }.use { station ->
+        LoopbackStation { 200 to text.toByteArray() }.use { station ->
             assertEquals(full.repos, read(station, reposHash = full.reposHash))
         }
     }
 
     @Test fun aSaveMapsTheStationsRefusals() {
         for ((status, reason) in listOf(403 to "refused", 413 to "refused", 401 to "unauthorized", 500 to "unavailable",
-            200 to "invalid_response")) Station { status to """{"error":"words"}""".toByteArray() }.use { station ->
+            200 to "invalid_response")) LoopbackStation { status to """{"error":"words"}""".toByteArray() }.use { station ->
             val failed = failure { runBlocking { client(station).save(project, repos, key, genesis, device, time, ::sign) } }
             assertEquals("$status", reason, failed.reason)
             assertEquals("$status", status.takeIf { reason == "refused" }, failed.status)
@@ -240,7 +192,7 @@ class MobileProjectReposTest {
     }
 
     @Test fun nothingIsSentForAnInputTheChecksRefuse() {
-        Station { 204 to ByteArray(0) }.use { station ->
+        LoopbackStation { 204 to ByteArray(0) }.use { station ->
             // A hash or device id that would change the signed path.
             assertThrows(IllegalArgumentException::class.java) { read(station, reposHash = "AB".repeat(32)) }
             assertThrows(IllegalArgumentException::class.java) { read(station, device = "dev-phone&id=dev-mac") }
@@ -264,7 +216,7 @@ class MobileProjectReposTest {
 
     /** Before a new account key goes on: the same bytes under the new key, at the same digest. */
     @Test fun aResealStoresTheSameDocumentUnderTheNewKey() {
-        Station { if (it.method == "GET") 200 to sealed else 204 to ByteArray(0) }.use { station ->
+        LoopbackStation { if (it.method == "GET") 200 to sealed else 204 to ByteArray(0) }.use { station ->
             assertTrue(reseal(station))
             assertEquals(listOf("GET", "PUT"), station.methods)
             assertEquals(listOf(target(built.reposHash), target(built.reposHash)), station.calls.map { it.target })
@@ -285,19 +237,19 @@ class MobileProjectReposTest {
         val projects = listOf(ProjectInfo(project, "Astation", "astation-dev", listOf("dev-1"), true, built.reposHash),
             ProjectInfo("9d2f6b1c-0a3e-4c5d-8b7a-6f1e2d3c4b5a", "No repos", "no-repos", emptyList(), false, null),
             ProjectInfo(other, "Atem", "atem", emptyList(), false, second.reposHash))
-        fun all(station: Station) = runBlocking {
+        fun all(station: LoopbackStation) = runBlocking {
             client(station).resealAll(projects, listOf(key, spare), spare, genesis, device, { time }, ::sign)
         }
-        Station { if (it.method == "GET") 200 to stored.getValue(it.target) else 204 to ByteArray(0) }.use { station ->
+        LoopbackStation { if (it.method == "GET") 200 to stored.getValue(it.target) else 204 to ByteArray(0) }.use { station ->
             all(station)
             assertEquals(listOf("GET", "PUT", "GET", "PUT"), station.methods)
             assertEquals(listOf(built, second).map { core.seal(spare.kid, spare.k, it.document) },
                 station.calls.filter { it.method == "PUT" }.map { String(it.body) })
         }
-        Station { if (it.method == "GET") 200 to stored.getValue(it.target) else 503 to ByteArray(0) }.use { station ->
+        LoopbackStation { if (it.method == "GET") 200 to stored.getValue(it.target) else 503 to ByteArray(0) }.use { station ->
             assertEquals("unavailable", failure { all(station) }.reason)
         }
-        Station { if (it.method == "PUT") 204 to ByteArray(0) else stored[it.target]?.takeIf { _ -> it.target == target(built.reposHash) }
+        LoopbackStation { if (it.method == "PUT") 204 to ByteArray(0) else stored[it.target]?.takeIf { _ -> it.target == target(built.reposHash) }
             ?.let { copy -> 200 to copy } ?: (404 to ByteArray(0)) }.use { station ->
             assertEquals("the Station holds no copy", 404, failure { all(station) }.status)
         }
@@ -305,12 +257,12 @@ class MobileProjectReposTest {
 
     @Test fun aResealStoresNothingWithoutAnAcceptedCopy() {
         // No copy: nothing to seal again, and nothing is sent after the read.
-        Station { 404 to ByteArray(0) }.use { station ->
+        LoopbackStation { 404 to ByteArray(0) }.use { station ->
             assertFalse(reseal(station))
             assertEquals(listOf("GET"), station.methods)
         }
         // A copy that isn't the one the hash names is never stored again.
-        Station { if (it.method == "GET") 200 to sealed else 204 to ByteArray(0) }.use { station ->
+        LoopbackStation { if (it.method == "GET") 200 to sealed else 204 to ByteArray(0) }.use { station ->
             val refusal = assertThrows(AtemException.Repos::class.java) { reseal(station, reposHash = "ab".repeat(32)) }
             assertEquals("digest_mismatch", refusal.code)
             assertEquals(listOf("GET"), station.methods)
