@@ -97,7 +97,7 @@ internal object MobileTokenValidator {
             if (!id) {
                 val scopes = claims.getString("scope").split(' ').filter(String::isNotEmpty).toSet() -
                     setOf("openid", "profile", "offline_access")
-                val required = if (portal) setOf("integrations:read", "integrations:approve") else setOf("astation.remote")
+                val required = if (portal) MobileOAuthConfig.PORTAL_SCOPES.split(' ').toSet() else setOf("astation.remote")
                 if (claims.getString("client_id") != config.clientId || scopes != required) fail()
             }
             return claims

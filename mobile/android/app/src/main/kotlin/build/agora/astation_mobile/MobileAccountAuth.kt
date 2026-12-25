@@ -76,6 +76,12 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
             if (port != -1 && (port !in 1..65535 || port == 443)) return false
             return value == "https://" + host + if (port == -1) "" else ":$port"
         }
+
+        /** The Portal grant: its integrations, and Agora projects and certificates as the Mac reads them. */
+        const val PORTAL_SCOPES = "integrations:read integrations:approve agora:projects agora:certificates"
+
+        /** A sign-in saved with other Portal permissions reads as having none, so the phone asks for the Portal again. */
+        fun portalGranted(saved: Any?) = saved == PORTAL_SCOPES
     }
 
     init { require(validOrigin(station)) }
@@ -92,7 +98,7 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
         val endpoint = if (integrations) AuthorizationServiceConfiguration(
             endpoints.authorizationEndpoint.buildUpon().appendQueryParameter("resource", portal).build(),
             endpoints.tokenEndpoint) else endpoints
-        val scopes = if (integrations) "integrations:read integrations:approve astation.remote" else "astation.remote"
+        val scopes = if (integrations) "$PORTAL_SCOPES astation.remote" else "astation.remote"
         return AuthorizationRequest.Builder(endpoint, clientId, ResponseTypeValues.CODE, Uri.parse(redirect))
             .setScope("openid profile offline_access $scopes")
             // OIDC requires explicit consent before issuing an offline refresh token.
@@ -172,7 +178,7 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
             cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
             val value = JSONObject(String(cipher.doFinal(data.copyOfRange(12, data.size)), Charsets.UTF_8))
             return MobileLoginSession(value.getString("sub"), value.getString("refresh"), value.getLong("auth_time"),
-                portalGranted = value.opt("portal") == true) to value.getBoolean("pending")
+                portalGranted = MobileOAuthConfig.portalGranted(value.opt("portal"))) to value.getBoolean("pending")
         } catch (_: Exception) { throw MobileLoginFailure("storage") }
     }
     fun write(session: MobileLoginSession?, pending: Boolean = false) {
@@ -181,7 +187,8 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
             if (session == null) edit.remove(slot)
             else {
                 val value = JSONObject().put("sub", session.subject).put("refresh", session.refresh)
-                    .put("auth_time", session.authTime).put("pending", pending).put("portal", session.portalGranted)
+                    .put("auth_time", session.authTime).put("pending", pending)
+                    .put("portal", if (session.portalGranted) MobileOAuthConfig.PORTAL_SCOPES else "")
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, key())
                 cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
@@ -780,6 +787,22 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         }
         check()
         return reply
+    }
+
+    /** Agora Console through the Portal for [owner], read with this sign-in's Portal grant. */
+    fun agoraPortal(owner: String, current: () -> Boolean) = MobileAgoraPortal { path, body, status ->
+        val epoch = generation
+        fun check() {
+            checked(epoch)
+            if (!current() || subject != owner) throw MobileLoginFailure("changed")
+        }
+        check()
+        val access = accessToken(portal = true)
+        check()
+        val reply = http(config.portal + path, token = access, jsonBody = body,
+            method = if (body == null) "GET" else "POST", checkResponse = status).second
+        check()
+        reply
     }
 
     suspend fun provisionIntegration(owner: String, choice: MobileServiceAccess, body: JSONObject,

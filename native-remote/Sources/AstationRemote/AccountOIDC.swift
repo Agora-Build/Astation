@@ -223,11 +223,20 @@ private extension AccountOIDCConfiguration {
                   url.percentEncodedPath.isEmpty else { return false }
             return url.port.map { (1...65535).contains($0) } ?? true
         }
-        let portalScopes = mobileRedirectURI == nil ? ["agora:projects", "agora:certificates"] : ["integrations:read", "integrations:approve"]
+        let portalScopes = mobileRedirectURI == nil ? ["agora:projects", "agora:certificates"]
+            : ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates"]
         guard issuer == station.issuer, clientID == station.clientID,
               Set(apiScopes) == Set(portalScopes), station.apiScopes == ["astation.remote"],
               isOrigin(resource), isOrigin(station.resource), !permitsRelay(station.resource)
         else { throw AccountLoginError.configuration }
+    }
+}
+
+extension AccountOIDCConfiguration {
+    /// A phone's one Portal grant: its integrations, and Agora projects and certificates as the Mac reads them.
+    static func phonePortal(issuer: String, clientID: String, resource: String) throws -> Self {
+        try Self(issuer: issuer, clientID: clientID, resource: resource, requiredScope: "integrations:read",
+                 additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"])
     }
 }
 
@@ -650,6 +659,27 @@ public extension AccountSessionRecord {
     }
 }
 
+/// A phone sign-in saved with other Portal permissions than this build asks for reads as having no Portal grant, so
+/// the phone asks for the Portal again. Its refresh credential still serves the Station.
+private struct PhoneGrantStorage: AccountSessionStorage {
+    let portal: AccountOIDCConfiguration
+    let station: AccountOIDCConfiguration
+    let storage: AccountSessionStorage
+
+    func read() throws -> AccountSessionRecord? {
+        guard let record = try storage.read() else { return nil }
+        let saved = record.session
+        if saved.configuration == portal || saved.configuration == station { return record }
+        guard record.station == station else { return nil }
+        let session = AccountLoginSession(configuration: station, subject: saved.subject, accessToken: "",
+            refreshToken: saved.refreshToken, expiresAt: .distantPast, authenticatedAt: saved.authenticatedAt,
+            profile: saved.profile)
+        return AccountSessionRecord(session: session, refreshPending: record.refreshPending)
+    }
+
+    func write(_ record: AccountSessionRecord?) throws { try storage.write(record) }
+}
+
 /// Persist the one-use refresh intent before network I/O. A lost reply never
 /// causes a second use of a rotated token, including after a process restart.
 public actor AccountTokenProvider {
@@ -676,7 +706,8 @@ public actor AccountTokenProvider {
         guard phonePortal.mobileRedirectURI != nil, client.configuration == phonePortal else { throw AccountLoginError.configuration }
         try phonePortal.validateStationGrant(station)
         configuration = phonePortal; standaloneStation = station
-        self.client = client; self.storage = storage; self.now = now
+        self.client = client; self.now = now
+        self.storage = PhoneGrantStorage(portal: phonePortal, station: station, storage: storage)
     }
     private var liveStation: AccountLoginSession?
 
