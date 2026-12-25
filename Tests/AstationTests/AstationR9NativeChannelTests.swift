@@ -465,6 +465,25 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertEqual(AstationR9Connection.failureKind(held), .error)
     }
 
+    /// A session op this build doesn't read is left out, and the channel stays open; anything else unreadable ends it.
+    @MainActor
+    func testASessionOpThisBuildDoesntReadLeavesTheChannelOpen() {
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
+            account: "account-a", device: "host-a", pairingSession: "pairing-a")
+        var failures: [String] = []
+        let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
+            welcomed: { _ in }, receive: { _ in XCTFail("An op this build doesn't read was passed on") },
+            failed: { message, _ in failures.append(message) }, refreshMembership: { _ in })
+        let json = #"{"type":"session","data":{"v":1,"op":"cred_changed","id":"22222222-2222-4222-8222-222222222222","#
+            + #""cred":{"state":"locked","cause":"start"}}}"#
+        channel.observe(.update(.family(family: "session", op: "cred_changed", json: json)))
+        XCTAssertEqual(failures, [])
+        XCTAssertFalse(channel.isClosed)
+        channel.observe(.update(.family(family: "terminal", op: nil, json: #"{"type":"terminal","data":{}}"#)))
+        XCTAssertEqual(failures, ["Atem sent an invalid r9 application message."])
+        XCTAssertTrue(channel.isClosed)
+    }
+
     /// A channel that was open when the hold began: the host says why and closes, and nothing asks it again.
     @MainActor
     func testAHostHeldAtAChangeItsAtemDoesntKnowEndsItsChannelWithTheUpdateSentence() {

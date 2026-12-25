@@ -296,6 +296,11 @@ final class AstationR9Connection {
             case .session(_, _, _, let json), .family(_, _, let json), .error(_, _, _, let json):
                 if case .error = update, hostWorkEvent(json) { return }
                 guard let message = try? AstationMessage.decodePacket(Data(json.utf8)) else {
+                    // An op this build doesn't read, such as one a newer Atem adds, is left out as on the phones.
+                    if case .family("session", let op, _) = update {
+                        Log.warn("[R9] \(context.device) sent a session message this Astation doesn't read (\(op ?? "no op"))")
+                        return
+                    }
                     finish("Atem sent an invalid r9 application message."); return
                 }
                 receiveMessage(message)
