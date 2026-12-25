@@ -7,21 +7,26 @@ final class RecoveryHTTPStub: URLProtocol, @unchecked Sendable {
     typealias Handler = (URLRequest) throws -> (Int, Data)
     static let lock = NSLock()
     static var handlers: [String: Handler] = [:]
+    static var removed: Set<String> = []
     static func install(host: String, handler: @escaping Handler) {
         lock.lock(); defer { lock.unlock() }
         handlers[host] = handler
+        removed.remove(host)
     }
     static func remove(host: String) {
         lock.lock(); defer { lock.unlock() }
         handlers.removeValue(forKey: host)
+        removed.insert(host)
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock()
-        let handler = Self.handlers[request.url!.host!]
+        let handler = Self.handlers[request.url!.host!], ended = Self.removed.contains(request.url!.host!)
         Self.lock.unlock()
         do {
+            // A background request that outlives its test isn't the running test's failure.
+            if ended { throw URLError(.cannotConnectToHost) }
             let (status, data) = try XCTUnwrap(handler)(request)
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
