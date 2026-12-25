@@ -141,18 +141,18 @@ public final class RemoteRelayClient {
         }
     }
 
-    func messagingKey(rotationID: String? = nil) async throws -> RemotePairingHostKey {
-        if rotationID == nil { try await requireMessagingEnabled() }
+    /// The host's messaging key, asked over this verified channel. A host has no messaging setting to ask about
+    /// first (designs/projects §6).
+    func messagingKey() async throws -> RemotePairingHostKey {
         let id = UUID().uuidString.lowercased()
         return try await queryMessaging(send: {
-            if let rotationID { return try perform(.newHostMessagingKey(requestID: rotationID)) }
             try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))
             return id
         }) { request, event in
             guard case .family("session", "host_enc_key", let json) = event,
                   let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   (root["data"] as? [String: Any])?["re"] as? String == request else { return nil }
-            return try RemotePairingHostKey(sessionReply: json, requestID: request, rotationID: rotationID)
+            return try RemotePairingHostKey(sessionReply: json, requestID: request)
         }
     }
 

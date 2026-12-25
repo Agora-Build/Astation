@@ -37,7 +37,7 @@ private struct FileBackend: RecoveryCheckpointBackend {
     func write(_ data: Data, creating: Bool) throws { try data.write(to: path, options: .atomic) }
 }
 
-private func bodyData(_ request: URLRequest) -> Data {
+func bodyData(_ request: URLRequest) -> Data {
     if let body = request.httpBody { return body }
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open(); defer { stream.close() }
@@ -51,7 +51,7 @@ private func bodyData(_ request: URLRequest) -> Data {
 }
 
 /// A Station that keeps the signed list and its backups, accepting appends at its head.
-private final class ListStation: @unchecked Sendable {
+final class ListStation: @unchecked Sendable {
     var entries: [String] = []
     var envelopes: [UInt64: String] = [:]
     var uploadFails = false
@@ -115,6 +115,8 @@ private final class ListStation: @unchecked Sendable {
         case ("PUT", "manager-handoffs", let target):
             handoffs.append(target)
             return (200, Data("{}".utf8))
+        case ("GET", _, "capabilities"):
+            return (200, Data(#"{"api":"atem-remote","host_messaging_enrollment":true}"#.utf8))
         default:
             XCTFail("Unexpected \(request.httpMethod ?? "") \(url.path)")
             return (500, Data())
@@ -124,7 +126,7 @@ private final class ListStation: @unchecked Sendable {
 
 /// A manager phone restored from the Recovery Kit, the account's other manager `manager-a`, and a Station.
 @MainActor
-private final class RotatingPhoneFixture {
+final class RotatingPhoneFixture {
     let device = DeviceIdentityFixture()
     let identity: RemoteAppleDeviceIdentity
     let list: HandoffFixture

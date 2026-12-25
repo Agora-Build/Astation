@@ -1733,12 +1733,45 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
-    case "accountProjects":
-      guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner else {
+    case "accountProjects", "setAccountProject":
+      let saving = call.method == "setAccountProject"
+      guard enrollmentAvailable, enrollment == nil, args["context"] as? String == contextID, let login = accountLogin,
+            let owner = login.subject, args["account"] as? String == owner,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
       }
-      // Projects on the phone come later. Its pages get none, as the Mac's do today.
-      reply(["projects": [String](), "keys": [String](), "repos": [String](), "revision": ""])
+      let epoch = contextID, generation = homeGeneration
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
+          && login.subject == owner && self.enrollment == nil
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          var answer: [String: Any]?
+          if saving {
+            guard let reason = args["reason"] as? String, let revision = args["revision"] as? String else {
+              throw RemoteChannelError.invalidInput
+            }
+            // Signing moves the list's head, also when the save then stops: the other pages read it again.
+            defer { if self.accountLogin === login { self.publish() } }
+            try await device.setAccountProject(args["project"], revision: revision, current: current,
+              confirmConnections: {
+                await self.confirmManagerAction("Connect to your paired Atem hosts to check this change.", current: current)
+              }, confirm: { await self.confirmManagerAction(reason, current: current) })
+          } else {
+            answer = try await device.accountProjects(current: current)
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneProjectPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     case "accountConnections", "saveAccountConnections":
       guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
