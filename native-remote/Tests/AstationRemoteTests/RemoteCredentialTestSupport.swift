@@ -255,6 +255,8 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
     var certificates: [String: RemoteCredentialCertificate] = [:]
     var fetchLog: [RemoteCredentialFetch] = []
     var faults: [Fault] = []
+    /// Takes no certificate, as a Station that can't be reached.
+    var refusesUploads = false
     var commitBodies: [Data] = []
     /// Runs inside the lock as a commit arrives, before it is weighed (another write landing first, say).
     var beforeCommit: (() -> Void)?
@@ -416,6 +418,7 @@ final class CredMemoryStation: RemoteCredentialStation, @unchecked Sendable {
 
     func putDevice(genesis: String, device: String, body: Data) async throws {
         try locked {
+            if refusesUploads { throw RemoteCredentialStationError.unavailable }
             let object = try JSONSerialization.jsonObject(with: body) as! [String: Any]
             let host = log.host(hostId: device)
             var stored = object

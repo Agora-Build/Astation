@@ -94,3 +94,17 @@ public enum RemoteCredentialHostCheck {
         return devicePub
     }
 }
+
+extension RemoteCredentialCustodian {
+    /// Uploads the certificate of each host verified by this device that the Station lacks (or holds an older one
+    /// of). `refused` hears of an upload the Station didn't take; the others are still offered.
+    public func offer(_ held: [String: RemoteCredentialCertificate],
+        refused: @Sendable (_ host: String, Error) -> Void = { _, _ in }) async throws {
+        guard !held.isEmpty else { return }
+        for host in try await overview().hosts where host.state.devicePub == nil {
+            guard host.state != .removed, let certificate = held[host.id] else { continue }
+            do { try await uploadCertificate(device: host.id, certificate: certificate) }
+            catch { refused(host.id, error) }
+        }
+    }
+}

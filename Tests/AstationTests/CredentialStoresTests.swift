@@ -1032,16 +1032,16 @@ final class CredentialPagesTests: XCTestCase {
         let stranger = RemoteCredentialCertificate(hostTrustGen: 1,
             certificate: RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64)),
             hostChannelPub: Data(repeating: 2, count: 32), nonceA: Data(repeating: 3, count: 32), nonceS: Data(repeating: 4, count: 32))
-        try await AtemCredentialService.offer([:], to: account.custodian)
+        try await account.custodian.offer([:])
         XCTAssertEqual(account.station.uploaded, [:])
 
         // dev-1 is a host of the account. dev-9 isn't, so its certificate stays here.
-        try await AtemCredentialService.offer(["dev-1": account.certificate, "dev-9": stranger], to: account.custodian)
+        try await account.custodian.offer(["dev-1": account.certificate, "dev-9": stranger])
         XCTAssertEqual(account.station.uploaded, ["dev-1": try account.certificate.uploadBody()])
 
         // A Station that holds it is sent nothing.
         let certified = try Account()
-        try await AtemCredentialService.offer(["dev-1": certified.certificate], to: certified.custodian)
+        try await certified.custodian.offer(["dev-1": certified.certificate])
         XCTAssertEqual(certified.station.uploaded, [:])
     }
 
