@@ -702,6 +702,34 @@ class MobileManagerHandoffTest {
         assertEquals(other, handoffs.station.stored["tablet"])
     }
 
+    /**
+     * A phone that set up the account keeps no handoff: it opens the credential keys of the one the Station holds for
+     * it, and one it can't use leaves it waiting (native-remote's testAPhoneThatKeepsNoHandoffOpensTheCredentialKeysOfTheStations).
+     */
+    @Test fun aPhoneThatKeepsNoHandoffOpensTheCredentialKeysOfTheStations() = runBlocking {
+        val keys = CredentialKeySets.sample()
+        val held = FakeStation()
+        suspend fun handed(list: MobileHandoffList = list(), device: Device = tablet, station: MobileManagerHandoffStation = held.station) =
+            MobileHomeManager.stationCredentialKeys(list, device.self(), { station.read(genesis, "tablet") },
+                { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }, core)
+        val none = emptyList<MobileCredentialKeySet>()
+        assertEquals("the Station holds no handoff", none, handed())
+
+        held.stored["tablet"] = seal(credentials = keys).text
+        assertEquals(listOf(keys), handed())
+        assertEquals("at a later head, while both still manage", listOf(keys), handed(list(seq = 5)))
+        assertEquals("one that doesn't verify on the list as it is now", none, handed(list(desk.info(listOf("view")), phone.info(), tablet.info())))
+        val rekeyed = Device("tablet", tablet.roles)
+        assertEquals("one that doesn't open", none, handed(list(desk.info(), phone.info(), rekeyed.info()), rekeyed))
+
+        held.stored["tablet"] = seal().text
+        assertEquals("a handoff with no credential keys", none, handed())
+
+        // A Station that can't be read is the page's failure, not a wait.
+        val down = MobileManagerHandoffStation { _, _, _ -> 500 to JSONObject() }
+        assertEquals(MobileManagerRequestFailure.UNAVAILABLE, reason { runBlocking { handed(station = down) } })
+    }
+
     // The requester.
 
     private val requester = Device("hai", listOf("control", "view"))
