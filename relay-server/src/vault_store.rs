@@ -772,10 +772,11 @@ impl VaultStore for PgVaultStore {
             "SELECT vault_id, summary, scope, host, project, repo FROM vaults \
              WHERE work_session_id = $1 AND {} \
              ORDER BY created_at ASC",
-            sent_sql("$2")
+            sent_sql("$2", "$3")
         ))
         .bind(work_session_id)
         .bind(reach.host())
+        .bind(reach.projects())
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -1293,8 +1294,8 @@ mod scope_tests {
         let mut both = vec![global.clone(), own.clone()];
         both.sort();
         assert_eq!(listed(Reach::Manager).await, both);
-        assert_eq!(listed(Reach::Host("host-1".into())).await, both);
-        assert_eq!(listed(Reach::Host("host-2".into())).await, vec![global.clone()]);
+        assert_eq!(listed(Reach::of_host("host-1", &[])).await, both);
+        assert_eq!(listed(Reach::of_host("host-2", &[])).await, vec![global.clone()]);
         let item = store.list_readable("acct", &Reach::Manager).await.unwrap().into_iter().find(|v| v.vault_id == own).unwrap();
         assert_eq!(
             serde_json::to_value(&item).unwrap(),
@@ -1303,7 +1304,7 @@ mod scope_tests {
 
         store.set_scope("acct", &own, &Scope::host("host-2")).await.unwrap();
         assert_eq!(store.get_meta(&own).await.unwrap().unwrap().scope, Scope::host("host-2"));
-        assert_eq!(listed(Reach::Host("host-1".into())).await, vec![global.clone()]);
+        assert_eq!(listed(Reach::of_host("host-1", &[])).await, vec![global.clone()]);
         let history = store.read(&own, None, true).await.unwrap();
         assert_eq!(history.iter().map(|e| (e.entry_no, e.version, e.content.as_str())).collect::<Vec<_>>(), [(1, 1, "first"), (1, 2, "second")]);
 

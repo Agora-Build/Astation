@@ -1373,15 +1373,15 @@ mod tests {
             &ControlBody {
                 account_id: log.account_id().into(),
                 genesis_hash: log.genesis_hash(),
-                feed: Some(ControlFeed {
+                feed: ControlFeed {
                     origin: runtime.binding.station_origin.clone(),
                     feed_id: state["delegated"][&runtime.binding.station_origin]["feed_id"]
                         .as_str()
                         .unwrap()
                         .into(),
-                }),
-                principal: ControlPrincipal::Service(format!("svc-{ID}")),
-                principal_key: Some(atem_client::Hash32::from_hex(fingerprint).unwrap()),
+                },
+                principal: ControlPrincipal::service(&format!("svc-{ID}")).unwrap(),
+                principal_key: atem_client::Hash32::from_hex(fingerprint).unwrap(),
                 signer: ControlSigner::Member("phone".into()),
                 action: ControlAction::Revoke {
                     interrupt_running: false,
@@ -1389,7 +1389,7 @@ mod tests {
                 record_id: uuid::Uuid::new_v4().to_string(),
                 issued_at: chrono::Utc::now().timestamp_millis() as u64,
                 about: ControlAbout {
-                    integration_id: Some(ID.into()),
+                    integration_id: ID.into(),
                     by: "owner".into(),
                 },
             },

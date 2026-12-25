@@ -75,7 +75,7 @@ def find_fake_agent():
     explicit = os.environ.get("RM_FAKE_AGENT")
     if explicit:
         return explicit
-    pin = "e88daa8"
+    pin = "9a651cb"
     found = glob.glob(os.path.expanduser(f"~/.cargo/git/checkouts/atem-*/{pin}/tests/fixtures/approvals/fake-agent.py"))
     if not found:
         sys.exit("Set RM_FAKE_AGENT to Atem's tests/fixtures/approvals/fake-agent.py")

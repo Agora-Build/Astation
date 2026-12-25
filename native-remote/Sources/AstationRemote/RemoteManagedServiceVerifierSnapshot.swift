@@ -78,7 +78,7 @@ public final class RemoteManagedServiceVerifierEvidence {
         let requests = [prospectiveRequest, renewalRequest, sessionRestriction?.request, hostMembershipRequest].compactMap { $0 }
         guard requests.count <= 1 else { throw RemoteVerifierGateError.unsupportedEntry }
         if let request = hostMembershipRequest {
-            guard [.hostEncKey, .project, .hostSender].contains(request.purpose), let body = request.bodyJson,
+            guard [.hostEncKey, .project].contains(request.purpose), let body = request.bodyJson,
                   request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
                   let manager = log.member(deviceId: request.keyId), manager.kind == "native",
                   manager.status == .active, manager.roles.contains("manage") else { throw RemoteVerifierGateError.unsupportedEntry }
@@ -158,7 +158,7 @@ public final class RemoteManagedServiceVerifierEvidence {
 
     public func refreshHostMembership(using transport: any RemoteManagedServiceVerifierTransport,
         custodyPortal: PortalIntegrationHTTP?, current: () throws -> Void) async throws -> [UInt64] {
-        guard let reviewedRequest, [.hostEncKey, .project, .hostSender].contains(reviewedRequest.purpose),
+        guard let reviewedRequest, [.hostEncKey, .project].contains(reviewedRequest.purpose),
               custodyPortal?.confirmsBuiltInStation(roster.origin) != false else { throw RemoteVerifierGateError.staleMembership }
         return try await refresh(using: transport, custodyPortal: custodyPortal, current: current)
     }
@@ -212,7 +212,7 @@ public final class RemoteManagedServiceVerifierEvidence {
             }
             // Each host-membership page covers only its own services. An empty set
             // checks expiry for every service on this page without exempting any.
-            if let purpose = reviewedRequest?.purpose, [.hostEncKey, .project, .hostSender].contains(purpose) {
+            if let purpose = reviewedRequest?.purpose, [.hostEncKey, .project].contains(purpose) {
                 lapsedCustody = lapsed ?? []
             } else {
                 lapsedCustody = lapsed

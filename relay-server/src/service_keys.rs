@@ -259,7 +259,7 @@ impl ServiceSigner {
         for body in bodies {
             if body.account_id != log.account_id()
                 || !ids.insert(&body.record_id)
-                || body.feed.as_ref().is_none_or(|f| f.feed_id != feed_id)
+                || body.feed.feed_id != feed_id
             {
                 return Err(());
             }
@@ -309,18 +309,13 @@ impl ServiceSigner {
         &self,
         body: &atem_client::control::ControlBody,
     ) -> atem_client::Result<SigningInput> {
-        use atem_client::control::{
-            control_signing_input, principal_key_of, ControlPrincipal, ControlSigner,
-        };
+        use atem_client::control::{control_signing_input, principal_key_of, ControlSigner};
         if body.genesis_hash.to_hex() != self.context.genesis
-            || body
-                .feed
-                .as_ref()
-                .is_none_or(|feed| feed.origin != self.context.station_origin)
-            || body.principal != ControlPrincipal::Service(self.context.service_id.clone())
+            || body.feed.origin != self.context.station_origin
+            || body.principal.id() != self.context.service_id
             || body.signer != ControlSigner::Principal
-            || body.about.integration_id.as_deref() != Some(self.context.integration_id.as_str())
-            || body.principal_key != Some(principal_key_of(&self.public)?)
+            || body.about.integration_id != self.context.integration_id
+            || body.principal_key != principal_key_of(&self.public)?
         {
             return Err(atem_client::Error::BadKey);
         }
@@ -514,26 +509,25 @@ mod tests {
         let body = ControlBody {
             account_id: "account-a".into(),
             genesis_hash: atem_client::Hash32::from_hex(&context.genesis).unwrap(),
-            feed: Some(ControlFeed { origin: context.station_origin.clone(), feed_id: uuid::Uuid::new_v4().to_string() }),
-            principal: ControlPrincipal::Service(context.service_id.clone()),
-            principal_key: Some(principal_key_of(&signer.public).unwrap()),
+            feed: ControlFeed { origin: context.station_origin.clone(), feed_id: uuid::Uuid::new_v4().to_string() },
+            principal: ControlPrincipal::service(&context.service_id).unwrap(),
+            principal_key: principal_key_of(&signer.public).unwrap(),
             signer: ControlSigner::Principal,
             action: ControlAction::Revoke { interrupt_running: false },
             record_id: uuid::Uuid::new_v4().to_string(), issued_at: 100,
-            about: ControlAbout { integration_id: Some(context.integration_id.clone()), by: "owner".into() },
+            about: ControlAbout { integration_id: context.integration_id.clone(), by: "owner".into() },
         };
         let input = signer.control_input(&body).unwrap();
         assert_eq!(input, control_signing_input(&body).unwrap());
-        for field in 0..7 {
+        for field in 0..6 {
             let mut other = body.clone();
             match field {
                 0 => other.genesis_hash = atem_client::Hash32([3; 32]),
-                1 => other.feed.as_mut().unwrap().origin = "https://other.example".into(),
-                2 => other.feed = None,
-                3 => other.principal = ControlPrincipal::Service("another-service".into()),
-                4 => other.signer = ControlSigner::Member("phone".into()),
-                5 => other.about.integration_id = Some("i-11234567890123456789012345".into()),
-                _ => other.principal_key = None,
+                1 => other.feed.origin = "https://other.example".into(),
+                2 => other.principal = ControlPrincipal::service("another-service").unwrap(),
+                3 => other.signer = ControlSigner::Member("phone".into()),
+                4 => other.about.integration_id = "i-11234567890123456789012345".into(),
+                _ => other.principal_key = atem_client::Hash32([3; 32]),
             }
             assert!(signer.control_input(&other).is_err(), "context field {field}");
         }

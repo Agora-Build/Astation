@@ -63,7 +63,7 @@ import uniffi.atem_client_ffi.credScopeHmac
 import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
 import uniffi.atem_client_ffi.displayNameCheck
-import uniffi.atem_client_ffi.projectKeyOfRemote
+import uniffi.atem_client_ffi.repoKeyOfRemote
 
 /** Signs a write's statements. The shared core says which confirmation a write asks. */
 internal interface MobileCredentialSigning {
@@ -82,7 +82,7 @@ internal data class MobileCredentialSummary(val title: String, val details: List
  * JVM test can't call the core and stands in for it.
  */
 internal open class MobileCredentialCore {
-    open fun repoKey(remote: String): String? = projectKeyOfRemote(remote)
+    open fun repoKey(remote: String): String? = repoKeyOfRemote(remote)
     open fun scopeHmac(indexKey: ByteArray, scope: CredScope): String = credScopeHmac(indexKey, scope)
     open fun nameHmac(indexKey: ByteArray, scopeHmac: String, reference: String): String = credNameHmac(indexKey, scopeHmac, reference)
     open fun reference(reference: String): CredReference = credReference(reference)

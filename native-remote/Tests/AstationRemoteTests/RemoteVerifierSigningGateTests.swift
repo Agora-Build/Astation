@@ -19,8 +19,6 @@ private final class VerifierFixture {
     let clock = HostClock(wallMs: 1_792_400_000_000, monoMs: 100, bootId: "verifier-test")
     let log: MembershipLog
     let roster: [RemoteVerifierID] = [.host("host"), .member("manager"), .stationReplica("a"), .stationReplica("b"), .other("sdk")]
-    var checkpoint: Data?
-    var publication: RemoteMembershipPublication!
 
     init() throws {
         let pub: [String: Any] = ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(keys.key.publicKey.rawRepresentation)]
@@ -33,7 +31,6 @@ private final class VerifierFixture {
         log = try MembershipLog.verify(accountId: "account", genesisHash: XCTUnwrap(signedObjectInfo(json: genesis).entryHash),
             entries: [genesis], now: clock)
         try append(["action": "add_host", "host": ["host_id": "host", "host_trust_gen": 1, "host_key": pub]])
-        publication = RemoteMembershipPublication(log: log, persist: { [unowned self] in checkpoint = $0 })
     }
 
     func append(_ action: [String: Any]) throws {
@@ -51,9 +48,15 @@ private final class VerifierFixture {
             "sig": RemoteRecoveryKit.base64URL(keys.key.signature(for: info.signingInput))]), as: UTF8.self)
     }
 
-    func review(_ operation: RemoteHostSenderReview.Operation = .revoke(interruptRunning: false)) throws -> RemoteHostSenderReview {
-        try RemoteHostSenderReview(stationOrigin: "https://station.example", log: log, managerID: "manager", hostID: "host",
-            operation: operation, now: clock)
+    static let project: [String: Any] = ["id": "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b", "name": "Site", "address": "Site",
+        "hosts": ["host"], "messaging": false]
+
+    /// A change every verifier must know before it is signed.
+    func request() throws -> SignRequest {
+        let action = String(decoding: try JSONSerialization.data(withJSONObject: ["action": "project_set", "project": Self.project]),
+            as: UTF8.self)
+        return try RemoteConfirmedSigner.membershipRequest(
+            bodyJSON: log.draftEntry(signer: "manager", signedAt: clock.wallMs, actionJson: action), keyID: "manager")
     }
 
     func confirmedGate(now: @escaping () -> UInt64 = { 100 }) throws
@@ -146,7 +149,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         let gate = try RemoteVerifierSigningGate(log: f.log, verifiers: f.roster)
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
         XCTAssertTrue(request.freshConfirmation)
-        XCTAssertThrowsError(try gate.authorize(f.review().signingRequest(managerID: "manager"), log: f.log))
+        XCTAssertThrowsError(try gate.authorize(f.request(), log: f.log))
     }
 
     @MainActor
@@ -193,7 +196,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         var time: UInt64 = 100
         let gate = try stationGate(f, roster: roster, now: { time })
         let evidence = try RemoteStationVerifierEvidence(gate: gate, roster: roster, log: f.log)
-        let request = try f.review().signingRequest(managerID: "manager")
+        let request = try f.request()
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
         try evidence.receive(stationSnapshot(f, started: 100), for: evidence.begin())
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
@@ -213,7 +216,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
     func testStationPollRetirementAndFailureCannotRestoreOrInvalidateANewerReply() throws {
         let f = try VerifierFixture(), roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])
         let gate = try stationGate(f, roster: roster), evidence = try RemoteStationVerifierEvidence(gate: gate, roster: roster, log: f.log)
-        let request = try f.review().signingRequest(managerID: "manager"), old = evidence.begin(), current = evidence.begin()
+        let request = try f.request(), old = evidence.begin(), current = evidence.begin()
         try evidence.receive(stationSnapshot(f), for: current)
         XCTAssertThrowsError(try evidence.receive(stationSnapshot(f), for: old))
         evidence.failed(old)
@@ -232,7 +235,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         for fault in ["missing", "removed", "roster", "head", "account", "downgrade", "generation"] {
             let f = try VerifierFixture(), roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])
             let gate = try stationGate(f, roster: roster), evidence = try RemoteStationVerifierEvidence(gate: gate, roster: roster, log: f.log)
-            let request = try f.review().signingRequest(managerID: "manager")
+            let request = try f.request()
             try evidence.receive(stationSnapshot(f), for: evidence.begin())
             XCTAssertNoThrow(try gate.authorize(request, log: f.log))
             let changed = try stationSnapshot(f, fault: fault)
@@ -278,7 +281,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
     @MainActor
     func testChannelRecordsEvidenceBeforeReadyAndRetiresItOnEveryClosePath() async throws {
         for reason in ["disconnect", "link", "fence", "read failure", "expiry"] {
-            let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+            let f = try VerifierFixture(), request = try f.request()
             var time: UInt64 = 100
             let (gate, _) = try f.confirmedGate(now: { time })
             var ready = false
@@ -348,7 +351,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         tick = 1_099
         XCTAssertTrue(channel.channel.hasLiveVerifierReport(hostID: "host", in: inspection))
         XCTAssertFalse(channel.channel.hasLiveVerifierReport(hostID: "another-host", in: inspection))
-        XCTAssertThrowsError(try inspection.authorize(f.review().signingRequest(managerID: "manager"), log: f.log))
+        XCTAssertThrowsError(try inspection.authorize(f.request(), log: f.log))
         tick = 1_100
         XCTAssertFalse(channel.channel.hasLiveVerifierReport(hostID: "host", in: inspection))
         XCTAssertEqual(channel.channel.phase, .ready, "Inspection must not depend on a timely close callback")
@@ -356,7 +359,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testChangedHostHeadInvalidatesEvidenceBeforeItsCallback() async throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, _) = try f.confirmedGate()
         var changed = false
         let h = VerifierChannelHarness(gate: gate, welcome: f.welcome(), update: { event in
@@ -381,7 +384,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testRetiredChannelCannotConfirmOrInvalidateTheReplacement() async throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, _) = try f.confirmedGate()
         let old = VerifierChannelHarness(gate: gate, welcome: f.welcome())
         try old.channel.start()
@@ -398,8 +401,8 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testUnconfirmedHostKeepsOrdinaryChannelUsableButCannotAuthorizeSigning() async throws {
-        for inventory in [nil, VerifierInventory(version: 2, actions: ["host_sender_revoke", "host_sender_revoke"])] {
-            let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        for inventory in [nil, VerifierInventory(version: 3, actions: ["project_set", "project_set"])] {
+            let f = try VerifierFixture(), request = try f.request()
             let (gate, _) = try f.confirmedGate()
             let h = VerifierChannelHarness(gate: gate, welcome: f.welcome(inventory: inventory))
             try await h.welcome()
@@ -412,7 +415,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testChannelDisposalAndFailedHandshakeNeverLeaveEvidenceUsable() async throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, _) = try f.confirmedGate()
         var h: VerifierChannelHarness? = VerifierChannelHarness(gate: gate, welcome: f.welcome())
         try await h!.welcome()
@@ -428,7 +431,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testEnumeratedAccountRequiresEveryHostMemberReplicaAndOtherSDK() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         for missing in [RemoteVerifierID.host("host"), .member("manager")] {
             XCTAssertThrowsError(try RemoteVerifierSigningGate(log: f.log, verifiers: f.roster.filter { $0 != missing }))
         }
@@ -447,7 +450,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testReconnectMissingWelcomeAndDelayedOldReportsNeverRestoreConfirmation() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, links) = try f.confirmedGate(), old = try XCTUnwrap(links[.host("host")])
         let new = try gate.connect(.host("host"))
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
@@ -466,7 +469,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testHostAuthorizationExpiresAtSigningEvenBeforeTheCloseCallback() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, _) = try f.confirmedGate(now: { time })
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
@@ -479,7 +482,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testReobservedWelcomeCannotRenewButFreshConnectionCan() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, links) = try f.confirmedGate(now: { time })
         let old = try XCTUnwrap(links[.host("host")])
@@ -504,7 +507,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testDelayedWelcomeKeepsItsOriginalAuthorizationDeadline() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, links) = try f.confirmedGate(now: { time })
         let connection = try gate.connect(.host("host"))
@@ -523,7 +526,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testInitiallyMissingOrInvalidInventoryCannotShiftTheFirstDeadline() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, _) = try f.confirmedGate(now: { time })
         for inventory in [nil, VerifierInventory(version: 0, actions: [])] {
@@ -540,7 +543,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testInitiallyExpiredWelcomeCannotBeRevivedOnTheSameConnection() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, _) = try f.confirmedGate(now: { time })
         let expired = try gate.connect(.host("host"))
@@ -563,7 +566,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testFutureTimestampAndDeadlineOverflowCannotConfirmAHost() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         var time: UInt64 = 100
         let (gate, links) = try f.confirmedGate(now: { time })
         let connection = try XCTUnwrap(links[.host("host")])
@@ -577,22 +580,23 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testInvalidLowerVersionAndNarrowedReportsInvalidatePreviousEvidence() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, links) = try f.confirmedGate(), link = try XCTUnwrap(links[.stationReplica("b")])
         let current = verifierInventory()
+        let version = current.version
         var cases = [VerifierInventory(version: 0, actions: current.actions),
-            VerifierInventory(version: 2, actions: current.actions.reversed()),
-            VerifierInventory(version: 2, actions: current.actions + [current.actions[0]]),
-            VerifierInventory(version: 2, actions: ["Bad"]), VerifierInventory(version: 2, actions: ["1bad"]),
-            VerifierInventory(version: 2, actions: [String(repeating: "a", count: 33)]),
-            VerifierInventory(version: 2, actions: []), VerifierInventory(version: 1, actions: current.actions)]
-        cases.append(VerifierInventory(version: 3, actions: current.actions.filter { $0 != "host_sender_revoke" }))
+            VerifierInventory(version: version, actions: current.actions.reversed()),
+            VerifierInventory(version: version, actions: current.actions + [current.actions[0]]),
+            VerifierInventory(version: version, actions: ["Bad"]), VerifierInventory(version: version, actions: ["1bad"]),
+            VerifierInventory(version: version, actions: [String(repeating: "a", count: 33)]),
+            VerifierInventory(version: version, actions: []), VerifierInventory(version: version - 1, actions: current.actions)]
+        cases.append(VerifierInventory(version: version + 1, actions: current.actions.filter { $0 != "project_set" }))
         for invalid in cases {
             XCTAssertThrowsError(try gate.observeConsumer(invalid, on: link))
             XCTAssertThrowsError(try gate.authorize(request, log: f.log))
             try gate.observeConsumer(current, on: link)
         }
-        let future = VerifierInventory(version: 3, actions: (current.actions + ["future_action"]).sorted())
+        let future = VerifierInventory(version: version + 1, actions: (current.actions + ["future_action"]).sorted())
         try gate.observeConsumer(future, on: link)
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
         XCTAssertThrowsError(try gate.observeConsumer(current, on: link))
@@ -601,7 +605,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
 
     @MainActor
     func testHostReportCannotComeFromPresenceOrAnotherAccountHeadOrTrustGeneration() throws {
-        let f = try VerifierFixture(), request = try f.review().signingRequest(managerID: "manager")
+        let f = try VerifierFixture(), request = try f.request()
         let (gate, links) = try f.confirmedGate(), host = try XCTUnwrap(links[.host("host")])
         XCTAssertThrowsError(try gate.observeConsumer(verifierInventory(), on: host))
         for field in ["account", "host", "head", "trust", "revision", "expired"] {
@@ -624,27 +628,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
     }
 
     @MainActor
-    func testHostSenderReviewUsesExactSharedRequestAndCannotChangeInterruptionAfterReview() throws {
-        let f = try VerifierFixture(), review = try f.review(.revoke(interruptRunning: true))
-        try review.prepare(publication: f.publication, managerID: "manager", now: f.clock)
-        XCTAssertEqual(try review.signingRequest(managerID: "manager").purpose, .hostSender)
-        XCTAssertEqual(f.keys.signs, 0)
-        XCTAssertNotNil(f.checkpoint)
-        let other = try f.review(.revoke(interruptRunning: false))
-        XCTAssertThrowsError(try other.sign(publication: f.publication, provider: f.keys, managerID: "manager",
-            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true }))
-        XCTAssertThrowsError(try review.sign(publication: f.publication, provider: f.keys, managerID: "manager",
-            validationClock: f.clock, confirmedAt: 100, now: { 30_100 }, current: { true }))
-        XCTAssertEqual(f.keys.signs, 0)
-        let append = try review.sign(publication: f.publication, provider: f.keys, managerID: "manager",
-            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true })
-        XCTAssertEqual(try signedObjectInfo(json: append.entryJson).bodyJcs, review.bodyJSON)
-        XCTAssertEqual(f.keys.signs, 1)
-        XCTAssertThrowsError(try f.review(.readmit), "readmit is only valid after revoke")
-    }
-
-    @MainActor
-    func testVersionOneScopeOpsRequireReportsFromEveryVerifierIncludingTheNewService() throws {
+    func testGatedScopeOpsRequireReportsFromEveryVerifierIncludingTheNewService() throws {
         let f = try VerifierFixture()
         let action: [String: Any] = ["action": "add", "member": ["device_id": "service", "kind": "service", "roles": ["service"],
             "auth_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(f.keys.key.publicKey.rawRepresentation)],
@@ -657,41 +641,52 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         let roster = f.roster + [.member("service")]
         var time: UInt64 = 100
         let gate = try RemoteVerifierSigningGate(log: f.log, verifiers: roster, wall: { f.clock.wallMs }, now: { time })
-        let newActions: Set<String> = ["host_enc_key", "host_sender_readmit", "host_sender_revoke", "project_remove", "project_set"]
-        let v1 = VerifierInventory(version: 1, actions: verifierInventory().actions.filter { !newActions.contains($0) })
+        let current = verifierInventory()
         var service: RemoteVerifierSigningGate.Connection?
         for id in roster {
             let connection = try gate.connect(id)
-            if case .host = id { try gate.observeHostWelcome(f.welcome(inventory: v1), on: connection) }
-            else { try gate.observeConsumer(v1, on: connection) }
+            if case .host = id { try gate.observeHostWelcome(f.welcome(), on: connection) }
+            else { try gate.observeConsumer(current, on: connection) }
             if id == .member("service") { service = connection }
         }
         XCTAssertThrowsError(try gate.authorize(request, log: f.log), "Generic member evidence cannot confirm a prospective enrollment")
         let serviceLink = try XCTUnwrap(service)
-        try gate.observeProspectiveMember(v1, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
+        try gate.observeProspectiveMember(current, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
-        XCTAssertThrowsError(try gate.authorize(f.review().signingRequest(managerID: "manager"), log: f.log), "The new actions need v2")
         try gate.observeConsumer(nil, on: serviceLink)
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
-        try gate.observeConsumer(v1, on: serviceLink)
+        try gate.observeConsumer(current, on: serviceLink)
         XCTAssertThrowsError(try gate.authorize(request, log: f.log), "A generic report cannot revive the exact-request binding")
-        try gate.observeProspectiveMember(v1, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
+        try gate.observeProspectiveMember(current, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
         var invalid = request; invalid.keyId = "another-manager"
-        XCTAssertThrowsError(try gate.observeProspectiveMember(v1, request: invalid, on: serviceLink,
+        XCTAssertThrowsError(try gate.observeProspectiveMember(current, request: invalid, on: serviceLink,
             receivedAt: 100, authorizationMilliseconds: 1000))
         XCTAssertThrowsError(try gate.authorize(request, log: f.log), "Invalid observations retire the old exact-request evidence")
-        try gate.observeProspectiveMember(v1, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
+        try gate.observeProspectiveMember(current, request: request, on: serviceLink, receivedAt: 100, authorizationMilliseconds: 1000)
         gate.disconnect(serviceLink)
         let replacement = try gate.connect(.member("service"))
-        try gate.observeConsumer(v1, on: replacement)
+        try gate.observeConsumer(current, on: replacement)
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
-        try gate.observeProspectiveMember(v1, request: request, on: replacement, receivedAt: 100, authorizationMilliseconds: 1000)
-        XCTAssertThrowsError(try gate.observeProspectiveMember(v1, request: request, on: serviceLink,
+        try gate.observeProspectiveMember(current, request: request, on: replacement, receivedAt: 100, authorizationMilliseconds: 1000)
+        XCTAssertThrowsError(try gate.observeProspectiveMember(current, request: request, on: serviceLink,
             receivedAt: 100, authorizationMilliseconds: 1000))
         XCTAssertNoThrow(try gate.authorize(request, log: f.log), "Retired connections cannot invalidate newer exact-request evidence")
         time = 1100
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
+    }
+
+    @MainActor
+    func testAnEarlierVerifierVersionCannotConfirmAGatedChange() throws {
+        let f = try VerifierFixture(), current = verifierInventory()
+        let earlier = VerifierInventory(version: current.version - 1, actions: current.actions)
+        let gate = try RemoteVerifierSigningGate(log: f.log, verifiers: f.roster, now: { 100 })
+        for id in f.roster {
+            let connection = try gate.connect(id)
+            if case .host = id { try gate.observeHostWelcome(f.welcome(inventory: earlier), on: connection) }
+            else { try gate.observeConsumer(earlier, on: connection) }
+        }
+        XCTAssertThrowsError(try gate.authorize(f.request(), log: f.log))
     }
 
     @MainActor
@@ -714,7 +709,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
             else { try gate.observeConsumer(verifierInventory(), on: connection) }
         }
         let source = try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: f.log, memberIDs: [service])
-        let request = try f.review().signingRequest(managerID: "manager")
+        let request = try f.request()
         func snapshot(key supplied: Data? = key, missingReplica: Bool = false, lifetime: UInt64 = 500) throws -> RemoteManagedServiceVerifierSnapshot {
             let inventory = verifierInventory()
             let replicas: [[String: Any]] = [
@@ -917,7 +912,7 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         let roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])
         let (gate, _) = try f.confirmedGate()
         XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: f.log, memberIDs: ["manager"]))
-        try f.append(["action": "host_sender_revoke", "host_id": "host", "interrupt_running": false])
+        try f.append(["action": "project_set", "project": VerifierFixture.project])
         XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: f.log, memberIDs: ["unknown"]))
     }
 

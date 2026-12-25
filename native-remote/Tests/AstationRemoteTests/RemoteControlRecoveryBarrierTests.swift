@@ -81,7 +81,7 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         let stop = try f.body()
         _ = try f.prepare(stop)
         let record = try f.sign(stop)
-        _ = try f.prepare(f.hostBody())
+        _ = try f.prepare(f.body(action: "interrupt_running", interrupt: nil))
         let c = try context(f), journal = try f.readAuthorJournal("manager"), ch = try challenge(c, now: now)
         let reviewed = try journal.holdForReport(context: c, challengeJSON: ch, log: f.log,
             slot: "astation-macos", nowMs: now, outboxes: [f.journal], recoveryCopies: [])
@@ -129,8 +129,8 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
     }
 
     func testReportCommitsSignedAndDraftSetsIndependentlyAndFreezesBothAfterReopen() throws {
-        let f = try ControlPublicationFixture(), host = try f.hostBody(), stop = try f.body()
-        _ = try f.prepare(host)
+        let f = try ControlPublicationFixture(), draft = try f.body(action: "interrupt_running", interrupt: nil), stop = try f.body()
+        _ = try f.prepare(draft)
         _ = try f.prepare(stop)
         let before = try XCTUnwrap(f.stored)
         let record = try f.sign(stop)
@@ -158,8 +158,8 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         }
         XCTAssertThrowsError(try f.prepare(f.body()), "", assertHeld)
         XCTAssertThrowsError(try f.sign(stop), "", assertHeld)
-        XCTAssertThrowsError(try f.sign(host), "", assertHeld)
-        XCTAssertThrowsError(try f.journal.cancelUnsigned(recordID: host.recordId, authorJournal: f.readAuthorJournal),
+        XCTAssertThrowsError(try f.sign(draft), "", assertHeld)
+        XCTAssertThrowsError(try f.journal.cancelUnsigned(recordID: draft.recordId, authorJournal: f.readAuthorJournal),
             "", assertHeld)
         XCTAssertEqual(f.keys.signs, keys)
         XCTAssertEqual(f.stored, bytes)
@@ -171,7 +171,6 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         _ = try box.prepare(body: foreign, log: f.log)
         _ = try box.sign(recordID: foreign.recordId, log: f.log, provider: f.keys, authorJournal: f.authorJournal,
             confirmedAt: 100, now: { 100 }, current: { true })
-        XCTAssertThrowsError(try box.prepare(body: host, log: f.log), "", assertHeld)
     }
 
     func testFreshConfirmationOfTheSameHeldInventorySurvivesRestart() throws {
@@ -230,9 +229,9 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         }
     }
 
-    func testFrozenEvidenceSurvivesLossOfTheOutboxesAcrossOrigins() throws {
-        let f = try ControlPublicationFixture(), host = try f.hostBody(), service = try f.body()
-        let hostDraft = try XCTUnwrap(f.prepare(host).bodyJson)
+    func testFrozenEvidenceSurvivesLossOfTheOutboxes() throws {
+        let f = try ControlPublicationFixture(), service = try f.body()
+        let draft = try XCTUnwrap(f.prepare(f.body(action: "interrupt_running", interrupt: nil)).bodyJson)
         _ = try f.prepare(service)
         let signed = try f.sign(service)
         // Model a legacy signed outbox retained from before independent journaling.
@@ -243,10 +242,10 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         let reopened = try f.readAuthorJournal("manager")
         let here = try reopened.inventory(stationOrigin: f.origin, outboxes: [], recoveryCopies: [])
         XCTAssertEqual(here.signedRecords, [signed])
-        XCTAssertEqual(here.unsignedDraftBodies, [hostDraft])
+        XCTAssertEqual(here.unsignedDraftBodies, [draft])
         let elsewhere = try reopened.inventory(stationOrigin: "https://second.example", outboxes: [], recoveryCopies: [])
         XCTAssertTrue(elsewhere.signedRecords.isEmpty)
-        XCTAssertEqual(elsewhere.unsignedDraftBodies, [hostDraft])
+        XCTAssertTrue(elsewhere.unsignedDraftBodies.isEmpty)
         _ = try reopened.holdForReport(context: c, challengeJSON: challenge(c, now: f.clock.wallMs + 1),
             log: f.log, slot: "astation-macos", nowMs: f.clock.wallMs + 1, outboxes: [], recoveryCopies: [])
     }
@@ -315,7 +314,6 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         let reopened = try f.readAuthorJournal("manager")
         XCTAssertNoThrow(try reopened.requireStopChange(origin: first.stationOrigin))
         XCTAssertThrowsError(try reopened.requireStopChange(origin: other.stationOrigin))
-        XCTAssertThrowsError(try reopened.requireStopChange(origin: nil))
         XCTAssertThrowsError(try hold(first), "a delayed old challenge cannot reinstall the released plan")
         try hold(successor)
     }
@@ -374,7 +372,6 @@ final class RemoteControlRecoveryBarrierTests: XCTestCase {
         let reopened = try f.readAuthorJournal("manager")
         XCTAssertNoThrow(try reopened.requireStopChange(origin: c.stationOrigin))
         XCTAssertThrowsError(try reopened.requireStopChange(origin: other.stationOrigin))
-        XCTAssertThrowsError(try reopened.requireStopChange(origin: nil))
         XCTAssertThrowsError(try hold(c))
         XCTAssertThrowsError(try hold(context(f)))
         try hold(context(f, generation: c.generation + 1))

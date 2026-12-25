@@ -266,6 +266,48 @@ async fn a_vault_write_judges_its_caller_again_under_the_lists_lock() {
     stored.database.cleanup().await;
 }
 
+/// A `project_set` that leaves the host out, then a `project_remove`, each
+/// stored between a call's judgement and its write: the host's new row in the
+/// project is out of scope, and then a manager's is.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn a_write_into_a_project_judges_its_scope_again_under_the_lists_lock() {
+    use super::tests::{project_set, P1};
+    let mut stored = Stored::new(1_700_000_003_004).await;
+    let before = stored.f.log.head();
+    let entry = stored.f.append("manager", "phone", project_set(P1, "alpha", &["host-a"]));
+    assert_eq!(stored.state.recovery.append_test_entry(&stored.genesis, "alice", entry, before).await, StatusCode::OK);
+
+    let (project, global) = (Scope::project(P1), Scope::global());
+    let add = |id: &str, scope: &Scope| json!({"op": "add", "memory": wire(memory(id, scope))});
+    let out_of_scope = json!({"ok": false, "error": "out of scope"});
+    let calls = vec![
+        stored.host("POST", "/api/memory/batch", json!({"ops": [add("m-host", &project), add("m-host-global", &global)]})),
+        stored.host("POST", "/api/vault", json!({"summary": "late", "scope": "project", "project": P1})),
+        stored.app("phone", "POST", "/api/memory/batch", json!({"ops": [add("m-app", &project)]})),
+    ];
+    let answers = stored.overtaken(project_set(P1, "alpha", &[]), calls).await;
+    assert_eq!(answers[0].1["results"][0], out_of_scope, "{answers:?}");
+    assert_eq!(answers[0].1["results"][1]["ok"], true, "{answers:?}");
+    assert_eq!(answers[1], (StatusCode::FORBIDDEN, json!({"error": "out of scope"})));
+    assert_eq!(answers[2].1["results"][0]["ok"], true, "{answers:?}");
+
+    let calls = vec![stored.app(
+        "phone",
+        "POST",
+        "/api/memory/batch",
+        json!({"ops": [add("m-app-late", &project), add("m-app-global", &global)]}),
+    )];
+    let answers = stored.overtaken(Action::ProjectRemove { project_id: P1.into() }, calls).await;
+    assert_eq!(answers[0].1["results"][0], out_of_scope, "{answers:?}");
+    assert_eq!(answers[0].1["results"][1]["ok"], true, "{answers:?}");
+
+    // The project's rows went with it.
+    let memories = stored.state.knowledge.pull_memories(ACCOUNT, &Reach::Manager, 0, 100).await.unwrap();
+    assert_eq!(memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m-host-global", "m-app-global"]);
+    stored.database.cleanup().await;
+}
+
 /// A manager removed between its PUT's judgement and the write stores nothing.
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
@@ -284,30 +326,27 @@ async fn a_repos_document_put_judges_its_manager_again_under_the_lists_lock() {
     stored.database.cleanup().await;
 }
 
-fn project(id: &str) -> Scope {
-    Scope { scope: "project".into(), project: id.into(), ..Default::default() }
-}
-
 /// One row in each scope, interleaved so that a page of a host's rows skips the others'.
 fn scopes() -> [(&'static str, Scope); 7] {
     [
         ("g-1", Scope::global()),
         ("z-1", Scope::host("host-z")),
         ("a-1", Scope::host("host-a")),
-        ("p-1", project("p-1")),
+        ("p-1", Scope::project("p-1")),
         ("z-2", Scope::host("host-z")),
         ("r-1", Scope::repo("repo-a")),
         ("a-2", Scope::host("host-a")),
     ]
 }
 
+/// `host-z` is in the project `p-1`, and `host-a` in none.
 fn hosts() -> (Reach, Reach) {
-    (Reach::Host("host-a".into()), Reach::Host("host-z".into()))
+    (Reach::of_host("host-a", &[]), Reach::of_host("host-z", &["p-1"]))
 }
 
 /// A host's reach with another host's rows beside its own: it is sent `global`,
-/// `repo` and its own rows, and its delete, invalidate and rewrite of the
-/// others' change nothing.
+/// `repo`, its own and its projects' rows, and its delete, invalidate and
+/// rewrite of the others' change nothing.
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() {
@@ -320,7 +359,7 @@ async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() 
     let (a, z) = hosts();
     for (reach, limit, sent) in [
         (&a, 100, vec!["g-1", "a-1", "r-1", "a-2"]),
-        (&z, 100, vec!["g-1", "z-1", "z-2", "r-1"]),
+        (&z, 100, vec!["g-1", "z-1", "p-1", "z-2", "r-1"]),
         (&Reach::Manager, 100, vec!["g-1", "z-1", "a-1", "p-1", "z-2", "r-1", "a-2"]),
         // The rows left out don't count against the limit.
         (&a, 3, vec!["g-1", "a-1", "r-1"]),
@@ -362,8 +401,16 @@ async fn a_host_is_neither_sent_nor_changes_another_hosts_memories_and_skills() 
     let kept: Vec<_> = theirs.iter().map(|m| (m.id.as_str(), m.content.as_str(), m.deleted, m.invalid_at)).collect();
     assert_eq!(
         kept,
-        [("g-1", "fact g-1", false, None), ("z-1", "fact z-1", false, None), ("z-2", "fact z-2", false, None), ("r-1", "fact r-1", false, None)]
+        [
+            ("g-1", "fact g-1", false, None),
+            ("z-1", "fact z-1", false, None),
+            ("p-1", "fact p-1", false, None),
+            ("z-2", "fact z-2", false, None),
+            ("r-1", "fact r-1", false, None)
+        ]
     );
+    // A project's host changes its rows.
+    assert_ne!(knowledge.invalidate_memory(ACCOUNT, &z, "p-1", 1_700_000_100, None).await.unwrap(), 0);
     database.cleanup().await;
 }
 
@@ -379,7 +426,7 @@ async fn a_host_is_not_listed_another_hosts_vaults() {
     let (a, z) = hosts();
     for (reach, sent) in [
         (&a, vec!["g-1", "a-1", "r-1", "a-2"]),
-        (&z, vec!["g-1", "z-1", "z-2", "r-1"]),
+        (&z, vec!["g-1", "z-1", "p-1", "z-2", "r-1"]),
         (&Reach::Manager, vec!["g-1", "z-1", "a-1", "p-1", "z-2", "r-1", "a-2"]),
     ] {
         let listed = vault.list_readable(ACCOUNT, reach).await.unwrap();

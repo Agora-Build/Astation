@@ -356,7 +356,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
      "managerOffer": managerOffer as Any? ?? NSNull(), "managerOfferReceived": managerOfferReceived,
      "managerSetup": managerSetup as Any? ?? NSNull(),
-     "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
@@ -1090,92 +1089,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
-      let cancellable = call.method != "hostSenders" && call.method != "messagingProjects"
-      let actionID = args["id"] as? Int
-      guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
-            !cancellable || actionID != nil, let login = accountLogin, let owner = login.subject,
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
-      }
-      let generation = homeGeneration
-      let task = accountOperation(reply: reply) { selected in
-        defer { if cancellable, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
-        let current = {
-          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
-            selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
-            UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        if call.method == "messagingProjects" {
-          let snapshot = try await device.messagingProjects(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let pending = snapshot.pending.map { row in
-            ["kind": row.change.kind.rawValue, "name": row.change.name, "hosts": row.change.hosts,
-             "ops": row.change.operations, "head": row.head] as [String: Any]
-          }
-          return ["genesis": snapshot.genesis, "head": snapshot.head, "station": snapshot.station, "hosts": snapshot.hosts,
-                  "projects": snapshot.projects.map { ["name": $0.name, "hosts": $0.members, "ops": $0.ops] as [String: Any] },
-                  "pending": pending as Any? ?? NSNull()] as [String: Any]
-        }
-        if call.method == "hostSenders" {
-          let list = try await device.hostSenders(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let rows = list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
-            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
-          let pending = list.pending.map { ["entryHash": $0.entryHash, "action": $0.action, "host": $0.host,
-            "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
-          return ["rows": rows, "genesis": list.genesis, "head": list.head, "pending": pending as Any? ?? NSNull()] as [String: Any]
-        }
-        if call.method == "resumeHostChange" {
-          guard let genesis = args["genesis"] as? String, let hash = args["entryHash"] as? String else { throw RemoteRecoveryError.requiresReview }
-          return try await device.resumeHostChange(genesis: genesis, entryHash: hash, current: current)
-        }
-        guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
-          throw RemoteRecoveryError.requiresReview
-        }
-        let confirmConnections = { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) }
-        if call.method == "changeMessagingProject" {
-          guard let kind = (args["kind"] as? String).flatMap(RemoteMessagingProjectChange.Kind.init(rawValue:)),
-                let name = args["name"] as? String, let hosts = args["hosts"] as? [String], let ops = args["ops"] as? [String]
-          else { throw RemoteRecoveryError.requiresReview }
-          let change = try RemoteMessagingProjectChange(kind: kind, name: name, hosts: hosts, operations: ops)
-          try await device.changeMessagingProject(change, genesis: genesis, head: head, current: current,
-            confirmConnections: confirmConnections, confirmChange: { await self.confirmManagerAction($0, current: current) })
-          return nil
-        }
-        guard let host = args["host"] as? String else { throw RemoteRecoveryError.requiresReview }
-        if call.method == "checkHostMessaging" {
-          return try await device.checkHostMessaging(host: host, genesis: genesis, head: head, current: current) {
-            await self.confirmManagerAction("Connect to " + host + " to check its messaging setting.", current: current)
-          }
-        }
-        if call.method == "confirmHostMessagingKey" {
-          let previous = args["previousKey"] as? String
-          try await device.changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: previous,
-            retirePrevious: args["retirePrevious"] as? Bool ?? false, current: current,
-            confirmConnections: {
-              guard previous != nil else { return await confirmConnections() }
-              return await self.confirmManagerAction("Request a replacement messaging key from " + host + " and connect to your hosts to check compatibility?", current: current)
-            }, confirmKey: { _, question in
-              await self.confirmManagerAction(question, current: current)
-            })
-          return nil
-        }
-        guard let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
-              !allow || !interrupt else { throw RemoteRecoveryError.requiresReview }
-        let change: RemoteHostSenderReview.Operation = allow ? .readmit : .revoke(interruptRunning: interrupt)
-        try await device.changeHostSending(host, operation: change, genesis: genesis, head: head, current: current,
-          confirmConnections: confirmConnections,
-          confirmChange: {
-            let reason = allow ? "Readmit " + host + " to send messages to agents?" :
-              "Revoke agent messaging from " + host + (interrupt ? " and interrupt running work?" : " and let running work finish?")
-            return await self.confirmManagerAction(reason, current: current)
-          })
-        return nil
-      }
-      if cancellable, let actionID, let task { hostSendingAction = (actionID, task) }
+      reply(FlutterError(code: "gone", message: "This page is no longer available.", details: nil))
     case "cancelMemberProcessCheck":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
         processInspection?.task.cancel()

@@ -406,7 +406,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`e88daa845dd935a52db5e918b5e5a2d3c853020e`** on both platforms.
+- Atem SDK **`9a651cb443c578343dcaeb5c2d89978621945537`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

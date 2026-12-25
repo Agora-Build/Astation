@@ -78,7 +78,7 @@ final class RemoteStationVerifierHTTPTests: XCTestCase {
         }
         let good = String(decoding: try JSONSerialization.data(withJSONObject: body(origin: origin), options: [.sortedKeys]), as: UTF8.self)
         for bad in [good.replacingOccurrences(of: "\"roster_generation\":1", with: "\"roster_generation\":1,\"roster_generation\":1"),
-                    good.replacingOccurrences(of: "\"version\":2", with: "\"version\":2,\"version\":2"),
+                    good.replacingOccurrences(of: "\"version\":3", with: "\"version\":3,\"version\":3"),
                     String(repeating: " ", count: 262_145)] {
             XCTAssertThrowsError(try RemoteStationVerifierSnapshot.decode(Data(bad.utf8), origin: origin, genesis: genesis, startedAt: 100))
         }

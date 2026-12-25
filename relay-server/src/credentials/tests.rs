@@ -697,7 +697,7 @@ fn a_demoted_or_removed_manager_cannot_upload_a_certificate_for_a_host_it_added(
     f.add_native("tablet", &TABLET, &[Role::Control, Role::Manage, Role::View]);
     f.keys.insert_ed25519(KeyId::new("host-b"), &[12; 32]);
     let host_key = f.keys.public_key(&KeyId::new("host-b")).unwrap();
-    f.append("tablet", "tablet", Action::AddHost { host: HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key } });
+    f.append("tablet", "tablet", Action::AddHost { host: HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key, machine: None } });
     let ceremony = Ceremony {
         account: f.log.account_id().into(),
         device: "host-b".into(),

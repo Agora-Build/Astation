@@ -457,57 +457,14 @@ async fn postgres_delegated_recovered_stops_refuse_corrupt_or_oversize_saved_evi
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-async fn postgres_delegated_recovered_stops_survive_later_generations_and_keep_host_intents_feed_independent(
-) {
+async fn postgres_delegated_recovered_stops_survive_later_generations() {
     let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
-    let (store, mut f, genesis, binding) = retained(&database).await;
-    let action = atem_client::membership::host_sender_revoke("host-a", false, f.created).unwrap();
-    let entry = sign_entry(
-        &f.keys,
-        &KeyId::new("manager"),
-        f.log.draft("phone", f.created, &action),
-    )
-    .unwrap();
-    let appended = f.log.evaluate_objects(
-        &[entry.object().clone()],
-        &HostNow {
-            wall_ms: f.created,
-            mono_ms: 0,
-            boot_id: "test".into(),
-        },
-    );
-    assert_eq!(appended.appended, 1);
-    f.log = appended.next;
-    let mut root: Root =
-        serde_json::from_value(state(&database.pool).await["root"].clone()).unwrap();
-    root.membership = f.log.to_stored();
-    sqlx::query("UPDATE remote_recovery_roots SET state=$1")
-        .bind(serde_json::to_value(root).unwrap())
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    let (store, f, genesis, binding) = retained(&database).await;
     binding.initialize(&database.pool, true).await.unwrap();
     let plan = prepare(&database.pool, &binding, &genesis).await.unwrap();
-    let body = ControlBody {
-        account_id: f.log.account_id().into(),
-        genesis_hash: f.log.genesis_hash(),
-        feed: None,
-        principal: ControlPrincipal::Host("host-a".into()),
-        principal_key: None,
-        signer: ControlSigner::Member("phone".into()),
-        action: ControlAction::InterruptRunning {
-            revoke_seq: Some(f.log.head().seq),
-        },
-        record_id: uuid::Uuid::new_v4().to_string(),
-        issued_at: f.created + 100,
-        about: ControlAbout {
-            integration_id: None,
-            by: "owner".into(),
-        },
-    };
-    let record = build_control(&f.keys, &KeyId::new("manager"), &body)
-        .unwrap()
-        .to_json();
+    let root: Root =
+        serde_json::from_value(state(&database.pool).await["root"].clone()).unwrap();
+    let record = later_stop(&f, &root.delegated[ORIGIN], 100).object().to_json();
     let first = retain(
         &database.pool,
         &binding,
@@ -518,11 +475,7 @@ async fn postgres_delegated_recovered_stops_survive_later_generations_and_keep_h
     .unwrap();
     assert_eq!(
         first["recovered_stops"]["records"][0]["requirement"],
-        "retain_host_record"
-    );
-    assert_eq!(
-        first["recovered_stops"]["records"][0]["revoke_seq"],
-        f.log.head().seq
+        "retain_service_stop"
     );
     let before = state(&database.pool).await;
     let second_binding = Binding::new(ORIGIN, 2).unwrap();
