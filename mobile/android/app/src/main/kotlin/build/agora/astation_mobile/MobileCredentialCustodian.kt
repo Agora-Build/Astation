@@ -45,6 +45,7 @@ import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.credBaseUrlValid
 import uniffi.atem_client_ffi.credChangeCallsFor
 import uniffi.atem_client_ffi.credCheckDirectory
 import uniffi.atem_client_ffi.credCheckManifest
@@ -52,6 +53,7 @@ import uniffi.atem_client_ffi.credCheckRow
 import uniffi.atem_client_ffi.credGrantRequest
 import uniffi.atem_client_ffi.credKeyToGrantIndex
 import uniffi.atem_client_ffi.credKeyToGrantScope
+import uniffi.atem_client_ffi.credKeyValid
 import uniffi.atem_client_ffi.credKeysCalledFor
 import uniffi.atem_client_ffi.credNameHmac
 import uniffi.atem_client_ffi.credOpenName
@@ -108,6 +110,9 @@ internal open class MobileCredentialCore {
         credGrantRequest(log, signer, grant, key, device)
     open fun statementRequest(log: MembershipLog, kind: CredStatementKind, statement: ByteArray, signer: String,
         keyId: String): CredStatementRequestInterface = CredStatementRequest(log, kind, statement, signer, keyId)
+    /** What a host's `credentials` launch mode takes for `ANTHROPIC_BASE_URL`, and for an Anthropic key. */
+    open fun baseUrlValid(value: String): Boolean = credBaseUrlValid(value)
+    open fun keyValid(value: String): Boolean = credKeyValid(value)
 
     // The device list.
     open fun frozen(log: MembershipLog): Boolean = log.frozen() != null

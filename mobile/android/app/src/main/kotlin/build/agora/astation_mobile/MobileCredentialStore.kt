@@ -1,0 +1,298 @@
+package build.agora.astation_mobile
+
+import kotlinx.coroutines.CancellationException
+import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredContent
+import uniffi.atem_client_ffi.CredListDefault
+import uniffi.atem_client_ffi.CredListEntry
+import uniffi.atem_client_ffi.CredScope
+import uniffi.atem_client_ffi.CredScopeKind
+
+// The Credentials page's store, kept in Atem's credentials: the credentials half of native-remote's
+// RemoteCredentialStore. Its values are the page's own, in the JSON `mobile/lib/src/scoped_item.dart` writes. A save is
+// one commit of the rows and the list of names that describes them. The signer shows its own summary of the commit, so
+// the page's `reason` isn't passed.
+
+/** One of Atem's four scopes. [scope] is "repo", "project", "host" or "global"; [id] is null for every host. */
+internal data class MobileConnectionPlace(val scope: String, val id: String?) {
+    fun json(): Map<String, Any?> = mapOf("scope" to scope) + (id?.let { mapOf("id" to it) } ?: emptyMap())
+
+    companion object {
+        fun of(scope: CredScope): MobileConnectionPlace? {
+            val id = if (scope.kind == CredScopeKind.GLOBAL) null else scope.id ?: return null
+            return MobileConnectionPlace(MobileCredentialScope.kindName(scope), id)
+        }
+
+        fun parse(value: Any?): MobileConnectionPlace? {
+            val json = value as? Map<*, *> ?: return null
+            val id = json["id"]
+            if (id != null && id !is String) return null
+            return MobileConnectionPlace(json["scope"] as? String ?: return null, id as String?)
+        }
+    }
+}
+
+/** A credential, a fact or a vault. Each is in exactly one scope. */
+internal data class MobileScopedItem(
+    /** What the store names it by. Empty until it is saved. */
+    val id: String = "", val kind: Kind, val name: String, val description: String = "",
+    /** What the store knows of it: "Version 2 · last used by dev-1 at 21:40". */
+    val detail: String = "", val scope: MobileConnectionPlace, val service: String? = null, val isDefault: Boolean = false) {
+    enum class Kind(val wire: String) { CREDENTIAL("credential"), FACT("fact"), VAULT("vault") }
+
+    fun json(): Map<String, Any?> = mapOf("id" to id, "kind" to kind.wire, "name" to name, "description" to description,
+        "detail" to detail, "scope" to scope.json(), "isDefault" to isDefault) + (service?.let { mapOf("service" to it) } ?: emptyMap())
+
+    companion object {
+        /** The page's item, as `ScopedItem.toJson` writes it. Null for another shape. */
+        fun parse(value: Any?): MobileScopedItem? {
+            val json = value as? Map<*, *> ?: return null
+            val service = json["service"]
+            if (service != null && service !is String) return null
+            return MobileScopedItem(json["id"] as? String ?: return null, Kind.entries.find { it.wire == json["kind"] } ?: return null,
+                json["name"] as? String ?: return null, json["description"] as? String ?: return null,
+                json["detail"] as? String ?: return null, MobileConnectionPlace.parse(json["scope"]) ?: return null,
+                service as String?, json["isDefault"] as? Boolean ?: return null)
+        }
+    }
+}
+
+/** One change to the scoped lists. */
+internal data class MobileScopedChange(val op: Op, val item: MobileScopedItem, val to: MobileConnectionPlace? = null,
+    val value: String? = null) {
+    enum class Op(val wire: String) {
+        /** A new item, with a credential's `value`. */
+        ADD("add"),
+        /** The credential's `value` takes the place of the old one, where the credential is. */
+        CHANGE_VALUE("changeValue"),
+        /** The item leaves its scope for `to`. */
+        MOVE("move"),
+        /** A separate item in `to`. A credential's copy is no service's default. */
+        COPY("copy"),
+        /** The credential becomes its service's default, in place of any other. */
+        MAKE_DEFAULT("makeDefault"),
+        DELETE("delete"),
+    }
+
+    /** Never the value. */
+    override fun toString() = "MobileScopedChange(${op.wire} ${item.name})"
+
+    companion object {
+        /** The page's change, as `ScopedChange.toJson` writes it. Null for another shape. */
+        fun parse(value: Any?): MobileScopedChange? {
+            val json = value as? Map<*, *> ?: return null
+            val to = json["to"]
+            val text = json["value"]
+            if (text != null && text !is String) return null
+            return MobileScopedChange(Op.entries.find { it.wire == json["op"] } ?: return null,
+                MobileScopedItem.parse(json["item"]) ?: return null,
+                if (to == null) null else MobileConnectionPlace.parse(to) ?: return null, text as String?)
+        }
+    }
+}
+
+/** A fact or a vault: they wait for Atem's rows, so there is nowhere to save one yet. */
+internal class MobileCredentialNotYet : Exception("Credentials store: not yet")
+
+internal class MobileCredentialStore(private val custodian: MobileCredentialCustodian,
+    private val core: MobileCredentialCore = MobileCredentialCore()) {
+
+    /** A reference as Atem compares it: two that differ only in ASCII case are one. */
+    private fun key(reference: String): String = try { core.reference(reference).key } catch (_: AtemException) { reference }
+
+    /** Service names that differ only in case are one to Atem, as references are. */
+    private fun sameService(one: String, other: String) = one.lowercase() == other.lowercase()
+
+    /** A place as the scope of a row. One that names no scope is refused. */
+    private fun scope(place: MobileConnectionPlace?): CredScope = place?.let { MobileCredentialScope.of(it.scope, it.id) }
+        ?: throw MobileCredentialFailure(MobileCredentialFailure.NO_SCOPE)
+
+    /** What this phone can read: not credentials whose keys it doesn't hold, or doesn't hold yet. */
+    private suspend fun readable(): MobileCredentialOverview {
+        val overview = custodian.overview()
+        (overview.status as? MobileCredentialOverview.Status.TakeoverRequired)?.let {
+            throw MobileCredentialFailure(if (overview.waitingForKeys) MobileCredentialFailure.WAITING_FOR_KEYS
+                else MobileCredentialFailure.TAKEOVER_REQUIRED, signer = it.signer)
+        }
+        return overview
+    }
+
+    /**
+     * Every item of a kind on the account, in every scope: its named values. Facts and vaults wait for Atem's rows, so
+     * there are none to read yet. [whenText] says a time (milliseconds since the Unix epoch): "at 21:40".
+     */
+    suspend fun items(kind: MobileScopedItem.Kind, whenText: (Long) -> String): List<MobileScopedItem> {
+        if (kind != MobileScopedItem.Kind.CREDENTIAL) return emptyList()
+        val overview = readable()
+        val list = overview.names
+        return list.entries.mapNotNull { entry ->
+            // A named value is in one scope; a `:` makes a reference a connection's.
+            val scope = entry.scopes.firstOrNull()
+            val place = scope?.let(MobileConnectionPlace::of)
+            if (':' in entry.reference || scope == null || place == null) return@mapNotNull null
+            val row = overview.scopes.firstOrNull { it.scope == scope }?.rows?.firstOrNull { key(it.reference) == key(entry.reference) }
+            var detail = row?.let { "Version ${it.version}" }.orEmpty()
+            if (row != null && !overview.fetchLogUnavailable)
+                detail += " · " + (row.lastFetch?.let { "last used by ${it.host} ${whenText(it.at)}" } ?: "never fetched")
+            // A default names a reference, so the same name with the same service in another scope is that default there.
+            val isDefault = entry.service?.let { service ->
+                list.defaults.any { it.projectId == null && sameService(it.service, service) && key(it.reference) == key(entry.reference) }
+            } ?: false
+            MobileScopedItem(listOf(place.scope, place.id.orEmpty(), key(entry.reference)).joinToString(" "),
+                MobileScopedItem.Kind.CREDENTIAL, entry.reference, entry.description, detail, place, entry.service, isDefault)
+        }
+    }
+
+    /**
+     * One change, as one commit. The core says whether the owner confirms it; one they don't confirm throws
+     * [MobileCredentialFailure.CANCELLED]. A fact's or a vault's throws [MobileCredentialNotYet].
+     */
+    suspend fun save(change: MobileScopedChange) = custodian.apply(changes(change))
+
+    /**
+     * What a host's `credentials` launch mode refuses, refused before it is saved: a base URL or a key that it can't
+     * use, and both keys in one scope. [holds] says whether the value's scope has a name already.
+     */
+    fun refusal(name: String, value: String, holds: (String) -> Boolean): MobileCredentialFailure? {
+        if (name == "ANTHROPIC_BASE_URL" && !core.baseUrlValid(value)) return MobileCredentialFailure(MobileCredentialFailure.INVALID_URL)
+        val keys = listOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+        if (name !in keys) return null
+        if (!core.keyValid(value))
+            return MobileCredentialFailure(MobileCredentialFailure.REFUSED, "$name must be 1 to 4,096 bytes of visible ASCII.")
+        val other = keys.firstOrNull { it != name && holds(it) } ?: return null
+        return MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+            "This scope already holds $other. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
+    }
+
+    /** One change as the rows it writes and the list of names that describes them. */
+    private suspend fun changes(change: MobileScopedChange): List<MobileCredentialChange> {
+        val item = change.item
+        if (item.kind != MobileScopedItem.Kind.CREDENTIAL) throw MobileCredentialNotYet()
+        val own = scope(item.scope)
+        val list = custodian.names()
+        val entries = list.entries.toMutableList()
+        var defaults = list.defaults
+        /** Where the item's entry is in the list: a named value's one scope finds it. */
+        fun index(): Int {
+            val index = entries.indexOfFirst { key(it.reference) == key(item.name) && it.scopes == listOf(own) }
+            if (index < 0) throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
+            return index
+        }
+        /** A value's row in a scope. What a sheet refuses isn't written, whoever asks. */
+        fun put(value: String, scope: CredScope): MobileCredentialChange {
+            refusal(item.name, value) { other -> entries.any { key(it.reference) == key(other) && scope in it.scopes } }?.let { throw it }
+            return MobileCredentialChange.Put(scope, item.name, CredContent.Value(value, emptyList()))
+        }
+        /** The item's value as a row of another scope. */
+        suspend fun carry(scope: CredScope): MobileCredentialChange {
+            val content = custodian.content(own, item.name) as? CredContent.Value
+                ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
+            return put(content.value, scope)
+        }
+        /** A service has one default with no project. */
+        fun makeDefault(reference: String, service: String) {
+            defaults = defaults.filterNot { it.projectId == null && sameService(it.service, service) } +
+                CredListDefault(service, reference, null)
+        }
+        var rows = emptyList<MobileCredentialChange>()
+        when (change.op) {
+            MobileScopedChange.Op.ADD -> {
+                val value = change.value ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_VALUE)
+                rows = listOf(put(value, own))
+                entries += CredListEntry(item.name, item.service, item.description, listOf(own))
+                if (item.isDefault && item.service != null) makeDefault(item.name, item.service)
+            }
+            MobileScopedChange.Op.CHANGE_VALUE -> {
+                val value = change.value ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_VALUE)
+                index()
+                // Only the row changes, so the list of names isn't written again.
+                return listOf(put(value, own))
+            }
+            MobileScopedChange.Op.MOVE -> {
+                val place = scope(change.to)
+                val index = index()
+                rows = listOf(carry(place), MobileCredentialChange.Delete(own, item.name))
+                entries[index] = entries[index].copy(scopes = listOf(place))
+            }
+            MobileScopedChange.Op.COPY -> {
+                val place = scope(change.to)
+                val copy = entries[index()].copy(scopes = listOf(place))
+                rows = listOf(carry(place))
+                entries += copy
+            }
+            MobileScopedChange.Op.MAKE_DEFAULT -> {
+                val entry = entries[index()]
+                makeDefault(entry.reference, entry.service ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND))
+            }
+            MobileScopedChange.Op.DELETE -> {
+                val gone = entries.removeAt(index())
+                rows = listOf(MobileCredentialChange.Delete(own, item.name))
+                // A default names a reference, so it stays while another scope has the name.
+                if (entries.none { key(it.reference) == key(gone.reference) })
+                    defaults = defaults.filterNot { key(it.reference) == key(gone.reference) }
+            }
+        }
+        return rows + MobileCredentialChange.Names(list.copy(entries = entries, defaults = defaults))
+    }
+
+    companion object {
+        const val CONTEXT_CHANGED = "context_changed"
+        /** The gateway's `GatewayFailure.stale`: what a change was based on changed meanwhile, and nothing was written. */
+        const val STALE = "stale"
+        const val UNAVAILABLE = "credentials_unavailable"
+
+        /**
+         * Why a read or a save ([saving]) didn't go through, as the gateway's code and the text the page shows, in the
+         * words of native-remote's errors. Never a value.
+         */
+        fun failure(error: Throwable, saving: Boolean): Pair<String, String> = when {
+            error is MobileCredentialNotYet -> UNAVAILABLE to "Memory and vaults can’t be saved from this phone yet."
+            error is MobileCredentialFailure -> {
+                val gone = error.reason in setOf(MobileCredentialFailure.NOT_FOUND, MobileCredentialFailure.NO_SCOPE,
+                    MobileCredentialFailure.STATION_KEPT_CHANGING)
+                (if (gone) STALE else UNAVAILABLE) to text(error)
+            }
+            error is MobileCredentialStationFailure ->
+                (if (error.reason == MobileCredentialStationFailure.CONFLICT) STALE else UNAVAILABLE) to text(error)
+            error is CancellationException || (error as? MobileDeviceIdentityFailure)?.reason == "context_changed" ->
+                CONTEXT_CHANGED to "Open the page again."
+            else -> UNAVAILABLE to if (saving) "The change wasn’t saved. Try again." else "The list didn’t load."
+        }
+
+        private fun text(failure: MobileCredentialFailure): String = when (failure.reason) {
+            MobileCredentialFailure.KEYSTORE_UNREADABLE -> "This phone's credential keys are unreadable. They were kept; nothing was changed."
+            MobileCredentialFailure.NOT_MANAGER -> "This phone can't sign Atem credentials: ${failure.detail}"
+            MobileCredentialFailure.WITHHELD -> "The Station holds no credentials, but this phone already saw directory " +
+                "${failure.floor ?: 0uL}. The Station may be withholding them; nothing was changed."
+            MobileCredentialFailure.STALE -> "The Station's credentials are older than this phone's record (${failure.detail}). Nothing was changed."
+            MobileCredentialFailure.INVALID_STATION -> "The Station's credentials didn't verify (${failure.detail}). Nothing was trusted or changed."
+            MobileCredentialFailure.TAKEOVER_REQUIRED -> "Another manager, or an earlier setup of this phone, wrote this account's " +
+                "credentials. This phone doesn't hold their keys."
+            MobileCredentialFailure.WAITING_FOR_KEYS -> "This device is waiting for the credential keys from another manager of this " +
+                "account. Nothing was changed."
+            MobileCredentialFailure.LOCAL_PROJECT -> "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."
+            MobileCredentialFailure.INVALID_PROJECT -> "Enter a Git remote or a project key such as github.com/owner/repo."
+            MobileCredentialFailure.INVALID_NAME -> "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."
+            MobileCredentialFailure.INVALID_VALUE -> "Enter a value of 1 to 65,536 bytes with no NUL character."
+            MobileCredentialFailure.INVALID_URL -> "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment."
+            MobileCredentialFailure.NOT_FOUND -> "That credential no longer exists. Refresh and try again."
+            MobileCredentialFailure.NO_SCOPE -> "That scope no longer exists. Refresh and try again."
+            MobileCredentialFailure.CANCELLED -> "Authentication was cancelled. Nothing was changed."
+            MobileCredentialFailure.STATION_KEPT_CHANGING -> "The Station's credentials kept changing while saving. Refresh and try again."
+            else -> failure.detail
+        }
+
+        private fun text(failure: MobileCredentialStationFailure): String = when (failure.reason) {
+            MobileCredentialStationFailure.UNAUTHORIZED -> "Sign in to your Agora.Build account for this Station, then retry."
+            MobileCredentialStationFailure.NOT_FOUND -> "This Station doesn't hold this account's device list for your sign-in."
+            MobileCredentialStationFailure.TOO_LARGE -> "This change is too large for one Station commit."
+            MobileCredentialStationFailure.RATE_LIMITED -> "The Station is rate limiting credential requests. Retry in a moment."
+            MobileCredentialStationFailure.UNAVAILABLE -> "The Station's credentials store is unavailable. Retry later."
+            MobileCredentialStationFailure.INVALID_RESPONSE -> "The Station returned credential data that could not be read. Nothing was trusted from it."
+            MobileCredentialStationFailure.INSECURE_URL -> "Credentials need an HTTPS Station, or a local loopback one."
+            MobileCredentialStationFailure.CONFLICT -> "The Station's credentials changed (${failure.detail})."
+            MobileCredentialStationFailure.REJECTED -> "The Station refused a credential statement: ${failure.detail}"
+            else -> "The Station refused the request (${failure.status ?: 0}${if (failure.detail.isEmpty()) "" else ": " + failure.detail})."
+        }
+    }
+}

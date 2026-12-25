@@ -197,6 +197,12 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>) = calls
 
+    /** The core's rules as far as the store's cases go: `https://`, a host, and no user info, query or fragment. */
+    override fun baseUrlValid(value: String) = value.length in 9..2048 && value.startsWith("https://") &&
+        value.all { it.code in 0x21..0x7e } && value.none { it in "@?#" }
+
+    override fun keyValid(value: String) = value.length in 1..4096 && value.all { it.code in 0x21..0x7e }
+
     override fun keyToGrantIndex(log: MembershipLog, floor: CredFloor, directory: CredSigned): CredKeyToGrant {
         val held = directoryOf(directory.statement)
         return CredKeyToGrant(CredGrantType.INDEX, null, null, held.indexKid, held.counter)
@@ -395,14 +401,19 @@ internal object CredentialKeySets {
     }
 }
 
-/** Signs as the stand-in core checks. [summaries] are the owner's confirmations; [routine] counts the statements signed with none. */
+/**
+ * Signs as the stand-in core checks. [summaries] are the owner's confirmations, which [cancel] refuses; [routine] counts
+ * the statements signed with none.
+ */
 internal class CredentialTestSigner(val keyId: String = "mgr-1-key") : MobileCredentialSigning {
     val summaries = mutableListOf<MobileCredentialSummary>()
     var signed = 0
     var routine = 0
+    var cancel = false
 
     override suspend fun sign(requests: List<SignRequest>, summary: MobileCredentialSummary): List<ByteArray> {
         summaries += summary
+        if (cancel) throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
         return requests.map { ask ->
             check(ask.purpose == SigningPurpose.CREDENTIALS && ask.freshConfirmation && ask.keyId == keyId && ask.bodyJson == null)
             signed += 1
