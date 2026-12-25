@@ -449,8 +449,8 @@ void main() {
     tester,
   ) async {
     const notice =
-        "The account keys weren't sent. On this phone, open Review Manager "
-        'Requests, then send them.';
+        "$device is now a manager, but its account keys weren't sent yet. "
+        'This phone sends them by itself.';
     final gateway = OfferGateway()
       ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
       ..steps.add(

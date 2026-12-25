@@ -78,7 +78,7 @@ public struct RemotePhoneConnectionPage: Sendable {
         let message: String
         switch error {
         case PortalAgoraError.connectAgora: message = "Connect or reconnect Agora Console through Agora.Build, then try again."
-        case PortalAgoraError.signInRequired: message = AccountLoginError.signInRequired.localizedDescription
+        case PortalAgoraError.signInRequired: message = AccountLoginError.signInAgain
         case PortalAgoraError.permission:
             message = "Agora.Build has not granted the requested project or certificate access. Sign in again with the required permissions."
         case PortalAgoraError.unavailable: message = "Agora projects are unavailable. Check your Agora.Build connection and try again."

@@ -19,12 +19,10 @@ const lostManagersHelp =
     'sign in there and choose Restore from Recovery Kit.';
 const managerOnlyHelp =
     'Only a manager can change devices, hosts, projects and credentials.';
-const _managerKeysHelp =
-    'If it keeps waiting, open Devices and Security on your Mac, or Review Manager Requests on a manager phone.';
 const managerKeysWaitingHelp =
-    'This phone takes them by itself once another manager sends them. $_managerKeysHelp';
+    'They arrive by themselves once Astation is open on another manager.';
 const managerKeysChangedHelp =
-    'The account keys changed. This phone takes the new ones by itself once another manager sends them. $_managerKeysHelp';
+    'The account keys changed. The new ones arrive by themselves once Astation is open on another manager.';
 
 class RemovedDeviceCard extends StatelessWidget {
   const RemovedDeviceCard({super.key, required this.controller});

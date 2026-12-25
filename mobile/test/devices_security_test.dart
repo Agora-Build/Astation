@@ -85,7 +85,7 @@ class _Gateway extends ManagerGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) async => calls.add('review $request');
 }
 

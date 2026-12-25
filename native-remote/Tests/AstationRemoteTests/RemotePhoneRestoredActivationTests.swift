@@ -53,14 +53,19 @@ private final class RestoredStation: @unchecked Sendable {
     var handoff: String?
     var handoffStatus: Int?
     var backupFailing = false
+    /// Every request for the list or a handoff, in order.
+    var asked: [String] = []
     /// The handoffs this phone sealed, by target.
     var sent: [String: String] = [:]
 
     func answer(_ request: URLRequest) throws -> (Int, Data) {
         let parts = request.url!.pathComponents
         let last = parts.last!, kind = parts.dropLast().last!
+        if last == "entries" || kind == "manager-handoffs" { asked.append((request.httpMethod ?? "GET") + " " + last) }
         switch (request.httpMethod ?? "GET", kind, last) {
         case (_, _, "entries"): return (200, page)
+        // The device check's round hears nothing.
+        case ("POST", _, "verifier-reports"): return (503, Data())
         case ("GET", "backups", _): return backupFailing ? (500, Data()) : (200, Data(envelope.utf8))
         case ("GET", "manager-handoffs", let target):
             if let handoffStatus { return (handoffStatus, Data()) }
@@ -262,6 +267,45 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         sent = try await phone.sendMissingManagerHandoffs(current: { true })
         XCTAssertEqual(sent, ["manager-a"])
         XCTAssertEqual(try received(), held)
+    }
+
+    /// Reading the list gives the other managers the keys with no page opened: once at each head, and again at the
+    /// next read after one that failed.
+    @MainActor
+    func testReadingTheListHandsTheKeysOnOncePerHead() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        func read() async throws -> [String] {
+            f.station.asked = []
+            _ = try await phone.beginVerifierCheck(current: { true })
+            await phone.keysRound?.value
+            phone.deviceRound?.cancel()
+            await phone.deviceRound?.value
+            // The list as the check reads it.
+            XCTAssertEqual(f.station.asked.first, "GET entries")
+            return Array(f.station.asked.dropFirst())
+        }
+        f.station.handoffStatus = 500
+        var asked = try await read()
+        XCTAssertEqual(asked, ["GET entries", "GET manager-a"])
+        XCTAssertEqual(f.station.sent, [:])
+
+        f.station.handoffStatus = nil
+        asked = try await read()
+        XCTAssertEqual(asked, ["GET entries", "GET manager-a", "PUT manager-a"])
+        asked = try await read()
+        XCTAssertEqual(asked, [], "nothing at the same head")
+
+        // A new head asks once more, and sends nothing when no one lacks the keys.
+        _ = try f.list.addManager("tablet")
+        try f.list.append(["action": "remove", "device_id": "tablet"])
+        try f.publish()
+        asked = try await read()
+        XCTAssertEqual(asked, ["GET entries", "GET manager-a"])
+        asked = try await read()
+        XCTAssertEqual(asked, [])
     }
 
     // MARK: The phone's credentials client

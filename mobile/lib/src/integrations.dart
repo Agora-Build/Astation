@@ -72,7 +72,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     final id = removalOperation;
     if (id != null) {
       unawaited(
-        widget.controller.gateway.cancelHostSendingChange(
+        widget.controller.gateway.cancelIntegrationChange(
           widget.reviewed.context,
           id,
         ),
@@ -203,7 +203,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       }
       return;
     }
-    final id = nextHostSendingOperation();
+    final id = nextIntegrationOperation();
     setState(() {
       busy = true;
       error = null;
@@ -629,7 +629,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     final id = approvalOperation;
     if (id != null) {
       unawaited(
-        widget.controller.gateway.cancelHostSendingChange(
+        widget.controller.gateway.cancelIntegrationChange(
           widget.reviewed.context,
           id,
         ),
@@ -644,7 +644,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
 
   Future<void> approve(String approval, {required bool resume}) async {
     if (!current || busy || retired) return;
-    final id = nextHostSendingOperation();
+    final id = nextIntegrationOperation();
     setState(() {
       busy = true;
       error = null;

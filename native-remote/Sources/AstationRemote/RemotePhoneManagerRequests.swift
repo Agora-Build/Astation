@@ -7,7 +7,7 @@ public enum RemoteManagerReviewError: LocalizedError, Equatable {
     case notFinished(name: String, reason: String?)
     /// A denial lost to an approval whose role isn't on the list. Only an approving owner adds the role.
     case alreadyApproved(name: String)
-    /// The device is a manager, but its handoff wasn't stored. Opening the reviewer again sends it.
+    /// The device is a manager, but its handoff wasn't stored. The phone sends it by itself (`handOnKeys`).
     case keysNotSent(name: String)
     /// The device is a manager, but this phone doesn't hold every current account key to hand it.
     case keysNotHeld(name: String)
@@ -21,10 +21,10 @@ public enum RemoteManagerReviewError: LocalizedError, Equatable {
             return "\(name) was already approved, so it wasn't denied. It can't manage this account until its manager " +
                 "access is added."
         case .keysNotSent(let name):
-            return "\(name) is now a manager, but its account keys weren't sent. Open Review Manager Requests again to send them."
+            return "\(name) is now a manager, but its account keys weren't sent yet. This phone sends them by itself."
         case .keysNotHeld(let name):
             return "\(name) is now a manager, but this phone doesn't hold the current account keys. " +
-                "Open Review Manager Requests on another manager to send them."
+                "They arrive by themselves once Astation is open on another manager."
         }
     }
 }

@@ -84,8 +84,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** The list head the background device round last ran at, since the app last came to the foreground. */
     private var deviceRoundHead: String? = null
     private var deviceRoundJob: Job? = null
+    /** The list head the other managers last got their keys at ([handOnKeys]), since the app started. */
+    private var keysHandedHead: String? = null
     private var integrationReview: MobileIntegrationApproval? = null
-    private var hostSendingChangeId: Int? = null
+    private var integrationChangeId: Int? = null
     private var managesList = false
     private var managerRequestAvailable = false
     private var managerRequestApproved = false
@@ -448,7 +450,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     publish()
                     startHome(active, owner, directory.homeHosts)
                     if (foreground) custody.startPolling()
-                    if (directory.managesList) startDeviceRound(active, owner, directory.head)
+                    if (directory.managesList) {
+                        startDeviceRound(active, owner, directory.head)
+                        handOnKeys(directory.head)
+                    }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
@@ -720,12 +725,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
             "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration" ->
                 stationCompatibility(call, result)
-            // Host sending access and Messaging projects are gone; the pages that still call these get a plain failure.
-            "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey",
-            "messagingProjects", "changeMessagingProject" -> result.error("gone", "This page is no longer available.", null)
-            "cancelHostSendingChange" -> {
+            "cancelIntegrationChange" -> {
                 val id = call.argument<Int>("id")
-                if (id != null && hostSendingChangeId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
+                if (id != null && integrationChangeId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
                 result.success(null)
             }
             "endVerifierCheck" -> {
@@ -1100,15 +1102,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val (scope, active) = scoped()
             if (managerJob != null) throw MobileDeviceIdentityFailure("busy")
             fun current() = current(scope, active) && (foreground || credential != null)
-            val label = MobileHostName.label(hostName(host), host)
             val credentials = credentialFollow(::current)
             val job = accountScope.async {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 withManager(scope, active) { manager, _ ->
                     manager.revokeHost(host, generation, ::current, credentials) {
-                        current() && foreground && confirmOwner("Review device access",
-                            "Remove $label from this device list and all its messaging projects?")
+                        current() && foreground && confirmOwner("Review device access", removeQuestion(host))
                     }
                 }
             }
@@ -1535,7 +1535,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val request = call.argument<String>("request")
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             !foreground || !managerSetupAvailable || managerAccess != "enrolled" || !managesList || managerJob != null ||
-            (request != null && MobileManagerCoding.bytes(request, 32) == null)) {
+            request == null || MobileManagerCoding.bytes(request, 32) == null) {
             result.error("context_changed", "Refresh Account to review manager requests.", null)
             return
         }
@@ -1568,8 +1568,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             override suspend fun handOff(target: String) =
                 withManager { it.handOffManager(target, ::current, custody::handover, it::credentialHanding) }
 
-            override suspend fun fillHandoffs() =
+            override suspend fun fillHandoffs() {
                 withManager { it.fillManagerHandoffs(::current, custody::handover, it::credentialHanding) }
+            }
 
             override suspend fun decide(review: MobileManagerReview, code: String?) = withManager { manager ->
                 val action = if (code == null) "Deny" else "Approve"
@@ -1589,7 +1590,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(null)
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (_: Exception) {
-                result.error("manager_review", "Check the Station connection and reopen Review Manager Requests.", null)
+                result.error("manager_review", "Check the Station connection, then open the request again.", null)
             } finally {
                 managerJob = null
                 // Read the inbox again at once: a decision closes its card.
@@ -1803,7 +1804,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             (changingIntegration && changeId == null)) {
             result.error("context_changed", "Reopen integrations.", null); return
         }
-        hostSendingChangeId = changeId
+        integrationChangeId = changeId
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
@@ -1865,7 +1866,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.error("server_review", message, null)
             } finally {
-                hostSendingChangeId = null
+                integrationChangeId = null
                 managerJob = null
                 refreshHosts()
             }
@@ -1960,9 +1961,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun removeQuestion(host: String) = "Remove ${hostNames.get(host)?.let(MobileHostName::isolate) ?: host}?"
+
     private fun membershipQuestion(row: MobileDeviceReview, allow: Boolean) = when (row) {
         is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
-        is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
+        is MobileHostRemoval -> removeQuestion(row.device)
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
             else "Decline recovery for ${row.device}?"
         is MobileTrustedDevice -> if ("manage" in row.roles) "Remove manager access from ${row.device} and let it " +
@@ -2234,12 +2237,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             else "on " + android.text.format.DateFormat.format("MMM d", date)
     }
 
-    /**
-     * This phone's credential keys changed: the handoff round gives them to the other managers, as after a key
-     * rotation. Called inside a credentials operation, so it only starts the round, which is quiet when it fails:
-     * opening Review Manager Requests runs it again.
-     */
+    /** This phone's credential keys changed. Called inside a credentials operation, so it only starts the round. */
     private fun handOnCredentialKeys() {
+        keysHandedHead = null
+        handOnKeys(deviceListHead)
+    }
+
+    /**
+     * Gives the other managers the keys they lack: once at each [head] of the list this phone reads, and after its
+     * credential keys changed. Quiet when it fails: the next read of the list tries again.
+     */
+    private fun handOnKeys(head: String?) {
         val active = account ?: return
         val owner = active.subject ?: return
         fun current() = account === active && active.subject == owner && managerSetupAvailable && managesList &&
@@ -2247,10 +2255,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         accountScope.launch {
             try {
                 identityLock.withLock {
-                    if (!current()) return@withLock
+                    if (!current() || (head != null && head == keysHandedHead)) return@withLock
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        manager.fillManagerHandoffs(::current, custody::handover, manager::credentialHanding)
+                        if (manager.fillManagerHandoffs(::current, custody::handover, manager::credentialHanding)) keysHandedHead = head
                     }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
@@ -2345,7 +2353,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "approval_pending", "decision_pending" -> "Finish the pending signed device-list change first."
             "context_changed" -> "Open Account again to review manager access."
             MobileManagerRequestFailure.REQUEST_OPEN ->
-                "This device asked for manager access. Review its request in Review Manager Requests instead."
+                "This device asked for manager access. Review its request at the top of Devices instead."
             MobileManagerRequestFailure.LIMIT -> "Too many open offers on this account. Try again later."
             else -> fallback
         }

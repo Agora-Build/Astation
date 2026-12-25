@@ -184,17 +184,18 @@ A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
 opened and every ten seconds while it is in front. Until the keys arrive,
 **Devices and Security** says the phone is waiting for them. Another manager
-sends them when it approves, and again when its **Review Manager Requests**
-opens. The first time, outside that screen, the phone asks for Face ID, a
-fingerprint or the passcode by itself, once each time the app is opened.
+sends them by itself: when it approves, when Astation is opened on it, and
+after each change to the device list. The first time, outside that screen, the
+phone asks for Face ID, a fingerprint or the passcode by itself, once each time
+the app is opened.
 To revoke the device's access entirely, tap the device, choose **Remove device**,
 then **Remove with Face ID** or **Remove with fingerprint**, and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired
-hosts**, choose **Remove host** and confirm on the phone. The signed removal
-ends that host's current membership in every messaging project. Pairing it
-again requires a fresh verification and new project grants.
+hosts**, choose **Remove host** and confirm on the phone. The host leaves every
+project, its own credentials, memory and vaults are deleted, and the account
+key changes. To use it again, pair it again.
 
 When another device saves a change, an enrolled phone confirms by itself that
 its app can read it, from anywhere in Astation while the app is in front.

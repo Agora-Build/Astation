@@ -792,13 +792,13 @@ class MobileManagerRequestsTest {
         val missing = Review(MobileManagerReviewFlow.Owed.BACK).apply { handing = { MobileHandoffOutcome.NO_KEYS } }
         missing.run()
         assertEquals("Manager added: Hai's Tablet is now a manager, but this phone doesn't hold the current account keys. " +
-            "Open Review Manager Requests on another manager to send them.", missing.events[2])
+            "They arrive by themselves once Astation is open on another manager.", missing.events[2])
         val failed = Review(MobileManagerReviewFlow.Owed.BACK).apply {
             handing = { throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE) }
         }
         failed.run()
-        assertEquals("Manager added: Hai's Tablet is now a manager, but its account keys weren't sent. Open Review Manager " +
-            "Requests again to send them.", failed.events[2])
+        assertEquals("Manager added: Hai's Tablet is now a manager, but its account keys weren't sent yet. This " +
+            "phone sends them by itself.", failed.events[2])
         val denied = Review(MobileManagerReviewFlow.Owed.BACK).apply {
             answer = MobileManagerReviewFlow.Answer.Deny
             outcome = { MobileManagerResolution.DENIED }

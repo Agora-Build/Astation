@@ -65,7 +65,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var verifierCheck: RemotePhoneVerifierCheck?
   private var verifierGeneration = UUID()
   private var integrationReview: (PortalIntegrationRecord, RemoteServiceApproval)?
-  private var hostSendingAction: (id: Int, task: Task<Void, Never>)?
+  private var integrationAction: (id: Int, task: Task<Void, Never>)?
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -426,8 +426,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     for applicant in [homeApplicant, agentApplicant, enrollment?.applicant] { applicant?.endChannelConfirmation() }
     recentChatStore = nil
     integrationReview = nil
-    hostSendingAction?.task.cancel()
-    hostSendingAction = nil
+    integrationAction?.task.cancel()
+    integrationAction = nil
     verifierGeneration = UUID()
     verifierCheck = nil
     if agents != nil {
@@ -640,7 +640,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let current = { [weak self] in self?.homeGeneration == generation }
         let credentials = RemotePhoneCredentialFollow(current: current)
         let removed = try await applicant.revokeHost(host, generation: trust, current: current, credentials: credentials, confirm: { [weak self] in
-          await self?.confirmManagerAction("Remove " + host + " from your account.", current: current) ?? false
+          guard let self else { return false }
+          return await confirmManagerAction(removeQuestion(host), current: current)
         })
         // The custodian publishes once this ends.
         if credentials.missed { self?.notice = "The host was removed. " + RemotePhoneCredentialFollow.unchanged }
@@ -763,6 +764,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       notice = "Verification sent to " + host + ". Finish confirmation in Atem. " + RemotePhoneCredentialFollow.unchanged
       publish()
     }
+  }
+
+  private func removeQuestion(_ host: String) -> String {
+    "Remove " + (HostNameCache().name(for: host).map(HostDisplayName.isolated) ?? host) + "?"
   }
 
   private enum OwnerAnswer { case allowed, denied, unavailable }
@@ -889,7 +894,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let signing = removing || call.method == "approveIntegrationAccess"
       let reviewingAccess = call.method == "reviewIntegrationAccess"
       let actionID = args["id"] as? Int
-      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && hostSendingAction == nil),
+      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && integrationAction == nil),
             let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
@@ -897,7 +902,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       let generation = homeGeneration
       let task = accountOperation(reply: reply) { selected in
-        defer { if signing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        defer { if signing, self.integrationAction?.id == actionID { self.integrationAction = nil } }
         let current = {
           !Task.isCancelled && (!(signing || reviewingAccess) || self.homeGeneration == generation) &&
             self.accountLogin === login && selected === login && login.subject == owner &&
@@ -997,7 +1002,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           return row
         }]
       }
-      if signing, let actionID, let task { hostSendingAction = (actionID, task) }
+      if signing, let actionID, let task { integrationAction = (actionID, task) }
     case "signIn", "switchAccount":
       let choosing = call.method == "switchAccount"
       if choosing {
@@ -1110,13 +1115,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
       }
-    case "cancelHostSendingChange":
-      if args["context"] as? String == contextID, let id = args["id"] as? Int, hostSendingAction?.id == id {
-        hostSendingAction?.task.cancel()
+    case "cancelIntegrationChange":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, integrationAction?.id == id {
+        integrationAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
-      reply(FlutterError(code: "gone", message: "This page is no longer available.", details: nil))
     case "endVerifierCheck":
       if let run = verifierCheck, args["id"] as? String == run.id {
         verifierCheck = nil
@@ -1292,7 +1295,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             throw RemoteRecoveryError.requiresReview
           }
           try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current, credentials: credentials) {
-            await self.confirmManagerAction("Remove " + id + " from this device list and all its messaging projects?", current: current)
+            await self.confirmManagerAction(self.removeQuestion(id), current: current)
           }
         } else if removing {
           guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
@@ -1344,13 +1347,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             args["context"] as? String == contextID else { reply(nil); return }
       takeManagerKeys(login: login, owner: owner, reply: reply)
     case "reviewManagerRequests":
-      let request = args["request"]
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
-            args["context"] as? String == contextID, request == nil || request is NSNull || request is String else {
+            args["context"] as? String == contextID, let request = args["request"] as? String else {
         reply(FlutterError(code: "context_changed", message: "Reopen manager requests for this account.", details: nil))
         return
       }
-      presentEnrollment(reply, destination: .managerRequests(request as? String))
+      presentEnrollment(reply, destination: .managerRequests(request))
     case "inviteDevice":
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
             args["context"] as? String == contextID else {
@@ -1714,7 +1716,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private enum Destination: Equatable {
-    case setup, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, String?)
+    case setup, pairHost, inviteDevice, managerAccess, managerRequests(String), recoveryKit(String, String?)
   }
 
   /// A short reason for a check that the screen retries; never the raw error.

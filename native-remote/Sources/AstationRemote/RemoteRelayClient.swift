@@ -3,7 +3,9 @@ import Foundation
 
 public struct RemoteRelayHandshakeError: LocalizedError {
     public let statusCode: Int
-    public var errorDescription: String? { "Station declined the connection (HTTP \(statusCode))." }
+    public var errorDescription: String? {
+        statusCode == 401 ? AccountLoginError.signInAgain : "Station declined the connection (HTTP \(statusCode))."
+    }
 }
 
 /// A native/mobile/service controller's own outbound connection. No running Mac or pairing-room owner is used.

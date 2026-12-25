@@ -164,7 +164,7 @@ internal object MobileProjectsPage {
             error is CancellationException || reason == "context_changed" || (error as? MobileLoginFailure)?.code == "changed" ->
                 CONTEXT_CHANGED to "Open Projects again."
             error is MobileProjectReposFailure -> UNAVAILABLE to when (error.reason) {
-                "unauthorized" -> "Sign in to your Agora.Build account for this Station, then retry."
+                "unauthorized" -> "Sign in to Agora.Build again."
                 "unavailable" -> "The Station is unavailable. Retry later."
                 "missing_key" -> "This phone doesn’t hold the account key that a project’s repos are sealed with."
                 else -> if (saving) "The Station didn’t save the project’s repos. Try again."

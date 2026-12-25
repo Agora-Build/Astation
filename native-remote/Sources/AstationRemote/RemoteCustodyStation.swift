@@ -9,7 +9,7 @@ public enum RemoteCustodyStationError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .insecureURL: return "The Station address must use HTTPS."
-        case .unauthorized: return "Sign in to your account again to reach the Station."
+        case .unauthorized: return AccountLoginError.signInAgain(mac: "Sign in to your account again to reach the Station.")
         case .invalidResponse: return "The Station sent an unexpected custody answer."
         case .unavailable: return "The Station's custody store is unavailable. Try again shortly."
         case .rateLimited: return "Too many custody reads are open. Try again shortly."

@@ -46,10 +46,10 @@ internal object MobileManagerAccessText {
         MobileManagerActivation.NOT_MANAGER -> View("Your manager approved this phone. Waiting for it to publish manager access. " +
             "Keep Astation open on that manager. If it can't finish, request a new code.", primary = "Check again", again = true)
         MobileManagerActivation.WAITING_FOR_HANDOFF -> View(if (restored) "$RESTORED Tap Check again to finish manager setup."
-            else "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open " +
-                "Review Manager Requests.", primary = "Check again")
+            else "This phone holds manager access. The account keys arrive by themselves once Astation is open on another " +
+                "manager.", primary = "Check again")
         MobileManagerActivation.STALE_HANDOFF -> View(if (restored) "The account keys changed. Check again here."
-            else "The account keys changed. On another manager, open Review Manager Requests, then check again here.",
+            else "The account keys changed. The new ones arrive by themselves once Astation is open on another manager.",
             primary = "Check again")
         MobileManagerActivation.READY -> View("This phone is now a manager.")
     }

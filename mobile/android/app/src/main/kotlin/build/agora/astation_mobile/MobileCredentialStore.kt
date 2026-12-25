@@ -528,7 +528,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         }
 
         private fun text(failure: MobileCredentialStationFailure): String = when (failure.reason) {
-            MobileCredentialStationFailure.UNAUTHORIZED -> "Sign in to your Agora.Build account for this Station, then retry."
+            MobileCredentialStationFailure.UNAUTHORIZED -> "Sign in to Agora.Build again."
             MobileCredentialStationFailure.NOT_FOUND -> "This Station doesn't hold this account's device list for your sign-in."
             MobileCredentialStationFailure.TOO_LARGE -> "This change is too large for one Station commit."
             MobileCredentialStationFailure.RATE_LIMITED -> "The Station is rate limiting credential requests. Retry in a moment."

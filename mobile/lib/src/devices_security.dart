@@ -242,22 +242,6 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           child: const Text('Add a device'),
         ),
       ],
-      // Kept while only opening this sends the account keys to a manager that
-      // is still without them, once its request's card is gone.
-      if (manager && !state.preview)
-        ListTile(
-          key: const ValueKey('review-manager-requests'),
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.admin_panel_settings_outlined),
-          title: const Text('Review Manager Requests'),
-          trailing: state.managerRequests.isEmpty
-              ? null
-              : Text(
-                  '${state.managerRequests.length}',
-                  style: const TextStyle(color: AppColors.amber),
-                ),
-          onTap: _idle ? () => controller.reviewManagerRequests(state) : null,
-        ),
     ];
   }
 
