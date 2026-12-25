@@ -759,6 +759,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
+            "scopedItems", "saveScopedItem" -> scopedItems(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
                 val workspace = agentWorkspace
                 fun page() = foreground && call.argument<String>("context") == contextId &&
@@ -1151,7 +1152,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             },
             stopped = stopped)
         if (outcome is MobileKeyRotationRunner.Outcome.Rotated && current()) {
-            try { withManager { it.fillManagerHandoffs(::current, custody::handover) } }
+            try { withManager { it.fillManagerHandoffs(::current, custody::handover, it::credentialHanding) } }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
             publish()
             refreshHosts()
@@ -1500,9 +1501,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
             override suspend fun seen(review: MobileManagerReview) = withManager { it.reportManagerSeen(review, ::current) }
 
-            override suspend fun handOff(target: String) = withManager { it.handOffManager(target, ::current, custody::handover) }
+            override suspend fun handOff(target: String) =
+                withManager { it.handOffManager(target, ::current, custody::handover, it::credentialHanding) }
 
-            override suspend fun fillHandoffs() = withManager { it.fillManagerHandoffs(::current, custody::handover) }
+            override suspend fun fillHandoffs() =
+                withManager { it.fillManagerHandoffs(::current, custody::handover, it::credentialHanding) }
 
             override suspend fun decide(review: MobileManagerReview, code: String?) = withManager { manager ->
                 val action = if (code == null) "Deny" else "Approve"
@@ -2058,6 +2061,92 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 publish()
                 refreshHosts()
             }
+        }
+    }
+
+    /**
+     * The Credentials page's list and its changes, kept in Atem's credentials by this phone as a manager
+     * ([MobileCredentialStore]). A change is signed after one device check that shows what changes.
+     */
+    private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val saving = call.method == "saveScopedItem"
+        val kind = MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
+        val change = if (saving) MobileScopedChange.parse(call.argument<Any>("change")) else null
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
+            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            (if (saving) change == null || managerJob != null else kind == null)) {
+            result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (saving) {
+                    homeJob?.cancelAndJoin()
+                    directoryJob?.cancelAndJoin()
+                }
+                val items = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(::current,
+                            inFront = { current() && foreground },
+                            confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },
+                            keysChanged = ::handOnCredentialKeys) { custodian ->
+                            val store = MobileCredentialStore(custodian)
+                            if (change != null) {
+                                store.save(change)
+                                null
+                            } else store.items(requireNotNull(kind), ::fetchTime).map { it.json() }
+                        }
+                    }
+                }
+                if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
+                result.success(items?.let { mapOf("items" to it) })
+            } catch (error: Exception) {
+                val (code, message) = MobileCredentialStore.failure(error, saving)
+                result.error(code, message, null)
+            } finally {
+                if (saving) {
+                    managerJob = null
+                    refreshHosts()
+                }
+            }
+        }
+        // Set before the job runs, so one that fails before it first suspends still clears it.
+        if (saving) managerJob = job
+        job.start()
+    }
+
+    /** When a host last read a credential, as the Mac says it: "at 21:40" today, "on Dec 24" before. */
+    private fun fetchTime(at: Long): String {
+        val date = java.util.Date(at)
+        return if (android.text.format.DateUtils.isToday(at)) "at " + android.text.format.DateFormat.getTimeFormat(this).format(date)
+            else "on " + android.text.format.DateFormat.format("MMM d", date)
+    }
+
+    /**
+     * This phone's credential keys changed: the handoff round gives them to the other managers, as after a key
+     * rotation. Called inside a credentials operation, so it only starts the round, which is quiet when it fails:
+     * opening Review Manager Requests runs it again.
+     */
+    private fun handOnCredentialKeys() {
+        val active = account ?: return
+        val owner = active.subject ?: return
+        fun current() = account === active && active.subject == owner && managerSetupAvailable && managesList &&
+            managerAccess == "enrolled" && (foreground || credential != null) && !isFinishing && !isDestroyed
+        accountScope.launch {
+            try {
+                identityLock.withLock {
+                    if (!current()) return@withLock
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        manager.fillManagerHandoffs(::current, custody::handover, manager::credentialHanding)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
         }
     }
 

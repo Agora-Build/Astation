@@ -1264,7 +1264,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         val device = progress.device
         if (progress.state != MobileManagerOfferProgress.State.ADDED || device == null) return progress
-        val outcome = try { handOffManager(device, current) }
+        val outcome = try { handOffManager(device, current, credentials = ::credentialHanding) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         // Sent, already at Station, or only another manager can send it: the offer is done. A failed send keeps it, so
@@ -1433,6 +1433,32 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val authority = promotedAuthority(state)
         try { return listOfNotNull(authority?.credentials) } finally { authority?.clear() }
     }
+
+    /**
+     * This phone's credentials client at [log]'s head, set up as native-remote's RemoteCredentialCustodian is on the Mac:
+     * the Station under the owner's sign-in, the keystore in this identity's sealed storage, and the keys other managers
+     * handed over. [keysChanged] runs once this phone's own key set changed.
+     */
+    private fun credentials(log: MembershipLog, signing: MobileCredentialSigning, keysChanged: (() -> Unit)? = null) =
+        MobileCredentialCustodian(log.accountId(), log.genesisHash(), identity.deviceId, identity.deviceId,
+            MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
+            membership = { log }, signing = signing, clock = ::now, handedKeys = { handedCredentialKeys(it) },
+            keysChanged = keysChanged)
+
+    /**
+     * Runs [use] on this phone's credentials client at the refreshed list; the client says itself when this phone isn't
+     * a manager. A write's statements are signed after [confirm] shows its summary in the owner's device check, a
+     * routine commit's with none while [inFront].
+     */
+    suspend fun <T> withCredentials(current: () -> Boolean, inFront: () -> Boolean, confirm: suspend (String) -> Boolean,
+        keysChanged: () -> Unit, use: suspend (MobileCredentialCustodian) -> T): T =
+        withList(current, managerRequired = false) { _, log ->
+            use(credentials(log, identity.credentialSigner(log, inFront, confirm), keysChanged))
+        }
+
+    /** This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is signed. */
+    suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? =
+        credentials(log, identity.credentialSigner(log, { false }) { false }).handing()
 
     /**
      * A promoted custodian's side of the bridge: [take] reads the copies its saved handoff handed on (with the handing

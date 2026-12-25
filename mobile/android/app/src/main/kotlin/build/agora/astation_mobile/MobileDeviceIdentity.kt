@@ -424,6 +424,31 @@ internal class MobileDeviceIdentity private constructor(
         return origins
     }
 
+    /**
+     * Where this device keeps its credential keys for [genesis]'s account: sealed as the manager checkpoint is, in a
+     * slot of their own. Bytes that aren't a saved keystore read as an unreadable one.
+     */
+    fun credentialKeystore(genesis: String): MobileCredentialKeystoreStorage {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val slot = hashFields(listOf("astation-phone-credential-keys-v1", scope, deviceId, genesis).map { it.toByteArray() })
+        return object : MobileCredentialKeystoreStorage {
+            private var held: ByteArray? = null
+
+            override fun read(): ByteArray? = synchronized(this@MobileDeviceIdentity) {
+                checkpoint(slot, null)?.let { MobileCredentialWire.base64(it.opt("keystore")) ?: ByteArray(0) }.also { held = it }
+            }
+
+            override fun write(data: ByteArray) {
+                synchronized(this@MobileDeviceIdentity) {
+                    // The client saves after every read, and each save rewrites the whole preferences file.
+                    if (held?.contentEquals(data) == true) return
+                    checkpoint(slot, JSONObject().put("keystore", MobileCredentialWire.text(data)))
+                    held = data
+                }
+            }
+        }
+    }
+
     private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
         checkStorage()
         val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
@@ -591,6 +616,21 @@ internal class MobileDeviceIdentity private constructor(
         checkStorage()
         requireManager(log)
         return sign(input)
+    }
+
+    /**
+     * Signs this manager's credential statements ([MobileCredentialSigner]): a write's after [confirm] shows its
+     * summary in the owner's device check, a routine commit's with none while [inFront].
+     */
+    fun credentialSigner(log: MembershipLog, inFront: () -> Boolean, confirm: suspend (String) -> Boolean): MobileCredentialSigner =
+        MobileCredentialSigner(deviceId, inFront, confirm) { signCredentialStatement(it, log) }
+
+    @Synchronized
+    private fun signCredentialStatement(request: SignRequest, log: MembershipLog): ByteArray {
+        MobileCredentialSigner.validate(request, deviceId)
+        checkStorage()
+        requireManager(log)
+        return sign(request.input)
     }
 
     private val custodyReadPrefix: ByteArray get() {

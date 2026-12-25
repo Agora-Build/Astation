@@ -25,6 +25,7 @@ import uniffi.atem_client_ffi.CredDirectory
 import uniffi.atem_client_ffi.CredFloor
 import uniffi.atem_client_ffi.CredGrant
 import uniffi.atem_client_ffi.CredGrantType
+import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredLiveProject
@@ -712,6 +713,61 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals(value("two"), first.content(global, "TOKEN"))
         first.save("TOKEN", "three")
         assertEquals("three", station.hostValue("TOKEN"))
+    }
+
+    // The Credentials page's store (the rest runs on the JVM, in MobileCredentialStoreTest)
+
+    @Test fun theStoreWritesThePagesChangesAsCommitsTheHostReads() = run {
+        val station = certified()
+        val signer = Signer()
+        val custodian = custodian(station, signer = signer, view = { projectView })
+        val store = MobileCredentialStore(custodian)
+        suspend fun read() = store.items(MobileScopedItem.Kind.CREDENTIAL) { "at ${it / 1000}" }
+        val added = MobileScopedItem(kind = MobileScopedItem.Kind.CREDENTIAL, name = "FISH_AUDIO_API_KEY",
+            scope = MobileConnectionPlace("global", null), service = "Fish Audio", isDefault = true)
+
+        store.save(MobileScopedChange(MobileScopedChange.Op.ADD, added, value = "fa-1"))
+        assertEquals("the row and the list of names in one commit", 1uL, station.directoryStatement?.counter)
+        assertEquals("one confirmation", 1, signer.summaries.size)
+        assertEquals(listOf(added.copy(id = "global  fish_audio_api_key", detail = "Version 1 · never fetched")), read())
+        assertEquals(listOf(CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), custodian.names().defaults)
+        assertEquals("fa-1", station.hostValue("FISH_AUDIO_API_KEY"))
+
+        store.save(MobileScopedChange(MobileScopedChange.Op.CHANGE_VALUE, read()[0], value = "fa-2"))
+        assertEquals("fa-2", station.hostValue("FISH_AUDIO_API_KEY"))
+        assertEquals(listOf("Version 2 · last used by dev-1 at 1800000000"), read().map { it.detail })
+
+        store.save(MobileScopedChange(MobileScopedChange.Op.MOVE, read()[0], MobileConnectionPlace("repo", dialf)))
+        assertEquals("fa-2", station.hostValue("FISH_AUDIO_API_KEY", repo))
+        assertEquals("not_found", assertThrows(HostReadFailure::class.java) { station.hostValue("FISH_AUDIO_API_KEY") }.code)
+        assertEquals(listOf(MobileConnectionPlace("repo", dialf)), read().map { it.scope })
+
+        store.save(MobileScopedChange(MobileScopedChange.Op.DELETE, read()[0]))
+        assertEquals(emptyList<MobileScopedItem>(), read())
+        assertEquals(CredNamesList(emptyList(), emptyList()), custodian.names())
+        assertEquals(4, signer.summaries.size)
+    }
+
+    /** What a host's `credentials` launch mode refuses, by the core's own rules for a base URL and a key. */
+    @Test fun theLaunchModesCheckIsOneForASheetAndTheStore() {
+        val store = MobileCredentialStore(custodian(Station()))
+        fun refusal(name: String, value: String, holds: String? = null) =
+            store.refusal(name, value) { it == holds }?.let { it.reason to it.detail }
+        val invalidUrl = MobileCredentialFailure.INVALID_URL to ""
+        assertEquals(invalidUrl, refusal("ANTHROPIC_BASE_URL", "ftp://api.example.com"))
+        assertEquals(invalidUrl, refusal("ANTHROPIC_BASE_URL", "https://user@api.example.com"))
+        assertNull(refusal("ANTHROPIC_BASE_URL", "https://api.example.com"))
+        assertNull("only the names that the launch mode reads", refusal("OPENAI_BASE_URL", "http://localhost:8080/v1"))
+        assertEquals(MobileCredentialFailure.REFUSED to "ANTHROPIC_API_KEY must be 1 to 4,096 bytes of visible ASCII.",
+            refusal("ANTHROPIC_API_KEY", ""))
+        assertEquals(MobileCredentialFailure.REFUSED to "ANTHROPIC_AUTH_TOKEN must be 1 to 4,096 bytes of visible ASCII.",
+            refusal("ANTHROPIC_AUTH_TOKEN", "a".repeat(4097)))
+        assertNull(refusal("ANTHROPIC_AUTH_TOKEN", "a".repeat(4096)))
+        assertEquals(MobileCredentialFailure.REFUSED to
+            "This scope already holds ANTHROPIC_AUTH_TOKEN. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.",
+            refusal("ANTHROPIC_API_KEY", "sk-ant", holds = "ANTHROPIC_AUTH_TOKEN"))
+        assertNull(refusal("ANTHROPIC_API_KEY", "sk-ant", holds = "ANTHROPIC_API_KEY"))
+        assertNull("any other value is saved as typed", refusal("NPM_TOKEN", "two words", holds = "ANTHROPIC_API_KEY"))
     }
 
     // The host's certificate
