@@ -366,19 +366,6 @@ struct ScopePick: Equatable, Identifiable {
             .flatMap { String(data: $0, encoding: .utf8) }.flatMap { try? canonicalJson(json: $0) }
     }
 
-    /// What a host's `credentials` launch mode refuses, refused before it is saved: a base URL or a key that it
-    /// can't use, and both keys in one scope. `holds` says whether the value's scope has a name already.
-    static func refusal(name: String, value: String, holds: (String) -> Bool) -> RemoteCredentialError? {
-        if name == "ANTHROPIC_BASE_URL", !credBaseUrlValid(value: value) { return .invalidURL }
-        let keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-        guard keys.contains(name) else { return nil }
-        guard credKeyValid(value: value) else { return .refused("\(name) must be 1 to 4,096 bytes of visible ASCII.") }
-        if let other = keys.first(where: { $0 != name && holds($0) }) {
-            return .refused("This scope already holds \(other). Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
-        }
-        return nil
-    }
-
     /// Save or Copy, with what the sheet's fields hold for a new item. `items` are the account's, of the same kind,
     /// and `connections` the account's, whose keys count towards a service's.
     func edit(name: String = "", value: String = "", description: String = "", service: String = "", to place: ConnectionPlace,
@@ -405,7 +392,7 @@ struct ScopePick: Equatable, Identifiable {
             let service = service.trimmingCharacters(in: .whitespacesAndNewlines)
             guard service.isEmpty || AccountConnection.isService(service) else { return .refused(Self.badService) }
             guard !taken(name, except: nil) else { return .refused(Self.nameTaken) }
-            if let refusal = Self.refusal(name: name, value: value, holds: { taken($0, except: nil) }) {
+            if let refusal = RemoteCredentialStore.refusal(name: name, value: value, holds: { taken($0, except: nil) }) {
                 return .refused(refusal.errorDescription ?? "")
             }
             // The first key saved for a service is its default: a service has one for the account, whether its

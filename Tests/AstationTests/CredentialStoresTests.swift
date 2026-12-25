@@ -238,8 +238,8 @@ final class ScopedCredentialStoreTests: XCTestCase {
 
     private func item(_ name: String, _ scope: CredScope, description: String = "", service: String? = nil,
         isDefault: Bool = false) throws -> ScopedItem {
-        ScopedItem(kind: .credential, name: name, description: description, scope: try XCTUnwrap(ConnectionPlace(scope)),
-            service: service, isDefault: isDefault)
+        ScopedItem(kind: .credential, name: name, description: description,
+            scope: try XCTUnwrap(RemoteConnectionPlace(scope).flatMap { ConnectionPlace($0) }), service: service, isDefault: isDefault)
     }
 
     func testAnAddedValueIsOnTheStationAndReadBack() async throws {
