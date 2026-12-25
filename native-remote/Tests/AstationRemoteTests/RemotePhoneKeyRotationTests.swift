@@ -207,6 +207,18 @@ final class RotatingPhoneFixture {
 }
 
 final class RemotePhoneKeyRotationTests: XCTestCase {
+    /// Reads the phone makes by itself don't fail the owner's.
+    @MainActor
+    func testReadsOfTheListWaitForEachOther() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let reads = (0..<3).map { _ in Task { @MainActor in try await phone.enrolledHosts(current: { true }).count } }
+        for read in reads { _ = try await read.value }
+        try await f.settle()
+    }
+
     /// A removal after the newest `k_backup`: the phone signs the next one routinely, keeping the listed kid. Its keys,
     /// the Station's backup and its key book all follow, and nothing more is due.
     @MainActor

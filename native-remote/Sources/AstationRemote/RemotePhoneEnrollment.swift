@@ -206,6 +206,7 @@ public final class RemotePhoneEnrollment {
     }
 
     public func exportedRecoveryKit(genesis: String, current: () -> Bool, confirm: () async -> Bool) async throws -> RemoteRecoveryKit {
+        try await waitForMembershipRefresh(current: current)
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -732,7 +733,7 @@ public final class RemotePhoneEnrollment {
     /// managers' v2 states from the Station. `confirm` runs once, before this device first accepts a handoff.
     public func activateManager(current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemoteManagerActivation {
         guard try promotedCheckpoint() else { throw RemoteRecoveryError.notCommitted }
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         func check() throws {
             try Task.checkCancellation()
             guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
@@ -802,7 +803,7 @@ public final class RemotePhoneEnrollment {
 
     public func managerAccess(_ action: RemoteManagerAccessAction, name: String, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         func check() throws {
             try Task.checkCancellation()
             guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
@@ -819,7 +820,7 @@ public final class RemotePhoneEnrollment {
     /// to accept.
     public func managerOffer(_ action: RemoteManagerOfferAction, current: () -> Bool,
         confirm: (String) async -> Bool) async throws -> RemoteManagerOfferState {
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         func check() throws {
             try Task.checkCancellation()
             guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
@@ -931,7 +932,7 @@ public final class RemotePhoneEnrollment {
 
     /// Other devices' open manager requests, each verified against the refreshed list this phone manages.
     public func managerRequestInbox(current: () -> Bool) async throws -> RemoteManagerInbox {
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         return try await managerRequestInbox(log: log, current: current)
     }
 
@@ -960,7 +961,7 @@ public final class RemotePhoneEnrollment {
         if code != nil { try requireNoOpenOffer(localMembership()) }
         let result = try await RemotePhoneManagerReview(identity: identity, transport: transport, now: now).decide(review,
             code: code, current: current, confirm: confirm, membership: {
-                let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+                let log = try await currentMembership(current: current)
                 try requireHomeManager(in: log)
                 return log
             }, publish: { change, reviewed, confirmation in
@@ -1002,7 +1003,7 @@ public final class RemotePhoneEnrollment {
     }
 
     private func handOffMissing(to targets: [String]?, current: () -> Bool) async throws -> [String] {
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         let store = try managerHandoffStore(for: log)
         func markers() throws -> [String: String] {
@@ -1339,9 +1340,9 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    func currentMembership(current: () -> Bool, waitForPreviousRefresh: Bool = false) async throws -> MembershipLog {
-        // A newly paired host can reconnect and refresh its list as the owner opens Agents.
-        if waitForPreviousRefresh { try await waitForMembershipRefresh(current: current) }
+    func currentMembership(current: () -> Bool) async throws -> MembershipLog {
+        // A background read, as when a host just paired reconnects, doesn't fail this one.
+        try await waitForMembershipRefresh(current: current)
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         let refresh = DispatchGroup()
@@ -1411,6 +1412,7 @@ public final class RemotePhoneEnrollment {
         projects: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, sdkPublicKey: String? = nil,
         enrollmentStation: String? = nil, on api: StationIntegrationHTTP, current: () -> Bool) async throws
         -> (PortalIntegrationRecord, RemoteServiceApproval) {
+        try await waitForMembershipRefresh(current: current)
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -1644,7 +1646,6 @@ public final class RemotePhoneEnrollment {
     func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
         reusing confirmation: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow,
         confirm: @escaping () async -> Bool) async throws {
-        guard !busy else { throw RemoteRecoveryError.busy }
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
@@ -1753,6 +1754,7 @@ public final class RemotePhoneEnrollment {
 
     func changeStationOwnership(action: String, revision: String, reference: String?, session: AccountLoginSession,
         current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
+        try await waitForMembershipRefresh(current: current)
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -1868,7 +1870,7 @@ public final class RemotePhoneEnrollment {
 
     public func answerVerifierCheck(_ run: RemotePhoneVerifierCheck, current: () -> Bool) async throws -> Int {
         // `beginVerifierCheck` can leave a round reading the list.
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         func check() throws {
             try Task.checkCancellation()
             guard current(), run.member == deviceID, run.origin == transport.controlStationOrigin else { throw AccountLoginError.changed }
@@ -2153,7 +2155,7 @@ public final class RemotePhoneEnrollment {
         }
         let signer = agentSigner(current: current, confirm: confirm)
         try await signer.prepare(isCurrent: current)
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
@@ -2219,7 +2221,7 @@ public final class RemotePhoneEnrollment {
         try Task.checkCancellation()
         guard current(), try localMembership().host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
         try await signer.prepare(isCurrent: current, quietly: quietly)
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         guard log.host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
         let relay = try await transport.memberRelay(genesis: log.genesisHash(), host: host, observe: observe)
         try Task.checkCancellation()
@@ -2236,7 +2238,7 @@ public final class RemotePhoneEnrollment {
     /// the list no longer holds the host; false when it was paired again.
     public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, credentials: RemotePhoneCredentialFollow,
         confirm: () async -> Bool) async throws -> Bool {
-        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        let log = try await currentMembership(current: current)
         guard let listed = log.host(hostId: host) else {
             // Gone by this phone's own entry whose answer was lost: the credentials still follow it.
             await credentials.attempt {
@@ -2305,7 +2307,7 @@ public final class RemotePhoneEnrollment {
             membership: { @MainActor [weak self] in
                 guard let self, app.current() else { throw AccountLoginError.changed }
                 try await self.waitForListTurn(current: app.current)
-                let log = try await self.currentMembership(current: app.current, waitForPreviousRefresh: true)
+                let log = try await self.currentMembership(current: app.current)
                 guard log.accountId() == account, log.genesisHash() == genesis else { throw AccountLoginError.changed }
                 try self.requireHomeManager(in: log)
                 return log.snapshot()

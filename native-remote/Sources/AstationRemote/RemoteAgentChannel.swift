@@ -46,7 +46,6 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
     case receipts(session: String, requests: [String])
-    case newHostMessagingKey(requestID: String)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
@@ -339,7 +338,6 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
-        case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         case .keyGet: return try connection.sendKeyGet(nowMs: now)
