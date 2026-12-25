@@ -17,6 +17,7 @@ private final class FakeCore: RemoteChannelCore {
     var closeOnOperationError = false
     var receiveError: Error?
     var authorization: UInt64 = 1_000
+    var welcomeInfo: WelcomeInfo?
 
     func start(now: UInt64) throws -> Data { Data("init".utf8) }
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest {
@@ -27,7 +28,7 @@ private final class FakeCore: RemoteChannelCore {
         return Data("finish".utf8)
     }
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo {
-        WelcomeInfo(principal: "device-a", clientKind: "native", permissions: ["view", "control"], revision: 9,
+        welcomeInfo ?? WelcomeInfo(principal: "device-a", clientKind: "native", permissions: ["view", "control"], revision: 9,
                     features: welcomeFeatures ?? [], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
                     attachmentGen: "attachment-a", controllerSession: "controller-a", runtimeGen: "runtime-a",
                     authorizationMsLeft: authorization, serverTime: 0, head: LogHead(seq: 1, hash: "head"),
@@ -58,8 +59,9 @@ private final class Harness {
     var sendError: Error?
     var onPhase: ((RemoteAgentChannel.Phase) -> Void)?
     var signing: ((SignRequest) async throws -> Data)?
+    var welcomed: ((WelcomeInfo) -> Void)?
     lazy var channel = RemoteAgentChannel(route: route, core: core, clock: { [unowned self] in now },
-        automaticTimer: false, sign: { [unowned self] request in
+        automaticTimer: false, welcomed: { [unowned self] in welcomed?($0) }, sign: { [unowned self] request in
             if let signing { return try await signing(request) }
             return Data("signature".utf8)
         }, send: { [unowned self] target, frame in
@@ -110,7 +112,6 @@ final class RemoteAgentChannelTests: XCTestCase {
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
-            .hostSendersStatus,
             .activityList(project: "project", after: 41),
             .workResume(task: "task", request: "decision"),
             .workDone(task: "task", request: "decision")
@@ -140,6 +141,39 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(replacement.channel.advertises("host.senders"), false)
         replacement.channel.disconnect()
         XCTAssertNil(replacement.channel.advertises("host.senders"))
+    }
+
+    @MainActor
+    func testAVerifiedWelcomeIsRememberedBeforeTheChannelIsReadyAndStandsAtItsHeadOnly() async throws {
+        let f = try ControlPublicationFixture(), h = Harness()
+        try f.addHost()
+        h.core.welcomeInfo = DeviceCheckTestSupport.welcome("host", in: f.log)
+        var stored: Data?
+        let check = RemoteDeviceCheck(account: f.log.accountId(), genesis: f.log.genesisHash(), read: { stored }, write: { stored = $0 })
+        h.welcomed = {
+            XCTAssertEqual(h.readyCount, 0)
+            check.remember($0, in: f.log)
+        }
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("host")])
+        try await h.welcome()
+        XCTAssertEqual(h.readyCount, 1)
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [])
+
+        func stands(_ member: String = "manager", host: String = "host") -> Bool {
+            h.channel.authenticatedWelcome(hostID: host, member: member, log: f.log) != nil
+        }
+        XCTAssertTrue(stands())
+        XCTAssertFalse(stands("tablet"))
+        XCTAssertFalse(stands(host: "peer"))
+        h.now += 100_000
+        XCTAssertFalse(stands(), "its authorization ran out")
+        h.now -= 1
+        XCTAssertTrue(stands())
+        try f.append(["action": "add_host", "host": ["host_id": "peer", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 9, count: 32))]]])
+        XCTAssertFalse(stands(), "the list moved on")
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("peer")],
+            "the answer stays")
     }
 
     @MainActor
