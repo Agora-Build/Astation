@@ -68,6 +68,29 @@ class PreviewGateway implements AstationGateway {
     'preview',
     'Open integrations on an enrolled manager.',
   );
+
+  /// Whether this phone may use Agora.Build's Portal. While it may not, a
+  /// read of the connections fails as [GatewayFailure.needsConsent].
+  bool portalAllowed = true;
+
+  /// How many times the owner was sent to Agora.Build to allow it.
+  int portalRequests = 0;
+
+  /// What that fails with, as a sign-in the owner cancels does.
+  String? portalFailure;
+
+  @override
+  Future<void> authorizeIntegrations(
+    String context,
+    String account,
+    String genesis,
+  ) async {
+    portalRequests++;
+    final failure = portalFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    portalAllowed = true;
+  }
+
   @override
   Future<MessagingProjects> messagingProjects(
     String context,
@@ -230,6 +253,12 @@ class PreviewGateway implements AstationGateway {
     String context,
     String account,
   ) async {
+    if (!portalAllowed) {
+      throw const GatewayFailure(
+        GatewayFailure.needsConsent,
+        'Allow this phone on Agora.Build.',
+      );
+    }
     final failure = connectionReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
     return (connections: [...connections], revision: '$connectionRevision');

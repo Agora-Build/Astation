@@ -9,6 +9,7 @@ import 'account_project.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'integrations.dart' show continueToPortal, portalConsent;
 import 'models.dart';
 import 'note.dart';
 import 'reveal.dart';
@@ -52,6 +53,10 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   /// Why the newest read failed. It shows over the rows of the read before,
   /// and nothing is changed until a read succeeds.
   String? _problem;
+
+  /// The newest read failed because this phone hasn't been allowed to use
+  /// Agora.Build's Portal: the page offers to continue there.
+  bool _needsConsent = false;
   bool _busy = false;
 
   /// The reads begun, so an older one's answer never replaces a newer one's.
@@ -79,11 +84,21 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     unawaited(_load());
   }
 
-  Future<void> _load() async {
+  /// Reads the list. [authorize] first asks the owner on Agora.Build to let
+  /// this phone use the Portal.
+  Future<void> _load({bool authorize = false}) async {
     if (!_current) return;
     final reviewed = widget.reviewed, account = reviewed.account!.id;
     final read = ++_reads;
+    if (authorize) setState(() => _busy = true);
     try {
+      if (authorize) {
+        await controller.gateway.authorizeIntegrations(
+          reviewed.context,
+          account,
+          reviewed.deviceListGenesis!,
+        );
+      }
       final answer = await controller.gateway.accountConnections(
         reviewed.context,
         account,
@@ -100,14 +115,19 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           revision: answer.revision,
         );
         _problem = null;
+        _needsConsent = false;
       });
     } catch (error) {
       if (!_current || read != _reads) return;
-      setState(
-        () => _problem = error is GatewayFailure
-            ? error.message
-            : 'Connections didn’t load.',
-      );
+      final failure = error is GatewayFailure ? error : null;
+      setState(() {
+        _needsConsent = failure?.code == GatewayFailure.needsConsent;
+        _problem = _needsConsent
+            ? portalConsent
+            : failure?.message ?? 'Connections didn’t load.';
+      });
+    } finally {
+      if (authorize && mounted) setState(() => _busy = false);
     }
   }
 
@@ -228,13 +248,21 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
               else ...[
                 if (_problem case final problem?) ...[
                   Text(problem, style: mutedText),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton(
-                      onPressed: _load,
-                      child: const Text('Try again'),
+                  if (_needsConsent) ...[
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      key: const ValueKey('continue-to-portal'),
+                      onPressed: _busy ? null : () => _load(authorize: true),
+                      child: const Text(continueToPortal),
                     ),
-                  ),
+                  ] else
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        onPressed: _load,
+                        child: const Text('Try again'),
+                      ),
+                    ),
                 ],
                 if (loaded == null) ...[
                   if (_problem == null) const LinearProgressIndicator(),

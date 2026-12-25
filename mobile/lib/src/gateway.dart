@@ -17,6 +17,10 @@ class GatewayFailure implements Exception {
   /// The code of a save whose `revision` isn't the newest: what it was based
   /// on changed meanwhile, and nothing was written.
   static const stale = 'stale';
+
+  /// The code of a read of the connections on a phone that hasn't been
+  /// allowed to use Agora.Build's Portal yet.
+  static const needsConsent = 'needs_consent';
   final String code;
   final String message;
   @override
@@ -262,6 +266,14 @@ abstract class AstationGateway {
     String genesis, {
     required bool authorize,
   });
+
+  /// Continue to Agora.Build: asks the owner there to let this phone use the
+  /// Portal. It does nothing on a phone that already may.
+  Future<void> authorizeIntegrations(
+    String context,
+    String account,
+    String genesis,
+  );
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,
     String integration, {
@@ -790,6 +802,17 @@ class NativeGateway implements AstationGateway {
     if (result?['needsConsent'] == true) return null;
     return IntegrationOverview.fromJson(Map<String, Object?>.from(result!));
   }
+
+  @override
+  Future<void> authorizeIntegrations(
+    String context,
+    String account,
+    String genesis,
+  ) => _invoke<void>('authorizeIntegrations', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+  });
 
   @override
   Future<MessagingProjects> messagingProjects(

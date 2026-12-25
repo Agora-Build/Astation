@@ -307,9 +307,17 @@ class _ScopedItemsState extends State<ScopedItems> {
     final read = ++_reads;
     try {
       final items = await gateway.scopedItems(context, account, kind);
-      final connections = kind == ScopedKind.credential
-          ? (await gateway.accountConnections(context, account)).connections
-          : const <AccountConnection>[];
+      var connections = const <AccountConnection>[];
+      if (kind == ScopedKind.credential) {
+        try {
+          connections = (await gateway.accountConnections(
+            context,
+            account,
+          )).connections;
+        } on GatewayFailure {
+          // The named values show without what the connections bring.
+        }
+      }
       if (!_current || read != _reads) return;
       setState(() {
         _items = items;
