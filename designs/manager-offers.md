@@ -14,8 +14,8 @@ Any current native manager can make an offer. On the Mac, open **Settings →
 Devices and Security → Devices** and choose **Make Manager…** in the device's
 menu. The window lists the active native members of the signed list that don't
 hold `manage`, with that device selected. On a manager iPhone or Android phone, open
-**Account → Devices and Security**, tap the device and turn on **Manage devices and account access**. The switch no longer grants `manage` directly. Turning it off
-still removes `manage` after the owner confirms. A same-account device that isn't
+**Account → Devices and Security**, tap the device, choose **Manager** and tap **Save access**. That never grants `manage` directly. Saving another choice
+for a manager removes `manage` after the owner confirms. A same-account device that isn't
 on the list yet has no keys to bind. It first completes device verification
 through **Add Phone or Tablet…** or **Add a device** (QR scan and safety
 code), and then a manager offers to it.

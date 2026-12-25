@@ -100,8 +100,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerOfferJob: Job? = null
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
-    /** Station's names for the account's devices, by device ID, from the last home link. Shown only. */
-    private var deviceNames = emptyMap<String, String>()
+    /** Station's word on the account's devices, by device ID, from the last home link. Shown only. */
+    private var stationDevices = emptyMap<String, MobileStationDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     /** The newest `k_backup`'s first kid and kid count, and whether a rotation is due, at the last directory. */
     private var keyCurrent: String? = null
@@ -214,7 +214,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
             "deviceInvitationAvailable" to deviceInvitationAvailable,
             "recoveryKitAvailable" to recoveryKitAvailable,
-            "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation(deviceNames[it.device]) },
+            "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation(stationDevices[it.device]) },
             "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
                 (managerRequestAvailable || managerOfferAvailable)),
             "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
@@ -304,7 +304,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             directoryJob?.cancel()
             homeJob?.cancel()
             homeHosts = emptySet()
-            deviceNames = emptyMap()
+            stationDevices = emptyMap()
             custodyKnown = null
             custody.reset()
             channelApproval.clear()
@@ -499,8 +499,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
         if (!current() || hosts.isEmpty()) { paired?.room?.close(); return }
-        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, custody) { names ->
-            if (current() && deviceNames != names) { deviceNames = names; publish() }
+        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, custody) { devices ->
+            if (current() && stationDevices != devices) { stationDevices = devices; publish() }
         }
         homeRelay = relay
         homeJob = accountScope.launch {
@@ -1792,7 +1792,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     /** A blocked device check in its sentence, with the host's own name or the Station's label for the device. */
     private fun deviceCheckSentence(blocked: MobileDeviceCheckBlocked) = blocked.sentence(
-        (if (blocked.host) hostNames.get(blocked.id)?.let(MobileHostName::isolate) else deviceNames[blocked.id]) ?: blocked.id)
+        (if (blocked.host) hostNames.get(blocked.id)?.let(MobileHostName::isolate) else stationDevices[blocked.id]?.name) ?: blocked.id)
 
     private fun stationCompatibility(call: MethodCall, result: MethodChannel.Result) {
         val active = account

@@ -118,6 +118,8 @@ class AccountRow extends StatelessWidget {
     super.key,
     required this.title,
     required this.sub,
+    this.leading,
+    this.dot,
     this.pills = const [],
     this.trailing,
     this.onTap,
@@ -125,6 +127,10 @@ class AccountRow extends StatelessWidget {
     this.wrapTitle = false,
   });
   final String title, sub;
+  final Widget? leading;
+
+  /// Shown before [sub], on its line.
+  final Widget? dot;
 
   /// Shown after the title.
   final List<Widget> pills;
@@ -153,6 +159,7 @@ class AccountRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Row(
             children: [
+              if (leading != null) ...[leading!, const SizedBox(width: 12)],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -168,8 +175,22 @@ class AccountRow extends StatelessWidget {
                         children: [name, ...pills],
                       ),
                     if (sub.isNotEmpty)
-                      Text(
-                        sub,
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            if (dot != null)
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: Padding(
+                                  padding: const EdgeInsetsDirectional.only(
+                                    end: 6,
+                                  ),
+                                  child: dot,
+                                ),
+                              ),
+                            TextSpan(text: sub),
+                          ],
+                        ),
                         maxLines: wrap ? null : 1,
                         overflow: wrap ? null : TextOverflow.ellipsis,
                         style: smallText,

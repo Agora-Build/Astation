@@ -487,14 +487,14 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
 
     suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean,
         room: MobileStationRoom? = null, requireInitialEncryptionOff: Boolean = false,
-        deviceNames: (Map<String, String>) -> Unit = {}): String {
+        devices: (Map<String, MobileStationDevice>) -> Unit = {}): String {
         val epoch = generation
         fun active() = generation == epoch && subject == owner && current()
         if (!active()) throw MobileLoginFailure("changed")
         val token: suspend () -> String = {
             accessToken().also { if (!active()) throw MobileLoginFailure("changed") }
         }
-        return if (room != null) MobileManagerStation.authenticate(room, identity, label, ::active, token, names = deviceNames)
+        return if (room != null) MobileManagerStation.authenticate(room, identity, label, ::active, token, devices = devices)
         else MobileManagerStation.register(config.station, identity, label, ::active, token, requireInitialEncryptionOff)
     }
 

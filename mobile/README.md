@@ -165,19 +165,20 @@ expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
-To change an enrolled native device's access, open **Account → Devices and Security** and tap
-the device. Match its ID to the one under **This Phone** on the other device. Turn
-**Control agents** on to let it send prompts and answer agent approvals, or off
-to return it to viewing agents. Confirm the change on the managing phone.
-Refresh Account on the other device to read its new permissions.
+To change an enrolled native device's access, open **Account → Devices and Security**,
+tap the device, choose **View only** or **Can control agents** and tap **Save
+access**. Confirm the change on the managing phone. Refresh Account on the other
+device to read its new permissions. The line under a device's name says whether it
+was online, or when it was last seen, when this phone last connected to Station.
 
-Turning **Manage devices and account access** on offers that device manager
-access. Confirm on the managing phone, then on the other device open **Account → Devices and Security**,
+Choosing **Manager** offers that device manager access. Confirm on the managing phone,
+then on the other device open **Account → Devices and Security**,
 tap **Accept manager access** and accept within five minutes. Keep the offer screen open
 until it says **Manager added**. Until the offer ends, the device's row says it's
 waiting to be accepted and this phone makes no other device-list change;
-**Withdraw offer** ends it. Turning the switch off
-removes manager access after you confirm.
+**Withdraw offer** ends it. Saving another choice for a manager
+removes manager access after you confirm. Each save is one signed change, so a
+manager goes to **Can control agents** first and then to **View only**.
 
 A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
