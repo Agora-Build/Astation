@@ -116,8 +116,8 @@ impl RecoveryStore {
     }
 
     /// The mark of a second copy: an earlier link of the host still answered
-    /// Station's ping when a new one proved. It stays until a later lock
-    /// statement of the host with `locked` clear is stored.
+    /// Station's ping when a new one proved. It stays until the host's lock is
+    /// cleared: a statement with `locked` clear stored after one that had it set.
     pub(crate) async fn mark_copy(&self, genesis: &str, host: &str) {
         let Some(pool) = &self.pool else { return };
         let marked = sqlx::query(

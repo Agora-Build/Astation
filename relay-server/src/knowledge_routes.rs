@@ -21,9 +21,10 @@
 //!    (permanent: atem acks them). A backing-store failure stops the batch and
 //!    returns 503 `{"error":"temporarily unavailable"}` for the whole request
 //!    (transient: atem keeps every op queued and retries — add is idempotent
-//!    by id, delete/invalidate/purge are idempotent, a retried skill push appends a
-//!    harmless duplicate version). An invalidate's `superseded_by` is only a
-//!    hint: the relay doesn't check that it exists or belongs to the account.
+//!    by id, delete/invalidate/purge are idempotent, a skill push that was stored
+//!    is a `version_conflict` when it is sent again). An invalidate's
+//!    `superseded_by` is only a hint: the relay doesn't check that it exists or
+//!    belongs to the account.
 
 use std::collections::HashMap;
 

@@ -1,6 +1,6 @@
 //! Account-scoped storage for Atem Memory: memories + versioned skills.
 //!
-//! The account is the paired astation_id (`Caller.work_session_id`). Every read
+//! The account is the caller's data account (`RowsCaller.account`). Every read
 //! and write is limited to it. Callers run the secret checks before calling in;
 //! the store never inspects `content` or skill `files` (files are an opaque JSON
 //! object of base64 strings, passed through untouched).
