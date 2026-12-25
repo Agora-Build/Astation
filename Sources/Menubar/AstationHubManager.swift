@@ -807,16 +807,10 @@ class AstationHubManager: ObservableObject {
             changed: { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) })
     }
 
-    /// A hint about one of this Mac's tasks goes to the work tracker of its host's current link, if any.
+    /// A hint about one of this Mac's tasks: only a reason to read on in what the hosts list.
     @MainActor private func taskHinted(_ hint: RemoteTaskHint) {
         guard hint.host.account_id == e2eDataAccount else { return }
-        for client in connectedClients {
-            guard let context = sessionContext(for: client.id), context.account == hint.host.account_id,
-                  context.device == hint.host.atem_device_id,
-                  nativeSessionClients[client.id]?.welcome?.host_trust_gen == hint.host.host_trust_gen,
-                  let work = hostWorkClient(for: client.id) else { continue }
-            work.taskHinted(hint)
-        }
+        Task { await readActivity() }
     }
 
     /// A pushed `task_status` hint (`r9_hint`): opened only when it is this Mac's own task's.
@@ -2392,6 +2386,23 @@ class AstationHubManager: ObservableObject {
     @MainActor func readActivity() async {
         activity.hosts = activityHosts.sorted()
         await activity.load()
+    }
+
+    /// This Mac may give this running agent a task.
+    func canSendTask(clientID: String, to target: AtemSessionTarget) -> Bool {
+        sessionClient(for: clientID, at: target)?.canSendTask(target) == true
+    }
+
+    /// Gives an agent a task with 24 hours, the longest Atem takes. Returns once its host has it.
+    @MainActor func sendTask(_ text: String, clientID: String, to target: AtemSessionTarget) async throws {
+        guard canSendTask(clientID: clientID, to: target), let items = r9Connections[clientID]?.items else {
+            throw ActivityFailure.notSent
+        }
+        let entry: AtemClient.ActivityEntry = try await withCheckedThrowingContinuation { reply in
+            items.enqueue(session: target.session_id, process: target.process_gen, prompt: text, deadline: 86_400_000,
+                device: AstationIdentity.shared.id) { reply.resume(with: $0.mapError(ActivityFailure.init)) }
+        }
+        activity.sent(ActivityEntry(entry), words: text, to: target.atem_device_id)
     }
 
     /// The tasks a host's agents have or had, newest first.

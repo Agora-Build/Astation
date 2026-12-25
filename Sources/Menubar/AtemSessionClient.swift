@@ -140,6 +140,12 @@ final class AtemSessionClient {
             && welcome?.permissions?.contains("control") == true
     }
 
+    /// The host takes a task from this device for this running agent. That needs no lease, unlike a prompt.
+    func canSendTask(_ target: AtemSessionTarget) -> Bool {
+        canReviewApprovals && features.contains("host.work") && registry[target.session_id]?.state == "running"
+            && self.target(sessionId: target.session_id, process: target.process_gen) == target
+    }
+
     init(context: @escaping () -> AtemSessionContext?,
          send: @escaping (AtemSessionMessage, RemoteTerminalConnection) -> Bool,
          journal: AtemSessionJournal = AtemSessionJournal(),

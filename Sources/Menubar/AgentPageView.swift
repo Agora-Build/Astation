@@ -49,6 +49,10 @@ struct AgentPageView: View {
                         if tab == .tasks {
                             AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target,
                                 tasks: tasks)
+                            if let session = terminal.session, hub.canSendTask(clientID: session.clientID, to: session.target) {
+                                Divider()
+                                taskField
+                            }
                         } else if let session = terminal.session {
                             AgentChatView(hub: hub, clientID: session.clientID, target: session.target)
                         } else {
@@ -121,6 +125,27 @@ struct AgentPageView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private var taskField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Give this agent a task", text: $terminal.task, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(terminal.sendingTask)
+                    .onSubmit { Task { await terminal.sendTask() } }
+                    .accessibilityLabel("Task")
+                Button("Send") { Task { await terminal.sendTask() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(terminal.sendingTask || terminal.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let failure = terminal.taskFailure {
+                Text(failure).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var composer: some View {

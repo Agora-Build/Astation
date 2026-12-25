@@ -10,9 +10,10 @@ private final class ItemsFixture {
     var sent: [RemoteAgentOperation] = []
     var time: UInt64 = 1_793_264_000_000
     var failSend = false
-    /// The `id` the channel gives the next typed request, and the next `work_cancel`'s own.
+    /// The `id` the channel gives the next typed request, and the next new task's own.
     var nextID = "11111111-1111-4111-8111-111111111111"
     var changed: [ActivityEntry] = []
+    var readAll = 0
     lazy var items: RemoteHostItems = {
         let items = RemoteHostItems(host: host, clock: { self.time }, makeID: { self.nextID }) { operation in
             if self.failSend { throw RemoteChannelError.notReady }
@@ -22,6 +23,7 @@ private final class ItemsFixture {
             return self.nextID
         }
         items.onChanged = { self.changed.append($0) }
+        items.onReadAll = { self.readAll += 1 }
         return items
     }()
 
@@ -36,6 +38,8 @@ private final class ItemsFixture {
             items.list(project: data["project_id"] as? String, after: try XCTUnwrap(data["after"] as? UInt64), completion: page)
         case "work_resume": items.resume(taskID: task, requestID: decision, completion: item)
         case "work_done": items.done(taskID: task, requestID: decision, completion: item)
+        case "work_cancel": items.cancel(id: task, completion: item)
+        case "work_query": items.query(taskID: task, completion: item)
         default: XCTFail("No such request")
         }
     }
@@ -51,12 +55,12 @@ final class RemoteHostItemsTests: XCTestCase {
         return try XCTUnwrap(root[name] as? [[String: Any]])
     }
 
-    /// The vectors' answers to the requests `ItemsFixture.ask` makes. The pin's four requests for one item's status
-    /// (`work_cancel`, `work_query`, `message_query`, `work_interrupt`) aren't asked through the channel yet.
+    /// The vectors' answers to the requests `ItemsFixture.ask` makes. The apps don't ask `message_query` or
+    /// `work_interrupt`.
     private func answers(_ answers: Bool) throws -> [[String: Any]] {
         try cases("answers").filter { item in
             let op = ((item["request"] as? [String: Any])?["data"] as? [String: Any])?["op"] as? String
-            return item["answers"] as? Bool == answers && ["activity_list", "work_resume", "work_done"].contains(op)
+            return item["answers"] as? Bool == answers && ["activity_list", "work_resume", "work_done", "work_cancel", "work_query"].contains(op)
         }
     }
 
@@ -81,27 +85,12 @@ final class RemoteHostItemsTests: XCTestCase {
         f.items.list(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41) { _ in }
         f.items.resume(taskID: task, requestID: decision) { _ in }
         f.items.done(taskID: task, requestID: decision) { _ in }
+        f.items.cancel(id: task) { _ in }
+        f.items.query(taskID: task) { _ in }
         XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0),
             .activityList(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41),
-            .workResume(task: task, request: decision), .workDone(task: task, request: decision)])
-
-        f.nextID = "33333333-3333-4333-8333-333333333333"
-        f.items.cancel(id: task) { _ in }
-        guard case .message(let wire)? = f.sent.last else { return XCTFail("A cancel goes as a host-work message") }
-        XCTAssertTrue(hostWorkRequestValid(messageJson: wire))
-        XCTAssertTrue(hostWorkRequestAvailable(messageJson: wire, features: ["host.work"]))
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
-        XCTAssertEqual(root["type"] as? String, "session")
-        let data = try XCTUnwrap(root["data"] as? [String: Any])
-        XCTAssertEqual(Set(data.keys), ["v", "op", "id", "host", "task_id"])
-        XCTAssertEqual(data["op"] as? String, "work_cancel")
-        XCTAssertEqual(data["id"] as? String, "33333333-3333-4333-8333-333333333333")
-        XCTAssertEqual(data["task_id"] as? String, task)
-        let host = try XCTUnwrap(data["host"] as? [String: Any])
-        XCTAssertEqual(Set(host.keys), ["account_id", "atem_device_id", "host_trust_gen"])
-        XCTAssertEqual(host["account_id"] as? String, "acct-test-1")
-        XCTAssertEqual(host["atem_device_id"] as? String, "host-a")
-        XCTAssertEqual(host["host_trust_gen"] as? Int, 1)
+            .workResume(task: task, request: decision), .workDone(task: task, request: decision),
+            .workCancel(item: task), .workQuery(task: task)])
     }
 
     @MainActor
@@ -115,6 +104,7 @@ final class RemoteHostItemsTests: XCTestCase {
             let (wire, event) = try answer(XCTUnwrap(item["result"]))
             XCTAssertTrue(itemResultAnswers(requestJson: try json(XCTUnwrap(item["request"])), resultJson: wire), name)
 
+            f.nextID = "33333333-3333-4333-8333-333333333333"
             XCTAssertTrue(f.items.receive(event), name)
             switch try itemResultRead(messageJson: wire).result {
             case .activity(let expected): XCTAssertEqual(try page?.get(), expected, name)
@@ -123,7 +113,7 @@ final class RemoteHostItemsTests: XCTestCase {
             XCTAssertFalse(f.items.receive(event), "An answer is taken once: \(name)")
             read += 1
         }
-        XCTAssertEqual(read, 9)
+        XCTAssertEqual(read, 16)
     }
 
     /// The connection closes the channel on a result that doesn't answer its request, so these never arrive. One
@@ -153,6 +143,7 @@ final class RemoteHostItemsTests: XCTestCase {
         }
         XCTAssertEqual(waiting, ["another request's answer"])
         XCTAssertEqual(failed, ["another task's status", "a page for a decision", "a status for the list",
+            "another item's status for a cancel", "a page for a cancel", "another task's status for a query",
             "a status for the list, from a query's answer"])
     }
 
@@ -166,8 +157,8 @@ final class RemoteHostItemsTests: XCTestCase {
         f.nextID = "55555555-5555-4555-8555-555555555555"
         var status: Result<ItemInfo, RemoteHostReadError>?
         f.items.cancel(id: task) { status = $0 }
-        XCTAssertFalse(f.items.receive(try answer(result).event), "Its own id names the request, not the one the channel returns")
-        result["re"] = "55555555-5555-4555-8555-555555555555"
+        XCTAssertFalse(f.items.receive(try answer(result).event), "Another request's answer")
+        result["re"] = f.nextID
         XCTAssertTrue(f.items.receive(try answer(result).event))
         let item = try XCTUnwrap(status).get()
         XCTAssertEqual(item.id, task)
@@ -246,6 +237,145 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(f.changed.count, 3)
         XCTAssertFalse(f.items.receive(.family(family: "session", op: "sessions", json: "{}")), "Another message is not this client's")
         XCTAssertFalse(f.items.receive(.family(family: "agentChat", op: "activity_changed", json: unread)))
+    }
+
+    // MARK: - A new task
+
+    @MainActor
+    private func enqueue(_ f: ItemsFixture, _ prompt: String = "Count the files", deadline: UInt64 = 3_600_000,
+                         _ completion: @escaping RemoteHostItems.Answer<ActivityEntry> = { _ in }) {
+        f.items.enqueue(session: "ses-aaaaaaaaaaaa", process: "44444444-4444-4444-8444-444444444444", prompt: prompt,
+            deadline: deadline, device: "phone-1", completion: completion)
+    }
+
+    /// The `data` of the last host-work message, after the library's own checks.
+    @MainActor
+    private func message(_ f: ItemsFixture) throws -> [String: Any] {
+        guard case .message(let wire)? = f.sent.last else { return try XCTUnwrap(nil as [String: Any]?, "a new task goes as a host-work message") }
+        XCTAssertTrue(hostWorkRequestValid(messageJson: wire))
+        XCTAssertTrue(hostWorkRequestAvailable(messageJson: wire, features: ["host.work"]))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
+        return try XCTUnwrap(root["data"] as? [String: Any])
+    }
+
+    /// The shape of the answer differs between Atem's libraries, so only its `re` is read.
+    @MainActor
+    func testANewTaskIsTheHostsOnceItAnswersInAnyShape() throws {
+        for content in [["work": ["state": "queued"]], ["kind": "something later"], [:]] as [[String: Any]] {
+            let f = ItemsFixture()
+            var sent: Result<ActivityEntry, RemoteHostReadError>?
+            enqueue(f) { sent = $0 }
+            let data = try message(f), task = try XCTUnwrap(data["task"] as? [String: Any])
+            XCTAssertEqual(data["op"] as? String, "work_enqueue")
+            XCTAssertEqual(data["id"] as? String, f.nextID)
+            XCTAssertEqual(task["prompt"] as? String, "Count the files")
+            XCTAssertEqual(task["expires_at"] as? UInt64, f.time + 3_600_000)
+            let target = try XCTUnwrap(task["target"] as? [String: Any])
+            XCTAssertEqual(target["atem_device_id"] as? String, "host-a")
+            XCTAssertEqual(target["session_id"] as? String, "ses-aaaaaaaaaaaa")
+            XCTAssertEqual(target["process_gen"] as? String, "44444444-4444-4444-8444-444444444444")
+
+            XCTAssertFalse(f.items.receive(try answer(["re": "another", "result": content]).event))
+            XCTAssertNil(sent)
+            XCTAssertTrue(f.items.receive(try answer(["re": f.nextID, "result": content]).event))
+            let entry = try XCTUnwrap(sent).get()
+            XCTAssertEqual(entry.id, task["task_id"] as? String)
+            XCTAssertEqual(entry.to, .host(hostId: "host-a", sessions: ["ses-aaaaaaaaaaaa"]))
+            XCTAssertEqual(entry.presentation as NSDictionary, ["id": entry.id, "kind": "task", "from": "member:phone-1",
+                "host": "host-a", "status": "sent", "n": 0, "createdAt": f.time] as NSDictionary)
+        }
+    }
+
+    @MainActor
+    func testATaskTheHostDoesntTakeFailsWithTheReason() {
+        let f = ItemsFixture()
+        var sent: [Result<ActivityEntry, RemoteHostReadError>] = []
+        enqueue(f) { sent.append($0) }
+        XCTAssertTrue(f.items.receive(refusal("busy", re: f.nextID)))
+        enqueue(f) { sent.append($0) }
+        f.time += 15_000; f.items.tick()
+        f.failSend = true
+        enqueue(f) { sent.append($0) }
+        XCTAssertEqual(sent, [.failure(.refused("busy")), .failure(.timedOut), .failure(.unavailable)])
+    }
+
+    @MainActor
+    func testATaskAtemWouldRefuseIsntSent() throws {
+        let f = ItemsFixture()
+        var sent: Result<ActivityEntry, RemoteHostReadError>?
+        enqueue(f, String(repeating: "x", count: RemoteHostItems.longestTask + 1)) { sent = $0 }
+        XCTAssertEqual(sent, .failure(.tooLarge))
+        XCTAssertEqual(RemoteHostItems.failure(.tooLarge).message, "This task is too large. Shorten it and try again.")
+        XCTAssertEqual(f.sent, [])
+        enqueue(f, String(repeating: "x", count: RemoteHostItems.longestTask), deadline: 86_400_000)
+        let task = try XCTUnwrap(message(f)["task"] as? [String: Any])
+        XCTAssertEqual(task["expires_at"] as? UInt64, f.time + 86_340_000, "24 h, less a minute for the host's clock")
+    }
+
+    // MARK: - The list of every project
+
+    /// Answers the last list asked for with a page of the vectors, from the `seq` it asked from.
+    @MainActor
+    private func page(_ f: ItemsFixture, _ entries: [Int], next: UInt64, more: Bool = false) throws {
+        guard case .activityList? = f.sent.last else { return XCTFail("No list was asked for") }
+        let first = try XCTUnwrap(cases("results").first { $0["name"] as? String == "the first page, more to come" }?["result"] as? [String: Any])
+        let entry = try XCTUnwrap(((first["result"] as? [String: Any])?["entries"] as? [[String: Any]])?.first)
+        var result = first
+        result["re"] = f.nextID
+        result["result"] = ["kind": "activity", "next": next, "more": more,
+            "entries": entries.map { entry.merging(["seq": $0]) { _, new in new } }] as [String: Any]
+        let event = try answer(result).event
+        f.nextID = UUID().uuidString.lowercased()
+        XCTAssertTrue(f.items.receive(event))
+    }
+
+    @MainActor
+    func testEveryProjectIsReadToTheEndThenOnFromThere() throws {
+        let f = ItemsFixture()
+        f.items.readAll(); f.items.readAll()
+        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0)], "one read at a time")
+        try page(f, [1, 4], next: 4, more: true)
+        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0), .activityList(project: nil, after: 4)])
+        XCTAssertEqual(f.readAll, 0)
+        try page(f, [6], next: 7)
+        XCTAssertEqual(f.changed.map(\.seq), [1, 4, 6])
+        XCTAssertEqual(f.readAll, 1)
+        XCTAssertEqual(f.sent.count, 2)
+
+        f.items.readAll()
+        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 7))
+        XCTAssertTrue(f.items.receive(refusal("busy", re: f.nextID)))
+        XCTAssertEqual(f.readAll, 1, "a read that failed didn't reach the end")
+        f.items.readAll()
+        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 7))
+    }
+
+    /// The host sends the changes of the list it answered last, so after a project's it is asked for every project's.
+    @MainActor
+    func testAProjectsPageIsFollowedByTheListOfEveryProject() throws {
+        let f = ItemsFixture()
+        func change(_ seq: Int) throws {
+            var message = try XCTUnwrap(cases("activity_changed").first?["message"] as? [String: Any])
+            var data = try XCTUnwrap(message["data"] as? [String: Any])
+            data["entry"] = try XCTUnwrap(data["entry"] as? [String: Any]).merging(["seq": seq]) { _, new in new }
+            message["data"] = data
+            XCTAssertTrue(f.items.receive(.family(family: "session", op: "activity_changed", json: try json(message))))
+        }
+        f.items.readAll()
+        try page(f, [2], next: 2)
+        try change(5)
+
+        let project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
+        var pages = 0
+        f.items.list(project: project, after: 0) { _ in pages += 1 }
+        try page(f, [], next: 9)
+        XCTAssertEqual(pages, 1)
+        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 5), "from the last change that came, not the project's cursor")
+        try change(11)
+        try page(f, [10], next: 10)
+        XCTAssertEqual(f.changed.map(\.seq), [2, 5, 11, 10])
+        f.items.readAll()
+        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 10), "a project's change says nothing of the others before it")
     }
 
     // MARK: - For the Flutter bridge

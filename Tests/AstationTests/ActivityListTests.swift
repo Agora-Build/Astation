@@ -419,6 +419,33 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(hosts.reads.last, "truck 0")
     }
 
+    /// A host's entry has no text, and names no agent for a task none took.
+    @MainActor
+    func testASentTaskIsListedWithItsWordsUntilItsHostListsIt() async {
+        let hosts = Hosts()
+        let model = hosts.model(["genie"], project: nil)
+        var sent = entry("t", from: "member:mac-1", seq: 0, project: nil)
+        sent.sessions = ["ses-1"]
+        model.sent(sent, words: "Count the files", to: "genie")
+        XCTAssertEqual(model.list.entries, [sent])
+        XCTAssertEqual(model.words, ["t": "Count the files"])
+
+        model.take(entry("t", from: "member:mac-1", seq: 4), from: "genie")
+        XCTAssertEqual(model.list.entries.map(\.project), ["p1"], "the host's entry replaces it at the same status")
+        XCTAssertEqual(model.list.entries.map(\.sessions), [["ses-1"]], "and it stays the agent's")
+        var working = entry("t", status: .working, n: 3, from: "member:mac-1", seq: 5)
+        working.sessions = ["ses-1"]
+        model.take(working, from: "genie")
+        XCTAssertEqual(model.list.entries, [working])
+        XCTAssertEqual(model.words, ["t": "Count the files"])
+
+        model.sent(entry("u"), words: "Another account's", to: "truck")
+        XCTAssertEqual(model.list.entries, [working], "a host this Mac no longer reaches")
+        model.clear()
+        XCTAssertEqual(model.words, [:])
+        XCTAssertEqual(model.list.entries, [])
+    }
+
     @MainActor
     func testAPushedEntryMovesTheCursorOnlyOnceItsHostWasReadToTheEnd() async {
         let hosts = Hosts()
@@ -618,15 +645,9 @@ final class ActivityListTests: XCTestCase {
         func connect(_ host: String) {
             items[host] = RemoteHostItems(host: RemoteWorkHost(account: "acct-test-1", device: host, trust: 1), clock: { self.time }) { operation in
                 self.sent.append((host, operation))
-                // A typed request is named by the channel, a host-work message by its own `id`.
-                guard case .message(let wire) = operation else {
-                    let id = UUID().uuidString.lowercased()
-                    self.asked[host] = id
-                    return id
-                }
-                let root = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any]
-                self.asked[host] = (root?["data"] as? [String: Any])?["id"] as? String
-                return ""
+                let id = UUID().uuidString.lowercased()
+                self.asked[host] = id
+                return id
             }
         }
 
@@ -806,10 +827,7 @@ final class ActivityListTests: XCTestCase {
         let cancel = Task { try await reading.send(.cancel(taskID: message), toPeople) }
         await channels.sent(3)
         XCTAssertEqual(channels.sent[2].host, "host-a", "A message to the people in Astation stays on its sending host")
-        guard case .message(let wire) = channels.sent[2].operation else { return XCTFail("Expected a host-work message") }
-        let request = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["data"] as? [String: Any])
-        XCTAssertEqual(request["op"] as? String, "work_cancel")
-        XCTAssertEqual(request["task_id"] as? String, message)
+        XCTAssertEqual(channels.sent[2].operation, .workCancel(item: message))
         var cancelled = try XCTUnwrap(vector("results", "a task done as it stands")["result"] as? [String: Any])
         cancelled["result"] = try vector("items", "a message cancelled")["result"]
         try channels.answer("host-a", cancelled)

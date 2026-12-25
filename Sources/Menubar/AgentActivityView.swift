@@ -168,7 +168,7 @@ private struct AgentActivityMessageView: View, Equatable {
 }
 
 /// The Tasks tab: what the host lists for this agent, with the decisions that apply. A listed task has no text;
-/// its words show once the agent's chat has them.
+/// its words are the chat's once it has them, and before that what this Mac sent.
 struct AgentTasksView: View {
     static let none = "No tasks yet. A task keeps going after you close this window."
 
@@ -189,7 +189,7 @@ struct AgentTasksView: View {
                 if tasks.isEmpty { Text(Self.none).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(12) }
                 ForEach(tasks, id: \.row) { task in
                     if task.row != tasks.first?.row { Divider() }
-                    row(task, words: words[task.id])
+                    row(task, words: words[task.id] ?? activity.words[task.id])
                 }
             }
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))

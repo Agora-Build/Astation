@@ -10,16 +10,11 @@ typealias MessageKind = ItemKind
 typealias MessageStatus = ItemStatus
 
 extension ItemStatus {
-    /// The eight, in the contract's order.
-    static let lifecycle: [ItemStatus] = [.sent, .relayed, .delivered, .consumed, .working, .paused, .completed, .cancelled]
-
     /// "Delivered": the wire name, with a capital.
     var label: String {
         let name = itemStatusInfo(status: self).name
         return name.prefix(1).uppercased() + name.dropFirst()
     }
-
-    fileprivate var order: Int { Self.lifecycle.firstIndex(of: self) ?? 0 }
 }
 
 /// What the owner can do to an item.
@@ -133,15 +128,12 @@ struct ActivityEntry: Equatable {
     /// A task Paused with its turn over goes on only when a person decides.
     var needsDecision: Bool { kind == .task && status == .paused && reason?.turnOver == true }
 
-    /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it. A reader
-    /// keeps the highest `n`. At the same `n` the later status is a host's own record: Sent then Relayed before
-    /// the target's first receipt, or a cancel. At the same `n` and status only the host that listed the row
-    /// has something newer, its reason: `itsHostsLater` says this entry is that host's, with a later `seq`.
+    /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it
+    /// (`ItemStatus.replaces`). At the same `n` and status only the host that listed the row has something newer, its
+    /// reason: `itsHostsLater` says this entry is that host's, with a later `seq`.
     func replaces(_ listed: ActivityEntry, itsHostsLater: Bool = false) -> Bool {
         guard row == listed.row, kind == listed.kind else { return false }
-        if n != listed.n { return itemReplaces(n: n, heldN: listed.n) }
-        if status != listed.status { return status.order > listed.status.order }
-        return itsHostsLater
+        return status.replaces(listed.status, n: n, heldN: listed.n) ?? itsHostsLater
     }
 }
 
@@ -177,13 +169,14 @@ enum ActivityReadError: Error {
 
 /// Why a read or a decision didn't go through, as its alert says it.
 enum ActivityFailure: LocalizedError, Equatable {
-    case notSent, noAnswer, refused(String)
+    case notSent, noAnswer, refused(String), tooLarge
 
     init(_ error: RemoteHostReadError) {
         switch error {
         case .unavailable: self = .notSent
         case .disconnected, .timedOut: self = .noAnswer
         case .refused(let code): self = .refused(code)
+        case .tooLarge: self = .tooLarge
         }
     }
 
@@ -192,6 +185,7 @@ enum ActivityFailure: LocalizedError, Equatable {
         case .notSent: return "The request wasn’t sent. Try again."
         case .noAnswer: return "The host didn’t answer. Try again."
         case .refused(let code): return "Atem refused the request (\(code))."
+        case .tooLarge: return "This task is too large. Shorten it and try again."
         }
     }
 }
@@ -258,6 +252,9 @@ struct ActivityList: Equatable {
         if let index = entries.firstIndex(where: { $0.row == entry.row }) {
             let later = listed[entry.row].map { $0.host == host && entry.seq > $0.seq } ?? false
             guard entry.replaces(entries[index], itsHostsLater: later) else { return }
+            var entry = entry
+            // A host may name no agent for a task none took.
+            if entry.sessions.isEmpty { entry.sessions = entries[index].sessions }
             entries[index] = entry
         } else {
             entries.append(entry)
@@ -283,6 +280,8 @@ final class ActivityModel: ObservableObject {
     var hosts: [String]
     private let reading: ActivityReading
     @Published private(set) var list = ActivityList()
+    /// The texts of the tasks sent from this Mac in this run, by task ID. No entry has one, and they aren't saved.
+    private(set) var words: [String: String] = [:]
     /// A host has answered, or the project has none to ask.
     @Published private(set) var read = false
     /// No host could be read.
@@ -321,7 +320,7 @@ final class ActivityModel: ObservableObject {
     func clear() {
         loading?.cancel()
         (hosts, cursors, caughtUp) = ([], [:], [])
-        (list, read, unread) = (ActivityList(), false, false)
+        (list, words, read, unread) = (ActivityList(), [:], false, false)
     }
 
     /// A cancelled read says nothing: the list stays as it is, for the next one.
@@ -368,6 +367,13 @@ final class ActivityModel: ObservableObject {
         guard admits(entry), hosts.contains(host) else { return }
         list.take(entry, from: host)
         if caughtUp.contains(host) { cursors[host] = max(cursors[host] ?? 0, entry.seq) }
+    }
+
+    /// A task this Mac just gave an agent of `host`, until that host lists it.
+    func sent(_ entry: ActivityEntry, words: String, to host: String) {
+        guard hosts.contains(host) else { return }
+        self.words[entry.id] = words
+        take(entry, from: host)
     }
 
     func perform(_ action: MessageAction, on entry: ActivityEntry) async {

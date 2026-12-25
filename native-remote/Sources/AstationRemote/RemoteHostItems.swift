@@ -2,32 +2,50 @@ import AtemClient
 import Foundation
 
 /// A host channel's messages and tasks (Atem's messages-and-tasks contract): pages of its activity list (section
-/// 12), the changes it sends after one, and a person's decisions on an item (sections 9 and 10).
+/// 12), the changes it sends after one, a new task, and a person's decisions on an item (sections 9 and 10).
 ///
-/// `activity_list`, `work_resume` and `work_done` are the shared core's typed requests. The connection hands over
-/// only a result that answers its request and closes the channel on any other, so a result is matched here by
-/// its `re`.
+/// All but the new task are the shared core's typed requests. The connection hands over only a result that answers
+/// its request and closes the channel on any other, so a result is matched here by its `re`.
 @MainActor
 public final class RemoteHostItems {
     public typealias Answer<Value> = (Result<Value, RemoteHostReadError>) -> Void
 
-    /// `activity_changed`: an entry that changed or was added, sent once an `activity_list` was answered here.
+    /// An entry `readAll` read, or an `activity_changed`: one that changed or was added, sent once an
+    /// `activity_list` was answered here.
     public var onChanged: ((ActivityEntry) -> Void)?
+    /// `readAll` reached the end of the list.
+    public var onReadAll: (() -> Void)?
 
     private enum Reader {
-        case page(Answer<ActivityPage>)
+        case page(project: String?, Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
+        case accepted(Answer<Void>)
 
         func fail(_ error: RemoteHostReadError) {
             switch self {
-            case .page(let answer): answer(.failure(error))
+            case .page(_, let answer): answer(.failure(error))
             case .item(_, let answer): answer(.failure(error))
+            case .accepted(let answer): answer(.failure(error))
             }
+        }
+
+        var readsAll: Bool {
+            if case .page(project: nil, _) = self { return true }
+            return false
         }
     }
 
+    /// Atem's limit on a task's text, in bytes.
+    static let longestTask = 17 * 1024
+    /// Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one.
+    private static let longestDeadline: UInt64 = 86_340_000
     private static let patience: UInt64 = 15_000
     private var pending: [String: (sent: UInt64, reader: Reader)] = [:]
+    /// The `seq` the list of every project was read up to.
+    private var cursor: UInt64 = 0
+    /// The channel's latest answered list was that one's last page, so the host sends every change since. After a
+    /// project's page it sends only that project's.
+    private var following = false
     private let host: RemoteWorkHost
     private let clock: () -> UInt64
     private let makeID: () -> String
@@ -44,7 +62,42 @@ public final class RemoteHostItems {
     /// `activity_list {project_id?, after}`: the entries after `after`, the `seq` of the last one read and 0 at
     /// first. A cursor beyond the host's last `seq` is refused `stale_target`.
     public func list(project: String?, after: UInt64, completion: @escaping Answer<ActivityPage>) {
-        send(.activityList(project: project, after: after), .page(completion))
+        send(.activityList(project: project, after: after), .page(project: project, completion))
+    }
+
+    /// Reads on in the list of every project, from where this channel last read it.
+    public func readAll() {
+        // A read on its way goes on to the end.
+        guard !pending.values.contains(where: \.reader.readsAll) else { return }
+        list(project: nil, after: cursor) { [weak self] answer in
+            guard let self, case .success(let page) = answer else { return }
+            for entry in page.entries { onChanged?(entry) }
+            if page.more { readAll() } else { onReadAll?() }
+        }
+    }
+
+    /// `work_enqueue {task}`: a task for one running session, sent from this `device`. The host's answer means it
+    /// has the task, which is Sent until the host lists it.
+    public func enqueue(session: String, process: String, prompt: String, deadline: UInt64, device: String,
+                        completion: @escaping Answer<ActivityEntry>) {
+        guard prompt.utf8.count <= Self.longestTask else { completion(.failure(.tooLarge)); return }
+        let id = makeID(), task = makeID(), now = clock()
+        let target: [String: Any] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
+            "host_trust_gen": host.host_trust_gen]
+        let data: [String: Any] = ["v": 1, "op": "work_enqueue", "id": id, "host": target,
+            "task": ["task_id": task, "workflow_id": makeID(),
+                "target": target.merging(["session_id": session, "process_gen": process]) { _, new in new },
+                "expires_at": now + min(deadline, Self.longestDeadline), "prompt": prompt, "context": [String]()] as [String: Any]]
+        guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else {
+            completion(.failure(.unavailable)); return
+        }
+        let wire = String(decoding: bytes, as: UTF8.self)
+        guard hostWorkRequestValid(messageJson: wire) else { completion(.failure(.unavailable)); return }
+        let sent = ActivityEntry(seq: 0, id: task, kind: .task, projectId: nil,
+            from: ActivityFrom(sender: "member:" + device, session: nil),
+            to: .host(hostId: host.atem_device_id, sessions: [session]), status: .sent, reason: nil, n: 0,
+            createdAt: now, changedAt: now)
+        send(.message(wire), id: id, .accepted { completion($0.map { sent }) })
     }
 
     /// `work_resume {task_id, request_id}`: one more attempt at a task Paused with its turn over.
@@ -57,16 +110,14 @@ public final class RemoteHostItems {
         send(.workDone(task: taskID, request: requestID), .item(id: taskID, completion))
     }
 
-    /// `work_cancel {task_id}`, with a task's ID or a message's. The shared core has no typed request for it, so
-    /// it goes as a host-work message, which the connection checks before sealing it.
+    /// `work_cancel {task_id}`, with a task's ID or a message's.
     public func cancel(id: String, completion: @escaping Answer<ItemInfo>) {
-        let request = makeID()
-        let data: [String: Any] = ["v": 1, "op": "work_cancel", "id": request, "task_id": id,
-            "host": ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]]
-        guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else {
-            completion(.failure(.unavailable)); return
-        }
-        send(.message(String(decoding: bytes, as: UTF8.self)), id: request, .item(id: id, completion))
+        send(.workCancel(item: id), .item(id: id, completion))
+    }
+
+    /// `work_query {task_id}`: a task's status.
+    public func query(taskID: String, completion: @escaping Answer<ItemInfo>) {
+        send(.workQuery(task: taskID), .item(id: taskID, completion))
     }
 
     /// An event of the channel. True when it was the answer to one of these requests, or an `activity_changed`.
@@ -74,13 +125,27 @@ public final class RemoteHostItems {
     public func receive(_ event: ClientEvent) -> Bool {
         switch event {
         case .family("session", "activity_changed", let json):
-            if let changed = try? activityChangedRead(messageJson: json) { onChanged?(changed.entry) }
+            if let changed = try? activityChangedRead(messageJson: json) {
+                if following { cursor = max(cursor, changed.entry.seq) }
+                onChanged?(changed.entry)
+            }
             return true
         case .family("session", "host_work_result", let json):
-            guard let message = try? itemResultRead(messageJson: json),
-                  let reader = pending.removeValue(forKey: message.re)?.reader else { return false }
-            switch (reader, message.result) {
-            case (.page(let answer), .activity(let page)): answer(.success(page))
+            let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            guard let re = (root?["data"] as? [String: Any])?["re"] as? String, let reader = pending[re]?.reader else { return false }
+            // What the host says of a new task isn't read: that answer's shape changes with Atem's next library.
+            if case .accepted(let answer) = reader {
+                pending[re] = nil
+                answer(.success(()))
+                return true
+            }
+            guard let result = try? itemResultRead(messageJson: json).result else { return false }
+            pending[re] = nil
+            switch (reader, result) {
+            case (.page(let project, let answer), .activity(let page)):
+                if project == nil { (cursor, following) = (page.next, !page.more) } else { following = false }
+                answer(.success(page))
+                if project != nil { readAll() }
             case (.item(let id, let answer), .item(let item)) where item.id == id: answer(.success(item))
             default: reader.fail(.unavailable)
             }
@@ -109,6 +174,7 @@ public final class RemoteHostItems {
         }
     }
 
+    /// `id` is a host-work message's own; the channel names the typed requests.
     private func send(_ operation: RemoteAgentOperation, id: String? = nil, _ reader: Reader) {
         guard let sent = try? perform(operation) else { reader.fail(.unavailable); return }
         pending[id ?? sent] = (clock(), reader)
@@ -125,7 +191,23 @@ extension RemoteHostItems {
         case .unavailable: return ("request_unavailable", "The request wasn’t sent. Try again.")
         case .disconnected, .timedOut: return ("request_unavailable", "The host didn’t answer. Try again.")
         case .refused(let code): return (code, "Atem refused the request (\(code)).")
+        case .tooLarge: return ("too_large", "This task is too large. Shorten it and try again.")
         }
+    }
+}
+
+extension ItemStatus {
+    /// The eight, in the contract's order.
+    public static let lifecycle: [ItemStatus] = [.sent, .relayed, .delivered, .consumed, .working, .paused, .completed, .cancelled]
+
+    private var order: Int { Self.lifecycle.firstIndex(of: self) ?? 0 }
+
+    /// Whether this status at `n` replaces `held` at `heldN`, of one item on one host. A reader keeps the highest
+    /// `n`. At the same `n` the later status is a host's own record: Sent then Relayed before the target's first
+    /// receipt, or a cancel. Nil when both are the same.
+    public func replaces(_ held: ItemStatus, n: UInt64, heldN: UInt64) -> Bool? {
+        if n != heldN { return itemReplaces(n: n, heldN: heldN) }
+        return self == held ? nil : order > held.order
     }
 }
 

@@ -114,7 +114,9 @@ final class RemoteAgentChannelTests: XCTestCase {
             .receipts(session: "session", requests: ["durable-id"]),
             .activityList(project: "project", after: 41),
             .workResume(task: "task", request: "decision"),
-            .workDone(task: "task", request: "decision")
+            .workDone(task: "task", request: "decision"),
+            .workCancel(item: "item"),
+            .workQuery(task: "task")
         ]
         for (index, operation) in operations.enumerated() {
             XCTAssertEqual(try h.channel.perform(operation), "request-\(index + 1)")

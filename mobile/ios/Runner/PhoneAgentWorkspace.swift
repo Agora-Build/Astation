@@ -64,17 +64,6 @@ final class PhoneRecentChats {
   }
 }
 
-/// A task this phone sent from a chat: its ID and session, never its text.
-/// The keys match the earlier Tasks screen's, so both read one history.
-struct PhoneTask: Codable, Equatable {
-  let host: RemoteWorkHost
-  let session: String
-  let id: String
-  var process: String?
-  var sentAt: UInt64?
-  var deadline: UInt64?
-}
-
 /// One foreground member channel. The UI names the login subject. Only the signed
 /// membership and welcome supply the protocol's account, host and attachment.
 @MainActor
@@ -104,16 +93,8 @@ final class PhoneAgentWorkspace {
   private var hostWork: RemoteHostWork?
   /// The host's messages and tasks, from its welcome until the channel closes.
   private var items: RemoteHostItems?
-  private var taskHistory: RemoteRecoveryStore?
-  private var taskHistoryFailed = false
-  private var sentTasks: [PhoneTask] = []
-  // Saved history keeps no task text, so a prompt shows only in this run.
-  private var taskPrompts: [String: String] = [:]
-  static let taskFeatures = ["host.work", "host.delegated", "host.task_hints", "host.reply"]
-  /// A task in one of these needs nothing more from its agent.
-  static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired"]
-  /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
-  static let removableTaskStates = finishedTaskStates.union(["awaiting_result"])
+  /// Outlives this channel: what the phone sent shows for the app's whole run.
+  private let tasks: RemoteAgentTasks
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
@@ -146,7 +127,7 @@ final class PhoneAgentWorkspace {
     }, save: { try store.write(JSONEncoder().encode($0)) })
   }
 
-  init(owner: String, host: RemoteWorkHost, deviceID: String, membership: @escaping () throws -> MembershipLog,
+  init(owner: String, host: RemoteWorkHost, deviceID: String, tasks: RemoteAgentTasks, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
@@ -154,6 +135,7 @@ final class PhoneAgentWorkspace {
     self.openJournal = openJournal
     self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
+    self.tasks = tasks
     self.membership = membership
     self.openLink = openLink
     self.owner = owner
@@ -257,10 +239,17 @@ final class PhoneAgentWorkspace {
         return
       }
       welcome = info
-      items = RemoteHostItems(host: host) { [weak self] operation in
+      let items = RemoteHostItems(host: host) { [weak self] operation in
         guard let self, isCurrent, let relay else { throw RemoteChannelError.staleLink }
         return try relay.perform(operation)
       }
+      items.onChanged = { [weak self] entry in
+        guard let self else { return }
+        tasks.take(entry)
+        changed()
+      }
+      items.onReadAll = { [weak self] in self?.tasks.readAll() }
+      self.items = items
       notice = "Loading agents..."
       do { try startSessionClientIfReady() }
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
@@ -337,6 +326,7 @@ final class PhoneAgentWorkspace {
     client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
     guard isCurrent else { return }
     refreshProfiles()
+    if readsTasks { items?.readAll() }
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -359,18 +349,41 @@ final class PhoneAgentWorkspace {
   /// The owner's Cancel, Resume (Try Again) or Mark Done on an item, by the request's name.
   func sendWorkRequest(_ request: String, id: String, completion: @escaping RemoteHostItems.Answer<ItemInfo>) {
     guard isCurrent, let items else { completion(.failure(.unavailable)); return }
+    let answered: RemoteHostItems.Answer<ItemInfo> = { [weak self] answer in
+      if case .success(let item) = answer, let self {
+        tasks.take(item)
+        changed()
+        if !readsTasks { queryTask(id) }
+      }
+      completion(answer)
+    }
     switch request {
-    case "cancel": items.cancel(id: id, completion: completion)
-    case "resume": items.resume(taskID: id, requestID: UUID().uuidString.lowercased(), completion: completion)
-    case "done": items.done(taskID: id, requestID: UUID().uuidString.lowercased(), completion: completion)
+    case "cancel": items.cancel(id: id, completion: answered)
+    case "resume": items.resume(taskID: id, requestID: UUID().uuidString.lowercased(), completion: answered)
+    case "done": items.done(taskID: id, requestID: UUID().uuidString.lowercased(), completion: answered)
     default: completion(.failure(.unavailable))
     }
   }
 
-  /// A verified hint about one of this phone's tasks on this host: shown until the host answers `work_query`.
+  /// A manager's phone reads its agents' tasks in the host's activity list. Any other shows what it sent in this
+  /// run, and asks about each.
+  private var readsTasks: Bool {
+    welcome?.features.contains("host.activity") == true && welcome?.permissions.contains("manage") == true
+  }
+
+  private func queryTask(_ id: String) {
+    guard isCurrent, let items, tasks.lists(id) else { return }
+    items.query(taskID: id) { [weak self] answer in
+      guard let self, case .success(let item) = answer else { return }
+      tasks.take(item)
+      changed()
+    }
+  }
+
+  /// A verified hint about one of this phone's tasks: only a reason to read it again.
   func taskHinted(_ hint: RemoteTaskHint) {
-    guard isCurrent, hint.host == host, let hostWork else { return }
-    hostWork.taskHinted(hint)
+    guard isCurrent, hint.host == host else { return }
+    if readsTasks { items?.readAll() } else { queryTask(hint.taskID) }
   }
 
   func refreshHostDetails() {
@@ -394,135 +407,41 @@ final class PhoneAgentWorkspace {
         client.requestSessionList()
       }
     }
-    let control = welcome.permissions.contains("control")
     work.connected(host: host, attachment: welcome.attachmentGen,
-      features: Set(welcome.features).intersection(["host.launch", "host.workspaces", "host.agent_options"]
-        + (control ? Self.taskFeatures : [])),
-      control: control)
-    loadTaskHistory()
-    if let selected { followTasks(selected) }
+      features: Set(welcome.features).intersection(["host.launch", "host.workspaces", "host.agent_options"]),
+      control: welcome.permissions.contains("control"))
   }
 
-  private func loadTaskHistory() {
-    guard taskHistory == nil, !taskHistoryFailed else { return }
-    do {
-      let log = try membership()
-      let store = try RemoteRecoveryStore(taskHistoryAccount: host.account_id, genesisHash: log.genesisHash(),
-        deviceID: deviceID)
-      sentTasks = try store.read().map { try PropertyListDecoder().decode([PhoneTask].self, from: $0) } ?? []
-      taskHistory = store
-    } catch {
-      taskHistoryFailed = true
-      sentTasks = []
-    }
-  }
-
-  private func tasks(of target: AtemSessionTarget) -> [PhoneTask] {
-    sentTasks.filter { $0.host == host && $0.session == target.session_id }
-  }
-
-  private func followTasks(_ target: AtemSessionTarget) {
-    guard let work = hostWork, work.canTrackTasks else { return }
-    for task in tasks(of: target).suffix(16) { work.track(taskID: task.id) }
-  }
-
-  func sendTask(_ input: [String: Any], text: String, deadline: UInt64) throws -> [String: Any] {
+  /// Gives the open agent a task. Answers once the host has it.
+  func sendTask(_ input: [String: Any], text: String, deadline: UInt64) async throws -> [String: Any] {
     let target = try checkedTarget(input)
-    guard let client = sessionClient, let work = hostWork, let history = taskHistory, selected == target,
-          client.registry[target.session_id]?.state == "running", welcome?.permissions.contains("control") == true,
-          !text.isEmpty, text.utf8.count <= 32_768, matches(try membership()) else { throw RemoteChannelError.staleLink }
-    let sentAt = UInt64(Date().timeIntervalSince1970 * 1000)
-    let id = work.enqueue(session: target.session_id, process: target.process_gen, prompt: text,
-      deadline: deadline) { [self] taskHost, taskID in
-      guard taskHost == host else { throw RemoteRecoveryError.notCommitted }
-      let next = Array((sentTasks + [PhoneTask(host: host, session: target.session_id, id: taskID,
-        process: target.process_gen, sentAt: sentAt, deadline: deadline)]).suffix(128))
-      try history.write(PropertyListEncoder().encode(next))
-      sentTasks = next
+    guard let client = sessionClient, let items, selected == target, client.canSendTask(target), !text.isEmpty,
+          matches(try membership()) else { throw RemoteChannelError.staleLink }
+    let task: ActivityEntry = try await withCheckedThrowingContinuation { reply in
+      items.enqueue(session: target.session_id, process: target.process_gen, prompt: text, deadline: deadline,
+        device: deviceID) { answer in
+        reply.resume(with: answer.mapError { PhoneAgentRequestError.refused(RemoteHostItems.failure($0).message) })
+      }
     }
-    guard let id else {
-      throw PhoneAgentRequestError.refused(work.trackingStatus ?? "Atem didn't take the task. Check the connection and try again.")
-    }
-    taskPrompts[id] = text
-    work.track(taskID: id)
+    tasks.sent(task, words: text)
     changed()
-    return ["taskId": id]
+    if !readsTasks { queryTask(task.id) }
+    return ["taskId": task.id]
   }
 
-  /// Withdraws a task its agent hasn't started.
-  func cancelTask(_ input: [String: Any], taskID: String) throws {
-    let target = try checkedTarget(input)
-    guard selected == target, let work = hostWork, tasks(of: target).contains(where: { $0.id == taskID }),
-          work.cancel(taskID: taskID) else { throw RemoteChannelError.staleLink }
-    changed()
-  }
-
-  /// Stops a running task's turn once.
-  func stopTask(_ input: [String: Any], taskID: String) throws {
-    let target = try checkedTarget(input)
-    guard selected == target, let work = hostWork, tasks(of: target).contains(where: { $0.id == taskID }),
-          work.interrupt(taskID: taskID) else { throw RemoteChannelError.staleLink }
-    changed()
-  }
-
-  /// Forgets a task whose turn ended: its result is no longer wanted.
+  /// Delete: this phone stops showing a task that is over.
   func removeTask(_ input: [String: Any], taskID: String) throws {
-    let target = try checkedTarget(input)
-    guard let work = hostWork, let history = taskHistory,
-          let index = sentTasks.firstIndex(where: { $0.host == host && $0.session == target.session_id && $0.id == taskID }),
-          let state = work.work.first(where: { $0.task_id == taskID })?.state,
-          Self.removableTaskStates.contains(state) else {
-      throw PhoneAgentRequestError.refused("Only a task that stopped running can be deleted.")
+    _ = try checkedTarget(input)
+    guard tasks.hide(taskID) else {
+      throw PhoneAgentRequestError.refused("Only a completed or cancelled task can be deleted.")
     }
-    var next = sentTasks
-    next.remove(at: index)
-    try history.write(PropertyListEncoder().encode(next))
-    sentTasks = next
-    taskPrompts[taskID] = nil
-    work.untrack(taskID: taskID)
-    changed()
-  }
-
-  func readTaskResult(_ input: [String: Any], taskID: String) throws {
-    let target = try checkedTarget(input)
-    guard selected == target, let work = hostWork, work.canReadReply,
-          tasks(of: target).contains(where: { $0.id == taskID }) else { throw RemoteChannelError.staleLink }
-    work.readReply(taskID: taskID)
     changed()
   }
 
   private func taskPresentation(_ target: AtemSessionTarget) -> [String: Any] {
-    guard let work = hostWork else { return [:] }
-    var out: [String: Any] = [:]
-    if welcome?.permissions.contains("control") != true {
-      out["taskNotice"] = "Tasks need control access on this phone."
-    } else if taskHistoryFailed {
-      out["taskNotice"] = "This phone couldn't read its saved tasks."
-    } else {
-      out["canSendTask"] = work.canSubmitDelegatedTask
-    }
-    out["tasks"] = tasks(of: target).suffix(32).reversed().map { task -> [String: Any] in
-      var row: [String: Any] = ["id": task.id]
-      let shown = work.taskState(task.id)
-      row["state"] = shown?.state ?? "sent"
-      row["detail"] = shown?.detail
-      row["prompt"] = taskPrompts[task.id]
-      if let at = task.sentAt { row["sentAt"] = dates.string(from: Date(timeIntervalSince1970: Double(at) / 1000)) }
-      row["deadline"] = task.deadline
-      row["cancelling"] = work.isCancelling(task.id)
-      row["cancelRefusal"] = work.cancelRefusals[task.id]
-      row["stopping"] = work.isInterrupting(task.id)
-      row["stopResult"] = work.interruptResults[task.id]
-      if let lookup = work.replyLookup, lookup.taskID == task.id {
-        switch lookup.state {
-        case .reading: row["reply"] = ["state": "reading"]
-        case .answered(nil): row["reply"] = ["state": "none"]
-        case .answered(let reply?): row["reply"] = ["state": "answered", "text": reply.text]
-        case .failed(let message): row["reply"] = ["state": "failed", "text": message]
-        }
-      }
-      return row
-    }
+    var out: [String: Any] = ["tasks": tasks.presentation(session: target.session_id, device: deviceID)]
+    if welcome?.permissions.contains("control") == true { out["canSendTask"] = sessionClient?.canSendTask(target) == true }
+    else { out["taskNotice"] = "Tasks need control access on this phone." }
     return out
   }
 
@@ -706,7 +625,6 @@ final class PhoneAgentWorkspace {
       guard client.readChat(target, retryFailed: true) != nil else { throw RemoteChannelError.notReady }
       if selected != target { earlierPage = nil }
       selected = target
-      followTasks(target)
     }
     changed()
   }

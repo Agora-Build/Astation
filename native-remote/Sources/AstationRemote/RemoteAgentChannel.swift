@@ -61,6 +61,10 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case workResume(task: String, request: String)
     /// `host.work`: a task Paused with its turn over is done as it stands.
     case workDone(task: String, request: String)
+    /// `host.work`: cancels a task, or a message by its ID.
+    case workCancel(item: String)
+    /// `host.work`: a task's status.
+    case workQuery(task: String)
 }
 
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
@@ -345,6 +349,8 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .activityList(project, after): return try connection.sendActivityList(projectId: project, after: after, nowMs: now)
         case let .workResume(task, request): return try connection.sendWorkResume(taskId: task, requestId: request, nowMs: now)
         case let .workDone(task, request): return try connection.sendWorkDone(taskId: task, requestId: request, nowMs: now)
+        case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
+        case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
         }
     }
 }
