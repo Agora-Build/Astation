@@ -184,6 +184,8 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 room.send(route(target.host, request.connection, certificate))
                 verified = true
             }
+            // The Station's copy, for the host's credentials. The host is verified with or without it.
+            manager.uploadHostCertificate(target.host, current)
             MobileHomeRelay.Peer(target.host, request.connection, session)
         } finally {
             reader.cancel()

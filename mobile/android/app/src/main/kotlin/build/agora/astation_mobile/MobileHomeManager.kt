@@ -1452,19 +1452,30 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             membership = { log }, signing = signing, clock = ::now, handedKeys = { handedCredentialKeys(it, current) },
             keysChanged = keysChanged)
 
+    /** A client that signs nothing. */
+    private fun credentials(log: MembershipLog, current: () -> Boolean) =
+        credentials(log, current, identity.credentialSigner(log, { false }) { false })
+
     /**
      * Runs [use] on this phone's credentials client at the refreshed list; the client says itself when this phone isn't
      * a manager. A write's statements are signed after [confirm] shows its summary in the owner's device check, a
-     * routine commit's with none while [inFront].
+     * routine commit's with none while [inFront]. A page's read ([reading]) first offers the Station the certificates
+     * of the hosts paired here that it lacks.
      *
      * A phone that keeps a handoff and waits for another manager's credential keys first reads its newer handoff, then
      * [use] runs once more. [activated] runs when this phone is ready after that read, so the app takes what else the
      * handoff carries; it runs inside this operation, so it only starts that work.
      */
     suspend fun <T> withCredentials(current: () -> Boolean, inFront: () -> Boolean, confirm: suspend (String) -> Boolean,
-        keysChanged: () -> Unit, activated: () -> Unit = {}, use: suspend (MobileCredentialCustodian) -> T): T {
+        keysChanged: () -> Unit, reading: Boolean = false, activated: () -> Unit = {}, use: suspend (MobileCredentialCustodian) -> T): T {
+        var offer = reading
         suspend fun attempt() = withList(current, managerRequired = false) { _, log ->
-            use(credentials(log, current, identity.credentialSigner(log, inFront, confirm), keysChanged))
+            val custodian = credentials(log, current, identity.credentialSigner(log, inFront, confirm), keysChanged)
+            if (offer) {
+                offer = false
+                identity.hostCertificates(log.genesisHash()).offer(custodian)
+            }
+            use(custodian)
         }
         // A phone that keeps no handoff has just read the Station's.
         if (identity.homeCheckpoint(station)?.let(MobileManagerAuthority::promoted) != true) return attempt()
@@ -1478,8 +1489,20 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is
      * signed. The handoff round that asks checks its own context.
      */
-    suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? =
-        credentials(log, { true }, identity.credentialSigner(log, { false }) { false }).handing()
+    suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? = credentials(log, current = { true }).handing()
+
+    /**
+     * Gives the Station the certificate kept when [host] was paired on this phone ([completeHost]), so the host can be
+     * given credentials. It never fails: the Credentials page offers what the Station still lacks.
+     */
+    suspend fun uploadHostCertificate(host: String, current: () -> Boolean) {
+        try {
+            withList(current, refresh = false) { _, log ->
+                val certificate = identity.hostCertificates(log.genesisHash()).all()[host] ?: return@withList
+                credentials(log, current).uploadCertificate(host, certificate)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+    }
 
     /**
      * A promoted custodian's side of the bridge: [take] reads the copies its saved handoff handed on (with the handing
@@ -1875,6 +1898,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             state.remove("host_publication")
             require(authorized())
             identity.homeCheckpoint(station, state)
+            // Kept for the host's credentials; the pairing stands without it.
+            runCatching { identity.hostCertificates(log.genesisHash()).keep(host, review.credentialCertificate(certificate)) }
             certificate
         }
     }

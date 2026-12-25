@@ -42,18 +42,38 @@ internal class MobileCredentialCertificate(val hostTrustGen: ULong, val certific
         "host_channel_pub" to MobileCredentialWire.text(hostChannelPub), "nonce_a" to MobileCredentialWire.text(nonceA),
         "nonce_s" to MobileCredentialWire.text(nonceS)))
 
+    /** As the phone that verified the host keeps it ([kept]): the Station's row without `uploaded_at`. */
+    fun json(): JSONObject = JSONObject().put("host_trust_gen", hostTrustGen.toLong()).put("certificate", JSONObject(certificate.wire))
+        .put("host_channel_pub", MobileCredentialWire.text(hostChannelPub)).put("nonce_a", MobileCredentialWire.text(nonceA))
+        .put("nonce_s", MobileCredentialWire.text(nonceS))
+
     companion object {
+        private val KEPT = setOf("host_trust_gen", "certificate", "host_channel_pub", "nonce_a", "nonce_s")
+
+        /** The Station's row. */
         fun parse(value: Any?): MobileCredentialCertificate {
             val fields = value as? JSONObject
-            val generation = MobileCredentialWire.counter(fields?.opt("host_trust_gen"))
-            fun key(name: String) = MobileCredentialWire.base64(fields?.opt(name))?.takeIf { it.size == 32 }
+            if (fields == null || MobileCredentialWire.names(fields) != KEPT + "uploaded_at" ||
+                MobileCredentialWire.counter(fields.opt("uploaded_at")) == null)
+                throw MobileCredentialStationFailure(MobileCredentialStationFailure.INVALID_RESPONSE)
+            return read(fields)
+        }
+
+        /** One written by [json]. */
+        fun kept(value: Any?): MobileCredentialCertificate {
+            val fields = value as? JSONObject
+            if (fields == null || MobileCredentialWire.names(fields) != KEPT)
+                throw MobileCredentialStationFailure(MobileCredentialStationFailure.INVALID_RESPONSE)
+            return read(fields)
+        }
+
+        private fun read(fields: JSONObject): MobileCredentialCertificate {
+            val generation = MobileCredentialWire.counter(fields.opt("host_trust_gen"))
+            fun key(name: String) = MobileCredentialWire.base64(fields.opt(name))?.takeIf { it.size == 32 }
             val channel = key("host_channel_pub")
             val nonceA = key("nonce_a")
             val nonceS = key("nonce_s")
-            if (fields == null || MobileCredentialWire.names(fields) !=
-                setOf("host_trust_gen", "certificate", "host_channel_pub", "nonce_a", "nonce_s", "uploaded_at") ||
-                generation == null || channel == null || nonceA == null || nonceS == null ||
-                MobileCredentialWire.counter(fields.opt("uploaded_at")) == null)
+            if (generation == null || channel == null || nonceA == null || nonceS == null)
                 throw MobileCredentialStationFailure(MobileCredentialStationFailure.INVALID_RESPONSE)
             return MobileCredentialCertificate(generation, MobileCredentialSigned.parse(fields.opt("certificate")), channel, nonceA, nonceS)
         }
