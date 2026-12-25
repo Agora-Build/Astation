@@ -762,7 +762,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
-            "accountProjects", "setAccountProject" -> accountProjects(call, result)
+            "accountProjects", "setAccountProject", "removeAccountProject" -> accountProjects(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
                 val workspace = agentWorkspace
                 fun page() = foreground && call.argument<String>("context") == contextId &&
@@ -2055,19 +2055,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     /**
-     * The Credentials page's list and its changes, kept in Atem's credentials by this phone as a manager
-     * ([MobileCredentialStore]). A change is signed after one device check that shows what changes.
+     * The Credentials, Memory and Vaults pages' lists and their changes, made by this phone as a manager. A credential's
+     * change is signed after one device check that shows what changes ([MobileCredentialStore]); a fact's or a vault's
+     * is saved at once ([MobileRowsStore]).
      */
     private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
         val saving = call.method == "saveScopedItem"
-        val kind = MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
         val change = if (saving) MobileScopedChange.parse(call.argument<Any>("change")) else null
+        val kind = if (saving) change?.item?.kind else MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
-            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
-            (if (saving) change == null || managerJob != null else kind == null)) {
+            !managerSetupAvailable || !managesList || managerAccess != "enrolled" || kind == null || (saving && managerJob != null)) {
             result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
@@ -2081,23 +2081,30 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val items = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(::current,
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        if (kind != MobileScopedItem.Kind.CREDENTIAL) manager.withRows(::current, ::nameOf) { store ->
+                            if (change != null) {
+                                store.save(change)
+                                null
+                            } else store.items(kind, ::fetchTime).map { it.json() }
+                        } else manager.withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },
-                            keysChanged = ::handOnCredentialKeys, reading = !saving && kind == MobileScopedItem.Kind.CREDENTIAL,
+                            keysChanged = ::handOnCredentialKeys, reading = !saving,
                             activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { custodian ->
                             val store = MobileCredentialStore(custodian)
                             if (change != null) {
                                 store.save(change)
                                 null
-                            } else store.items(requireNotNull(kind), ::fetchTime).map { it.json() }
+                            } else store.items(::fetchTime).map { it.json() }
                         }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
                 result.success(items?.let { mapOf("items" to it) })
             } catch (error: Exception) {
-                val (code, message) = MobileCredentialStore.failure(error, saving)
+                val (code, message) = if (kind == MobileScopedItem.Kind.CREDENTIAL) MobileCredentialStore.failure(error, saving)
+                    else MobileRowsStore.failure(error, kind, saving)
                 result.error(code, message, null)
             } finally {
                 if (saving) {
@@ -2174,21 +2181,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     /**
-     * The Projects page's read and its save ([MobileProjectsPage], [MobileHomeManager.setProject]): the projects are
-     * the device list's, and a save signs one `project_set` once the owner's device check showing its reason passes.
-     * A save the credentials didn't follow says so, though the project is saved.
+     * The Projects page's read and its changes ([MobileProjectsPage], [MobileHomeManager.setProject],
+     * [MobileHomeManager.removeProject]): the projects are the device list's, and a change signs one entry once the
+     * owner's device check showing its reason passes. A change the credentials didn't follow says so, though it is made.
      */
     private fun accountProjects(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
-        val saving = call.method == "setAccountProject"
-        val project = if (saving) MobileAccountProject.parse(call.argument<Any>("project")) else null
+        val removing = call.method == "removeAccountProject"
+        val saving = call.method != "accountProjects"
+        val project = if (saving && !removing) MobileAccountProject.parse(call.argument<Any>("project")) else null
+        val removed = if (removing) call.argument<String>("id")?.takeIf { it.isNotEmpty() } else null
+        val moveToGlobal = if (removing) call.argument<Boolean>("moveToGlobal") else null
         val reason = if (saving) call.argument<String>("reason")?.takeIf { it.isNotBlank() } else null
         val revision = if (saving) call.argument<String>("revision") else null
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
             !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
-            (saving && (project == null || reason == null || revision == null || managerJob != null))) {
+            (removing && (removed == null || moveToGlobal == null)) ||
+            (saving && ((project == null && !removing) || reason == null || revision == null || managerJob != null))) {
             result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
@@ -2204,16 +2215,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        if (saving) {
-                            manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, confirmConnections = {
-                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                            }, credentials) { current() && foreground && confirmOwner("Change projects", requireNotNull(reason)) }
+                        suspend fun confirmConnections() =
+                            current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                        suspend fun confirm() = current() && foreground && confirmOwner("Change projects", requireNotNull(reason))
+                        if (removing) {
+                            manager.removeProject(requireNotNull(removed), requireNotNull(revision), requireNotNull(moveToGlobal),
+                                ::current, ::confirmConnections, credentials, ::confirm)
+                            null
+                        } else if (saving) {
+                            manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, ::confirmConnections,
+                                credentials, ::confirm)
                             null
                         } else manager.accountProjects(::current)
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was saved. ${MobileCredentialFollow.UNCHANGED}", null)
+                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. ${MobileCredentialFollow.UNCHANGED}", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
@@ -2230,7 +2247,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         job.start()
     }
 
-    /** When a host last read a credential, as the Mac says it: "at 21:40" today, "on Dec 24" before. */
+    /** A host's or device's name as this phone shows it; null without one. */
+    private fun nameOf(id: String): String? = hostNames.get(id)?.let(MobileHostName::isolate) ?: stationDevices[id]?.name
+
+    /** When something was last read or written, as the Mac says it: "at 21:40" today, "on Dec 24" before. */
     private fun fetchTime(at: Long): String {
         val date = java.util.Date(at)
         return if (android.text.format.DateUtils.isToday(at)) "at " + android.text.format.DateFormat.getTimeFormat(this).format(date)

@@ -58,7 +58,7 @@ class MobileCredentialFollowTest {
     }
 
     @Test fun onlyEntriesThatChangeAKeysHoldersAreFollowed() {
-        assertTrue(listOf("add_host", "remove_host", "project_set").all(MobileCredentialFollow::follows))
+        assertTrue(listOf("add_host", "remove_host", "project_set", "project_remove").all(MobileCredentialFollow::follows))
         assertFalse(listOf("remove", "set_roles", "host_enc_key", "k_backup", "add", null).any(MobileCredentialFollow::follows))
     }
 

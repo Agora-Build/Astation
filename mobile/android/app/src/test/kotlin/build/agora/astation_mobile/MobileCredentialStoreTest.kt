@@ -90,7 +90,7 @@ class MobileCredentialStoreTest {
     private fun makeDefault(item: MobileScopedItem) = MobileScopedChange(MobileScopedChange.Op.MAKE_DEFAULT, item)
     private fun delete(item: MobileScopedItem) = MobileScopedChange(MobileScopedChange.Op.DELETE, item)
 
-    private suspend fun credentials(store: MobileCredentialStore) = store.items(MobileScopedItem.Kind.CREDENTIAL) { "at ${it / 1000}" }
+    private suspend fun credentials(store: MobileCredentialStore) = store.items { "at ${it / 1000}" }
 
     private fun failure(reason: String, block: suspend () -> Unit): MobileCredentialFailure {
         val failure = assertThrows(MobileCredentialFailure::class.java) { run(block) }
@@ -350,20 +350,6 @@ class MobileCredentialStoreTest {
         assertNull("any other value is saved as typed", refusal("NPM_TOKEN", "two words", holds = "ANTHROPIC_API_KEY"))
     }
 
-    @Test fun factsAndVaultsHaveNothingYet() = run {
-        val account = Account()
-        val store = account.store
-        store.save(add(item("NPM_TOKEN", global), "npm-1"))
-        for (kind in listOf(MobileScopedItem.Kind.FACT, MobileScopedItem.Kind.VAULT)) {
-            assertEquals(emptyList<MobileScopedItem>(), store.items(kind) { "" })
-            val item = MobileScopedItem(kind = kind, name = "Run tests before committing", scope = place(global))
-            for (change in listOf(add(item, null), move(item, host), copy(item, host), delete(item)))
-                assertThrows(MobileCredentialNotYet::class.java) { run { store.save(change) } }
-        }
-        assertEquals(1, account.commits)
-        assertEquals(1, account.asked)
-    }
-
     @Test fun credentialsAnotherSetupWroteCantBeRead() = run {
         val account = Account()
         account.store.save(add(item("NPM_TOKEN", global), "npm-1"))
@@ -450,7 +436,6 @@ class MobileCredentialStoreTest {
             failure(MobileCredentialFailure(MobileCredentialFailure.INVALID_VALUE)))
         assertEquals(shown to "The Station refused this change.", failure(MobileCredentialFailure(MobileCredentialFailure.REFUSED,
             "The Station refused this change.")))
-        assertEquals(shown to "Memory and vaults can’t be saved from this phone yet.", failure(MobileCredentialNotYet()))
         assertEquals(shown to "The Station's credentials store is unavailable. Retry later.",
             failure(MobileCredentialStationFailure(MobileCredentialStationFailure.UNAVAILABLE)))
         assertEquals(shown to "Sign in to Agora.Build again.",
@@ -685,7 +670,7 @@ class MobileCredentialStoreConnectionTest {
         assertEquals(listOf(CredListDefault("Agora", devRef, projectId), CredListDefault("Agora", playgroundRef, null),
             CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), names.defaults)
         assertEquals(listOf(false, true), saved?.items?.map { it.isDefault })
-        assertEquals(listOf(true, false), store.items(MobileScopedItem.Kind.CREDENTIAL) { "" }.map { it.isDefault })
+        assertEquals(listOf(true, false), store.items { "" }.map { it.isDefault })
     }
 
     @Test fun aReadGivesWhatTheStationHolds() = run {

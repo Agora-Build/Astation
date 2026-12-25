@@ -92,6 +92,15 @@ class MobileAccountProjectTest {
         assertFalse(review.matches(JSONObject().put("action", "remove_host").put("host_id", mac), true))
     }
 
+    @Test fun aSavedProjectRemoveIsTheSameChangeOnlyForTheSameProject() {
+        val review = MobileProjectRemoval("56".repeat(32), head, id)
+        val entry = JSONObject().put("action", "project_remove").put("project_id", id)
+        assertTrue(review.matches(entry, true))
+        assertFalse(review.matches(entry, false))
+        assertFalse(review.matches(JSONObject().put("action", "project_remove").put("project_id", other), true))
+        assertFalse(review.matches(body(), true))
+    }
+
     @Test fun aSavedFirstKeyIsTheSameChangeOnlyForTheSameKey() {
         val review = MobileHostKeyReview("56".repeat(32), head, key(mac))
         assertFalse(review.matches(body(), true))
@@ -203,6 +212,61 @@ class MobileAccountProjectTest {
         assertThrows(MobileProjectStale::class.java) { account.save(project.copy(repos = emptyList())) }
         assertEquals(listOf("ask $linux", "host_enc_key $linux"), account.steps)
         assertNull(account.signed)
+    }
+
+    /** The device list and the Station of one Delete Project, with each step it took in order. */
+    private inner class Removal(var list: MobileProjectList = MobileProjectList(head, listOf(project.info(kept)), setOf(mac, linux))) {
+        val steps = mutableListOf<String>()
+        var confirmed = true
+        var moving: () -> Unit = {}
+
+        fun remove(keep: Boolean, revision: String = head) = runBlocking {
+            MobileProjectRemoving(list = { list }, confirm = { steps += "ask"; confirmed }, moveToGlobal = { steps += "move $it"; moving() },
+                removeProject = { steps += "project_remove $it" }).remove(id, revision, keep)
+        }
+    }
+
+    @Test fun aProjectsMemoryMovesAfterTheOwnersAnswerAndBeforeTheEntry() {
+        val moved = Removal()
+        moved.remove(keep = true)
+        assertEquals(listOf("ask", "move $id", "project_remove $id"), moved.steps)
+        val deleted = Removal()
+        deleted.remove(keep = false)
+        assertEquals(listOf("ask", "project_remove $id"), deleted.steps)
+    }
+
+    @Test fun aDeclinedOrOlderDeleteChangesNothing() {
+        val declined = Removal().apply { confirmed = false }
+        assertEquals("confirmation_required", assertThrows(MobileDeviceIdentityFailure::class.java) { declined.remove(keep = true) }.reason)
+        assertEquals(listOf("ask"), declined.steps)
+
+        val older = Removal()
+        assertThrows(MobileProjectStale::class.java) { older.remove(keep = true, revision = "99".repeat(32)) }
+        val gone = Removal(MobileProjectList(head, emptyList(), emptySet()))
+        assertThrows(MobileProjectStale::class.java) { gone.remove(keep = true) }
+        assertEquals(emptyList<String>(), older.steps + gone.steps)
+    }
+
+    @Test fun memoryThatCantMoveKeepsTheProject() {
+        val account = Removal().apply { moving = { throw MobileRowsFailure("unavailable") } }
+        val failure = assertThrows(MobileProjectMemoryNotMoved::class.java) { account.remove(keep = true) }
+        assertEquals(listOf("ask", "move $id"), account.steps)
+        assertEquals("projects_unavailable" to "The project wasn’t deleted because its memory couldn’t be moved to Global. Try again.",
+            MobileProjectsPage.failure(failure, saving = true))
+        account.moving = { throw CancellationException() }
+        assertThrows(CancellationException::class.java) { account.remove(keep = true) }
+    }
+
+    @Test fun projectsChangedWhileTheMemoryMovedEndTheDelete() {
+        val account = Removal()
+        account.moving = { account.list = account.list.copy(projects = emptyList()) }
+        assertThrows(MobileProjectStale::class.java) { account.remove(keep = true) }
+        assertEquals(listOf("ask", "move $id"), account.steps)
+
+        val another = Removal()
+        another.moving = { another.list = another.list.copy(head = "34".repeat(32)) }
+        another.remove(keep = true)
+        assertEquals("another entry doesn't matter", "project_remove $id", another.steps.last())
     }
 
     @Test fun failuresReadAsThePagesCodesAndSentences() {
