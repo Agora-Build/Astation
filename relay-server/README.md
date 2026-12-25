@@ -329,8 +329,8 @@ of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
 keeps its statement and takes no new one until its id is a current host again.
 The host reads the same `lock` member in `GET /api/cred/v1/device`.
 
-The statement is checked by the shared core's `verify_host_lock`. Until the SDK
-pin that brings it, every `PUT` is `503 lock_unavailable` and nothing is stored.
+The statement is checked by the shared core's `verify_host_lock`, with the
+counter Station holds for the host.
 
 The report answers `400 invalid_custody_request`, `403 custody_read_refused`,
 `404 host_not_found`, `409 host_not_connected` (no link now, or Station can't

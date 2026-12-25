@@ -6,8 +6,8 @@ use crate::{
     test_database::TestDatabase,
 };
 use atem_client::{
-    encoding::{dec, enc},
-    membership::{entry::HostRecord, Action, Role},
+    encoding::{enc, Hash32},
+    membership::{entry::HostRecord, Action, Entry, HostNow, Role},
     KeyId, KeyProvider,
 };
 use axum::{
@@ -15,20 +15,26 @@ use axum::{
     http::{Method, Request},
     Router,
 };
+use std::collections::BTreeSet;
 use tower::ServiceExt;
 
 pub(crate) const ENV: &str = "RECOVERY_TEST_DATABASE_URL";
 const LABEL: &[u8] = b"atem-host-lock-v1";
 
-/// A stand-in signature: 64 bytes that name the signer.
-fn signed_by(signer: &str) -> [u8; 64] {
-    let mut signature = [0; 64];
-    signature[..signer.len()].copy_from_slice(signer.as_bytes());
-    signature
+/// The P-256 secret of a device of these tests' lists: the fixture's manager
+/// `phone`, `viewer` and `old-desk` as `published` adds them, and a stranger's.
+fn secret(signer: &str) -> [u8; 32] {
+    match signer {
+        "phone" => [1; 32],
+        "viewer" => [11; 32],
+        "old-desk" => [12; 32],
+        _ => [13; 32],
+    }
 }
 
-/// A statement in the core's form,
-/// `enc(["atem-host-lock-v1", account, signer, host_id, u64(counter), locked, auto, u64(time)])`.
+/// A statement in the core's form, built here and not by the code under test:
+/// `enc(["atem-host-lock-v1", account, signer, host_id, u64(counter), locked, auto, u64(time)])`,
+/// signed with `signer`'s key.
 pub(crate) fn statement(
     account: &str,
     signer: &str,
@@ -37,6 +43,7 @@ pub(crate) fn statement(
     locked: bool,
     auto: bool,
 ) -> Value {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
     let fields: [&[u8]; 8] = [
         LABEL,
         account.as_bytes(),
@@ -47,62 +54,66 @@ pub(crate) fn statement(
         &[auto as u8],
         &1_793_264_007_000u64.to_be_bytes(),
     ];
-    json!(SignedWire::of(&enc(&fields), &signed_by(signer)))
+    let statement = enc(&fields);
+    let signature: Signature = SigningKey::from_slice(&secret(signer))
+        .unwrap()
+        .sign(&statement);
+    let signature = signature.normalize_s().unwrap_or(signature).to_bytes();
+    json!(SignedWire::of(&statement, &signature))
 }
 
-/// Stands in for the core's `verify_host_lock` until the pin: its answers in its
-/// order (the parse, the signer, the signature, the account), without the signature check.
-pub(crate) fn fake_check(
-    log: &Membership,
-    statement: &[u8],
-    signature: &[u8],
-) -> Result<Checked, Refusal> {
-    use atem_client::membership::MemberStatus;
-    let fields = dec(statement).map_err(|_| Refusal::Invalid)?;
-    let &[label, account, signer, host, counter, locked, auto, time] = fields.as_slice() else {
-        return Err(Refusal::Invalid);
+/// The pin's vectors (Atem's designs/protocol/fixtures/credentials/host-lock-v1.json).
+fn vectors() -> Value {
+    serde_json::from_str(include_str!("../credentials/fixtures/host-lock-v1.json")).unwrap()
+}
+
+fn unhex(value: &Value) -> Vec<u8> {
+    let text = value.as_str().unwrap();
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The vectors' device list (account acct-1: mgr-1 the P-256 manager, the
+/// host dev-1), and the same list frozen by its `fork`.
+fn vector_lists() -> (Membership, Membership) {
+    let f: Value =
+        serde_json::from_str(include_str!("../credentials/fixtures/device-list-v1.json")).unwrap();
+    let entries: Vec<Entry> = f["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| Entry::parse_bytes(entry.to_string().as_bytes()).unwrap())
+        .collect();
+    let now = HostNow {
+        wall_ms: f["now"]["wall_ms"].as_u64().unwrap(),
+        mono_ms: f["now"]["mono_ms"].as_u64().unwrap(),
+        boot_id: f["now"]["boot_id"].as_str().unwrap().into(),
     };
-    let text = |field: &[u8]| String::from_utf8(field.to_vec()).map_err(|_| Refusal::Invalid);
-    let number = |field: &[u8]| {
-        field
-            .try_into()
-            .map(u64::from_be_bytes)
-            .map_err(|_| Refusal::Invalid)
-    };
-    let flag = |field: &[u8]| match field {
-        [0] => Ok(false),
-        [1] => Ok(true),
-        _ => Err(Refusal::Invalid),
-    };
-    if label != LABEL {
-        return Err(Refusal::Invalid);
-    }
-    let (signer, host_id) = (text(signer)?, text(host)?);
-    let (counter, locked, auto, time) =
-        (number(counter)?, flag(locked)?, flag(auto)?, number(time)?);
-    let standing = match log.member(&signer) {
-        Some(state) if state.member.is_manager() && state.status == MemberStatus::Active => {
-            Standing::Current
-        }
-        Some(state) if state.member.is_manager() && state.status == MemberStatus::Removed => {
-            Standing::Former
-        }
-        _ => return Err(Refusal::Refused),
-    };
-    if signature != signed_by(&signer) {
-        return Err(Refusal::Refused);
-    }
-    if account != log.account_id().as_bytes() {
-        return Err(Refusal::Invalid);
-    }
-    Ok(Checked {
-        host_id,
-        counter,
-        locked,
-        auto,
-        time,
-        signer: standing,
-    })
+    let genesis = Hash32::from_hex(f["genesis_hash"].as_str().unwrap()).unwrap();
+    let list =
+        Membership::verify_chain(f["account_id"].as_str().unwrap(), &genesis, &entries, &now)
+            .unwrap()
+            .membership;
+    let fork = Entry::parse_bytes(f["fork"].to_string().as_bytes()).unwrap();
+    let frozen = list.evaluate_objects(&[fork.object().clone()], &now).next;
+    assert!(frozen.frozen().is_some());
+    (list, frozen)
+}
+
+/// A vector's statement and signature as the wire carries them.
+fn vector(v: &Value, name: &str) -> Value {
+    let case = v["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("no vector {name}"));
+    json!(SignedWire::of(
+        &unhex(&case["statement"]),
+        &unhex(&case["signature"])
+    ))
 }
 
 struct Verifier;
@@ -262,19 +273,62 @@ fn lock(signer: &str, host: &str, counter: u64, locked: bool) -> Value {
     statement("account-test", signer, host, counter, locked, true)
 }
 
+/// Each of the core's `verify` vectors, sent for the host it names, gets the
+/// answer of the contract's table.
 #[test]
-fn until_the_pin_the_production_check_refuses_every_statement() {
-    let f = Fixture::new(1_700_000_000_000);
-    let sent: SignedWire = serde_json::from_value(lock("phone", "host-a", 1, false)).unwrap();
-    let (statement, signature) = sent.decode().unwrap();
-    assert_eq!(
-        unverified(&f.log, &statement, &signature),
-        Err(Refusal::Unavailable)
-    );
-    assert_eq!(
-        fake_check(&f.log, &statement, &signature).map(|checked| checked.counter),
-        Ok(1)
-    );
+fn each_of_the_cores_vectors_gets_the_contracts_answer() {
+    let v = vectors();
+    let (list, frozen) = vector_lists();
+    let cases = v["verify"].as_array().unwrap();
+    assert_eq!(cases.len(), 40);
+    let (mut stored, mut classes) = (0, BTreeSet::new());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let (statement, signature) = (unhex(&case["statement"]), unhex(&case["signature"]));
+        let held: u64 = case["held_counter"].as_str().unwrap().parse().unwrap();
+        let log = if case["frozen"] == true {
+            &frozen
+        } else {
+            &list
+        };
+        let named = HostLock::parse(&statement).ok().map(|lock| lock.host_id);
+        let host = named.as_deref().unwrap_or("dev-1");
+        let class = case["expect"]["class"].as_str();
+        let expect = match class {
+            None => Ok(held + 1),
+            Some("malformed" | "mismatch") => Err(Refusal::Invalid),
+            Some(
+                "list_frozen" | "signer_unknown" | "signer_not_manager" | "signer_not_p256"
+                | "bad_signature",
+            ) => Err(Refusal::Refused),
+            Some("counter_refused") => Err(Refusal::Conflict),
+            Some(other) => panic!("{name}: {other}"),
+        };
+        assert_eq!(
+            check(log, host, &statement, &signature, held).map(|lock| lock.counter),
+            expect,
+            "{name}"
+        );
+        // On another host's path it is never stored and never a conflict.
+        if named.is_some() {
+            assert_eq!(
+                check(log, "another-host", &statement, &signature, held),
+                Err(Refusal::Invalid),
+                "{name}"
+            );
+        }
+        stored += usize::from(class.is_none());
+        classes.extend(class);
+    }
+    assert_eq!(stored, 8);
+    // Every refusal the core's check can make has its answer here.
+    let order: BTreeSet<&str> = v["order"]["verify"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|code| code.as_str().unwrap())
+        .collect();
+    assert_eq!(classes, order);
 }
 
 #[tokio::test]
@@ -322,7 +376,6 @@ async fn lock_routes_answer_only_an_account_login_and_need_the_database() {
 async fn postgres_host_lock_stores_the_next_counter_and_serves_the_bytes_it_was_given() {
     let db = TestDatabase::migrated(ENV, 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
-    store.set_host_lock_check(fake_check);
     let f = published(&store).await;
     let app = app(store.clone());
     let alice = Client {
@@ -492,7 +545,6 @@ async fn postgres_host_lock_of_a_removed_host_is_kept_and_its_counter_goes_on_wh
 ) {
     let db = TestDatabase::migrated(ENV, 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
-    store.set_host_lock_check(fake_check);
     let mut f = published(&store).await;
     let app = app(store.clone());
     let alice = Client {
@@ -549,29 +601,98 @@ async fn postgres_host_lock_of_a_removed_host_is_kept_and_its_counter_goes_on_wh
     db.cleanup().await;
 }
 
+/// The core's vectors through the route, over their own device list.
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-async fn postgres_host_lock_stores_nothing_until_the_pin_brings_the_check() {
+async fn postgres_host_lock_takes_the_cores_vectors_as_the_wire_carries_them() {
     let db = TestDatabase::migrated(ENV, 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
-    let f = published(&store).await;
+    let (list, _) = vector_lists();
+    let genesis = list.genesis_hash().to_hex();
+    sqlx::query(
+        "INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, 'alice', $2)",
+    )
+    .bind(&genesis)
+    .bind(json!({"account": list.account_id(), "membership": list.to_stored(), "blobs": {}}))
+    .execute(&db.pool)
+    .await
+    .unwrap();
     let app = app(store.clone());
     let alice = Client {
         app: &app,
-        genesis: f.log.genesis_hash().to_hex(),
+        genesis,
         login: "alice",
     };
-    let (status, body) = alice
-        .put("host-a", &lock("phone", "host-a", 1, false))
-        .await;
-    assert_eq!(
-        (status, code(&body)),
-        (StatusCode::SERVICE_UNAVAILABLE, "lock_unavailable")
-    );
-    assert_eq!(
-        alice.get("host-a").await,
-        (StatusCode::OK, json!({"lock": null}))
-    );
+    let v = vectors();
+
+    // dev-1's five statements, each one above the last.
+    let chain = [
+        "a_first_lock",
+        "the_off_switch",
+        "a_clearing_one",
+        "automatic_unlock_allowed_again",
+        "nothing_changed",
+    ];
+    for (held, name) in chain.iter().enumerate() {
+        assert_eq!(
+            alice.put("dev-1", &vector(&v, name)).await,
+            (StatusCode::OK, json!({"counter": held + 1})),
+            "{name}"
+        );
+    }
+    let newest = vector(&v, "nothing_changed");
+    for (name, status, error) in [
+        ("truncated", StatusCode::BAD_REQUEST, "invalid_lock"),
+        ("another_account", StatusCode::BAD_REQUEST, "invalid_lock"),
+        ("an_absent_signer", StatusCode::FORBIDDEN, "lock_refused"),
+        ("a_removed_manager", StatusCode::FORBIDDEN, "lock_refused"),
+        (
+            "a_member_without_manage",
+            StatusCode::FORBIDDEN,
+            "lock_refused",
+        ),
+        ("an_ed25519_manager", StatusCode::FORBIDDEN, "lock_refused"),
+        (
+            "a_signature_with_high_s",
+            StatusCode::FORBIDDEN,
+            "lock_refused",
+        ),
+        (
+            "a_signature_of_63_bytes",
+            StatusCode::FORBIDDEN,
+            "lock_refused",
+        ),
+        (
+            "the_held_counter_again",
+            StatusCode::CONFLICT,
+            "lock_conflict",
+        ),
+        (
+            "the_first_statement_at_counter_2",
+            StatusCode::CONFLICT,
+            "lock_conflict",
+        ),
+    ] {
+        let (answer, reply) = alice.put("dev-1", &vector(&v, name)).await;
+        assert_eq!((answer, code(&reply)), (status, error), "{name}");
+        if status == StatusCode::CONFLICT {
+            assert_eq!(reply["lock"], newest, "{name}");
+        }
+    }
+    assert_eq!(alice.get("dev-1").await.1, json!({"lock": newest}));
+
+    // The core's check passes these two; a host id that isn't a current host is Station's to refuse.
+    for name in ["for_a_host_the_list_doesnt_hold", "for_a_removed_host"] {
+        let sent = vector(&v, name);
+        let wire: SignedWire = serde_json::from_value(sent.clone()).unwrap();
+        let host = HostLock::parse(&wire.decode().unwrap().0).unwrap().host_id;
+        let (status, body) = alice.put(&host, &sent).await;
+        assert_eq!(
+            (status, code(&body)),
+            (StatusCode::NOT_FOUND, "host_not_found"),
+            "{name}"
+        );
+    }
     drop(app);
     db.cleanup().await;
 }
@@ -583,7 +704,6 @@ async fn postgres_host_lock_reaches_the_host_in_its_device_answer() {
     const SESSION: &str = "6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f";
     let db = TestDatabase::migrated(ENV, 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
-    store.set_host_lock_check(fake_check);
     let f = published(&store).await;
     let genesis = f.log.genesis_hash().to_hex();
     let mut state = state(store.clone());
@@ -656,8 +776,6 @@ async fn postgres_host_lock_two_replicas_store_one_statement_for_a_counter() {
     let db = TestDatabase::migrated(ENV, 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
     let other = RecoveryStore::postgres(db.reconnect(4).await);
-    store.set_host_lock_check(fake_check);
-    other.set_host_lock_check(fake_check);
     let f = published(&store).await;
     let (one, two) = (app(store.clone()), app(other.clone()));
     let genesis = f.log.genesis_hash().to_hex();
