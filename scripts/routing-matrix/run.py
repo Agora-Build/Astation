@@ -367,8 +367,8 @@ def main():
     (root / "logs").mkdir()
     m = Matrix(root)
     if not os.environ.get("RM_SKIP_BUILD"):
-        m.log("building relay (host-work-api,host-senders) and the native tests")
-        subprocess.run(["cargo", "build", "--release", "--features", "host-work-api,host-senders"],
+        m.log("building relay (host-work-api) and the native tests")
+        subprocess.run(["cargo", "build", "--release", "--features", "host-work-api"],
                        cwd=REPO / "relay-server", check=True)
         subprocess.run(["swift", "build", "--build-tests"], cwd=NATIVE, check=True)
     started = time.time()

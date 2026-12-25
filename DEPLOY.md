@@ -211,9 +211,9 @@ GitHub Actions repository variables:
   execution feature. Unset means `false`. This is a build-time release gate,
   not a runtime permission or bypass of Auth, policy or R9 admission.
 - `STATION_DEV_HOST_WORK`: `true` also publishes `:main-dev-host-work` and
-  `:sha-<commit>-dev-host-work` with `host-work-api,host-senders`, the Cargo
-  features for the host-work API and cross-host messaging on station-dev.
-  Every image includes the delegated store.
+  `:sha-<commit>-dev-host-work` with `host-work-api`, the Cargo feature for
+  the host-work API on station-dev. Every image includes the delegated store
+  and host mail.
   It requires the exact dev origin and the hosted API flag. The default is
   `false`. The standard hosted and release tags keep their own feature sets.
 - `STATION_REQUIRE_REDIS`: `1` makes the health waits and the final check
