@@ -34,7 +34,6 @@ class AstationHubManager: ObservableObject {
     @Published var projects: [AgoraProject] = []
     @Published var selectedProject: AgoraProject?
     @Published var startTime = Date()
-    @Published var videoActive = false
 
     /// Agents reported by each Atem, keyed by clientId.
     @Published var agentsByClientId: [String: [AtemAgentInfo]] = [:]
@@ -1266,10 +1265,6 @@ class AstationHubManager: ObservableObject {
         StationRelayURL.normalizedBase(_testRelayUrlOverride ?? SettingsWindowController.currentAstationRelayUrl)
     }
 
-    /// Callback for broadcasting messages to all connected Atem clients.
-    /// Set by AstationApp after wiring up the WebSocket server.
-    var broadcastHandler: ((AstationMessage) -> Void)?
-
     /// Callback for sending a message to a specific client by ID.
     /// Set by AstationApp after wiring up the WebSocket server.
     var sendHandler: ((AstationMessage, String) -> Void)?
@@ -2044,7 +2039,6 @@ class AstationHubManager: ObservableObject {
                 }
             }
 
-            self.broadcastInstanceList()
             self.requestAgentList(from: client.id)
         }
     }
@@ -2062,7 +2056,6 @@ class AstationHubManager: ObservableObject {
                 self.pinnedClientId = nil
             }
             Log.info("🔌 Client disconnected and removed: \(clientId.prefix(8))")
-            self.broadcastInstanceList()
         }
     }
     
@@ -2156,7 +2149,7 @@ class AstationHubManager: ObservableObject {
     
     // MARK: - Video Toggle (driven by global hotkeys)
 
-    /// Toggle video (screen share) and broadcast state to all connected Atems.
+    /// Starts or stops sharing the screen.
     func toggleVideo() {
         Task { @MainActor in
             if rtcManager.isScreenSharing || rtcManager.isScreenShareStarting {
@@ -2164,9 +2157,7 @@ class AstationHubManager: ObservableObject {
             } else if rtcManager.isInChannel {
                 await rtcManager.startScreenShare(displayId: 0)
             }
-            videoActive = rtcManager.isScreenSharing
-            broadcastHandler?(.videoToggle(active: videoActive))
-            Log.info("[AstationHub] Video toggled: \(videoActive ? "sharing" : "off")")
+            Log.info("[AstationHub] Video toggled: \(rtcManager.isScreenSharing ? "sharing" : "off")")
         }
     }
 
@@ -2218,21 +2209,6 @@ class AstationHubManager: ObservableObject {
         for i in connectedClients.indices {
             connectedClients[i].isFocused = (connectedClients[i].id == activeClientId)
         }
-        broadcastInstanceList()
-    }
-
-    /// Build and broadcast the current Atem instance list to all clients.
-    func broadcastInstanceList() {
-        let instances = connectedClients.map { client in
-            AtemInstanceInfo(
-                id: client.id,
-                hostname: client.hostname,
-                tag: client.tag,
-                isFocused: client.isFocused
-            )
-        }
-        let message = AstationMessage.atemInstanceList(instances: instances)
-        broadcastHandler?(message)
     }
 
     /// Pick the target Atem for routing: pinned → focused → first connected.
@@ -4279,14 +4255,6 @@ class AstationHubManager: ObservableObject {
             relayConnectionId: connectionId
         ) {
             sendMessage(response, to: clientId, expectedRelayConnectionId: connectionId)
-        }
-    }
-
-    func broadcastToAuthenticatedIdentityRelayClients(_ message: AstationMessage) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        guard !message.isPrivateAgentTraffic, let message = message.outerSocketMessage else { return }
-        for clientId in identityRelayAuthentication.authenticatedClientIds {
-            sendHandler?(message, clientId)
         }
     }
 

@@ -218,8 +218,6 @@ tools cannot all be detected.
 | Message | Direction | Purpose |
 |---------|-----------|---------|
 | `statusUpdate` | Astation <-> Atem | Authentication challenge, proof, and connection status |
-| `video_toggle` | Astation -> Atem | Video state |
-| `atem_instance_list` | Astation -> Atem | Broadcast connected peers |
 
 ### Device Authentication
 

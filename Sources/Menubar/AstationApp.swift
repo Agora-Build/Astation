@@ -147,14 +147,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
             }
         }
 
-        // Wire broadcast handler so hubManager can broadcast to all connected Atems
-        hubManager.broadcastHandler = { [weak webSocketServer, weak hubManager] message in
-            DispatchQueue.main.async {
-                webSocketServer?.broadcastMessage(message)
-                hubManager?.broadcastToAuthenticatedIdentityRelayClients(message)
-            }
-        }
-
         // Wire send handler so hubManager can send to a specific Atem by client ID
         hubManager.sendHandler = { [weak webSocketServer] message, clientId in
             webSocketServer?.sendMessageToClient(message, clientId: clientId)

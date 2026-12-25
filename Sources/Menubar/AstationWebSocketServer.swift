@@ -455,27 +455,6 @@ class AstationWebSocketServer {
         }
     }
 
-    func broadcastMessage(_ message: AstationMessage) {
-        executeOnStateEventLoop {
-            self.broadcastMessageOnEventLoop(message)
-        }
-    }
-
-    private func broadcastMessageOnEventLoop(_ message: AstationMessage) {
-        guard !message.isPrivateAgentTraffic, let message = message.outerSocketMessage else { return }
-        guard let data = try? JSONEncoder().encode(message),
-              let text = String(data: data, encoding: .utf8) else {
-            Log.error("Failed to encode broadcast message")
-            return
-        }
-        
-        for clientId in authenticatedClients {
-            guard let ws = connectedClients[clientId] else { continue }
-            ws.send(text)
-            NetworkDebugLogger.logWebSocket(direction: "send", context: "local \(clientId)", message: text)
-        }
-    }
-
     private func executeOnStateEventLoop(_ operation: @escaping () -> Void) {
         guard let eventLoop = stateEventLoop else { return }
         if eventLoop.inEventLoop {

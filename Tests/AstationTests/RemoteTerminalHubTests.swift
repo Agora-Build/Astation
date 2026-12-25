@@ -626,7 +626,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         await f.drain()
         XCTAssertEqual(received, 0)
         XCTAssertFalse(f.hub.sendTerminalMessage(.list, to: route))
-        f.hub.broadcastToAuthenticatedIdentityRelayClients(.terminal(.list))
         XCTAssertTrue(f.terminalFrames.isEmpty)
     }
 

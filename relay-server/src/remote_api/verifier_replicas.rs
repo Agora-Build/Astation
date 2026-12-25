@@ -273,7 +273,7 @@ impl ReplicaRegistry {
 
     #[cfg(test)]
     pub async fn snapshot(&self) -> Result<Value, sqlx::Error> {
-        self.snapshot_inner(None, None)
+        self.snapshot_inner(None)
             .await?
             .ok_or_else(unavailable)
     }
@@ -284,29 +284,8 @@ impl ReplicaRegistry {
         owner: &str,
         portal: Option<&crate::integration_feed::FeedBinding>,
     ) -> Result<Option<Value>, InventoryError> {
-        let snapshot = self.snapshot_inner(Some((genesis, owner)), None).await?;
+        let snapshot = self.snapshot_inner(Some((genesis, owner))).await?;
         self.authorize_snapshot(snapshot, genesis, owner, portal).await
-    }
-
-    pub async fn managed_services_for(
-        &self,
-        genesis: &str,
-        owner: &str,
-        runtime: &crate::station_integrations::StationIntegrations,
-        ids: &[String],
-        expected: &atem_client::membership::Head,
-    ) -> Result<Option<Value>, InventoryError> {
-        if ids.is_empty()
-            || ids.len() > 64
-            || !ids.windows(2).all(|pair| pair[0] < pair[1])
-            || ids.iter().any(|id| {
-                id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_graphic())
-            })
-        {
-            return Err(InventoryError::Unavailable);
-        }
-        let snapshot = self.snapshot_inner(Some((genesis, owner)), Some((runtime, ids, expected))).await?;
-        self.authorize_snapshot(snapshot, genesis, owner, Some(&runtime.binding)).await
     }
 
     async fn authorize_snapshot(
@@ -337,11 +316,6 @@ impl ReplicaRegistry {
     async fn snapshot_inner(
         &self,
         account: Option<(&str, &str)>,
-        services: Option<(
-            &crate::station_integrations::StationIntegrations,
-            &[String],
-            &atem_client::membership::Head,
-        )>,
     ) -> Result<Option<Value>, sqlx::Error> {
         if Instant::now() >= *self.valid_before.lock().await {
             return Err(unavailable());
@@ -428,25 +402,6 @@ impl ReplicaRegistry {
             }
             members.push(member);
         }
-        let service_members = if let Some((runtime, ids, expected)) = services {
-            let log = log.as_ref().ok_or_else(unavailable)?;
-            if log.head() != *expected {
-                return Err(unavailable());
-            }
-            Some(
-                runtime
-                    .managed_verifier_members(
-                        &mut tx,
-                        &self.origin,
-                        account.ok_or_else(unavailable)?.1,
-                        log,
-                        ids,
-                    )
-                    .await?,
-            )
-        } else {
-            None
-        };
         tx.commit().await?;
         if Instant::now() >= *self.valid_before.lock().await {
             return Err(unavailable());
@@ -457,9 +412,6 @@ impl ReplicaRegistry {
             result["account_id"] = json!(log.account_id());
             result["genesis_hash"] = json!(log.genesis_hash().to_hex());
             result["head"] = log.head().to_json();
-        }
-        if let Some(services) = service_members {
-            result["services"] = json!(services);
         }
         Ok(Some(result))
     }

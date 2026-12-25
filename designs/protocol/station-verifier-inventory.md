@@ -138,25 +138,6 @@ account root, including expiry/closure tombstones retained for a further 30
 seconds. At most sixteen unexpired challenges target one signer/slot. Creating
 a nonce again cannot change its challenge, head or expiry or reopen it.
 
-## Station-managed service keys
-
-`POST /agora-build/v1/logs/{genesis}/verifiers/services` uses the native
-`astation.remote` bearer for this exact Station. The body contains exactly
-`member_ids` (1-64 sorted, distinct IDs) and `expected` (the independently
-anchored device-list head). The request is limited to 16 KiB and the operation
-to ten seconds. Responses are account-private and `no-store`.
-
-The reply has the replica fields above plus `services`, in the exact requested
-ID order. Each row is `{id}` when unconfirmed, or `{id, auth_key}` for a
-Station-managed P-256 key. In one repeatable-read transaction, Station holds the
-recovery/fleet fences and membership row, checks its exact
-issuer/origin/owner/provisioning/genesis binding, opens only the existing sealed
-key, checks its approved fingerprint, and compares any existing active service
-member's key. A removed/native member, foreign or unmanaged ID supplies no
-service evidence. Missing or corrupt keys never trigger generation, replacement,
-signing or provisioning. A pending enrollment may report its already durable
-provisioning key before the membership append.
-
 ## Reports from an integration's own key
 
 An owner integration with only `agent.view` can hold its own R9 key instead of

@@ -259,45 +259,6 @@ final class DirectConnectionTests: XCTestCase {
         _ = socket.close()
     }
 
-    func testUnauthenticatedClientDoesNotReceiveApplicationBroadcast() throws {
-        let fixture = try DirectServerFixture(host: "127.0.0.1")
-        defer { fixture.shutdown() }
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { try? group.syncShutdownGracefully() }
-
-        let result = group.next().makePromise(of: (Bool, WebSocket).self)
-        var challengeReceived = false
-        var broadcastReceived = false
-        let connection = WebSocket.connect(
-            to: "ws://127.0.0.1:\(fixture.port)/ws",
-            on: group
-        ) { socket in
-            socket.onText { socket, text in
-                guard let data = text.data(using: .utf8),
-                      let message = try? JSONDecoder().decode(AstationMessage.self, from: data) else {
-                    return
-                }
-                switch message {
-                case .statusUpdate(let status, _) where status == "auth_required" && !challengeReceived:
-                    challengeReceived = true
-                    fixture.server.broadcastMessage(.videoToggle(active: true))
-                    socket.eventLoop.scheduleTask(in: .milliseconds(100)) {
-                        result.succeed((broadcastReceived, socket))
-                    }
-                case .videoToggle:
-                    broadcastReceived = true
-                default:
-                    break
-                }
-            }
-        }
-        connection.cascadeFailure(to: result)
-
-        let (received, socket) = try result.futureResult.wait()
-        XCTAssertFalse(received)
-        _ = socket.close()
-    }
-
     func testAuthenticatedDirectSocketRefusesLegacyMarkAndNeverSendsRawAgentFrames() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
@@ -323,7 +284,7 @@ final class DirectConnectionTests: XCTestCase {
                     XCTAssertEqual(reply.code, "unsupported_version")
                     XCTAssertNil(reply.detail)
                     refused.fulfill()
-                case .videoToggle:
+                case .verifyAbort:
                     sent.fulfill()
                 default:
                     XCTFail("Unexpected application message on the outer socket")
@@ -334,8 +295,8 @@ final class DirectConnectionTests: XCTestCase {
         socket.send(String(decoding: try JSONEncoder().encode(mark), as: UTF8.self))
         wait(for: [refused], timeout: 3)
         fixture.server.sendMessageToClient(.terminal(.list), clientId: clientID)
-        fixture.server.broadcastMessage(.session(AtemSessionMessage(op: "hello")))
-        fixture.server.sendMessageToClient(.videoToggle(active: true), clientId: clientID)
+        fixture.server.sendMessageToClient(.session(AtemSessionMessage(op: "hello")), clientId: clientID)
+        fixture.server.sendMessageToClient(.verifyAbort(reason: "done"), clientId: clientID)
         wait(for: [sent], timeout: 3)
     }
 

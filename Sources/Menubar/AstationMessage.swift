@@ -24,9 +24,6 @@ enum AstationMessage: Codable {
 
     case statusUpdate(status: String, data: [String: String])
 
-    case videoToggle(active: Bool)
-    case atemInstanceList(instances: [AtemInstanceInfo])
-
     // Atem's answer to the retired markTaskAssignment, which this Mac refuses.
     case markTaskResult(taskId: String, success: Bool, message: String)
 
@@ -77,8 +74,6 @@ enum AstationMessage: Codable {
     
     private enum MessageType: String, Codable {
         case statusUpdate
-        case videoToggle = "video_toggle"
-        case atemInstanceList = "atem_instance_list"
         case markTaskResult
         case terminal
         case session
@@ -97,16 +92,6 @@ enum AstationMessage: Codable {
             try dataContainer.encode(status, forKey: .status)
             try dataContainer.encode(data, forKey: .data)
             
-        case .videoToggle(let active):
-            try container.encode(MessageType.videoToggle, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: VideoToggleKeys.self, forKey: .data)
-            try dataContainer.encode(active, forKey: .active)
-
-        case .atemInstanceList(let instances):
-            try container.encode(MessageType.atemInstanceList, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: AtemInstanceListKeys.self, forKey: .data)
-            try dataContainer.encode(instances, forKey: .instances)
-
         case .markTaskResult(let taskId, let success, let message):
             try container.encode(MessageType.markTaskResult, forKey: .type)
             var dataContainer = container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
@@ -180,16 +165,6 @@ enum AstationMessage: Codable {
             let data = try dataContainer.decode([String: String].self, forKey: .data)
             self = .statusUpdate(status: status, data: data)
             
-        case .videoToggle:
-            let dataContainer = try container.nestedContainer(keyedBy: VideoToggleKeys.self, forKey: .data)
-            let active = try dataContainer.decode(Bool.self, forKey: .active)
-            self = .videoToggle(active: active)
-
-        case .atemInstanceList:
-            let dataContainer = try container.nestedContainer(keyedBy: AtemInstanceListKeys.self, forKey: .data)
-            let instances = try dataContainer.decode([AtemInstanceInfo].self, forKey: .instances)
-            self = .atemInstanceList(instances: instances)
-
         case .markTaskResult:
             let dataContainer = try container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
             let taskId = try dataContainer.decode(String.self, forKey: .taskId)
@@ -245,14 +220,6 @@ private enum StatusUpdateKeys: String, CodingKey {
     case status, data
 }
 
-private enum VideoToggleKeys: String, CodingKey {
-    case active
-}
-
-private enum AtemInstanceListKeys: String, CodingKey {
-    case instances
-}
-
 private enum MarkTaskResultKeys: String, CodingKey {
     case taskId, success, message
 }
@@ -268,19 +235,6 @@ extension AstationMessage {
     /// Create an error message
     static func error(message: String) -> AstationMessage {
         return .statusUpdate(status: "error", data: ["message": message])
-    }
-}
-
-/// Information about a connected Atem instance, broadcast to all clients.
-struct AtemInstanceInfo: Codable {
-    let id: String
-    let hostname: String
-    let tag: String
-    let isFocused: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, hostname, tag
-        case isFocused = "is_focused"
     }
 }
 

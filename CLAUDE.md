@@ -109,7 +109,6 @@ it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote -
 
 **AstationHubManager** (`AstationHubManager.swift`): Central business logic:
 - `connectedClients: [ConnectedClient]` - tracked Atem connections
-- `broadcastHandler` - sends to all clients
 - `sendHandler` - sends to specific client by ID
 - `handleMessage(_:from:)` - dispatches incoming messages
 
@@ -119,9 +118,7 @@ it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote -
 - Pattern: add case to enum + `MessageType` + encode switch + decode switch + CodingKeys
 
 Message types:
-- `videoToggle` - media state
 - `statusUpdate` - connection status
-- `atem_instance_list` - peer broadcast
 - `verify*`, `deviceVerified` - host verification
 - `custodyUnlockRequest/Grant/Denied` - credential custody
 - `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
@@ -132,7 +129,6 @@ decoded, and the hub refuses it with `unsupported_version`.
 **AstationWebSocketServer** (`AstationWebSocketServer.swift`):
 - NIO-based WebSocket server with HTTP upgrade handler
 - `sendMessageToClient(_:clientId:)` - targeted send
-- `broadcastMessage(_:)` - send to all
 - Listens on configurable host/port (default: 0.0.0.0:8080)
 
 ### Dependencies
