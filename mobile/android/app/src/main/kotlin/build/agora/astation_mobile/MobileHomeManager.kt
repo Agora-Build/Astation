@@ -1182,7 +1182,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         // Sent, already at Station, or only another manager can send it: the offer is done. A failed send keeps it, so
-        // checking the offer again, also after a restart, sends the keys; so does Review Manager Requests.
+        // checking the offer again, also after a restart, finishes it. The app sends the keys by itself.
         if (outcome != null) withList(current, refresh = false) { state, _ ->
             if (MobileManagerOfferMaking.finishes(MobileManagerOfferMade.saved(state, identity.deviceId, station), device))
                 identity.homeCheckpoint(station, state.apply { remove(MobileManagerOfferMade.KEY) })
@@ -1190,9 +1190,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return when (outcome) {
             MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> progress
             MobileHandoffOutcome.NO_KEYS -> progress.copy(notice = "$device is now a manager, but this phone doesn't hold the " +
-                "current account keys. Open Review Manager Requests on another manager to send them.")
-            null -> progress.copy(notice = "$device is now a manager, but its account keys weren't sent. Open Review Manager " +
-                "Requests again to send them.")
+                "current account keys. They arrive by themselves once Astation is open on another manager.")
+            null -> progress.copy(notice = "$device is now a manager, but its account keys weren't sent yet. This phone " +
+                "sends them by itself.")
         }
     }
 
@@ -1334,11 +1334,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         credentials: MobileCredentialKeysReader? = null): MobileHandoffOutcome =
         handOff(listOf(target), current, handover, credentials)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
 
-    /** On opening the reviewer: every other manager without a handoff, or with this phone's under an older marker. */
+    /**
+     * Every other manager without a handoff, or with this phone's under an older marker. False when one still lacks the
+     * keys, because this phone doesn't hold them all.
+     */
     suspend fun fillManagerHandoffs(current: () -> Boolean, handover: MobileCustodyHandoverReader? = null,
-        credentials: MobileCredentialKeysReader? = null) {
-        handOff(null, current, handover, credentials)
-    }
+        credentials: MobileCredentialKeysReader? = null): Boolean =
+        MobileHandoffOutcome.NO_KEYS !in handOff(null, current, handover, credentials).values
 
     /**
      * The credential keys handed to this phone: what [MobileCredentialCustodian]'s `handedKeys` asks for. One that became

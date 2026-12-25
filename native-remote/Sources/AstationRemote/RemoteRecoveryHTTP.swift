@@ -7,7 +7,7 @@ public enum RemoteRecoveryTransportError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .authenticationRequired: return "Authorize your Agora.Build account for this Station, then retry."
+        case .authenticationRequired: return AccountLoginError.signInAgain(mac: "Authorize your Agora.Build account for this Station, then retry.")
         case .registrationRequired: return "Register this device with the selected Station, then retry account security setup."
         case .permissionRequired: return "Your Station authorization does not include account recovery access. Authorize Station access again."
         case .accessDenied: return "This Station refused access to the account's recovery data. Your saved setup was retained."

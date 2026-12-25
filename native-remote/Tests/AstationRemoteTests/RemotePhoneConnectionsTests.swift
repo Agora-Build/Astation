@@ -272,7 +272,7 @@ final class RemotePhoneConnectionsTests: XCTestCase {
         XCTAssertEqual(failure(PortalAgoraError.connectAgora),
             ["account_error", "Connect or reconnect Agora Console through Agora.Build, then try again."])
         XCTAssertEqual(failure(PortalAgoraError.signInRequired),
-            ["account_error", "Sign in to Agora.Build in Settings > Account to continue."])
+            ["account_error", "Sign in to Agora.Build again."])
         XCTAssertEqual(failure(PortalAgoraError.unavailable),
             ["account_error", "Agora projects are unavailable. Check your Agora.Build connection and try again."])
         for refused in [PortalAgoraError.permission, .invalidResponse] {

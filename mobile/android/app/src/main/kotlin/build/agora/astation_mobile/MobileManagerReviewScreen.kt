@@ -23,7 +23,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
- * Review Manager Requests on a manager phone: pick a verified request, check its device ID and keys, enter the code it
+ * The manager requests page on a manager phone: pick a verified request, check its device ID and keys, enter the code it
  * shows, and approve or deny with the device credential. Seen is reported for the request on screen while the app is
  * resumed. Notices never answer a request; only this does. Free of Android so JVM tests drive it.
  */
@@ -168,8 +168,8 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
         return when (outcome) {
             MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "$name takes the account keys by itself while Astation is open on it."
             MobileHandoffOutcome.NO_KEYS -> "$name is now a manager, but this phone doesn't hold the current account keys. " +
-                "Open Review Manager Requests on another manager to send them."
-            null -> "$name is now a manager, but its account keys weren't sent. Open Review Manager Requests again to send them."
+                "They arrive by themselves once Astation is open on another manager."
+            null -> "$name is now a manager, but its account keys weren't sent yet. This phone sends them by itself."
         }
     }
 

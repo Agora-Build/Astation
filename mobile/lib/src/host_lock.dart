@@ -273,9 +273,9 @@ abstract final class HostLockPage {
       'and memory doesn’t sync, until you unlock it here, on a Mac, or with '
       'atem cred unlock. Astation won’t unlock it by itself.';
   static const removeText =
-      'It leaves every project, its own memory and vaults are deleted, and '
-      'your account key changes. If it’s online, it locks at once. To use it '
-      'again, pair it again.';
+      'It leaves every project, its own credentials, memory and vaults are '
+      'deleted, and your account key changes. If it’s online, it locks at '
+      'once. To use it again, pair it again.';
   static const denied = 'Denied. It stays locked.';
   static const unsent = 'The lock wasn’t changed. Try again.';
   static const stale = 'Open the page again.';

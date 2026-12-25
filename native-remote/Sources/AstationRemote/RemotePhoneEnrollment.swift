@@ -82,6 +82,9 @@ public final class RemotePhoneEnrollment {
     /// The device check of the list this phone is on, and its background round.
     private var deviceCheck: RemoteDeviceCheck?
     private(set) var deviceRound: Task<Void, Never>?
+    /// The list head the other managers last got their keys at, and the round that gives them (`handOnKeys`).
+    private var keysHandedHead: String?
+    private(set) var keysRound: Task<Void, Never>?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
         custodyPortal: PortalIntegrationHTTP? = nil) throws {
@@ -913,7 +916,7 @@ public final class RemotePhoneEnrollment {
         -> RemotePhoneManagerOfferStatus {
         guard case .added(let device) = status else { return status }
         // Sent, already at Station, or only another manager can send it: the offer is done. A failed send keeps it, so
-        // checking the offer again, also after a restart, sends the keys; so does Review Manager Requests.
+        // checking the offer again, also after a restart, finishes it. The phone sends the keys by itself.
         func finish() throws { try managerOffers(for: localMembership()).finish(device) }
         do { _ = try await handOffMissing(to: [device], current: current) }
         catch RemotePhoneManagerHandoffError.keysNotHeld {
@@ -979,6 +982,18 @@ public final class RemotePhoneEnrollment {
     /// managers handed to.
     public func sendMissingManagerHandoffs(current: () -> Bool) async throws -> [String] {
         try await handOffMissing(to: nil, current: current)
+    }
+
+    /// Gives the other managers the keys they lack: once at each `head` of the list this phone reads, and after its
+    /// credential keys changed. Quiet when it fails: the next read of the list tries again.
+    private func handOnKeys(at head: String, current: @escaping () -> Bool) {
+        // Only a phone that holds the account keys can seal a handoff.
+        guard head != keysHandedHead, (try? hasManagerSetup()) == true else { return }
+        keysRound?.cancel()
+        keysRound = Task { [weak self] in
+            guard (try? await self?.sendMissingManagerHandoffs(current: current)) != nil else { return }
+            self?.keysHandedHead = head
+        }
     }
 
     private func managerHandoffStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
@@ -1831,7 +1846,8 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Starts this phone answering other devices' checks. It runs at app start, on return to the foreground and
-    /// after each list change, which is also when a manager phone asks the member devices it has no answer from.
+    /// after each list change, which is also when a manager phone asks the member devices it has no answer from, and
+    /// gives the other managers the keys they lack.
     public func beginVerifierCheck(current: @escaping () -> Bool) async throws -> RemotePhoneVerifierCheck {
         let log = try await currentMembership(current: current)
         guard current() else { throw AccountLoginError.changed }
@@ -1845,12 +1861,14 @@ public final class RemotePhoneEnrollment {
                     guard current() else { throw AccountLoginError.changed }
                 }
             }
+            handOnKeys(at: log.head().hash, current: current)
         }
         return run
     }
 
     public func answerVerifierCheck(_ run: RemotePhoneVerifierCheck, current: () -> Bool) async throws -> Int {
-        let log = try await currentMembership(current: current)
+        // `beginVerifierCheck` can leave a round reading the list.
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         func check() throws {
             try Task.checkCancellation()
             guard current(), run.member == deviceID, run.origin == transport.controlStationOrigin else { throw AccountLoginError.changed }
@@ -1938,6 +1956,8 @@ public final class RemotePhoneEnrollment {
         current: () -> Bool, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck?,
         reusing confirmation: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow?,
         confirm: (MembershipLog) async throws -> Bool) async throws {
+        // A background read of the list doesn't fail the owner's change.
+        try await waitForMembershipRefresh(current: current)
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -2216,7 +2236,7 @@ public final class RemotePhoneEnrollment {
     /// the list no longer holds the host; false when it was paired again.
     public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, credentials: RemotePhoneCredentialFollow,
         confirm: () async -> Bool) async throws -> Bool {
-        let log = try await currentMembership(current: current)
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard let listed = log.host(hostId: host) else {
             // Gone by this phone's own entry whose answer was lost: the credentials still follow it.
             await credentials.attempt {
@@ -2296,9 +2316,9 @@ public final class RemotePhoneEnrollment {
             handedKeys: { @MainActor [weak self] log in try await self?.credentialKeysHanded(in: log) ?? [] },
             keysChanged: { [weak self] in
                 Task { @MainActor in
-                    // Only a phone that holds the account keys can seal a handoff.
-                    guard let self, (try? self.hasManagerSetup()) == true else { return }
-                    _ = try? await self.sendMissingManagerHandoffs(current: app.current)
+                    guard let self, let head = try? self.localMembership().head().hash else { return }
+                    self.keysHandedHead = nil
+                    self.handOnKeys(at: head, current: app.current)
                 }
             })
         credentialClient = (genesis, custodian)

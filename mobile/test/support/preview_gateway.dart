@@ -641,7 +641,7 @@ class PreviewGateway implements AstationGateway {
   );
 
   @override
-  Future<void> cancelHostSendingChange(String context, int id) async {}
+  Future<void> cancelIntegrationChange(String context, int id) async {}
   PreviewGateway({this.signedIn = false, DateTime? clock})
     : clock = clock ?? DateTime.now();
 
@@ -1096,7 +1096,7 @@ class PreviewGateway implements AstationGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) async => throw const GatewayFailure(
     'preview',
     'Manager requests need an enrolled manager.',

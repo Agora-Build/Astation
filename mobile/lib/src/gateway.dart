@@ -91,8 +91,8 @@ class DeviceVerifierCheck {
   final int version;
 }
 
-int _hostSendingOperation = 0;
-int nextHostSendingOperation() => ++_hostSendingOperation;
+int _integrationOperation = 0;
+int nextIntegrationOperation() => ++_integrationOperation;
 
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
@@ -355,7 +355,7 @@ abstract class AstationGateway {
     int id, {
     required bool resume,
   });
-  Future<void> cancelHostSendingChange(String context, int id);
+  Future<void> cancelIntegrationChange(String context, int id);
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
     String account,
@@ -369,11 +369,11 @@ abstract class AstationGateway {
   Future<void> takeManagerKeys(String context, String account);
 
   /// Opens the native reviewer, where the owner checks the requesting device,
-  /// enters its code and approves or denies. [request] selects one first.
+  /// enters its code and approves or denies. It opens on [request].
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   });
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
@@ -976,8 +976,8 @@ class NativeGateway implements AstationGateway {
   });
 
   @override
-  Future<void> cancelHostSendingChange(String context, int id) =>
-      _invoke<void>('cancelHostSendingChange', {'context': context, 'id': id});
+  Future<void> cancelIntegrationChange(String context, int id) =>
+      _invoke<void>('cancelIntegrationChange', {'context': context, 'id': id});
   const NativeGateway();
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');
@@ -1181,11 +1181,11 @@ class NativeGateway implements AstationGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) => _invoke<void>('reviewManagerRequests', {
     'context': context,
     'account': account,
-    'request': ?request,
+    'request': request,
   });
 
   @override

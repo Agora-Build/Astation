@@ -453,7 +453,7 @@ class MobileCredentialStoreTest {
         assertEquals(shown to "Memory and vaults can’t be saved from this phone yet.", failure(MobileCredentialNotYet()))
         assertEquals(shown to "The Station's credentials store is unavailable. Retry later.",
             failure(MobileCredentialStationFailure(MobileCredentialStationFailure.UNAVAILABLE)))
-        assertEquals(shown to "Sign in to your Agora.Build account for this Station, then retry.",
+        assertEquals(shown to "Sign in to Agora.Build again.",
             failure(MobileCredentialStationFailure(MobileCredentialStationFailure.UNAUTHORIZED)))
         assertEquals(shown to "The Station refused the request (500: down).",
             failure(MobileCredentialStationFailure(MobileCredentialStationFailure.REFUSED, 500, "down")))

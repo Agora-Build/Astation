@@ -221,7 +221,7 @@ class MobileAccountProjectTest {
             "missing_key" to "The change wasn’t saved. Try again.",
         )) assertEquals(reason, "projects_unavailable" to sentence, saving(MobileDeviceIdentityFailure(reason)))
         for ((reason, sentence) in mapOf(
-            "unauthorized" to "Sign in to your Agora.Build account for this Station, then retry.",
+            "unauthorized" to "Sign in to Agora.Build again.",
             "unavailable" to "The Station is unavailable. Retry later.",
             "missing_key" to "This phone doesn’t hold the account key that a project’s repos are sealed with.",
             "refused" to "The Station didn’t save the project’s repos. Try again.",

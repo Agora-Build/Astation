@@ -16,12 +16,24 @@ public enum AccountLoginError: Error, LocalizedError, Equatable {
         case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."
         case .switchUnconfirmed: return "The account switch could not be confirmed. Sign in to continue."
         case .cancelled: return "Account sign-in was cancelled."
-        case .signInRequired: return "Sign in to Agora.Build in Settings > Account to continue."
+        case .signInRequired: return Self.signInAgain(mac: "Sign in to Agora.Build in Settings > Account to continue.")
         case .storage: return "Account credentials could not be saved securely. Sign in again after unlocking this device."
         case .changed: return "The account session changed while this operation was pending. Try again."
         case .busy: return "Finish the current account sign-in first."
         case .freshProofUnavailable: return "This needs a recent Agora.Build sign-in. Sign in again, then try again."
         }
+    }
+
+    /// What every phone page says once the Station or the Portal no longer takes the sign-in.
+    static let signInAgain = "Sign in to Agora.Build again."
+
+    /// That sentence for an error both apps show. The Mac keeps its own words.
+    static func signInAgain(mac: String) -> String {
+        #if os(iOS)
+        signInAgain
+        #else
+        mac
+        #endif
     }
 }
 

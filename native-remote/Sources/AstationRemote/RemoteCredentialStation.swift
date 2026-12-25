@@ -100,7 +100,7 @@ public enum RemoteCredentialStationError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unauthorized: return "Sign in to your Agora.Build account for this Station, then retry."
+        case .unauthorized: return AccountLoginError.signInAgain(mac: "Sign in to your Agora.Build account for this Station, then retry.")
         case .notFound: return "This Station doesn't hold this account's device list for your sign-in."
         case .tooLarge: return "This change is too large for one Station commit."
         case .rateLimited: return "The Station is rate limiting credential requests. Retry in a moment."

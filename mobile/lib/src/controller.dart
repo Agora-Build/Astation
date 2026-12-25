@@ -548,7 +548,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> reviewManagerRequests(
     WorkspaceSnapshot reviewed, {
-    String? request,
+    required String request,
   }) async {
     final state = snapshot;
     final owner = reviewed.account?.id;
@@ -561,8 +561,7 @@ class WorkspaceController extends ChangeNotifier {
         state.deviceId != reviewed.deviceId ||
         !state.enrolled ||
         !state.managesDeviceList ||
-        (request != null &&
-            !state.managerRequests.any((row) => row.id == request))) {
+        !state.managerRequests.any((row) => row.id == request)) {
       return;
     }
     await _perform(
