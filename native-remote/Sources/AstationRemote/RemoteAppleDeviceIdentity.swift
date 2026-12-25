@@ -555,8 +555,11 @@ public final class RemoteAppleDeviceIdentity {
         return AtemSignedWire(statement: bytes, signature: signature)
     }
 
+    /// The `deviceVerified` message for the host, and its certificate with the ceremony's values as the
+    /// credentials Station takes them.
     func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
-        entries: [String], epoch: UInt64, state: KeySignedState?, grants: [KeyGrantWire]) throws -> Data {
+        entries: [String], epoch: UInt64, state: KeySignedState?, grants: [KeyGrantWire]) throws
+        -> (wire: Data, certificate: RemoteCredentialCertificate) {
         try checkStorage()
         try reveal.verifyHostKey(commit: commit, keys: keys)
         guard epoch < UInt64.max, keys.signingPublicKey == publicIdentity.authKey.raw,
@@ -564,16 +567,19 @@ public final class RemoteAppleDeviceIdentity {
         let certificate = try RemotePairingStatements.deviceVerified(account: keys.accountID, device: commit.context.hostID,
             deviceKey: reveal.devicePublicKey, signingKey: reveal.deviceSigningPublicKey, unlockKey: reveal.unlockAuthPublicKey,
             transcript: reveal.transcript(keys: keys), epoch: epoch)
+        let signed = try signedStatement(certificate)
         // Embed the SDK-verified entries verbatim. Foundation object keys can normalize Unicode.
         let encoder = JSONEncoder()
-        let cert = try String(decoding: encoder.encode(signedStatement(certificate)), as: UTF8.self)
+        let cert = try String(decoding: encoder.encode(signed), as: UTF8.self)
         // K rotation v2's items as the core writes them; `account_state` only when there is one (R-19).
         let signedState = try state.map { #","account_state":"# + (try keyStateToJson(state: $0)) } ?? ""
         let keyGrants = try grants.map { try keyGrantToJson(grant: $0) }.joined(separator: ",")
         let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert + signedState +
             #","grants":["# + keyGrants + #"],"membership":{"entries":["# + entries.joined(separator: ",") + "]}}}").utf8)
         try checkStorage()
-        return result
+        return (result, RemoteCredentialCertificate(hostTrustGen: commit.hostTrustGeneration,
+            certificate: RemoteCredentialSigned(statement: signed.statement, signature: signed.signature),
+            hostChannelPub: reveal.hostChannelPublicKey, nonceA: reveal.nonce, nonceS: keys.nonce))
     }
 
     func validateEnrollmentContext(_ invitation: RemoteDeviceEnrollmentInvitation, now: HostClock) throws {

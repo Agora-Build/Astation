@@ -120,6 +120,11 @@ private final class RestoredPhoneFixture {
     /// manager-a takes this phone's manager role away, on the list the phone holds and the Station serves.
     func demote() throws {
         try list.append(["action": "set_roles", "device_id": phoneID, "roles": ["control", "view"]])
+        try publish()
+    }
+
+    /// The list as it is now, on the Station and in the phone's checkpoint.
+    func publish() throws {
         let log = list.log
         station.page = try JSONSerialization.data(withJSONObject: ["head": ["seq": log.head().seq, "hash": log.head().hash],
             "more": false, "entries": []])
@@ -326,6 +331,76 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         }
         let handed = try await viewer.credentialKeys?(f.list.log)
         XCTAssertNil(handed?.keys, "and hands no keys")
+    }
+
+    // MARK: A paired host's certificate
+
+    /// A phone with its credentials client on `station`, and a host about to pair with it.
+    @MainActor
+    private func pairingPhone(_ f: RestoredPhoneFixture, _ station: CredMemoryStation) throws
+        -> (phone: RemotePhoneEnrollment, host: PhoneHostPairing) {
+        let phone = f.phone()
+        phone.useCredentials(current: { true }, confirm: { _ in true })
+        _ = try phone.credentials(station: station)
+        return (phone, try PhoneHostPairing(identity: f.identity, list: f.list))
+    }
+
+    /// The host's certificate goes to the Station as the pairing ends, and stays in the phone's protected store.
+    @MainActor
+    func testAHostPairedFromThePhoneGetsItsCertificateToTheStation() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let station = CredMemoryStation(log: f.list.log), genesis = f.list.log.genesisHash()
+        let (phone, host) = try pairingPhone(f, station)
+        var upload: Task<Void, Never>?
+        _ = try await host.pair { upload = phone.hostVerified($0, $1, account: "account-a", genesis: genesis) }
+        await upload?.value
+
+        let certificate = try XCTUnwrap(station.certificates["host-a"])
+        XCTAssertEqual(RemoteCredentialHostCheck.check(log: f.list.log, hostID: "host-a", certificate: certificate, now: f.list.now),
+            .bound(devicePub: host.reveal.devicePublicKey))
+        // Kept in this account's, list's and device's item.
+        XCTAssertEqual(try RemotePhoneHostCertificates(account: "account-a", genesis: genesis, device: f.phoneID).kept(),
+            ["host-a": certificate])
+        XCTAssertEqual(try RemotePhoneHostCertificates(account: "account-a", genesis: genesis, device: "another-phone").kept(), [:])
+    }
+
+    /// A Station that can't be reached doesn't undo the pairing: the certificate is kept, and offered when the
+    /// Credentials page reads, also after a relaunch. A Station that holds it is sent nothing more.
+    @MainActor
+    func testACertificateTheStationDidNotTakeIsOfferedWhenThePageReads() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let station = CredMemoryStation(log: f.list.log), genesis = f.list.log.genesisHash()
+        let (phone, host) = try pairingPhone(f, station)
+        station.refusesUploads = true
+        var upload: Task<Void, Never>?
+        var built: RemoteCredentialCertificate?
+        let paired = try await host.pair {
+            built = $1
+            upload = phone.hostVerified($0, $1, account: "account-a", genesis: genesis)
+        }
+        await upload?.value
+        XCTAssertFalse(paired.sent.isEmpty, "the host is paired and sent its deviceVerified")
+        XCTAssertEqual(station.certificates, [:])
+        let certificate = try XCTUnwrap(built)
+        XCTAssertEqual(try RemotePhoneHostCertificates(account: "account-a", genesis: genesis, device: f.phoneID).kept(),
+            ["host-a": certificate])
+
+        try f.publish()
+        station.refusesUploads = false
+        let relaunched = f.phone()
+        relaunched.useCredentials(current: { true }, confirm: { _ in true })
+        let custodian = try relaunched.credentials(station: station)
+        await relaunched.offerHostCertificates()
+        XCTAssertEqual(station.certificates, ["host-a": certificate])
+        let hosts = try await custodian.overview().hosts
+        XCTAssertEqual(hosts.map(\.id), ["host-a"])
+        XCTAssertEqual(hosts.first?.state, .bound(devicePub: host.reveal.devicePublicKey))
+
+        let uploads = station.journal.count
+        await relaunched.offerHostCertificates()
+        XCTAssertEqual(station.journal.count, uploads)
     }
 
     /// A phone that set up the account keeps no handoff: it opens the credential keys of the one the Station holds
