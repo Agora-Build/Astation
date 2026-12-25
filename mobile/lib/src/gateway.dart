@@ -127,61 +127,6 @@ class MemberProcessReview {
 }
 
 typedef MemberProcessReport = ({String slot, String process, bool answered});
-typedef HostSender = ({
-  String host,
-  bool revoked,
-  bool removed,
-  String? keyId,
-  List<String> projects,
-  bool hasMessagingPeer,
-  String genesis,
-  String head,
-});
-
-enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
-
-enum SavedHostAction {
-  revoke,
-  revokeAndInterrupt,
-  readmit,
-  confirmKey,
-  rotateKey,
-  rotateAndRetire,
-}
-
-typedef SavedHostChange = ({
-  String entryHash,
-  String host,
-  SavedHostAction action,
-  String? keyId,
-});
-typedef HostSendingAccess = ({
-  String genesis,
-  String head,
-  List<HostSender> rows,
-  SavedHostChange? pending,
-});
-
-enum ProjectChangeKind { create, restrict, remove }
-
-typedef MessagingProject = ({
-  String name,
-  List<String> hosts,
-  List<String> ops,
-});
-typedef ProjectChange = ({
-  ProjectChangeKind kind,
-  MessagingProject project,
-  String head,
-});
-typedef MessagingProjects = ({
-  String genesis,
-  String head,
-  String station,
-  List<String> hosts,
-  List<MessagingProject> projects,
-  ProjectChange? pending,
-});
 
 int _hostSendingOperation = 0;
 int nextHostSendingOperation() => ++_hostSendingOperation;
@@ -242,20 +187,6 @@ abstract class AstationGateway {
     AgentTarget target,
     String taskId,
   );
-  Future<HostSendingAccess> hostSenders(String context, String account);
-  Future<bool> resumeHostChange(
-    String context,
-    String account,
-    String genesis,
-    String entryHash,
-    int id,
-  );
-  Future<HostMessagingSetting> checkHostMessaging(
-    String context,
-    String account,
-    HostSender row,
-    int id,
-  );
   Future<IntegrationCleanup> readIntegrationRevocation(
     WorkspaceSnapshot state,
     PhoneIntegration removed,
@@ -284,7 +215,6 @@ abstract class AstationGateway {
     required List<String> projects,
     required bool markTasks,
   });
-  Future<MessagingProjects> messagingProjects(String context, String account);
 
   /// The account's projects, from the signed device list, with the
   /// `revision` they were read at.
@@ -467,27 +397,6 @@ abstract class AstationGateway {
     int id, {
     required bool resume,
   });
-  Future<void> changeMessagingProject(
-    String context,
-    String account,
-    String genesis,
-    ProjectChange change,
-    int id,
-  );
-  Future<void> confirmHostMessagingKey(
-    String context,
-    String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  });
-  Future<void> changeHostSending(
-    String context,
-    String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  );
   Future<void> cancelHostSendingChange(String context, int id);
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
@@ -813,43 +722,6 @@ class NativeGateway implements AstationGateway {
     'account': account,
     'genesis': genesis,
   });
-
-  @override
-  Future<MessagingProjects> messagingProjects(
-    String context,
-    String account,
-  ) async {
-    final data = await _invoke<Map>('messagingProjects', {
-      'context': context,
-      'account': account,
-    });
-    if (data == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh messaging projects.',
-      );
-    }
-    MessagingProject project(Map row) => (
-      name: row['name'] as String,
-      hosts: (row['hosts'] as List).cast<String>(),
-      ops: (row['ops'] as List).cast<String>(),
-    );
-    final pending = data['pending'] as Map?;
-    return (
-      genesis: data['genesis'] as String,
-      head: data['head'] as String,
-      station: data['station'] as String,
-      hosts: (data['hosts'] as List).cast<String>(),
-      projects: (data['projects'] as List).cast<Map>().map(project).toList(),
-      pending: pending == null
-          ? null
-          : (
-              kind: ProjectChangeKind.values.byName(pending['kind'] as String),
-              project: project(pending),
-              head: pending['head'] as String,
-            ),
-    );
-  }
 
   @override
   Future<AccountProjects> accountProjects(
@@ -1181,147 +1053,6 @@ class NativeGateway implements AstationGateway {
     'reason': ?reason,
   });
 
-  @override
-  Future<void> changeMessagingProject(
-    String context,
-    String account,
-    String genesis,
-    ProjectChange change,
-    int id,
-  ) => _invoke<void>('changeMessagingProject', {
-    'context': context,
-    'account': account,
-    'genesis': genesis,
-    'head': change.head,
-    'id': id,
-    'kind': change.kind.name,
-    'name': change.project.name,
-    'hosts': change.project.hosts,
-    'ops': change.project.ops,
-  });
-
-  @override
-  Future<HostSendingAccess> hostSenders(String context, String account) async {
-    final list = await _invoke<Map>('hostSenders', {
-      'context': context,
-      'account': account,
-    });
-    final rows = list?['rows'];
-    if (list == null || rows is! List || rows.length > 8192) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh host sending access.',
-      );
-    }
-    final genesis = list['genesis'] as String;
-    final head = list['head'] as String;
-    final saved = list['pending'] as Map?;
-    return (
-      genesis: genesis,
-      head: head,
-      pending: saved == null
-          ? null
-          : (
-              entryHash: saved['entryHash'] as String,
-              host: saved['host'] as String,
-              action: SavedHostAction.values.byName(saved['action'] as String),
-              keyId: saved['keyId'] as String?,
-            ),
-      rows: rows
-          .cast<Map>()
-          .map(
-            (row) => (
-              host: row['host'] as String,
-              revoked: row['revoked'] as bool,
-              removed: row['removed'] as bool,
-              keyId: row['keyId'] as String?,
-              projects: List<String>.from(row['projects'] as List),
-              hasMessagingPeer: row['hasMessagingPeer'] as bool,
-              genesis: genesis,
-              head: head,
-            ),
-          )
-          .toList(),
-    );
-  }
-
-  @override
-  Future<bool> resumeHostChange(
-    String context,
-    String account,
-    String genesis,
-    String entryHash,
-    int id,
-  ) async {
-    final result = await _invoke<bool>('resumeHostChange', {
-      'context': context,
-      'account': account,
-      'genesis': genesis,
-      'entryHash': entryHash,
-      'id': id,
-    });
-    if (result == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh to check the saved change.',
-      );
-    }
-    return result;
-  }
-
-  @override
-  Future<HostMessagingSetting> checkHostMessaging(
-    String context,
-    String account,
-    HostSender row,
-    int id,
-  ) async {
-    final setting = await _invoke<String>('checkHostMessaging', {
-      'context': context,
-      'account': account,
-      'host': row.host,
-      'genesis': row.genesis,
-      'head': row.head,
-      'id': id,
-    });
-    return HostMessagingSetting.values.byName(setting!);
-  }
-
-  @override
-  Future<void> confirmHostMessagingKey(
-    String context,
-    String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  }) => _invoke<void>('confirmHostMessagingKey', {
-    'context': context,
-    'account': account,
-    'host': row.host,
-    'genesis': row.genesis,
-    'head': row.head,
-    if (row.keyId != null) 'previousKey': row.keyId,
-    if (retirePrevious) 'retirePrevious': true,
-    'id': id,
-  });
-
-  @override
-  Future<void> changeHostSending(
-    String context,
-    String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  ) => _invoke<void>('changeHostSending', {
-    'context': context,
-    'account': account,
-    'host': row.host,
-    'genesis': row.genesis,
-    'head': row.head,
-    'allow': row.revoked,
-    'interrupt': interrupt,
-    'id': id,
-  });
   @override
   Future<void> cancelHostSendingChange(String context, int id) =>
       _invoke<void>('cancelHostSendingChange', {'context': context, 'id': id});
