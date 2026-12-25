@@ -67,6 +67,8 @@ extension ConnectionPlace {
 enum ScopedChange: Equatable {
     /// A new item, with a credential's value.
     case add(ScopedItem, value: String?)
+    /// Change Value…: the credential's new value takes the place of the old one. Everything else about it stays.
+    case changeValue(ScopedItem, value: String)
     /// Change Scope…: the item leaves its scope for another.
     case move(ScopedItem, to: ConnectionPlace)
     /// Copy To…: a separate item in another scope. A credential's copy is no service's default.
@@ -285,6 +287,7 @@ struct ScopePick: Equatable, Identifiable {
     /// Atem's bound for a credential as it is sealed.
     static let sealedBytes = 65_536
     static let valueTooLong = "That value is too long. Atem keeps at most 65,536 bytes, counting what it adds to store it."
+    static let valueShown = "This value has several lines, so it is shown while you edit it."
     static let badService = "Use a service name of 1 to 32 letters, digits, spaces, '.', '_' or '-', starting and ending "
         + "with a letter or digit."
     static let serviceHint = "Groups several keys for one service, so you can pick between them, for example in a voice "
@@ -366,6 +369,17 @@ struct ScopePick: Equatable, Identifiable {
             .flatMap { String(data: $0, encoding: .utf8) }.flatMap { try? canonicalJson(json: $0) }
     }
 
+    /// Whether a value has a line break, as a PEM key or a JSON key file has.
+    static func severalLines(_ value: String) -> Bool { value.contains(where: \.isNewline) }
+
+    /// Why a credential's value can't be saved, or nil when it can. `holds` says whether its scope has a name already.
+    static func refusal(value: String, of name: String, holds: (String) -> Bool) -> String? {
+        // A value is saved as typed, line breaks included.
+        guard !value.isEmpty, !value.utf8.contains(0) else { return RemoteCredentialError.invalidValue.errorDescription ?? "" }
+        guard let sealed = sealed(value: value), sealed.utf8.count <= sealedBytes else { return valueTooLong }
+        return RemoteCredentialStore.refusal(name: name, value: value, holds: holds)?.errorDescription
+    }
+
     /// Save or Copy, with what the sheet's fields hold for a new item. `items` are the account's, of the same kind,
     /// and `connections` the account's, whose keys count towards a service's.
     func edit(name: String = "", value: String = "", description: String = "", service: String = "", to place: ConnectionPlace,
@@ -384,17 +398,10 @@ struct ScopePick: Equatable, Identifiable {
             }
             guard credNameValid(name: name) else { return .refused(RemoteCredentialError.invalidName.errorDescription ?? "") }
             guard name.lowercased() != Self.reservedName else { return .refused(Self.nameReserved) }
-            // A value is saved as typed, line breaks included.
-            guard !value.isEmpty, !value.utf8.contains(0) else {
-                return .refused(RemoteCredentialError.invalidValue.errorDescription ?? "")
-            }
-            guard let sealed = Self.sealed(value: value), sealed.utf8.count <= Self.sealedBytes else { return .refused(Self.valueTooLong) }
+            if let refusal = Self.refusal(value: value, of: name, holds: { taken($0, except: nil) }) { return .refused(refusal) }
             let service = service.trimmingCharacters(in: .whitespacesAndNewlines)
             guard service.isEmpty || AccountConnection.isService(service) else { return .refused(Self.badService) }
             guard !taken(name, except: nil) else { return .refused(Self.nameTaken) }
-            if let refusal = RemoteCredentialStore.refusal(name: name, value: value, holds: { taken($0, except: nil) }) {
-                return .refused(refusal.errorDescription ?? "")
-            }
             // The first key saved for a service is its default: a service has one for the account, whether its
             // keys were added by hand or come from a connection Atem sees.
             let first = !items.contains { $0.service.map { AccountConnection.sameService($0, service) } ?? false }
@@ -410,5 +417,31 @@ struct ScopePick: Equatable, Identifiable {
             guard item.scope != place else { return .refused(Self.sameScope) }
             return .save(.copy(item, to: place), reason: item.kind == .credential ? "copy \(item.name) to \(scope)" : nil)
         }
+    }
+}
+
+/// Change Value…: a credential's new value, saved where the credential is.
+struct ValueChange: Equatable, Identifiable {
+    let item: ScopedItem
+    let title: String
+    let text: String
+    /// What Touch ID shows.
+    let reason: String
+    var id: String { item.id }
+
+    init(_ item: ScopedItem, projects: [AccountProject], hosts: [ProjectHost]) {
+        let scope = ScopedList.name(item.scope, projects: projects, hosts: hosts)
+        self.item = item
+        title = "Change value of \(item.name)"
+        text = "In \(scope). The new value takes the place of the old one."
+        reason = "change the value of \(item.name) in \(scope)"
+    }
+
+    /// Save, with what the field holds. It refuses what Add refuses for a value. `items` are the account's credentials.
+    func edit(value: String, among items: [ScopedItem]) -> ScopedEdit {
+        let refusal = ScopePick.refusal(value: value, of: item.name) { name in
+            items.contains { $0.kind == .credential && $0.scope == item.scope && ScopedList.sameName($0.name, name) }
+        }
+        return refusal.map { .refused($0) } ?? .save(.changeValue(item, value: value), reason: reason)
     }
 }

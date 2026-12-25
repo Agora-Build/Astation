@@ -341,6 +341,38 @@ final class ScopedCredentialStoreTests: XCTestCase {
             "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY project true"])
     }
 
+    func testChangeValueWritesTheRowAgainAndNothingElse() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("DEPLOY_KEY", project, description: "Deploys the site", service: "Deploy", isDefault: true),
+            value: "old"), "")
+        let names = try await account.names()
+        var read = try await store.read(.credential)
+        let added = try XCTUnwrap(read.first)
+
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQ\r\nIBADAN\n-----END PRIVATE KEY-----\n"
+        try await store.save(.changeValue(added, value: pem), "change the value of DEPLOY_KEY in truck-genie")
+        XCTAssertEqual(account.station.commits, 2)
+        XCTAssertEqual(account.asked, 2, "one Touch ID")
+        let rows = try await account.rows(project), after = try await account.names()
+        XCTAssertEqual(rows, ["DEPLOY_KEY v2"])
+        XCTAssertEqual(after, names, "its scope, description, service and default stay")
+        read = try await store.read(.credential)
+        var changed = added
+        changed.detail = "Version 2 · never fetched"
+        XCTAssertEqual(read, [changed])
+        XCTAssertEqual(try account.station.hostRead(project, "DEPLOY_KEY"), namedValue(pem), "with its line breaks")
+
+        // One that is gone can't be given a value.
+        var gone = added
+        gone.scope = .global
+        do {
+            try await store.save(.changeValue(gone, value: "new"), "")
+            XCTFail("changed a credential that isn't there")
+        } catch RemoteCredentialError.notFound {}
+        XCTAssertEqual(account.station.commits, 2)
+        XCTAssertNil(try account.station.hostRead(global, "DEPLOY_KEY"))
+    }
+
     func testMakeDefaultChangesOnlyTheListsDefaults() async throws {
         let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
         try await store.save(.add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), value: "fa-1"), "")
@@ -423,7 +455,8 @@ final class ScopedCredentialStoreTests: XCTestCase {
         try await store.save(.add(item("NPM_TOKEN", project), value: "npm-1"), "save NPM_TOKEN for truck-genie")
         let read = try await store.read(.credential)
         account.approve = false
-        for change in [ScopedChange.delete(read[0]), .move(read[0], to: .global), .copy(read[0], to: .global)] {
+        for change in [ScopedChange.delete(read[0]), .move(read[0], to: .global), .copy(read[0], to: .global),
+            .changeValue(read[0], value: "npm-2")] {
             do {
                 try await store.save(change, "")
                 XCTFail("changed without the owner")
@@ -556,7 +589,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
 
     func testAnItemTickedInTwoPlacesHasTwoRowsWithOneContent() async throws {
         try await save {
-            $0.see(.only([dev.id]))
+            $0.see([dev.id])
             $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
         }
         XCTAssertEqual(account.station.commits, 1, "both rows and the list of names in one commit")
@@ -568,14 +601,14 @@ final class AgoraConnectionSavingTests: XCTestCase {
         let names = try await account.names()
         XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Astation dev", [project, host])], defaults: []))
 
-        XCTAssertEqual(saved?.seen, .only([dev.id]))
+        XCTAssertEqual(saved?.only, [dev.id])
         XCTAssertEqual(saved?.items.map(\.places), [[.project(Account.project), .host("dev-1")], []])
         XCTAssertEqual(saved?.revision, "1")
     }
 
     func testUntickingOnePlaceDeletesThatRowOnly() async throws {
         try await save {
-            $0.see(.only([dev.id]))
+            $0.see([dev.id])
             $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
         }
         XCTAssertEqual(try account.station.hostRead(host, "Agora:Astation dev"), key(dev))
@@ -594,7 +627,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
 
     func testAnItemThatGainsAPlaceIsWrittenInAllOfThem() async throws {
         try await save {
-            $0.see(.only([dev.id]))
+            $0.see([dev.id])
             $0.update(dev.id) { $0.places = [.project(Account.project)] }
         }
         try await save { $0.update(dev.id) { $0.places = [.project(Account.project), .global] } }
@@ -608,7 +641,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
 
     func testAnItemTickedWithNoPlaceHasAnEntryAndNoRow() async throws {
         try await save {
-            $0.see(.all)
+            $0.see([dev.id, playground.id])
             $0.update(playground.id) { $0.description = "Demos and experiments" }
         }
         XCTAssertEqual(account.station.commits, 1)
@@ -623,9 +656,30 @@ final class AgoraConnectionSavingTests: XCTestCase {
         XCTAssertEqual(saved?.items.map(\.places), [[], []])
     }
 
+    func testAProjectAgoraGainsAfterTheWholeConnectionWasTickedStaysHidden() async throws {
+        // Agora Console has only Astation dev when the whole connection is ticked.
+        let whole = AccountConnection.agora(projects: [dev], account: nil, saved: nil)
+        var pick = ConnectionPick([whole])
+        pick.groups[0].ticks[0].on = true
+        XCTAssertEqual(pick.say(whole), "All 1. New ones stay hidden")
+        try await save(ConnectionPick.reason, from: whole) { $0.see(pick.only([whole])[$0.id] ?? []) }
+
+        // The page reads again once Playground is there too.
+        XCTAssertEqual(saved?.only, [dev.id])
+        XCTAssertEqual(shown.hiddenLine, "Hidden from Atem: Playground")
+        XCTAssertEqual(ConnectionPick([shown]).say(shown), "1 of 2. New ones stay hidden")
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [])])
+
+        // Another change leaves it hidden.
+        try await save { $0.update(dev.id) { $0.places = [.global] } }
+        XCTAssertEqual(saved?.only, [dev.id])
+        XCTAssertEqual(saved?.shown.map(\.name), ["Astation dev"])
+    }
+
     func testAProjectWithNoCertificateHasNoSecret() async throws {
         try await save {
-            $0.see(.only([playground.id]))
+            $0.see([playground.id])
             $0.update(playground.id) { $0.places = [.global] }
         }
         XCTAssertEqual(try account.station.hostRead(global, "Agora:Playground"), .connection(publicFields: [
@@ -634,20 +688,20 @@ final class AgoraConnectionSavingTests: XCTestCase {
 
     func testHidingAnItemDeletesItsRowsItsEntryAndItsDefaults() async throws {
         try await save {
-            $0.see(.all)
+            $0.see([dev.id, playground.id])
             $0.update(dev.id) { $0.places = [.project(Account.project), .host("dev-1")] }
             $0.update(playground.id) { $0.places = [.global] }
             $0.makeDefault(dev.id, in: nil)
         }
         XCTAssertEqual(try account.station.hostRead(project, "Agora:Astation dev"), key(dev))
 
-        try await save(ConnectionPick.reason) { $0.see(.only([playground.id])) }
+        try await save(ConnectionPick.reason) { $0.see([playground.id]) }
         XCTAssertNil(try account.station.hostRead(project, "Agora:Astation dev"))
         XCTAssertNil(try account.station.hostRead(host, "Agora:Astation dev"))
         XCTAssertEqual(try account.station.hostRead(global, "Agora:Playground"), key(playground))
         let names = try await account.names()
         XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Playground", [global])], defaults: []))
-        XCTAssertEqual(saved?.seen, .only([playground.id]))
+        XCTAssertEqual(saved?.only, [playground.id])
     }
 
     func testTheListOfNamesKeepsTheNamedValuesAndTakesTheConnectionsDefaults() async throws {
@@ -659,7 +713,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
         try await saving.refresh()
 
         try await save("make Astation dev the default Agora in truck-genie") {
-            $0.see(.all)
+            $0.see([dev.id, playground.id])
             $0.update(dev.id) {
                 $0.places = [.project(Account.project)]
                 $0.description = "Test calls for Astation"
@@ -695,7 +749,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
         XCTAssertNil(saved?.revision, "nothing is saved yet")
 
         try await save {
-            $0.see(.only([dev.id, playground.id]))
+            $0.see([dev.id, playground.id])
             $0.update(dev.id) {
                 $0.places = [.project(Account.project), .repo(Account.repo)]
                 $0.description = "Test calls for Astation"
@@ -712,14 +766,14 @@ final class AgoraConnectionSavingTests: XCTestCase {
                 places: [.project(Account.project), .repo(Account.repo)], isDefault: true),
             AccountConnection.Item(id: playground.id, name: "Playground", defaultIn: [Account.project]),
         ])
-        XCTAssertEqual(saved?.seen, .only([dev.id, playground.id]))
+        XCTAssertEqual(saved?.only, [dev.id, playground.id])
         XCTAssertEqual(saved?.revision, "1")
         XCTAssertEqual(shown.revision, "1", "the page carries it into its next change")
     }
 
     func testASaveOnAStaleRevisionThrowsAndWritesNothing() async throws {
         try await save {
-            $0.see(.only([dev.id]))
+            $0.see([dev.id])
             $0.update(dev.id) { $0.places = [.project(Account.project)] }
         }
         let stale = shown
@@ -754,7 +808,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
         account.approve = false
         do {
             try await save {
-                $0.see(.only([dev.id]))
+                $0.see([dev.id])
                 $0.update(dev.id) { $0.places = [.project(Account.project)] }
             }
             XCTFail("saved without the owner")
@@ -771,12 +825,12 @@ final class AgoraConnectionSavingTests: XCTestCase {
             scope: .global), value: "npm-1"), "")
         try await saving.refresh()
         try await save {
-            $0.see(.only([dev.id]))
+            $0.see([dev.id])
             $0.update(dev.id) { $0.places = [.project(Account.project)] }
         }
         XCTAssertEqual(account.asked, 2)
         // The core says which commit needs the owner: one that only adds a connection's entry with no scope doesn't.
-        try await save(ConnectionPick.reason) { $0.see(.all) }
+        try await save(ConnectionPick.reason) { $0.see([dev.id, playground.id]) }
         XCTAssertEqual(account.asked, 2)
         XCTAssertEqual(account.station.commits, 3)
         let names = try await account.names()
@@ -807,7 +861,7 @@ final class CredentialPagesTests: XCTestCase {
     /// Ticks Astation dev for every host, as the Connections page saves it.
     private func tick(_ pages: CredentialPages) async throws {
         var next = AccountConnection.agora(projects: [dev], account: nil, saved: pages.saved)
-        next.see(.only([dev.id]))
+        next.see([dev.id])
         next.update(dev.id) { $0.places = [.global] }
         try await pages.connections.save([next], ConnectionNames([next], projects: [], hosts: hosts), "")
     }

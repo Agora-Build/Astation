@@ -29,8 +29,10 @@ final class AccountConnectionsTests: XCTestCase {
     private let production = Item(id: "a3", name: "Production")
     private let billing = Item(id: "a4", name: "Billing", description: "Invoices for live customers")
 
-    private func agora(seen: AccountConnection.Seen = .only(["a1", "a2", "a3"]), items: [Item]? = nil) -> AccountConnection {
-        AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: "Example Inc", seen: seen,
+    private let every: Set = ["a1", "a2", "a3", "a4"]
+
+    private func agora(only: Set<String> = ["a1", "a2", "a3"], items: [Item]? = nil) -> AccountConnection {
+        AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: "Example Inc", only: only,
             items: items ?? [dev, playground, production, billing])
     }
 
@@ -43,9 +45,9 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(connection.signedIn, "Signed in to Agora Console · Example Inc")
         XCTAssertEqual(connection.fullName(dev), "Agora: Astation dev")
 
-        XCTAssertEqual(agora(seen: .all).shown.count, 4)
-        XCTAssertNil(agora(seen: .all).hiddenLine)
-        var unnamed = agora(seen: .only([]))
+        XCTAssertEqual(agora(only: every).shown.count, 4)
+        XCTAssertNil(agora(only: every).hiddenLine)
+        var unnamed = agora(only: [])
         unnamed.account = nil
         XCTAssertEqual(unnamed.shown, [])
         XCTAssertEqual(unnamed.hiddenLine, "Hidden from Atem: Astation dev, Playground, Production, Billing")
@@ -69,9 +71,9 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertTrue(some.items[0].isDefault)
         XCTAssertEqual(some.items[1].defaultIn, ["p2"])
         XCTAssertEqual(some.items[1].description, "Demos and experiments")
-        XCTAssertEqual(some.hiddenLine, "Hidden from Atem: Sandbox", "ticking only some keeps new ones hidden")
-        XCTAssertNil(AccountConnection.agora(projects: now, account: nil, saved: agora(seen: .all)).hiddenLine,
-            "ticking the whole connection ticks new ones too")
+        XCTAssertEqual(some.hiddenLine, "Hidden from Atem: Sandbox", "a new one starts hidden")
+        XCTAssertEqual(AccountConnection.agora(projects: now, account: nil, saved: agora(only: every)).hiddenLine,
+            "Hidden from Atem: Sandbox", "however many were ticked before")
 
         XCTAssertNil(fresh.revision, "nothing saved yet")
         var read = agora()
@@ -102,21 +104,22 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testAtemSeesOnlyWhatItCanReferTo() {
         let twin = Item(id: "a5", name: "astation DEV"), long = Item(id: "a6", name: String(repeating: "a", count: 65))
-        let connection = agora(seen: .all, items: [dev, twin, long, billing])
+        let connection = agora(only: ["a1", "a5", "a6", "a4"], items: [dev, twin, long, billing])
         XCTAssertEqual(connection.nameable, ["a1", "a4"], "names that differ only in ASCII case are one, and the first keeps it")
         XCTAssertEqual(connection.shown.map(\.id), ["a1", "a4"])
         XCTAssertFalse(connection.sees(twin))
 
         var pick = ConnectionPick([connection])
         XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, false, false, true])
-        XCTAssertEqual(pick.say(connection), "All of it, and new ones later")
+        XCTAssertEqual(pick.say(connection), "2 of 4. New ones stay hidden")
         pick.groups[0].ticks[1].on = true
-        XCTAssertEqual(pick.seen([connection]), ["agora": .all], "a tick on one Atem can't refer to doesn't count")
+        XCTAssertEqual(pick.say(connection), "2 of 4. New ones stay hidden", "a tick on one Atem can't refer to doesn't count")
+        XCTAssertEqual(pick.only([connection]), ["agora": ["a1", "a4", "a5", "a6"]], "so nothing changed")
         pick.groups[0].ticks[3].on = false
-        XCTAssertEqual(pick.seen([connection]), ["agora": .only(["a1"])])
+        XCTAssertEqual(pick.only([connection]), ["agora": ["a1"]])
 
-        let none = agora(seen: .only([]), items: [long])
-        XCTAssertEqual(ConnectionPick([none]).seen([none]), ["agora": .only([])], "one with nothing to tick keeps what it had")
+        let none = agora(only: ["a6"], items: [long])
+        XCTAssertEqual(ConnectionPick([none]).only([none]), ["agora": ["a6"]], "one with nothing to tick keeps what it had")
     }
 
     func testTheListOfNamesHasAnEntryForEachItemAtemSeesAndTheDefaults() {
@@ -136,7 +139,7 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(names.entries[1].scopes.map(\.scope), ["global", "project", "host", "repo"])
         XCTAssertEqual(names.entries[1].scopes.map(\.id), [nil, "p1", "Genie-3c4d", atem])
 
-        XCTAssertEqual(ConnectionNames([agora(seen: .only([]))], projects: projects, hosts: hosts),
+        XCTAssertEqual(ConnectionNames([agora(only: [])], projects: projects, hosts: hosts),
             ConnectionNames([], projects: projects, hosts: hosts))
     }
 
@@ -180,7 +183,7 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testHidingAnItemTakesItsAccessAndItsDefaults() {
         var connection = agora()
-        connection.see(.only(["a2", "a4"]))
+        connection.see(["a2", "a4"])
         XCTAssertEqual(connection.shown.map(\.name), ["Playground", "Billing"])
         XCTAssertEqual(connection.items[0], Item(id: "a1", name: "Astation dev", description: "Test calls for Astation"))
         XCTAssertEqual(connection.items[1], playground)
@@ -242,36 +245,49 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, false])
         XCTAssertEqual(pick.say(agora()), "3 of 4. New ones stay hidden")
         XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts), "")
-        XCTAssertEqual(pick.seen([agora()]), ["agora": .only(["a1", "a2", "a3"])])
+        XCTAssertEqual(pick.only([agora()]), ["agora": ["a1", "a2", "a3"]])
         XCTAssertEqual(ConnectionPick.reason, "change what Atem can see")
     }
 
-    func testSavingThePickSheetUntouchedKeepsAListThatCoversEverything() {
-        let full = agora(seen: .only(["a1", "a2", "a3", "a4"]))
-        var pick = ConnectionPick([full])
-        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, true])
-        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3", "a4"])], "it doesn't become \"and new ones later\"")
-        XCTAssertEqual(pick.say(full), "4 of 4. New ones stay hidden")
+    func testSavingThePickSheetUntouchedKeepsWhatAConnectionHad() {
+        // Billing left Agora Console after it was ticked.
+        let was = agora(only: every, items: [dev, playground, production])
+        var pick = ConnectionPick([was])
+        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true])
+        XCTAssertEqual(pick.say(was), "All 3. New ones stay hidden")
+        XCTAssertEqual(pick.only([was]), ["agora": every], "nothing changed, so there is nothing to save")
 
-        pick.groups[0].ticks[3].on = false
-        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3"])])
-        pick.groups[0].ticks[3].on = true
-        XCTAssertEqual(pick.seen([full]), ["agora": .only(["a1", "a2", "a3", "a4"])], "ticked back, it is as it was")
-        XCTAssertEqual(ConnectionPick([agora(seen: .all)]).seen([agora(seen: .all)]), ["agora": .all])
+        pick.groups[0].ticks[2].on = false
+        XCTAssertEqual(pick.only([was]), ["agora": ["a1", "a2"]])
+        pick.groups[0].ticks[2].on = true
+        XCTAssertEqual(pick.only([was]), ["agora": every], "ticked back, it is as it was")
+
+        let nothingYet = agora(only: every, items: [])
+        XCTAssertEqual(ConnectionPick([nothingYet]).only([nothingYet]), ["agora": every], "one that brings nothing yet keeps what it had")
     }
 
-    func testTickingEverythingIsTheWholeConnectionAndNewOnesLater() {
-        var pick = ConnectionPick([agora()])
-        pick.groups[0].ticks[3].on = true
-        XCTAssertEqual(pick.say(agora()), "All of it, and new ones later")
-        XCTAssertEqual(pick.seen([agora()]), ["agora": .all])
+    func testTickingAWholeConnectionTicksWhatItHasNow() {
+        var connection = agora()
+        var pick = ConnectionPick([connection])
+        // The connection's own checkbox ticks every row.
+        for index in pick.groups[0].ticks.indices { pick.groups[0].ticks[index].on = true }
+        XCTAssertEqual(pick.say(connection), "All 4. New ones stay hidden")
+        XCTAssertEqual(pick.only([connection]), ["agora": every])
+
+        // Agora Console gains a project after the whole connection was ticked.
+        connection.see(every)
+        connection.items.append(Item(id: "a9", name: "Sandbox"))
+        XCTAssertEqual(connection.shown.map(\.id), ["a1", "a2", "a3", "a4"])
+        XCTAssertEqual(connection.hiddenLine, "Hidden from Atem: Sandbox")
+        pick = ConnectionPick([connection])
+        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, true, false])
+        XCTAssertEqual(pick.say(connection), "4 of 5. New ones stay hidden")
+        pick.groups[0].ticks[4].on = true
+        XCTAssertEqual(pick.only([connection]), ["agora": every.union(["a9"])], "until the owner ticks it")
 
         for index in pick.groups[0].ticks.indices { pick.groups[0].ticks[index].on = false }
-        XCTAssertEqual(pick.say(agora()), "Hidden from Atem")
-        XCTAssertEqual(pick.seen([agora()]), ["agora": .only([])])
-
-        let nothingYet = agora(seen: .all, items: [])
-        XCTAssertEqual(ConnectionPick([nothingYet]).seen([nothingYet]), ["agora": .all], "one that brings nothing yet keeps what it had")
+        XCTAssertEqual(pick.say(connection), "Hidden from Atem")
+        XCTAssertEqual(pick.only([connection]), ["agora": []])
     }
 
     func testThePickSheetSaysWhatUntickingTakesAway() {

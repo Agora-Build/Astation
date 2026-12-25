@@ -44,14 +44,6 @@ enum ConnectionPlace: Hashable {
 /// A service you sign in to on Agora.Build, whose API hands over the key, with what it brings: for Agora Console,
 /// the Agora projects. A host learns of an item only once Atem can see it, and seeing one never gives its key.
 struct AccountConnection: Equatable, Identifiable {
-    /// What Atem can see of a connection. A new connection starts with nothing.
-    enum Seen: Equatable {
-        /// Everything in it, and new ones later.
-        case all
-        /// Only these. New ones stay hidden.
-        case only(Set<String>)
-    }
-
     struct Item: Equatable, Identifiable {
         let id: String
         let name: String
@@ -70,7 +62,9 @@ struct AccountConnection: Equatable, Identifiable {
     let service: String
     /// The account signed in there, when it gives a name.
     var account: String?
-    var seen: Seen = .only([])
+    /// The items ticked for Atem to see. One the connection gains later isn't among them, so it stays hidden. A new
+    /// connection starts with none.
+    var only: Set<String> = []
     var items: [Item]
     /// What its store read the saved choices at, passed back with a change so that one made elsewhere since isn't
     /// overwritten. nil until something is saved.
@@ -89,12 +83,7 @@ struct AccountConnection: Equatable, Identifiable {
     var nameable: Set<String> { RemoteAccountConnection.nameable(service: service, items: items.map { ($0.id, $0.name) }) }
 
     /// What Atem can see: what is ticked, of the items it can refer to.
-    private var visible: Set<String> {
-        switch seen {
-        case .all: return nameable
-        case .only(let ids): return nameable.intersection(ids)
-        }
-    }
+    private var visible: Set<String> { nameable.intersection(only) }
 
     func sees(_ item: Item) -> Bool { visible.contains(item.id) }
 
@@ -120,8 +109,8 @@ struct AccountConnection: Equatable, Identifiable {
     }
 
     /// Choose What Atem Sees…: an item that becomes hidden loses its access and its defaults.
-    mutating func see(_ seen: Seen) {
-        self.seen = seen
+    mutating func see(_ only: Set<String>) {
+        self.only = only
         let ids = visible
         for index in items.indices where !ids.contains(items[index].id) {
             items[index].places = []
@@ -159,10 +148,10 @@ struct AccountConnection: Equatable, Identifiable {
     }
 
     /// Agora Console's connection: every Agora project is an item, carrying what was saved for it. A project that
-    /// is new since then starts with no description, access or default.
+    /// is new since then starts unticked, with no description, access or default.
     static func agora(projects: [AgoraProject], account: String?, saved: AccountConnection?) -> AccountConnection {
         AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: account,
-            seen: saved?.seen ?? .only([]),
+            only: saved?.only ?? [],
             items: projects.map { project in
                 let old = saved?.items.first { $0.id == project.id }
                 return Item(id: project.id, name: project.name, description: old?.description ?? "", places: old?.places ?? [],
@@ -300,11 +289,11 @@ struct ConnectionPick: Equatable {
         connection.nameable.intersection(groups.first { $0.id == connection.id }?.ticks.filter(\.on).map(\.id) ?? [])
     }
 
-    /// Ticking a whole connection ticks everything in it, and new ones later.
+    /// How many of the connection's items are ticked. Ticking a whole connection ticks what it has now.
     func say(_ connection: AccountConnection) -> String {
-        let count = ticked(connection).count
-        return count == 0 ? "Hidden from Atem" : seen(connection) == .all ? "All of it, and new ones later"
-            : "\(count) of \(connection.items.count). New ones stay hidden"
+        let count = ticked(connection).count, has = connection.items.count
+        if count == 0 { return "Hidden from Atem" }
+        return (count == has ? "All \(has)" : "\(count) of \(has)") + ". New ones stay hidden"
     }
 
     /// "Used in truck-genie, every host", else its description.
@@ -327,16 +316,14 @@ struct ConnectionPick: Equatable {
         return lines.joined(separator: " ")
     }
 
-    /// What to save for a connection. Ticks left as they were keep what it had, so a list that happens to cover
-    /// everything doesn't become "and new ones later". One with nothing to tick yet keeps what it had too.
-    private func seen(_ connection: AccountConnection) -> AccountConnection.Seen {
-        let kept = ticked(connection), all = connection.nameable
-        if all.isEmpty || kept == Set(connection.shown.map(\.id)) { return connection.seen }
-        return kept.count == all.count ? .all : .only(kept)
-    }
-
-    func seen(_ connections: [AccountConnection]) -> [String: AccountConnection.Seen] {
-        Dictionary(uniqueKeysWithValues: connections.map { ($0.id, seen($0)) })
+    /// What to save for each connection: the items ticked. One whose ticks are as they were, or with nothing to
+    /// tick yet, keeps what it had.
+    func only(_ connections: [AccountConnection]) -> [String: Set<String>] {
+        Dictionary(uniqueKeysWithValues: connections.map { connection in
+            let kept = ticked(connection)
+            let same = connection.nameable.isEmpty || kept == Set(connection.shown.map(\.id))
+            return (connection.id, same ? connection.only : kept)
+        })
     }
 }
 
