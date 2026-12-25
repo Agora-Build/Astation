@@ -1,6 +1,15 @@
 import AtemClient
 import Foundation
 
+/// What Station says of one of the account's devices. To show only: Station isn't trusted for identity, so nothing
+/// may key on it or check it.
+public struct RemoteStationDevice: Equatable, Sendable {
+    public let name: String?
+    public let online: Bool
+    /// Unix seconds.
+    public let lastSeen: Int?
+}
+
 /// Registration proves ownership of this Station room. The returned data account
 /// selects where to publish genesis; manager authority comes from the signed list.
 @MainActor
@@ -23,22 +32,23 @@ enum RemoteManagerRegistration {
         return fields
     }
 
-    /// Station's names for the account's devices, by device ID. Labels to show only: Station isn't
-    /// trusted for identity, so nothing may key on a name or check one.
-    static func deviceNames(_ devices: [[String: Any]]) -> [String: String] {
-        var names: [String: String] = [:]
+    /// Station's word on the account's devices, by device ID.
+    static func accountDevices(_ devices: [[String: Any]]) -> [String: RemoteStationDevice] {
+        var known: [String: RemoteStationDevice] = [:]
         for device in devices.prefix(256) {
-            guard let id = device["astation_id"] as? String, let label = device["label"] as? String,
-                  let name = displayNameCheck(input: label.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
-            else { continue }
-            names[id] = name
+            guard let id = device["astation_id"] as? String else { continue }
+            let name = (device["label"] as? String).flatMap {
+                displayNameCheck(input: $0.trimmingCharacters(in: .whitespacesAndNewlines)).displayName
+            }
+            known[id] = RemoteStationDevice(name: name, online: device["online"] as? Bool == true,
+                lastSeen: device["last_seen_at"] as? Int)
         }
-        return names
+        return known
     }
 
     static func run(identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
         token: () async throws -> String, check: () throws -> Void, hostFrame: (String) throws -> Void = { _ in },
-        deviceNames: ([String: String]) -> Void = { _ in },
+        accountDevices: ([String: RemoteStationDevice]) -> Void = { _ in },
         receive: () async throws -> String, send: (String) async throws -> Void) async throws -> String {
         let deviceID = identity.publicIdentity.deviceID
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,7 +103,7 @@ enum RemoteManagerRegistration {
             guard encryption["data_account"] as? String == account, encryption["mode"] as? String == "off",
                   encryption["kid"] is NSNull else { throw RemotePhonePairingError.accountKeysRequired }
         }
-        deviceNames(Self.deviceNames(devices))
+        accountDevices(Self.accountDevices(devices))
         return account
     }
 }

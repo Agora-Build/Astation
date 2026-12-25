@@ -134,7 +134,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     /// The caller owns the authenticated socket after registration and closes it on context loss.
     @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
-        knownHost: (String) throws -> Bool = { _ in false }, deviceNames: ([String: String]) -> Void = { _ in },
+        knownHost: (String) throws -> Bool = { _ in false }, accountDevices: ([String: RemoteStationDevice]) -> Void = { _ in },
         check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
         guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
             throw RemoteRecoveryTransportError.insecureURL
@@ -162,7 +162,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
                         } else if frame.string("relay_event") == "disconnected", connected[host] == id {
                             connected.removeValue(forKey: host)
                         }
-                    }, deviceNames: deviceNames,
+                    }, accountDevices: accountDevices,
                     receive: {
                         guard case .string(let text) = try await socket.receive() else {
                             throw RemoteRecoveryTransportError.invalidResponse
