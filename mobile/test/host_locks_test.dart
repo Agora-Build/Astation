@@ -936,10 +936,10 @@ void main() {
     expect(_status(_mini, 'Available · Locked'), findsOneWidget);
     // An offline host shows only Offline.
     expect(_status(_studio, 'Offline'), findsOneWidget);
-    expect(find.byTooltip('Options for $_truck'), findsOneWidget);
+    expect(find.byTooltip('Options for Truck'), findsOneWidget);
 
     // The row's own tap stays.
-    await _tap(tester, find.text(_truck));
+    await _tap(tester, find.text('Truck'));
     expect(opened, ['tap $_truck']);
 
     // A host that has reported nothing says neither.
@@ -963,7 +963,7 @@ void main() {
     final gateway = _gateway({_truck: _unlocked});
     final opened = await _show(tester, gateway);
     await _options(tester, _truck);
-    expect(find.text('Truck'), findsOneWidget);
+    expect(find.text('Truck'), findsNWidgets(2), reason: 'the row and sheet');
     expect(find.text('Paired on Truck'), findsOneWidget);
     expect(_key('host-locked'), findsNothing);
     expect(find.text('Lock host'), findsOneWidget);

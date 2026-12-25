@@ -112,6 +112,12 @@ public final class RemoteRelayClient {
         }
     }
 
+    /// `host_lock`, to a host whose welcome lists `host.creds`.
+    public func sendHostLock(_ lock: RemoteCredentialSigned) -> Bool {
+        guard connected, let channel, channel.phase == .ready, channel.advertises("host.creds") == true else { return false }
+        return (try? channel.perform(.message(RemoteHostLocks.message(id: UUID().uuidString.lowercased(), lock: lock)))) != nil
+    }
+
     func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
         guard connected else { return nil }
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)

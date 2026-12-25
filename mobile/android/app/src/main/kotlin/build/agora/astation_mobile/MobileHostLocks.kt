@@ -62,6 +62,8 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
         fun send(host: String, message: String)
         /** The Station's record that [host] accepted an unlock. */
         suspend fun reportUnlocked(host: String)
+        /** The Station holds a new statement of this phone's. */
+        fun stored() {}
         fun wall(): Long
     }
 
@@ -85,6 +87,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
     class Refused(val code: String, message: String) : Exception(message)
 
     private val creds = mutableMapOf<String, MobileHostCred>()
+    private val seen = mutableMapOf<String, Newest>()
 
     /** The state [host] last reported. The lock statement never stands in for it. */
     fun cred(host: String): MobileHostCred? = creds[host]
@@ -95,6 +98,9 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
         if (cred == null) creds.remove(host) else creds[host] = cred
         return cred
     }
+
+    /** The last statement of [host]'s that checked, for a page while the Station can't be read. */
+    fun seen(host: String): Newest? = seen[host]
 
     suspend fun newest(host: String): Newest = newest(host, env.log())
 
@@ -117,7 +123,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
                 true
             }
         custodian.sawLock(host, read.counter)
-        return Newest(signed, read.counter, read.locked, read.auto, signerGone)
+        return Newest(signed, read.counter, read.locked, read.auto, signerGone).also { seen[host] = it }
     }
 
     /**
@@ -138,6 +144,8 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
                 is MobileHostLockStore.Stored -> {
                     if (stored.counter != newest.counter + 1uL) throw IOException("The Station's host lock is invalid.")
                     custodian.sawLock(host, stored.counter)
+                    seen[host] = Newest(lock.cred, stored.counter, locked, auto)
+                    env.stored()
                     env.send(host, message(lock))
                     return true
                 }

@@ -665,17 +665,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "requestManagerAccess" -> requestManagerAccess(call, result)
             "takeManagerKeys" -> takeManagerKeys(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
-            "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
+            "dismissCustodyNotice" -> {
                 val id = call.argument<String>("id")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || id == null || id.toByteArray().size > 64) {
                     result.error("context_changed", "This request has ended.", null); return
                 }
-                when (call.method) {
-                    "approveUnlock" -> { accountScope.launch { custody.approve(id); result.success(null) }; return }
-                    "releaseOldKey" -> custody.releaseOldKey(id)
-                    "denyUnlock" -> custody.deny(id, call.argument<Boolean>("revoke") == true)
-                    else -> custody.dismissNotice(id)
-                }
+                custody.dismissNotice(id)
                 result.success(null)
             }
             "hostLock", "lockHost", "endHostSessions", "unlockHost", "denyHostUnlock", "setAutomaticUnlock" -> hostLock(call, result)
@@ -1084,6 +1079,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             agentWorkspace?.takeIf { it.host == host && it.welcomed }?.hostName ?: hostNames.get(host)
 
         override suspend fun authenticate(reason: String) = foreground && confirmOwner("Approve unlock", reason)
+
+        override suspend fun releaseOldKey(host: String, stale: uniffi.atem_client_ffi.UnlockStaleKey) =
+            foreground && dialog("Unlock $host?", MobileCustody.display(stale.text, 1000), "Release Old Key")
 
         override fun inFront() = foreground
 

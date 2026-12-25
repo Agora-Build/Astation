@@ -96,6 +96,8 @@ final class PhoneAgentWorkspace {
   private(set) var notice: String? = "Connecting to host..."
   /// The attempt failed or its session ended with an error. Not when the owner didn't confirm, or this app closed it.
   private(set) var failed = false
+  /// The host's welcome, then each `cred_changed`: its own word on its lock.
+  var credReported: ((String) -> Void)?
   private var closed = false
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
@@ -231,6 +233,13 @@ final class PhoneAgentWorkspace {
     changed()
   }
 
+  /// `host_lock`. A host this channel can't give it to reads its lock from the Station.
+  func sendHostLock(_ lock: RemoteCredentialSigned) {
+    guard isCurrent, welcome?.features.contains("host.creds") == true, let relay,
+          let message = try? RemoteHostLocks.message(id: UUID().uuidString.lowercased(), lock: lock) else { return }
+    _ = try? relay.perform(.message(message))
+  }
+
   func matches(_ log: MembershipLog) -> Bool {
     log.accountId() == host.account_id && log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen
       && (welcome == nil || welcome?.head == log.head())
@@ -258,6 +267,7 @@ final class PhoneAgentWorkspace {
       do { try startSessionClientIfReady() }
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
+      credReported?(info.json)
     case .update(let update) where items?.receive(update) == true: break
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
@@ -268,6 +278,7 @@ final class PhoneAgentWorkspace {
       guard let sessionClient, let route else { return }
       do { sessionClient.receiveChat(try AgentChatPacket.read(Data(json.utf8)), from: route) }
       catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
+    case .update(.family("session", "cred_changed", let json)): credReported?(json)
     case .update(.family(let family, let op, let json)) where family == "session" && op == "host_work_result":
       _ = hostWork?.receive(json)
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break

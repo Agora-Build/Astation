@@ -2,13 +2,25 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
-import 'unlock_custody_test.dart' show unlock;
+
+/// Studio restarted and waits for its owner.
+final waiting = {
+  'studio-preview': HostLock(
+    state: HostLockState(
+      state: HostLockMode.locked,
+      since: DateTime.utc(2026, 12, 24, 9),
+      cause: HostLockCause.start,
+    ),
+    request: const HostUnlockRequest.auto('u-1', HostLockChange.network),
+  ),
+};
 
 /// A signed-in manager phone, recording every action a launch must not take.
 class ManagerGateway extends PreviewGateway {
@@ -18,6 +30,9 @@ class ManagerGateway extends PreviewGateway {
 
   /// The signed device list has arrived from Station.
   bool listLoaded = true;
+
+  /// The hosts taken off it.
+  final removed = <String>{};
   String accountId = 'preview-account';
   String deviceId = 'preview-device';
   final actions = <String>[];
@@ -48,9 +63,13 @@ class ManagerGateway extends PreviewGateway {
             'control',
           ]),
       ],
-      hosts: listLoaded ? base.hosts : const [],
+      hosts: [
+        if (listLoaded)
+          for (final host in base.hosts)
+            if (!removed.contains(host.id)) host,
+      ],
       agents: base.agents,
-      unlockRequests: base.unlockRequests,
+      lockRevision: base.lockRevision,
     );
   }
 
@@ -355,13 +374,13 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('custody shows the unlock requests in Chats', (tester) async {
-    final gateway = PreviewGateway(signedIn: true)
-      ..unlockRequests = [unlock('u-1')];
+  testWidgets('custody shows the locked hosts in Chats', (tester) async {
+    final gateway = ManagerGateway()..hostLocks = {...waiting};
     await launch(tester, gateway, 'custody');
     expect(selectedTab(tester), WorkspaceTab.chats.index);
-    expect(onScreen(tester, find.text('UNLOCK REQUESTS')), isTrue);
-    expect(gateway.custodyCalls, isEmpty);
+    expect(controllerOf(tester).openTarget, isNull);
+    expect(onScreen(tester, find.text('LOCKED HOSTS')), isTrue);
+    expect(gateway.lockChanges, isEmpty);
     await gateway.dispose();
   });
 
@@ -373,12 +392,12 @@ void main() {
         final gateway = ManagerGateway()
           ..access = access
           ..managerRequest = true
-          ..unlockRequests = [unlock('u-1')];
+          ..hostLocks = {...waiting};
         await launch(tester, gateway, target.argument);
         await tester.pump(const Duration(seconds: 10));
         await tester.pumpAndSettle();
         expect(gateway.actions, isEmpty);
-        expect(gateway.custodyCalls, isEmpty);
+        expect(gateway.lockChanges, isEmpty);
         expect(gateway.answered, isEmpty);
         expect(find.byType(AppBar), findsNothing);
         await gateway.dispose();
@@ -387,7 +406,7 @@ void main() {
   }
 
   testWidgets('without a target nothing navigates', (tester) async {
-    final gateway = ManagerGateway()..unlockRequests = [unlock('u-1')];
+    final gateway = ManagerGateway()..hostLocks = {...waiting};
     await launch(tester, gateway, null);
     expect(selectedTab(tester), WorkspaceTab.chats.index);
     expect(find.byType(BottomSheet), findsNothing);

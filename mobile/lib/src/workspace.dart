@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
-import 'account_widgets.dart' show hostTitle;
 import 'agent_auth.dart';
 import 'chat.dart';
 import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
+import 'host_locks.dart';
 import 'device_access.dart';
 import 'devices_security.dart';
 import 'station_selection.dart';
@@ -142,11 +142,22 @@ String _initials(String name) {
   return parts.map((part) => part.characters.first.toUpperCase()).join();
 }
 
-class ChatsHome extends StatelessWidget {
+class ChatsHome extends StatefulWidget {
   const ChatsHome({super.key, required this.controller});
   final WorkspaceController controller;
   @override
-  Widget build(BuildContext context) {
+  State<ChatsHome> createState() => _ChatsHomeState();
+}
+
+class _ChatsHomeState extends State<ChatsHome> {
+  final _title = GlobalKey();
+  WorkspaceController get controller => widget.controller;
+
+  @override
+  Widget build(BuildContext context) =>
+      HostLocksScope(controller: controller, builder: _page);
+
+  Widget _page(BuildContext context, HostLocks? locks) {
     final chats = controller.recentChats;
     final state = controller.snapshot!;
     checkOpenTarget(controller, WorkspaceTab.chats, state);
@@ -158,6 +169,7 @@ class ChatsHome extends StatelessWidget {
           padding: const EdgeInsets.all(22),
           children: [
             Row(
+              key: _title,
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
@@ -202,14 +214,33 @@ class ChatsHome extends StatelessWidget {
               const SizedBox(height: 20),
               RemovedDeviceCard(controller: controller),
             ],
-            if (state.unlockRequests.isNotEmpty ||
+            if (locks != null ||
                 state.hostRemovals.isNotEmpty ||
                 state.custodyNotices.isNotEmpty)
               OpenTargetAnchor(
                 key: const ValueKey('open-custody'),
                 controller: controller,
                 target: OpenTarget.custody,
-                child: UnlockCustody(controller: controller),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (locks != null)
+                      LockedHostCards(
+                        locks: locks,
+                        onRemove: (host) => unawaited(
+                          showRemoveHost(
+                            context,
+                            controller,
+                            state,
+                            host,
+                            below: _title,
+                          ),
+                        ),
+                        noteBelow: _title,
+                      ),
+                    UnlockCustody(controller: controller),
+                  ],
+                ),
               ),
             if (controller.snapshot!.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
@@ -218,7 +249,7 @@ class ChatsHome extends StatelessWidget {
             if (controller.pendingApprovals.isNotEmpty)
               ApprovalDeck(controller: controller)
             else if (controller.snapshot!.recoveryRequests.isEmpty &&
-                state.unlockRequests.isEmpty &&
+                (locks == null || locks.asking.isEmpty) &&
                 state.managerRequests.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 26, bottom: 8),
@@ -2372,46 +2403,46 @@ class _AccountHomeState extends State<AccountHome> {
                       controller: controller,
                       child: const SizedBox.shrink(),
                     ),
-                    for (final host in state.hosts)
-                      ListTile(
-                        title: Text(hostTitle(host, state.hosts)),
-                        subtitle: Row(
-                          key: ValueKey('paired-host-status-${host.id}'),
-                          children: [
-                            HostStatusDot(status: host.status),
-                            const SizedBox(width: 6),
-                            Text(host.status?.label ?? ''),
-                          ],
-                        ),
-                        onTap:
-                            host.status?.canConnect != true ||
-                                controller.busy ||
-                                !controller.foreground ||
-                                host.trustGeneration == null
-                            ? null
-                            : () => controller.selectHost(
-                                host,
-                                reviewedContext: state.context,
+                    HostLocksScope(
+                      controller: controller,
+                      builder: (context, locks) => Column(
+                        children: [
+                          if (locks != null)
+                            for (final (index, host)
+                                in state.hosts.indexed) ...[
+                              if (index > 0)
+                                const Divider(height: 1, indent: 40),
+                              PairedHostRow(
+                                locks: locks,
+                                host: host,
+                                onTap:
+                                    host.status?.canConnect != true ||
+                                        controller.busy ||
+                                        !controller.foreground ||
+                                        host.trustGeneration == null
+                                    ? null
+                                    : () => controller.selectHost(
+                                        host,
+                                        reviewedContext: state.context,
+                                      ),
+                                enabled:
+                                    !controller.busy &&
+                                    controller.canReviewPairedHost(state, host),
+                                onRemove: (host) => unawaited(
+                                  showRemoveHost(
+                                    context,
+                                    controller,
+                                    state,
+                                    host,
+                                    below: _title,
+                                  ),
+                                ),
+                                noteBelow: _title,
                               ),
-                        trailing: PopupMenuButton<String>(
-                          tooltip:
-                              'Options for ${hostTitle(host, state.hosts)}',
-                          enabled:
-                              !controller.busy &&
-                              controller.canReviewPairedHost(state, host),
-                          onSelected: (action) {
-                            if (action == 'remove') {
-                              unawaited(controller.removeHost(state, host));
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'remove',
-                              child: Text('Remove host'),
-                            ),
-                          ],
-                        ),
+                            ],
+                        ],
                       ),
+                    ),
                   ],
                 ),
               ),

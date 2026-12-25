@@ -257,19 +257,27 @@ public final class RemoteHostLocks {
 
     // MARK: Locking by itself
 
-    /// Station's hosts with a second copy connected: each is locked unless its newest statement already says so.
-    public func secondCopies(_ hosts: Set<String>) async {
+    /// Station's hosts with a second copy connected: each is locked unless its newest statement already says so. Returns
+    /// the ones it locked now.
+    @discardableResult
+    public func secondCopies(_ hosts: Set<String>) async -> [String] {
         let moved = copied.symmetricDifference(hosts)
         copied = hosts
         for host in moved { env.changed(host) }
+        var locked: [String] = []
         for host in hosts.sorted() {
+            var already = false
             // The mark and the statement in one step: a mark that an unlock has just ended isn't locked over.
-            _ = await lockByItself(host) {
+            let isLocked = await lockByItself(host) {
                 let link = try await env.station.hostLink(genesis: env.genesis, host: host)
                 guard link.copies else { return nil }
-                return try await self.accept(link.lock, host: host)
+                let held = try await self.accept(link.lock, host: host)
+                already = held.locked
+                return held
             }
+            if isLocked, !already { locked.append(host) }
         }
+        return locked
     }
 
     /// The host's `cred`, from its welcome or `cred_changed`.

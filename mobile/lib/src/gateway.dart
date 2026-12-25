@@ -427,10 +427,6 @@ abstract class AstationGateway {
   /// which hosts it reaches.
   Future<void> watchHostPresence(String context, bool visible);
 
-  /// The unlock prompt's answers, for the request at the front.
-  Future<void> approveUnlock(String context, String id);
-  Future<void> releaseOldKey(String context, String id);
-  Future<void> denyUnlock(String context, String id, {bool revoke = false});
   Future<void> retryHostRemoval(String context, String host);
   Future<void> cancelHostRemoval(String context, String host);
   Future<void> dismissHostRemoval(String context, String host);
@@ -1311,19 +1307,6 @@ class NativeGateway implements AstationGateway {
     'target': request.target,
     'allow': allow,
   });
-  @override
-  Future<void> approveUnlock(String context, String id) =>
-      _invoke<void>('approveUnlock', {'context': context, 'id': id});
-  @override
-  Future<void> releaseOldKey(String context, String id) =>
-      _invoke<void>('releaseOldKey', {'context': context, 'id': id});
-  @override
-  Future<void> denyUnlock(String context, String id, {bool revoke = false}) =>
-      _invoke<void>('denyUnlock', {
-        'context': context,
-        'id': id,
-        'revoke': revoke,
-      });
   @override
   Future<void> retryHostRemoval(String context, String host) =>
       _invoke<void>('retryHostRemoval', {'context': context, 'host': host});

@@ -36,6 +36,7 @@ import uniffi.atem_client_ffi.UnlockGrantWire
 import uniffi.atem_client_ffi.UnlockHeldKid
 import uniffi.atem_client_ffi.UnlockOutcome
 import uniffi.atem_client_ffi.UnlockPlain
+import uniffi.atem_client_ffi.UnlockStaleKey
 import uniffi.atem_client_ffi.UnlockVerdict
 import uniffi.atem_client_ffi.custodyParse
 import uniffi.atem_client_ffi.hostLockParse
@@ -46,9 +47,9 @@ import uniffi.atem_client_ffi.unlockGrantFromJson
 import uniffi.atem_client_ffi.unlockGrantParse
 
 /** The phone as custodian, against Atem's vectors: the reader, request checks, release logs and grant (as native-remote's
- * RemoteCustodianTests), then the flow through the app's own key provider and sealed store: one prompt per `unlock_id`
- * shown one at a time, hints fetched on the phone's own channel, the request window, retries, polling backoff, a store
- * that fails, and Deny and Revoke's Retry and Cancel. As native-remote's RemotePhoneCustodyTests. */
+ * RemoteCustodianTests), then the flow through the app's own key provider and sealed store: one request per `unlock_id`,
+ * hints fetched on the phone's own channel, the request window, retries, polling backoff, a store that fails, and a
+ * removal's Retry and Cancel. As native-remote's RemotePhoneCustodyTests. */
 @RunWith(AndroidJUnit4::class)
 class MobileCustodyTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().context
@@ -69,6 +70,9 @@ class MobileCustodyTest {
     private var connectError: Exception? = null
     private val authentications = mutableListOf<String>()
     private var authenticates = true
+    private var whileAsked: (() -> Unit)? = null
+    private var releasesOldKey = true
+    private val oldKeys = mutableListOf<ULong>()
     private var front = true
     private val hostLocks = mutableListOf<String>()
     private val revoked = mutableListOf<Pair<String, ULong>>()
@@ -205,7 +209,12 @@ class MobileCustodyTest {
                 return Channel().also { channels[host] = it; observers[host] = events }
             }
             override fun hostName(host: String) = names[host]
-            override suspend fun authenticate(reason: String): Boolean { authentications += reason; return authenticates }
+            override suspend fun authenticate(reason: String): Boolean {
+                authentications += reason
+                whileAsked?.invoke()
+                return authenticates
+            }
+            override suspend fun releaseOldKey(host: String, stale: UnlockStaleKey): Boolean { oldKeys += stale.days; return releasesOldKey }
             override fun inFront() = front
             override suspend fun signHostLock(scope: MobileCustody.Scope, request: SignRequest, log: MembershipLog,
                 confirmed: Boolean): ByteArray {
@@ -231,6 +240,12 @@ class MobileCustodyTest {
             override fun elapsed() = elapsed
         }, this)
     }
+
+    private suspend fun MobileCustody.unlock() = unlockHost("host-a", "Unlock Studio")
+
+    /** What a page's call that does nothing says. */
+    private suspend fun refusal(call: suspend () -> Unit) =
+        MobileHostLocks.failure(requireNotNull(runCatching { call() }.exceptionOrNull()) as Exception).second
 
     private suspend fun settle(done: () -> Boolean) {
         repeat(5000) { if (done()) return; yield() }
@@ -481,29 +496,25 @@ class MobileCustodyTest {
 
     // The home link
 
-    @Test fun linkRequestsQueueOneAtATimeAndEveryAnswerEchoesItsUnlockId() = runBlocking<Unit> {
+    @Test fun everyLinkRequestWaitsAndItsAnswerEchoesItsUnlockId() = runBlocking<Unit> {
         val custody = subject()
         custody.linkUp("host-a", "link-1")
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
         custody.linkRequest("host-a", "link-1", request("other-host", third))
         settle { custody.requests.size == 2 && linkSent.size == 1 }
-        assertEquals(listOf(first, second), custody.requests.map { it.prompt.unlockId })
-        assertEquals("Studio", custody.requests[0].hostName)
+        assertEquals(listOf(first, second), custody.requests.map { it.unlockId })
         assertEquals(third, linkSent[0].second)
         assertEquals("an automatic refusal doesn't wait its turn", UnlockDeniedCode.NO_CUSTODY, denial(linkSent[0].third)?.code)
 
-        custody.approve(second)
-        assertTrue("only the prompt in front is answered", authentications.isEmpty())
         authenticates = false
-        custody.approve(first)
-        assertEquals(MobileCustody.Stage.REVIEW, custody.requests.first().stage)
-        assertFalse(custody.requests.first().authenticating)
+        assertEquals("The lock wasn’t changed. Try again.", refusal { custody.unlock() })
         assertEquals("a refused screen lock releases nothing", 1, linkSent.size)
+        assertEquals(2, custody.requests.size)
         authenticates = true
-        custody.approve(first)
-        assertEquals(2, authentications.size)
-        assertEquals("Release \u2068Studio\u2069 (host-a)'s storage key.", authentications.last())
+        custody.unlock()
+        assertEquals(listOf("Unlock Studio", "Unlock Studio"), authentications)
+        assertTrue(oldKeys.isEmpty())
         settle { linkSent.size == 2 }
         assertEquals("link-1", linkSent[1].first)
         val wire = (linkSent[1].third as UnlockAnswerBody.Grant).grant
@@ -512,8 +523,8 @@ class MobileCustodyTest {
         assertEquals(first, linkJSON(1).getString("unlock_id"))
         assertTrue("the grant was logged before it left", store.saved().toString().contains("released_at"))
 
-        assertEquals(listOf(second), custody.requests.map { it.prompt.unlockId })
-        custody.deny(second)
+        assertEquals(listOf(second), custody.requests.map { it.unlockId })
+        custody.denyHostUnlock("host-a", second)
         assertEquals(second, linkJSON(2).getString("unlock_id"))
         assertEquals("owner_denied", linkJSON(2).getString("code"))
         assertFalse(linkJSON(2).has("revoked"))
@@ -529,17 +540,16 @@ class MobileCustodyTest {
         custody.linkUp("host-a", "link-1")
         custody.linkRequest("host-a", "link-1", request("ten-days", first))
         settle { custody.requests.size == 1 }
-        assertEquals(10uL, custody.requests[0].prompt.staleKey?.days)
-        @Suppress("UNCHECKED_CAST")
-        val row = (custody.presentation()["unlockRequests"] as List<Map<String, Any>>).single()
-        assertNotNull(row["staleKey"])
-        custody.releaseOldKey(first)
-        assertTrue("Release Old Key comes after the fresh confirmation", linkSent.isEmpty())
-        custody.approve(first)
-        assertEquals(MobileCustody.Stage.RELEASE_OLD_KEY, custody.requests.first().stage)
-        assertEquals("releaseOldKey", (custody.presentation()["unlockRequests"] as List<*>).filterIsInstance<Map<*, *>>().single()["stage"])
-        assertTrue(linkSent.isEmpty())
-        custody.releaseOldKey(first)
+        assertEquals("oldKey", (custody.hostLock("host-a")["request"] as Map<*, *>)["change"])
+        releasesOldKey = false
+        assertEquals("The lock wasn’t changed. Try again.", refusal { custody.unlock() })
+        assertTrue("the screen lock alone releases nothing", linkSent.isEmpty() && custody.requests.size == 1)
+        authenticates = false
+        refusal { custody.unlock() }
+        assertEquals("Release Old Key comes after the screen lock", listOf(10uL), oldKeys)
+        authenticates = true
+        releasesOldKey = true
+        custody.unlock()
         settle { linkSent.isNotEmpty() }
         assertTrue("a grant after both confirmations", linkSent.first().third is UnlockAnswerBody.Grant)
         assertTrue(custody.requests.isEmpty())
@@ -594,14 +604,12 @@ class MobileCustodyTest {
         settle { custody.requests.size == 1 }
 
         station.lockError = IOException("offline")
-        custody.approve(first)
+        assertEquals("The lock wasn’t changed. Try again.", refusal { custody.unlock() })
         assertTrue("nothing is granted over a lock that stays", linkSent.isEmpty())
-        assertEquals(MobileCustody.Stage.REVIEW, custody.requests.single().stage)
-        assertFalse(custody.requests.single().authenticating)
-        assertEquals("The lock wasn’t changed. Try again.", custody.notices.single().text)
+        assertEquals("the request waits for a new approval", listOf(first), custody.requests.map { it.unlockId })
 
         station.lockError = null
-        custody.approve(first)
+        custody.unlock()
         assertEquals("one confirmation each time", 2, authentications.size)
         assertEquals(Triple(2, false, false), held())
         settle { linkSent.size == 1 }
@@ -627,7 +635,7 @@ class MobileCustodyTest {
         repeat(50) { yield() }
         assertEquals(1, held().first)
 
-        custody.deny(first)
+        custody.denyHostUnlock("host-a", first)
         front = false
         custody.credReported("host-a", cred("locked", "command", 1))
         repeat(50) { yield() }
@@ -652,8 +660,7 @@ class MobileCustodyTest {
     @Test fun aHostsPageReadsItsLockAndAnswersItsOpenRequest() = runBlocking<Unit> {
         val custody = subject()
         assertEquals("nothing says anything yet", emptyMap<String, Any>(), custody.hostLock("host-a"))
-        assertEquals("Atem doesn’t support this yet.",
-            runCatching { custody.unlockHost("host-a", "Unlock Studio") }.exceptionOrNull()?.message)
+        assertEquals("Atem doesn’t support this yet.", refusal { custody.unlock() })
         custody.lockHost("host-a")
         custody.credReported("host-a", cred("locked", "manager", 1, by = "dev-phone"))
         custody.linkUp("host-a", "link-1")
@@ -664,8 +671,8 @@ class MobileCustodyTest {
         assertEquals(true, page["automatic"])
         assertEquals(mapOf("id" to first, "by" to "auto", "change" to "unchecked"), page["request"])
 
-        assertEquals("This request has ended.", runCatching { custody.denyHostUnlock("host-a", second) }.exceptionOrNull()?.message)
-        custody.unlockHost("host-a", "Unlock Studio")
+        assertEquals("This request has ended.", refusal { custody.denyHostUnlock("host-a", second) })
+        custody.unlock()
         assertEquals(listOf("Unlock Studio"), authentications)
         assertEquals(Triple(2, false, true), held())
         settle { linkSent.size == 1 }
@@ -678,60 +685,82 @@ class MobileCustodyTest {
         settle { custody.requests.size == 1 }
         custody.linkLost("host-a", "link-1")
         assertTrue(custody.requests.isEmpty())
-        custody.deny(first)
+        assertEquals("This request has ended.", refusal { custody.denyHostUnlock("host-a", first) })
         assertTrue(linkSent.isEmpty())
     }
 
-    // Deny and Revoke
-
-    @Test fun denyAndRevokeOffersRetryAndCancelWhenTheRemovalDoesntFinish() = runBlocking<Unit> {
+    @Test fun aRequestThatEndsWhileTheOwnerIsAskedSignsNothing() = runBlocking<Unit> {
+        lock(locked = true)
         val custody = subject()
         custody.linkUp("host-a", "link-1")
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         settle { custody.requests.size == 1 }
-        revokeErrors += listOf(MobileDeviceIdentityFailure("busy"), MobileDeviceIdentityFailure("confirmation_required"))
+        whileAsked = { custody.linkLost("host-a", "link-1") }
+        assertEquals("This request has ended.", refusal { custody.unlock() })
+        assertEquals("the lock stays", Triple(1, true, true), held())
+        assertTrue(linkSent.isEmpty())
+    }
+
+    @Test fun thePagesReadAgainWhenALockMayHaveChanged() = runBlocking<Unit> {
+        val custody = subject()
+        custody.hostLock("host-a")
+        var last = custody.presentation()["lockRevision"] as Int
+        suspend fun moves(why: String, change: suspend () -> Unit) {
+            change()
+            repeat(50) { yield() }
+            val now = custody.presentation()["lockRevision"] as Int
+            assertTrue(why, now > last)
+            last = now
+        }
+        moves("the host's report") { custody.credReported("host-a", cred("unlocked", "grant", 0)) }
+        moves("a stored lock") { custody.lockHost("host-a") }
+        custody.linkUp("host-a", "link-1")
+        moves("a request") { custody.linkRequest("host-a", "link-1", request("for-epoch-2", first)) }
+        moves("its answer") { custody.denyHostUnlock("host-a", first) }
+        moves("a second copy") { custody.secondCopies(setOf("host-a")) }
+        custody.credReported("host-a", cred("unlocked", "grant", 0))
+        custody.hostLock("host-a")
+        assertEquals("nothing new, and a read", last, custody.presentation()["lockRevision"])
+    }
+
+    // Removals
+
+    @Test fun aRemovalThatDoesntFinishOffersRetryAndCancel() = runBlocking<Unit> {
         pending = "host-a" to 1uL
-        custody.deny(first, revoke = true)
-        assertTrue(linkJSON(0).getBoolean("revoked"))
-        assertEquals("owner_denied", linkJSON(0).getString("code"))
-        settle { custody.removals.size == 1 }
-        assertEquals(listOf(MobileCustody.Removal("host-a", 1uL, "Another account change is in progress.", true)), custody.removals)
+        val custody = subject()
+        custody.poll()
         @Suppress("UNCHECKED_CAST")
         val shown = (custody.presentation()["hostRemovals"] as List<Map<String, Any>>).single()
         assertEquals("Studio", shown["hostName"])
         assertEquals(true, shown["canCancel"])
         assertEquals(1L, shown["generation"])
 
+        revokeErrors += listOf(MobileDeviceIdentityFailure("busy"), MobileDeviceIdentityFailure("confirmation_required"))
+        pending = null
         custody.retryRemoval("host-a")
         assertTrue(custody.removals.isEmpty())
+        settle { custody.removals.size == 1 }
+        assertEquals(MobileCustody.Removal("host-a", 1uL, "Another account change is in progress.", false), custody.removals.single())
+        custody.cancelRemoval("host-a")
+        assertTrue("nothing saved to cancel", cancelled.isEmpty())
+
+        pending = "host-a" to 1uL
+        custody.retryRemoval("host-a")
         settle { custody.removals.size == 1 }
         assertEquals("The removal wasn't confirmed.", custody.removals.first().reason)
         custody.cancelRemoval("host-a")
         assertEquals(listOf("host-a"), cancelled)
         assertTrue(custody.removals.isEmpty())
-
-        pending = null
-        revokeErrors += MobileDeviceIdentityFailure("busy")
-        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
-        settle { custody.requests.size == 1 }
-        custody.deny(second, revoke = true)
-        settle { custody.removals.size == 1 }
-        assertFalse("nothing saved to cancel", custody.removals.first().canCancel)
-        custody.cancelRemoval("host-a")
-        assertEquals(listOf("host-a"), cancelled)
-        custody.retryRemoval("host-a")
-        settle { revoked.size == 4 && custody.removals.isEmpty() }
-        assertEquals(listOf(1uL, 1uL, 1uL, 1uL), revoked.map { it.second })
+        assertEquals(listOf("host-a" to 1uL, "host-a" to 1uL), revoked)
     }
 
     @Test fun aRemovalWhileTheScopeIsBrieflyGoneIsTriedAndStaysOfferedWithRetry() = runBlocking<Unit> {
+        pending = "host-a" to 1uL
         val custody = subject()
-        custody.linkUp("host-a", "link-1")
-        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
-        settle { custody.requests.size == 1 }
+        custody.poll()
+        pending = null
         scoped = false
-        custody.deny(first, revoke = true)
-        assertTrue(linkJSON(0).getBoolean("revoked"))
+        custody.retryRemoval("host-a")
         settle { custody.removals.size == 1 }
         assertEquals("the removal was tried", listOf("host-a" to 1uL), revoked)
         assertEquals(MobileCustody.Removal("host-a", 1uL, "Removing the host didn't finish. Check the connection and retry.", false),
@@ -742,13 +771,12 @@ class MobileCustodyTest {
     }
 
     @Test fun anEarlierSavedRemovalIsFinishedOrCancelledFirst() = runBlocking<Unit> {
+        pending = "host-a" to 1uL
         val custody = subject()
-        custody.linkUp("host-a", "link-1")
-        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
-        settle { custody.requests.size == 1 }
+        custody.poll()
         pending = "host-b" to 2uL
         revokeErrors += MobileDeviceIdentityFailure("decision_pending")
-        custody.deny(first, revoke = true)
+        custody.retryRemoval("host-a")
         settle { custody.removals.size == 2 }
         assertEquals(MobileCustody.Removal("host-b", 2uL, "Removing it didn't finish.", true), custody.removals.first())
         assertEquals("host-a", custody.removals.last().host)
@@ -784,9 +812,8 @@ class MobileCustodyTest {
 
         observers.getValue("host-a")(pending("for-epoch-2"))
         settle { custody.requests.size == 1 }
-        assertEquals("Studio", custody.requests[0].hostName)
         assertEquals(listOf("host-a"), station.reads)
-        custody.approve(first)
+        custody.unlock()
         settle { channel.answers.isNotEmpty() }
         assertEquals(first, channel.answers.last().first)
         assertTrue(channel.answers.last().second is UnlockAnswerBody.Grant)
@@ -1008,13 +1035,13 @@ class MobileCustodyTest {
     }
 
     @Test fun aFailedWritePoisonsTheCustodianUntilTheNextCurrentRebuildsItFromTheStore() = runBlocking<Unit> {
+        pending = "host-a" to 1uL
         val custody = subject()
         custody.linkUp("host-a", "link-1")
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
-        settle { custody.requests.size == 1 }
-        revokeErrors += MobileDeviceIdentityFailure("busy")
-        custody.deny(first, revoke = true)
-        settle { custody.removals.size == 1 }
+        settle { custody.requests.size == 1 && custody.removals.size == 1 }
+        pending = null
+        custody.denyHostUnlock("host-a", first)
 
         now += 1_000
         store.failWrites = true
@@ -1032,8 +1059,8 @@ class MobileCustodyTest {
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
         settle { custody.requests.size == 1 }
         assertEquals(3, store.reads)
-        assertEquals("the failed removal is still offered", listOf("host-a"), custody.removals.map { it.host })
-        custody.approve(second)
+        assertEquals("the removal is still offered", listOf("host-a"), custody.removals.map { it.host })
+        custody.unlock()
         settle { linkSent.size == 2 }
         assertTrue(linkSent[1].third is UnlockAnswerBody.Grant)
         assertTrue("the release was stored", store.saved().toString().contains("released_at"))
@@ -1051,7 +1078,7 @@ class MobileCustodyTest {
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         settle { custody.requests.size == 1 }
         identityLock.lock()
-        custody.approve(first)
+        custody.unlock()
         repeat(50) { yield() }
         custody.linkLost("host-a", "link-1")
         identityLock.unlock()
@@ -1077,7 +1104,7 @@ class MobileCustodyTest {
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         settle { custody.requests.size == 1 }
 
-        custody.deny(first)
+        custody.denyHostUnlock("host-a", first)
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         assertEquals("a resend gets the same answer", listOf("owner_denied", "owner_denied"), (0..1).map { linkJSON(it).getString("code") })
         advance(MobileUnlockCustodian.MEMORY_MS - 1)
@@ -1138,21 +1165,6 @@ class MobileCustodyTest {
         flow.result(first, UnlockOutcome.ENDED, "host-a")
         assertFalse(flow.isPrompting(first))
         assertEquals(1, withdrawn)
-    }
-
-    @Test fun flutterIsHandedAtMostSixtyFourRequestsInLineOrder() = runBlocking<Unit> {
-        val custody = subject()
-        // Eight open unlocks per link.
-        val ids = List(MobileCustody.MAXIMUM_PRESENTED + 1) { UUID.randomUUID().toString() }
-        ids.forEachIndexed { index, id ->
-            custody.linkUp("host-a", "link-${index / 8}")
-            custody.linkRequest("host-a", "link-${index / 8}", request("for-epoch-2", id))
-        }
-        settle { custody.requests.size == ids.size }
-        @Suppress("UNCHECKED_CAST")
-        val shown = custody.presentation()["unlockRequests"] as List<Map<String, Any>>
-        assertEquals(64, shown.size)
-        assertEquals(custody.requests.take(64).map { it.prompt.unlockId }, shown.map { it["id"] })
     }
 
     // The link's messages

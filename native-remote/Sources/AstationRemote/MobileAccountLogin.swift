@@ -275,15 +275,21 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         return device
     }
 
-    /// Station's host presence for the signed-in owner's `genesis` list, read with this sign-in.
-    public func hostPresence(genesis: String, changed: @escaping @MainActor () -> Void) throws -> RemoteHostPresence {
+    /// Station's host presence for the signed-in owner's `genesis` list, read with this sign-in. `copied`: the hosts
+    /// it sees a second copy of.
+    public func hostPresence(genesis: String, copied: @escaping @MainActor (Set<String>) -> Void = { _ in },
+        changed: @escaping @MainActor () -> Void) throws -> RemoteHostPresence {
         guard let owner = subject else { throw AccountLoginError.signInRequired }
         let epoch = generation
         let http = try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
-        return RemoteHostPresence(read: { try await http.hostPresence(genesisHash: genesis).connected }, changed: changed)
+        return RemoteHostPresence(read: {
+            let presence = try await http.hostPresence(genesisHash: genesis)
+            copied(presence.copies)
+            return presence.connected
+        }, changed: changed)
     }
 
     public func integrationPortal(for owner: String) throws -> PortalIntegrationHTTP? {

@@ -731,7 +731,9 @@ class PreviewGateway implements AstationGateway {
 
   /// More paired hosts, after Genie and Studio.
   List<HostSummary> extraHosts = const [];
-  List<UnlockRequest> unlockRequests = const [];
+
+  /// Moves when the phone says a host's lock may have changed.
+  int lockRevision = 0;
   List<HostRemovalOffer> hostRemovals = const [];
   List<CustodyNotice> custodyNotices = const [];
 
@@ -811,6 +813,7 @@ class PreviewGateway implements AstationGateway {
               name: 'Studio',
               platform: 'macOS',
               status: HostStatus.offline,
+              trustGeneration: 1,
             ),
             ...extraHosts,
           ],
@@ -945,7 +948,7 @@ class PreviewGateway implements AstationGateway {
                 ),
           ],
     rules: signedIn ? List.unmodifiable(rules) : const [],
-    unlockRequests: signedIn ? unlockRequests : const [],
+    lockRevision: lockRevision,
     hostRemovals: signedIn ? hostRemovals : const [],
     custodyNotices: signedIn ? custodyNotices : const [],
   );
@@ -1158,18 +1161,6 @@ class PreviewGateway implements AstationGateway {
     'Recovery decisions require the enrolled manager.',
   );
   final custodyCalls = <String>[];
-  @override
-  Future<void> approveUnlock(String context, String id) async =>
-      custodyCalls.add('approve $id');
-  @override
-  Future<void> releaseOldKey(String context, String id) async =>
-      custodyCalls.add('releaseOldKey $id');
-  @override
-  Future<void> denyUnlock(
-    String context,
-    String id, {
-    bool revoke = false,
-  }) async => custodyCalls.add('${revoke ? 'denyAndRevoke' : 'deny'} $id');
   @override
   Future<void> retryHostRemoval(String context, String host) async =>
       custodyCalls.add('retry $host');

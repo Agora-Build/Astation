@@ -384,7 +384,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     presence?.poller.stop()
     presence = nil
-    guard let poller = try? login.hostPresence(genesis: genesis, changed: { [weak self] in
+    guard let poller = try? login.hostPresence(genesis: genesis, copied: { [weak self] hosts in
+      guard let self, let custody, custodyApplicant() != nil else { return }
+      Task { await custody.secondCopies(hosts, genesis: genesis) }
+    }, changed: { [weak self] in
       guard let self else { return }
       revision += 1
       sink?(snapshot())
@@ -404,7 +407,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func custodyPresentation() -> [String: Any] {
-    guard let custody, custodyApplicant() != nil else { return ["unlockRequests": [], "hostRemovals": [], "custodyNotices": []] }
+    guard let custody, custodyApplicant() != nil else { return ["lockRevision": 0, "hostRemovals": [], "custodyNotices": []] }
     return custody.presentation()
   }
 
@@ -636,8 +639,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       authenticate: { [weak self] reason in
         guard let self else { return false }
         let generation = homeGeneration
-        return await confirmManagerAction(reason.prefix(1).uppercased() + reason.dropFirst() + ".",
-          current: { [weak self] in self?.homeGeneration == generation })
+        return await confirmManagerAction(reason, current: { [weak self] in self?.homeGeneration == generation })
+      },
+      releaseOldKey: { [weak self] host, stale in await self?.confirmOldKey(host, stale) ?? false },
+      inFront: { UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable },
+      sendLock: { [weak self] host, lock in
+        if let agents = self?.agents, agents.host.atem_device_id == host { agents.sendHostLock(lock) }
       },
       revoke: { [weak self] host, trust in
         let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
@@ -661,6 +668,59 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private static func custodyApplicant(_ bridge: MobileWorkspaceBridge?) throws -> RemotePhoneEnrollment {
     guard let applicant = bridge?.custodyApplicant() else { throw RemoteDeviceEnrollmentError.wrongContext }
     return applicant
+  }
+
+  /// The separate confirmation of a key copy older than 7 days, after the owner's check.
+  private func confirmOldKey(_ host: String, _ stale: UnlockStaleKey) async -> Bool {
+    let generation = homeGeneration, deadline = ContinuousClock.now + .seconds(2)
+    // The app is in front again a moment after the system's own check goes.
+    while foregroundPresenter() == nil, homeGeneration == generation, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    guard homeGeneration == generation, let presenter = foregroundPresenter() else { return false }
+    let released = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
+      let alert = UIAlertController(title: "Unlock \(host)?", message: stale.text, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.resume(returning: false) })
+      alert.addAction(UIAlertAction(title: "Release Old Key", style: .default) { _ in answer.resume(returning: true) })
+      presenter.present(alert, animated: true)
+    }
+    return released && homeGeneration == generation
+  }
+
+  /// A host's lock, on its page.
+  private func hostLock(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
+          let custody, let applicant = custodyApplicant(), (try? applicant.trustedDevices()) != nil,
+          let host = args["host"] as? String, let log = try? applicant.localMembership(), log.host(hostId: host) != nil,
+          UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable else {
+      reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+    }
+    let generation = homeGeneration
+    Task {
+      do {
+        switch method {
+        case "hostLock": reply(try await custody.hostLock(host)); return
+        // End Now is a lock by hand: no call ends one session's unlock alone.
+        case "lockHost", "endHostSessions": try await custody.lockHost(host)
+        case "unlockHost":
+          guard !(args["session"] is String), let reason = args["reason"] as? String else {
+            throw RemotePhoneCustody.LockRefused.unsupported
+          }
+          try await custody.unlockHost(host, reason: reason)
+        case "denyHostUnlock": try custody.denyHostUnlock(host, args["request"] as? String ?? "")
+        default:
+          try await custody.setAutomaticUnlock(host, args["on"] as? Bool == true) { [weak self] in
+            guard let self, let reason = args["reason"] as? String else { return false }
+            return await confirmManagerAction(reason, current: { [weak self] in self?.homeGeneration == generation })
+          }
+        }
+        reply(nil)
+      } catch {
+        let refused = error as? RemotePhoneCustody.LockRefused
+        reply(FlutterError(code: refused?.rawValue ?? "lock_unchanged",
+          message: refused?.errorDescription ?? "The lock wasn’t changed. Try again.", details: nil))
+      }
+    }
   }
 
   /// One routine owner confirmation covers this phone's unlock and agent channels for five minutes.
@@ -1275,17 +1335,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               : away ? "Paused while Astation is in the background." : Self.verifierFailureText(error), details: nil))
         }
       }
-    case "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice":
+    case "hostLock", "lockHost", "unlockHost", "denyHostUnlock", "endHostSessions", "setAutomaticUnlock":
+      hostLock(call.method, args, reply: reply)
+    case "dismissCustodyNotice":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
             let id = args["id"] as? String, id.utf8.count <= 64 else {
         reply(FlutterError(code: "context_changed", message: "This request has ended.", details: nil)); return
       }
-      switch call.method {
-      case "approveUnlock": Task { await custody.approve(id); reply(nil) }; return
-      case "releaseOldKey": custody.releaseOldKey(id)
-      case "denyUnlock": custody.deny(id, revoke: args["revoke"] as? Bool == true)
-      default: custody.dismissNotice(id)
-      }
+      custody.dismissNotice(id)
       reply(nil)
     case "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
@@ -1517,6 +1574,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
         }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
+        workspace.credReported = { [weak self] json in self?.custody?.credReported(json, host: host.atem_device_id) }
         agents = workspace
         agentApplicant = applicant
         publish()
