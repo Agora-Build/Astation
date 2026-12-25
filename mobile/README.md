@@ -99,11 +99,12 @@ confirmation**. Refresh Integrations to check whether Portal still lists it.
 
 For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
 HTTPS Station origin when launching the iPhone dev app or building the Android
-debug app. Review the listed hosts, servers, service keys and device processes
-before confirming. Each previously reviewed Station must be reachable and
-authorized on the phone. Ordinary view and prompt grants use the standard
-device confirmation. Live grouped consent and approval on physical phones still
-need verification.
+debug app. For a grant that lets an integration start agents or send messages,
+the phone connects to the hosts you chose and checks that every host and every
+other device on the account, and the Station, can read the change. It then asks
+you to confirm, or names the device that hasn't answered. Ordinary view and prompt
+grants use the standard device confirmation. Approval of a delegated grant on
+physical phones still needs verification.
 
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
@@ -177,8 +178,7 @@ tap **Accept manager access** and accept within five minutes. Keep the offer scr
 until it says **Manager added**. Until the offer ends, the device's row says it's
 waiting to be accepted and this phone makes no other device-list change;
 **Withdraw offer** ends it. Saving another choice for a manager
-removes manager access after you confirm. Each save is one signed change, so a
-manager goes to **Can control agents** first and then to **View only**.
+removes manager access after you confirm.
 
 A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
@@ -187,8 +187,8 @@ opened and every ten seconds while it is in front. Until the keys arrive,
 sends them when it approves, and again when its **Review Manager Requests**
 opens. The first time, outside that screen, the phone asks for Face ID, a
 fingerprint or the passcode by itself, once each time the app is opened.
-To revoke the device's access entirely, tap the device, choose **Remove device**
-and confirm on the managing phone. Each Atem enforces removal when it
+To revoke the device's access entirely, tap the device, choose **Remove device**,
+then **Remove with Face ID** or **Remove with fingerprint**, and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired

@@ -3,8 +3,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart'
-    show ManagerGateway, controllerOf, launch, openSecurity;
+import 'open_target_test.dart' show ManagerGateway, launch, openSecurity;
 
 /// A manager phone that offers manager access, or (without [managesList]) a
 /// phone a manager offered it to.
@@ -96,10 +95,9 @@ class OfferGateway extends ManagerGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) async => calls.add('role ${role.name} $allow');
+    TrustedDevice device, {
+    required bool control,
+  }) async => calls.add('control $control');
 }
 
 const device = 'phone-device-1';
@@ -489,6 +487,9 @@ void main() {
     }
     await tester.tap(find.byKey(const ValueKey('remove-device')));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Withdraw the offer or wait'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('sheet-save')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Withdraw the offer or wait'), findsOneWidget);
     expect(gateway.calls, isEmpty);
     await tester.tap(find.byKey(const ValueKey('sheet-cancel')));
@@ -531,24 +532,12 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('control still changes directly and manage never does', (
-    tester,
-  ) async {
+  testWidgets('control still changes directly', (tester) async {
     final gateway = OfferGateway();
     await launch(tester, gateway, 'account');
     await openDevice(tester);
     await saveAccess(tester, 'View only');
-    expect(gateway.calls, ['role control false']);
-    await tester.pumpAndSettle(const Duration(seconds: 3));
-    final controller = controllerOf(tester);
-    final state = controller.snapshot!;
-    await controller.changeDeviceRole(
-      state,
-      state.trustedDevices.single,
-      TrustedDeviceRole.manage,
-      true,
-    );
-    expect(gateway.calls, ['role control false']);
+    expect(gateway.calls, ['control false']);
     await gateway.dispose();
   });
 

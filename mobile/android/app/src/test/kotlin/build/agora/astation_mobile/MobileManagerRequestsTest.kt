@@ -610,6 +610,24 @@ class MobileManagerRequestsTest {
         assertFalse("a saved entry that drops control", promotion.matches(entry("manage", "view"), true))
     }
 
+    @Test fun anAccessChangeSetsEveryRoleAtOnceAndNeverManage() {
+        fun entry(vararg roles: String, device: String = "tablet") =
+            JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(roles.toList()))
+        fun row(vararg roles: String) = MobileTrustedDevice(genesis, head, "tablet", roles.toList())
+        for (manager in listOf(row("control", "manage", "view"), row("manage", "view"))) {
+            assertTrue(manager.matches(entry("view"), false))
+            assertTrue(manager.matches(entry("control", "view"), true))
+            assertFalse(manager.matches(entry("control", "view"), false))
+            for (allow in listOf(true, false)) for (roles in listOf(arrayOf("control", "manage", "view"), arrayOf("manage", "view")))
+                assertFalse("manage stays only by leaving the device alone", manager.matches(entry(*roles), allow))
+        }
+        assertTrue(row("control", "view").matches(entry("view"), false))
+        assertTrue(row("view").matches(entry("control", "view"), true))
+        assertFalse("nothing changes", row("control", "view").matches(entry("control", "view"), true))
+        assertFalse("nothing changes", row("view").matches(entry("view"), false))
+        assertFalse(row("control", "view").matches(entry("view", device = "laptop"), false))
+    }
+
     private val pendingId = requestId(0x5a)
     private val pending = MobileManagerPendingPromotion(pendingId, "phone-a", "Ana's Phone")
 

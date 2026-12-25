@@ -1,15 +1,11 @@
 import AtemClient
 import Foundation
 
-public struct RemotePhoneHostVerifier {
-    public let host: String
-    public let inventory: VerifierInventory?
-}
-
-/// A phone answers for its own SDK process. The manager separately reviews the full verifier roster.
+/// A phone answers other devices' checks for its own app, while it is in the foreground and enrolled
+/// (designs/projects §5.2).
 @MainActor
 public final class RemotePhoneVerifierCheck {
-    public nonisolated static let slot = "phone"
+    public nonisolated static let slot = RemoteDeviceCheck.slot
     public let id = UUID().uuidString
     public let member: String
     public let process = verifierReportProcess()

@@ -52,14 +52,15 @@ public final class RemoteRelayClient {
         }
     }
 
-    public func connect(identity: ClientIdentity, log: MembershipLog,
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
+    public func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck? = nil,
                         sign: @escaping (SignRequest) async throws -> Data) throws {
         guard !started else { throw RemoteChannelError.alreadyStarted }
         started = true
         connected = true
         socket.resume()
         do {
-            channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
+            channel = try router.open(hostID: hostID, identity: identity, log: log, deviceCheck: deviceCheck, sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
                     self.operationReply?(event)
@@ -118,33 +119,10 @@ public final class RemoteRelayClient {
         return (try? channel.perform(.message(RemoteHostLocks.message(id: UUID().uuidString.lowercased(), lock: lock)))) != nil
     }
 
-    func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
+    /// The host's welcome while it stands for `member` at `log`'s head.
+    func welcome(for member: String, in log: MembershipLog) -> WelcomeInfo? {
         guard connected else { return nil }
-        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)
-    }
-
-    func hasAuthenticatedWelcome(member: String, log: MembershipLog) -> Bool {
-        connected && channel?.authenticatedWelcome(hostID: hostID, member: member, log: log) != nil
-    }
-
-    func messagingSetting() async throws -> String {
-        guard let reports = channel?.advertises("host.senders.status"), let sends = channel?.advertises("host.senders") else {
-            throw RemoteChannelError.staleLink
-        }
-        guard reports else { return sends ? "advertised" : "unavailable" }
-        let setting: String = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
-            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
-            guard ["enabled", "paused", "disabled"].contains(state) else { throw RemotePhoneMessagingError.unavailable }
-            return state
-        }
-        guard channel?.advertises("host.senders.status") == true else { throw RemoteChannelError.staleLink }
-        return setting
-    }
-
-    func requireMessagingEnabled() async throws {
-        guard channel?.advertises("host.senders") == true, try await messagingSetting() == "enabled" else {
-            throw RemotePhoneMessagingError.unavailable
-        }
+        return channel?.authenticatedWelcome(hostID: hostID, member: member, log: log)
     }
 
     /// The host's messaging key, asked over this verified channel. A host has no messaging setting to ask about
@@ -204,5 +182,5 @@ public final class RemoteRelayClient {
 
 enum RemotePhoneMessagingError: LocalizedError {
     case unavailable
-    var errorDescription: String? { "Check that the selected Atem is online and has host messaging enabled." }
+    var errorDescription: String? { "Check that the selected Atem is online, then try again." }
 }

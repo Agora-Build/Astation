@@ -219,12 +219,11 @@ private final class SigningPhoneFixture {
             readServiceReceipt: { nil }, writeServiceReceipt: { _ in }, archiveSupersededHostEntry: { _ in })
     }
 
-    /// `checked`: the device check passed, standing in for its collection.
-    func publish(_ change: RemotePhoneMemberDecision, checked: Bool = true) async throws {
+    /// `deviceCheck` stands in for the device check: one that passes when left out, none for nil.
+    func publish(_ change: RemotePhoneMemberDecision, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck? = { _, _ in { _ in } },
+        reusing confirmation: HostClock? = nil) async throws {
         try await publisher.publish(head: log.head().hash, decision: change, verified: { [self] in log.snapshot() },
-            check: {}, collect: checked ? { _, _ in
-                RemoteHostMembershipEvidence(check: { _, _ in }, refresh: { _ in { _, _ in } })
-            } : nil, confirm: { [self] _ in asked += 1; return true })
+            check: {}, deviceCheck: deviceCheck, reusing: confirmation, confirm: { [self] _ in asked += 1; return true })
     }
 }
 
@@ -234,18 +233,18 @@ final class RemotePhoneProjectSigningTests: XCTestCase {
         let f = try SigningPhoneFixture()
         let key = try RemotePairingHostKey(fields: pairingTestBinding(channel: f.hostKey, account: f.log.accountId(),
             genesis: f.log.genesisHash(), host: "host-a", generation: 1))
-        try await f.publish(.hostKey(key), checked: false)
+        try await f.publish(.hostKey(key), deviceCheck: nil)
         XCTAssertEqual(f.log.hostEncKey(hostId: "host-a")?.current.key, try key.publicKey)
         XCTAssertTrue(RemoteMessagingProjectChange.eligible("host-a", in: f.log))
         do {
-            try await f.publish(.hostKey(key), checked: false)
+            try await f.publish(.hostKey(key), deviceCheck: nil)
             XCTFail("a host that has a key gets no second one from this phone")
         } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
 
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: ["host-a"], messaging: true,
             reposHash: hashA)
         do {
-            try await f.publish(.project(.set(project)), checked: false)
+            try await f.publish(.project(.set(project)), deviceCheck: nil)
             XCTFail("a project change waits for the device check")
         } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
         XCTAssertEqual(f.asked, 1, "the owner is asked only once the check passed")
@@ -266,6 +265,41 @@ final class RemotePhoneProjectSigningTests: XCTestCase {
         XCTAssertEqual(f.appended.count, 2)
         XCTAssertEqual(f.log.projects(), [project])
         XCTAssertNil(try f.publisher.pendingProject(in: f.log))
+    }
+
+    func testTheDeviceCheckRunsBeforeTheOwnerIsAskedAndHoldsAtTheSignature() async throws {
+        let f = try SigningPhoneFixture()
+        let change = RemotePhoneMemberDecision.project(.set(ProjectInfo(id: projectID, name: "Site", address: "site",
+            hosts: ["host-a"], messaging: false, reposHash: nil)))
+        var checks: [Int] = []
+        do {
+            try await f.publish(change, deviceCheck: { need, log in
+                XCTAssertEqual(need.action, "project_set")
+                XCTAssertEqual(log.head(), f.log.head())
+                checks.append(f.asked)
+                throw RemoteDeviceCheck.Blocker.hostSilent("host-a")
+            })
+            XCTFail("the check didn't pass")
+        } catch { XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .hostSilent("host-a")) }
+        XCTAssertEqual(checks, [0])
+        XCTAssertEqual(f.asked, 0)
+
+        checks = []
+        do {
+            try await f.publish(change, deviceCheck: { _, _ in
+                checks.append(f.asked)
+                return { _ in throw RemoteDeviceCheck.Blocker.station }
+            })
+            XCTFail("the check no longer holds at the signature")
+        } catch { XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .station) }
+        XCTAssertEqual(checks, [0, 1], "before the owner is asked, and again after")
+        XCTAssertTrue(f.appended.isEmpty)
+        XCTAssertNil(f.saved, "nothing was signed")
+
+        // The owner's confirmation of the same save, still inside its 25 seconds.
+        try await f.publish(change, reusing: f.list.now)
+        XCTAssertEqual(f.asked, 1)
+        XCTAssertEqual(f.appended.count, 1)
     }
 }
 
@@ -341,17 +375,57 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
     }
 
-    func testAPhonesSaveStopsAtAnOldReadAndThenAtTheDeviceCheck() async throws {
+    /// The Station's verifier routes, in front of the fixture's list. `manager-a`, the account's other device,
+    /// answers each challenge at once.
+    private final class VerifierStation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reports: [String: Data] = [:]
+        private var calls: [String] = []
+        private var refuses = true
+        var seen: [String] { lock.withLock { calls } }
+        /// It takes the round.
+        func open() { lock.withLock { refuses = false } }
+
+        @MainActor func install(_ f: RotatingPhoneFixture) {
+            let station = f.station, origin = f.origin, keys = f.list.manager, wall = f.list.now.wallMs
+            RecoveryHTTPStub.install(host: f.host) { [self] request in
+                let path = request.url!.pathComponents
+                guard path.contains(where: { $0.hasPrefix("verifier") }) else { return try station.answer(request) }
+                return try lock.withLock {
+                    let log = try station.log()
+                    calls.append((request.httpMethod ?? "") + " " + (path.last!.count == 43 ? "nonce" : path.last!))
+                    if refuses { return (503, Data()) }
+                    if path.last == "verifiers" {
+                        return (200, try JSONSerialization.data(withJSONObject: DeviceCheckTestSupport.verifiersReply(
+                            [verifierInventory()], log: log, origin: origin)))
+                    }
+                    if request.httpMethod == "GET" { return (200, reports[path.last!]!) }
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData(request)) as? [String: Any])
+                    let challenge = try canonicalJson(json: String(decoding: JSONSerialization.data(withJSONObject: body["challenge"]!), as: UTF8.self))
+                    let report = try DeviceCheckTestSupport.report(challenge, member: "manager-a", log: log, origin: origin,
+                        wall: wall, sign: keys.signRaw)
+                    let mailbox: ([Any]) throws -> Data = {
+                        try JSONSerialization.data(withJSONObject: ["challenge": body["challenge"]!, "expected": body["expected"]!, "reports": $0])
+                    }
+                    reports[try parseVerifierReportChallenge(challengeJson: challenge).nonce] =
+                        try mailbox([JSONSerialization.jsonObject(with: Data(report.utf8))])
+                    return (200, try mailbox([]))
+                }
+            }
+        }
+    }
+
+    func testAPhonesSaveStopsAtAnOldReadAndAtTheDeviceCheckAndThenAsksTheOwnerOnce() async throws {
         let f = try RotatingPhoneFixture()
         defer { f.close() }
-        let state = ReposStation(), phone = f.phone()
+        let state = ReposStation(), phone = f.phone(), verifiers = VerifierStation()
+        verifiers.install(f)
         _ = try await phone.activateManager(current: { true }) { _ in true }
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [], messaging: false, reposHash: nil)
-        var connections = 0, confirmations = 0
+        var confirmations = 0
         func save(_ revision: String) async throws {
             try await phone.setAccountProject(page(project, repos: repos.reversed()), revision: revision,
-                station: station(state), current: { true }, confirmConnections: { connections += 1; return true },
-                confirm: { confirmations += 1; return true })
+                station: station(state), current: { true }, confirm: { confirmations += 1; return true })
         }
 
         do {
@@ -360,17 +434,42 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         } catch { XCTAssertTrue(error is RemotePhoneProjectPage.Stale) }
         XCTAssertTrue(state.stored.isEmpty)
 
-        // The document is stored before the entry that names it. This account's devices and servers haven't
-        // confirmed that they read a project change, so nothing is asked of the owner and nothing is signed.
+        // The document is stored before the entry that names it. The Station doesn't take the round, so nothing
+        // is asked of the owner and nothing is signed.
         do {
             try await save(f.list.log.head().hash)
             XCTFail("the device check hasn't passed")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .invalidRoster) }
+        } catch { XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .station) }
+        XCTAssertEqual(verifiers.seen, ["POST verifier-reports"])
         XCTAssertEqual(state.stored.count, 1)
         let hash = try XCTUnwrap(state.stored.first), text = String(decoding: try XCTUnwrap(state.copy(hash)), as: UTF8.self)
         let document = try projectReposOpen(kid: f.key.kid, accountKey: f.key.k, projectId: projectID, text: text)
         XCTAssertEqual(try projectReposAccept(document: document, reposHash: hash, projectId: projectID).repos, repos)
-        XCTAssertEqual([connections, confirmations], [0, 0], "no host is paired, and no entry reached its signature")
+        XCTAssertEqual(confirmations, 0, "no entry reached its signature")
         XCTAssertTrue(f.station.appended.isEmpty)
+
+        // The account's other device answers at the first collection, and the Station answers for itself.
+        verifiers.open()
+        try await save(f.list.log.head().hash)
+        XCTAssertEqual(verifiers.seen.suffix(3), ["POST verifier-reports", "GET nonce", "GET verifiers"])
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(f.station.appended.count, 1)
+        var saved = try XCTUnwrap(f.station.log().project(projectId: projectID))
+        XCTAssertEqual(saved.name, "Site")
+        XCTAssertEqual(saved.reposHash, state.stored.last)
+
+        // Its answer is remembered: the next save asks only the Station, and the app's own round asks no one.
+        let calls = verifiers.seen.count
+        let renamed = ProjectInfo(id: projectID, name: "Lab", address: "lab", hosts: [], messaging: false, reposHash: nil)
+        try await phone.setAccountProject(page(renamed, repos: []), revision: f.station.log().head().hash,
+            station: station(state), current: { true }, confirm: { confirmations += 1; return true })
+        saved = try XCTUnwrap(f.station.log().project(projectId: projectID))
+        XCTAssertEqual(saved.name, "Lab")
+        XCTAssertEqual(verifiers.seen.dropFirst(calls), ["GET verifiers"])
+        XCTAssertEqual(confirmations, 2)
+        let run = try await phone.beginVerifierCheck(current: { true })
+        XCTAssertEqual(run.member, f.phoneID)
+        await phone.deviceRound?.value
+        XCTAssertEqual(verifiers.seen.count, calls + 1)
     }
 }

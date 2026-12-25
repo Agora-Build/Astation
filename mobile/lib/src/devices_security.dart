@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'account_widgets.dart';
@@ -29,17 +28,6 @@ enum _Access {
       : device.roles.contains('control')
       ? control
       : view;
-
-  /// The one signed change that gives [device] this access, or null when it
-  /// would take two. Manager access is offered instead.
-  TrustedDeviceRole? changeFor(TrustedDevice device) {
-    final changed = TrustedDeviceRole.values.where(
-      (role) =>
-          device.roles.contains(role.name) !=
-          (this == control && role == TrustedDeviceRole.control),
-    );
-    return this != manager && changed.length == 1 ? changed.single : null;
-  }
 }
 
 /// What Station said of [device], or null when it said nothing.
@@ -395,40 +383,64 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     TrustedDevice device,
   ) async {
     final name = _nameOf(device);
-    var saved = '';
-    var offering = false;
-    final done = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => _DeviceSheet(
+    late VoidCallback next;
+    final done = await _openSheet(
+      _DeviceSheet(
         device: device,
         name: name,
         onSave: (access) => _change(state, device, () async {
-          final change = access.changeFor(device);
-          if (change == null) {
-            offering = true;
+          if (access == _Access.manager) {
+            next = () => _openManagerOffer(state, device.device, device);
             return null;
           }
-          saved = '$name: ${access.label.toLowerCase()}.';
+          next = () => showNote(
+            context,
+            '$name: ${access.label.toLowerCase()}.',
+            below: _title,
+          );
           return controller.changeDeviceRole(
             state,
             device,
-            change,
-            !device.roles.contains(change.name),
+            control: access == _Access.control,
           );
         }),
-        onRemove: () => _change(state, device, () {
-          saved = '$name removed.';
-          return controller.removeTrustedDevice(state, device);
-        }),
+        onRemove: () => next = () => _removeDevice(state, device),
       ),
     );
-    if (done != true || !mounted) return;
-    offering
-        ? _openManagerOffer(state, device.device, device)
-        : showNote(context, saved, below: _title);
+    if (done && mounted) next();
   }
+
+  Future<void> _removeDevice(
+    WorkspaceSnapshot state,
+    TrustedDevice device,
+  ) async {
+    final name = _nameOf(device);
+    final removed = await _openSheet(
+      ConfirmSheet(
+        title: 'Remove $name?',
+        text: 'Use this when it’s lost, sold or no longer yours. You don’t need the device. It can no longer reach your agents or approve changes, and hosts refuse it as soon as they see the updated list. Your account key changes by itself.',
+        button: 'Remove with $deviceCheck',
+        destructive: true,
+        onSave: () => _change(
+          state,
+          device,
+          () => controller.removeTrustedDevice(state, device),
+        ),
+      ),
+    );
+    if (removed && mounted) {
+      showNote(context, '$name removed.', below: _title);
+    }
+  }
+
+  Future<bool> _openSheet(Widget sheet) async =>
+      await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => sheet,
+      ) ??
+      false;
 
   /// Null once [change] is done, else why not.
   Future<String?> _change(
@@ -637,14 +649,12 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
             wrap: true,
             trailing: const AccountPill('Always'),
           ),
-          // The iPhone doesn't run the check by itself yet.
-          if (defaultTargetPlatform == TargetPlatform.android)
-            const AccountRow(
-              title: 'Device checks',
-              sub: 'Run by themselves when a change is saved',
-              wrap: true,
-              trailing: AccountPill('On'),
-            ),
+          const AccountRow(
+            title: 'Device checks',
+            sub: 'Run by themselves when a change is saved',
+            wrap: true,
+            trailing: AccountPill('On'),
+          ),
         ] else
           AccountRow(
             title: 'Access',
@@ -694,7 +704,9 @@ class _DeviceSheet extends StatefulWidget {
   final TrustedDevice device;
   final String name;
   final Future<String?> Function(_Access) onSave;
-  final Future<String?> Function() onRemove;
+
+  /// The sheet closes, and the caller opens the one that removes the device.
+  final VoidCallback onRemove;
 
   @override
   State<_DeviceSheet> createState() => _DeviceSheetState();
@@ -720,7 +732,12 @@ class _DeviceSheetState extends State<_DeviceSheet> with SheetSaving {
       style: OutlinedButton.styleFrom(
         foregroundColor: Theme.of(context).colorScheme.error,
       ),
-      onPressed: saving ? null : () => run(widget.onRemove),
+      onPressed: saving
+          ? null
+          : () {
+              widget.onRemove();
+              Navigator.pop(context, true);
+            },
       child: const Text('Remove device'),
     ),
     children: [
@@ -731,21 +748,14 @@ class _DeviceSheetState extends State<_DeviceSheet> with SheetSaving {
         child: Column(
           children: [
             for (final access in _Access.values)
-              // One save is one signed change.
-              if (access == before ||
-                  access == _Access.manager ||
-                  access.changeFor(widget.device) != null)
-                RadioListTile<_Access>(
-                  key: ValueKey('access-${access.name}'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  value: access,
-                  title: Text(
-                    access.label,
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                  subtitle: Text(access.covers, style: smallText),
-                ),
+              RadioListTile<_Access>(
+                key: ValueKey('access-${access.name}'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: access,
+                title: Text(access.label, style: const TextStyle(fontSize: 14)),
+                subtitle: Text(access.covers, style: smallText),
+              ),
           ],
         ),
       ),

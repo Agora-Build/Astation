@@ -1965,12 +1965,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
             else "Decline recovery for ${row.device}?"
-        is MobileTrustedDevice -> when (row.changing) {
-            MobileTrustedDevice.Role.MANAGE -> if (allow) "Allow ${row.device} to manage devices and account access?"
-                else "Remove manager access from ${row.device}?"
-            MobileTrustedDevice.Role.CONTROL -> if (allow) "Allow ${row.device} to control agents and answer their approval requests?"
-                else "Remove ${row.device}'s permission to control agents and answer their approval requests?"
-        }
+        is MobileTrustedDevice -> if ("manage" in row.roles) "Remove manager access from ${row.device} and let it " +
+                (if (allow) "control agents and answer their approval requests?" else "only view agents?")
+            else if (allow) "Allow ${row.device} to control agents and answer their approval requests?"
+            else "Remove ${row.device}'s permission to control agents and answer their approval requests?"
     }
 
     private fun decideMembership(call: MethodCall, result: MethodChannel.Result) {
@@ -1994,13 +1992,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         } else {
             val trusted = trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
                 it.head == call.argument<String>("head") }
-            if (removing) trusted?.let(::MobileDeviceRemoval) else {
-                // Manage is granted only through an offer the device accepts.
-                MobileTrustedDevice.Role.entries.find { it.wire == call.argument<String>("role") }?.let { role ->
-                    trusted?.takeIf { (role.wire in it.roles) != allow && (role != MobileTrustedDevice.Role.MANAGE || allow == false) }
-                        ?.copy(changing = role)
-                }
-            }
+            if (removing) trusted?.let(::MobileDeviceRemoval) else trusted
         }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
@@ -2022,7 +2014,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 // A removal or a demotion makes the key change at once, by rule.
                 val rotates = row is MobileHostRemoval || row is MobileDeviceRemoval ||
-                    (row is MobileTrustedDevice && row.changing == MobileTrustedDevice.Role.MANAGE && allow == false)
+                    (row is MobileTrustedDevice && "manage" in row.roles)
                 if (rotates) accountScope.launch { rotateKeysByRule(refresh = true) }
                 if (current()) {
                     if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }

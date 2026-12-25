@@ -531,7 +531,7 @@ public final class RemoteAppleDeviceIdentity {
     @MainActor
     func signMemberDecision(_ decision: RemotePhoneMemberDecision, signedAt: UInt64, confirmed: HostClock,
         now: () -> HostClock, log: MembershipLog, expected: String,
-        authorize: RemoteHostMembershipEvidence.Check?, check: () throws -> Void) throws -> AppKeyProvider {
+        authorize: ((MembershipLog) throws -> Void)?, check: () throws -> Void) throws -> AppKeyProvider {
         try checkStorage()
         let manager = publicIdentity
         let body = try decision.body(in: log, manager: manager.deviceID, signedAt: signedAt, now: now())
@@ -540,7 +540,7 @@ public final class RemoteAppleDeviceIdentity {
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager.deviceID)
         if try membershipRequiredVersion(bodyJson: body) != nil {
             guard let authorize else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-            try authorize(request, log)
+            try authorize(log)
         }
         try check()
         let time = now()

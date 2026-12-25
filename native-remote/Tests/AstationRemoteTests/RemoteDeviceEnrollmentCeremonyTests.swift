@@ -205,7 +205,7 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         XCTAssertEqual(enrolled?.deviceID, signed.deviceID)
         XCTAssertFalse(phone.wasRemoved())
         XCTAssertThrowsError(try phone.forgetRemovedDevice(), "an active phone keeps its identity")
-        XCTAssertThrowsError(try phone.otherVerifierStations(in: log)) {
+        XCTAssertThrowsError(try phone.pendingIntegration(in: [])) {
             XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .notManager)
             XCTAssertTrue($0.localizedDescription.contains("Recovery Kit"))
         }

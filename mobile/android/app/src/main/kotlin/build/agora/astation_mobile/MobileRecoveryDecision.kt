@@ -41,19 +41,21 @@ internal sealed interface MobileDeviceReview : MobileMemberReview {
     val device: String
 }
 
+/**
+ * `set_roles` leaving a device viewing agents, and with `allow` controlling them. It takes manage away: that is granted
+ * only through an offer the device accepts, or its own approved request.
+ */
 internal data class MobileTrustedDevice(override val genesis: String, override val head: String,
-    override val device: String, val roles: List<String>, val changing: Role = Role.MANAGE) : MobileDeviceReview {
-    enum class Role(val wire: String) { CONTROL("control"), MANAGE("manage") }
-
+    override val device: String, val roles: List<String>) : MobileDeviceReview {
     override val purpose = SigningPurpose.ROLES
 
     fun presentation(station: MobileStationDevice? = null): Map<String, Any> =
         mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles) + listOfNotNull(
             station?.name?.let { "name" to it }, station?.let { "online" to it.online }, station?.lastSeen?.let { "lastSeen" to it })
 
-    private fun changedRoles(allow: Boolean) = if (allow) (roles + changing.wire).sorted() else roles - changing.wire
+    private fun changedRoles(allow: Boolean) = if (allow) listOf("control", "view") else listOf("view")
 
-    override fun matches(fields: JSONObject, allow: Boolean) = (changing.wire in roles) != allow && fields.optString("action") == "set_roles" &&
+    override fun matches(fields: JSONObject, allow: Boolean) = changedRoles(allow) != roles && fields.optString("action") == "set_roles" &&
         fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == changedRoles(allow)
 
     fun requireCurrent(list: MembershipLog, manager: String) {
@@ -66,8 +68,7 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         requireCurrent(list, manager)
-        // Manage is granted only through an offer the device accepts, or its own approved request.
-        require((changing.wire in roles) != allow && (changing != Role.MANAGE || !allow))
+        require(changedRoles(allow) != roles)
         val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(changedRoles(allow)))
         return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }

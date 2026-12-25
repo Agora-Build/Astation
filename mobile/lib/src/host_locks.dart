@@ -725,70 +725,35 @@ Future<void> showRemoveHost(
 }) async {
   // The page can be gone by the time a request's sheet closes.
   if (!context.mounted) return;
-  await showModalBottomSheet<bool>(
+  final name = hostTitle(host, reviewed.hosts);
+  String? failure;
+  final done = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _RemoveSheet(
-      controller: controller,
-      reviewed: reviewed,
-      host: host,
-      noteBelow: below,
+    builder: (_) => ConfirmSheet(
+      title: 'Remove $name?',
+      text: HostLockPage.removeText,
+      button: 'Remove with $deviceCheck',
+      destructive: true,
+      onSave: () async {
+        if (controller.busy) return WorkspaceController.notNow;
+        failure = controller.canReviewPairedHost(reviewed, host)
+            ? await controller.removeHost(reviewed, host)
+            : changedElsewhere;
+        // It stays on the sheet while the host is there to try again on.
+        return failure == changedElsewhere || controller.host(host.id) == null
+            ? null
+            : failure;
+      },
     ),
   );
-}
-
-/// "Remove Truck?"
-class _RemoveSheet extends StatefulWidget {
-  const _RemoveSheet({
-    required this.controller,
-    required this.reviewed,
-    required this.host,
-    required this.noteBelow,
-  });
-  final WorkspaceController controller;
-  final WorkspaceSnapshot reviewed;
-  final HostSummary host;
-  final GlobalKey? noteBelow;
-
-  @override
-  State<_RemoveSheet> createState() => _RemoveSheetState();
-}
-
-class _RemoveSheetState extends State<_RemoveSheet> with SheetSaving {
-  late final name = hostTitle(widget.host, widget.reviewed.hosts);
-
-  Future<String?> _remove() async {
-    final controller = widget.controller, host = widget.host;
-    if (controller.busy) return WorkspaceController.notNow;
-    final failure = controller.canReviewPairedHost(widget.reviewed, host)
-        ? await controller.removeHost(widget.reviewed, host)
-        : changedElsewhere;
-    // It stays on the sheet while the host is there to try again on.
-    if (failure != null &&
-        failure != changedElsewhere &&
-        controller.host(host.id) != null) {
-      return failure;
-    }
-    if (mounted) {
-      showNote(
-        context,
-        failure ?? '$name removed.',
-        problem: failure != null,
-        below: widget.noteBelow,
-      );
-    }
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) => AccountSheet(
-    title: 'Remove $name?',
-    text: HostLockPage.removeText,
-    problem: problem,
-    button: 'Remove with $deviceCheck',
-    destructive: true,
-    onSave: saving ? null : () => run(_remove),
+  if (done != true || !context.mounted) return;
+  showNote(
+    context,
+    failure ?? '$name removed.',
+    problem: failure != null,
+    below: below,
   );
 }
 
