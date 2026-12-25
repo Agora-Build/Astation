@@ -3166,21 +3166,29 @@ async fn handle_ws(
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
-                                // Beside the publication, never in front of it: a caller that sees the
-                                // binding may open a channel at once.
+                                // A caller that sees the binding may open a channel at once, and a
+                                // candidate takes none: the link is recorded beside the publication, and
+                                // the role is set as soon as the route is published, not after the record.
                                 let (_, exposed) = tokio::join!(
                                     recovery.record_host_link(&binding, permit.ip()),
-                                    hub.publish_host_route(&binding, Some(disposition["verdict"].to_string())),
+                                    async {
+                                        let exposed = hub
+                                            .publish_host_route(&binding, Some(disposition["verdict"].to_string()))
+                                            .await;
+                                        if let Some(Ok(AtemJoin::Joined { .. })) = &exposed {
+                                            if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
+                                            local.set_role(
+                                                &connection_id,
+                                                SocketRole::Atem {
+                                                    atem_id: atem_id.clone(),
+                                                },
+                                            );
+                                        }
+                                        exposed
+                                    },
                                 );
                                 if let Some(Ok(AtemJoin::Joined { owner, .. })) = exposed {
-                                    if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
                                     carrier_a = true;
-                                    local.set_role(
-                                        &connection_id,
-                                        SocketRole::Atem {
-                                            atem_id: atem_id.clone(),
-                                        },
-                                    );
                                     hub.room_changed(&code).await;
                                     if !hub.delegated_heads(&binding).await {
                                         local.close_with(&connection_id, CLOSE_TRY_AGAIN, "Station synchronization unavailable");
