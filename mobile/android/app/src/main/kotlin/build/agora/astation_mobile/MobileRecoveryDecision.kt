@@ -4,9 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.HostClock
-import uniffi.atem_client_ffi.HostSenderStateInfo
-import uniffi.atem_client_ffi.hostSenderReadmitAction
-import uniffi.atem_client_ffi.hostSenderRevokeAction
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.SigningPurpose
@@ -186,49 +183,7 @@ internal data class MobileRecoveryRequest(override val genesis: String, override
     }
 }
 
-internal data class MobileHostSenderReview(override val genesis: String, override val head: String,
-    override val device: String, val interrupt: Boolean) : MobileDeviceReview {
-    override val purpose = SigningPurpose.HOST_SENDER
-
-    override fun matches(fields: JSONObject, allow: Boolean) = fields.opt("host_id") == device &&
-        if (allow) !interrupt && fields.opt("action") == "host_sender_readmit"
-        else fields.opt("action") == "host_sender_revoke" && fields.opt("interrupt_running") == interrupt
-
-    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
-        val signer = requireNotNull(list.member(manager))
-        require(list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
-            signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles)
-        val state = requireNotNull(list.hostSenderState(device))
-        val action = if (allow) {
-            require(!interrupt && state is HostSenderStateInfo.Revoked)
-            hostSenderReadmitAction(device, stamp)
-        } else {
-            require(state is HostSenderStateInfo.Authorized)
-            hostSenderRevokeAction(device, interrupt, stamp)
-        }
-        return list.draftEntry(manager, stamp, action).also {
-            require(requireNotNull(membershipRequiredVersion(it)).action == JSONObject(action).getString("action"))
-        }
-    }
-}
-
 internal object MobileDecisionJournal {
-    fun hostChange(request: AppendRequest, state: JSONObject): Map<String, String?>? {
-        val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
-        val action = when (fields.getString("action")) {
-            "host_sender_revoke" -> if (fields.getBoolean("interrupt_running")) "revokeAndInterrupt" else "revoke"
-            "host_sender_readmit" -> "readmit"
-            "host_enc_key" -> when {
-                fields.opt("retire_previous") == true -> "rotateAndRetire"
-                state.has("key_rotation_from") -> "rotateKey"
-                else -> "confirmKey"
-            }
-            else -> return null
-        }
-        val keyID = if (fields.getString("action") == "host_enc_key") uniffi.atem_client_ffi.encKid(MobileHostMessagingKey.fields(fields).publicKey) else null
-        return mapOf("entryHash" to request.entryHash, "host" to fields.getString("host_id"), "action" to action, "keyId" to keyID)
-    }
-
     // Both operations use the existing slot so a lost append cannot produce a sibling signature.
     fun contains(log: MembershipLog, request: AppendRequest): Boolean {
         val entries = log.entries()
@@ -242,7 +197,6 @@ internal object MobileDecisionJournal {
     fun reconcile(state: JSONObject, log: MembershipLog, request: AppendRequest): Boolean {
         val included = contains(log, request)
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
-        val action = fields.getString("action")
         var satisfied = included
         val removal = MobileServiceRemoval.saved(state)
         if (removal != null && !included) {
@@ -253,24 +207,6 @@ internal object MobileDecisionJournal {
                 uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == removal.fingerprint
         }
         if (!included && MobileIntegrationApproval.saved(state)?.matches(fields, true) == true) state.remove("integration_approval")
-        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key", "project_set", "project_remove")) {
-            val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
-            state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
-            val sender = (fields.opt("host_id") as? String)?.let(log::hostSenderState)
-            satisfied = when (action) {
-                "project_set", "project_remove" -> false
-                "host_enc_key" -> {
-                    val key = MobileHostMessagingKey.fields(fields)
-                    val installed = log.hostEncKey(key.host)?.current
-                    !state.has("key_rotation_from") && installed?.hostTrustGen == key.generation && installed.key.alg == key.publicKey.alg &&
-                        installed.key.raw.contentEquals(key.publicKey.raw)
-                }
-                "host_sender_readmit" -> sender is HostSenderStateInfo.Authorized
-                else -> fields.get("interrupt_running") == false && sender is HostSenderStateInfo.Revoked
-            }
-        }
-        state.remove("project_decision_kind")
-        state.remove("key_rotation_from")
         state.remove("integration_removal")
         state.remove("recovery_decision")
         return satisfied
@@ -288,19 +224,10 @@ internal object MobileDecisionJournal {
             "add" -> require(MobileIntegrationApproval.saved(state)?.let {
                 it.genesis == log.genesisHash() && it.matches(body, true)
             } == true)
-            "project_set", "project_remove" -> MobileMessagingProject.fromSigned(log.genesisHash(), body.getString("prev_hash"),
-                state.getString("project_decision_kind"), body)
-            "host_enc_key" -> {
-                if (body.has("retire_previous")) require(body.get("retire_previous") == true && state.has("key_rotation_from"))
-                if (state.has("key_rotation_from")) require(Regex("[0-9a-f]{16}").matches(state.getString("key_rotation_from")))
-                MobileHostMessagingKey.fields(body)
-            }
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
             "remove_host" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")))
-            "host_sender_readmit", "host_sender_revoke" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")) &&
-                (body.getString("action") != "host_sender_revoke" || body.get("interrupt_running") is Boolean))
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
                 if (roles == listOf("service")) {
