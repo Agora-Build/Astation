@@ -851,7 +851,9 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         _ = NSApplication.shared
         func shown(_ window: NSWindowController) throws -> [String] {
             let content = try XCTUnwrap(window.window?.contentView)
-            return descendants(content).filter { !$0.isHiddenOrHasHiddenAncestor }
+            // On macOS 15 a button can hold its title in a label of its own.
+            func inButton(_ view: NSView) -> Bool { view.superview.map { $0 is NSButton || inButton($0) } ?? false }
+            return descendants(content).filter { !$0.isHiddenOrHasHiddenAncestor && !inButton($0) }
                 .compactMap { ($0 as? NSButton)?.title ?? ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }
         }
         let offer = ManagerOfferWindowController(hub: fixture.hub)
