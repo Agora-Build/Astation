@@ -65,6 +65,23 @@ older than ones this Mac already saw, nothing is trusted or changed.
 Agora Console's projects are shared in **Settings › Connections**, and are listed
 above the named values.
 
+## Memory and vaults
+
+A project's page in **Settings › Projects**, and in **Account › Projects** on a
+phone, also has **Memory** and **Vault** tabs. Memory is short facts that agents
+are told; a vault is shared notes that they read and add to. Both use the scopes
+above, and each row says who saved or last wrote it and when.
+
+You can add a fact or an empty vault, and use **Change Scope…**, **Copy To…** and
+delete from a row's ⋯ menu. These save at once, without Touch ID. A vault's
+entries are written by agents and `atem vault`, and aren't shown here.
+
+**Delete Project** asks what to do with what is in the project: move its memory,
+skills and vaults to Global, or delete them. Its credentials are deleted either
+way. If something can't be moved, the project stays and nothing is lost.
+
+Memory, skills and vaults are encrypted under the account key ([below](#account-key)).
+
 ## On a host
 
 Agents read a value with `atem cred get` while the host is unlocked. To pair a
