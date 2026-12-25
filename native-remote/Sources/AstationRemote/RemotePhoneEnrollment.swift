@@ -66,6 +66,9 @@ public final class RemotePhoneEnrollment {
     private var homeConnectionID: UUID?
     /// The custodian a home link hands its `unlockRequest`s to.
     public weak var custody: RemotePhoneCustody?
+    /// This phone's credential keys (`RemoteCredentialCustodian.keySet`), sealed into every manager handoff it
+    /// sends; a handoff is sealed again once they change. Nil, or a nil answer, hands none.
+    public var credentialKeys: (@MainActor (MembershipLog) async throws -> RemoteCredentialKeySet?)?
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
@@ -642,6 +645,11 @@ public final class RemotePhoneEnrollment {
         return (authority.handoff.signer, authority.custody)
     }
 
+    /// The credential keys in this device's saved handoff: what `RemoteCredentialCustodian`'s `handedKeys` asks for.
+    public func handedCredentialKeys(in log: MembershipLog) throws -> [RemoteCredentialKeySet] {
+        try promotedAuthority(in: log)?.credentials.map { [$0] } ?? []
+    }
+
     /// The custodian took the saved handoff's copies: they are dropped from it, so each handoff's copies (and
     /// their plain keys) are taken once. A newer handoff brings its own.
     public func custodyBridgeTaken(in log: MembershipLog) throws {
@@ -649,7 +657,7 @@ public final class RemotePhoneEnrollment {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try managerAuthorityStore(for: log).write(encoder.encode(RemoteManagerAuthority(handoff: authority.handoff,
-            keys: authority.keys, custody: [])))
+            keys: authority.keys, custody: [], credentials: authority.credentials)))
     }
 
     /// What a promoted or restored device's saved handoff, Kit keys and own key ring allow. Nil when it holds neither a
@@ -947,6 +955,7 @@ public final class RemotePhoneEnrollment {
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.handoffKeys(for: log)
             }, handover: { [weak self] log in try await self?.custody?.handover(log: log) },
+            credentials: { [weak self] log in try await self?.credentialKeys?(log) },
             sealed: { try markers()[$0] },
             record: { target, marker in
                 var saved = try markers()

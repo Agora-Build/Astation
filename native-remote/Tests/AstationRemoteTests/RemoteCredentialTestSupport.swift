@@ -30,6 +30,7 @@ enum CredVectors {
     static let account = "acct-1"
     static let managerSecret = Data(repeating: 0x55, count: 32)
     static let removedManagerSecret = Data(repeating: 0x56, count: 32)
+    static let secondManagerSecret = Data(repeating: 0x57, count: 32)
     static let viewerSecret = Data(repeating: 0x58, count: 32)
     static let deviceSecret = Data(repeating: 0x11, count: 32)
     static let repo = CredScope.repo("github.com/agora-build/dialf")
@@ -51,8 +52,26 @@ enum CredVectors {
 
     /// One more current host, added by mgr-1.
     static func addHost(_ id: String, to log: MembershipLog, now: HostClock) throws {
-        let action: [String: Any] = ["action": "add_host", "host": ["host_id": id, "host_trust_gen": 1,
-            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 0x33, count: 32))]]]
+        try append(["action": "add_host", "host": ["host_id": id, "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 0x33, count: 32))]]], to: log, now: now)
+    }
+
+    /// One more current native P-256 manager, added by mgr-1.
+    static func addManager(_ id: String, secret: Data = secondManagerSecret, to log: MembershipLog, now: HostClock) throws {
+        let auth = try P256.Signing.PrivateKey(rawRepresentation: secret).publicKey.x963Representation
+        let enc = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation
+        try append(["action": "add", "member": ["auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(auth)],
+            "device_id": id, "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(enc)], "kind": "native",
+            "roles": ["control", "manage", "view"]]], to: log, now: now)
+    }
+
+    /// A member removed by mgr-1.
+    static func removeMember(_ id: String, from log: MembershipLog, now: HostClock) throws {
+        try append(["action": "remove", "device_id": id], to: log, now: now)
+    }
+
+    /// One more entry, signed by mgr-1.
+    private static func append(_ action: [String: Any], to log: MembershipLog, now: HostClock) throws {
         let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs,
             actionJson: String(decoding: JSONSerialization.data(withJSONObject: action), as: UTF8.self)).utf8))
         func entry(_ signature: Data) throws -> String {
@@ -101,6 +120,20 @@ enum CredVectors {
         return RemoteCredentialCertificate(hostTrustGen: trustGen ?? host.hostTrustGen,
             certificate: RemoteCredentialSigned(statement: statement, signature: try sign(statement, secret: signer)),
             hostChannelPub: channel, nonceA: nonceA, nonceS: Data(repeating: 0x5e, count: 32))
+    }
+}
+
+extension RemoteCredentialKeySet {
+    /// Global's key and `repos` repo scopes whose ids are `idBytes` bytes, every kid distinct.
+    static func sample(repos: Int = 0, idBytes: Int = 32, used: [String]? = nil) -> RemoteCredentialKeySet {
+        func key(_ number: Int) -> RemoteCredentialKey {
+            RemoteCredentialKey(kid: String(format: "%08x", number), key: Data(repeating: UInt8(number % 251), count: 32))
+        }
+        let scopes = [RemoteCredentialScopeRecord(.global, key: key(1))] + (0..<repos).map { number in
+            let name = "github.com/agora-build/" + String(format: "%04d", number)
+            return RemoteCredentialScopeRecord(.repo(name + String(repeating: "x", count: idBytes - name.utf8.count)), key: key(number + 2))
+        }
+        return RemoteCredentialKeySet(index: key(0), scopes: scopes, usedKids: used ?? ([key(0).kid] + scopes.map(\.key.kid)))
     }
 }
 

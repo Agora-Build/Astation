@@ -811,6 +811,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let fresh = custodian(station)
         let overview = try await fresh.overview()
         XCTAssertEqual(overview.status, .takeoverRequired(signer: "mgr-1"))
+        XCTAssertFalse(overview.waitingForKeys, "no other P-256 manager could hand them over")
         XCTAssertEqual(overview.scopes, [])
         XCTAssertEqual(overview.grantsDue, 0)
         do { try await fresh.save("TOKEN", "two"); XCTFail("wrote over it") } catch RemoteCredentialError.takeoverRequired(let signer) {
@@ -834,6 +835,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let custodian = custodian(station)
         let overview = try await custodian.overview()
         XCTAssertEqual(overview.status, .takeoverRequired(signer: "mgr-old"))
+        XCTAssertFalse(overview.waitingForKeys)
         XCTAssertEqual(overview.directoryCounter, 40)
         do { try await custodian.save("TOKEN", "mine"); XCTFail("wrote over it") } catch RemoteCredentialError.takeoverRequired {}
     }

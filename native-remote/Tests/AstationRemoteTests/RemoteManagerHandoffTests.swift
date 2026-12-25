@@ -85,10 +85,10 @@ final class HandoffFixture {
     }
 
     func seal(keys: [AccountKey], target: String = "phone-ios",
-        custody: [RemoteCustodyBridge] = [], signer: String = "manager-a", signerKeys: HandoffManagerKeys? = nil) throws
-        -> RemoteManagerHandoff {
+        custody: [RemoteCustodyBridge] = [], credentials: RemoteCredentialKeySet? = nil, signer: String = "manager-a",
+        signerKeys: HandoffManagerKeys? = nil) throws -> RemoteManagerHandoff {
         try RemoteManagerHandoff.seal(log: log, signer: signer, target: target, keys: keys,
-            custody: custody, sign: (signerKeys ?? manager).signRaw)
+            custody: custody, credentials: credentials, sign: (signerKeys ?? manager).signRaw)
     }
 
     func open(_ handoff: RemoteManagerHandoff, identity: RemoteDevicePublicIdentity? = nil,
@@ -301,6 +301,86 @@ final class RemoteManagerHandoffTests: XCTestCase {
             try await http.publishManagerHandoff(handoff, log: f.log)
             XCTFail("Superseded")
         } catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentTransportError, .conflict) }
+    }
+
+    // MARK: Credential keys
+
+    /// The signer's credential keys travel in the sealed part and stay with the opened handoff.
+    @MainActor
+    func testACredentialKeySetTravelsInTheSealedPartAndIsKept() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        func key(_ kid: String, _ byte: UInt8) -> RemoteCredentialKey { RemoteCredentialKey(kid: kid, key: Data(repeating: byte, count: 32)) }
+        let set = RemoteCredentialKeySet(index: key("0a0b0c0d", 1), scopes: [RemoteCredentialScopeRecord(.global, key: key("1a1b1c1d", 2)),
+            RemoteCredentialScopeRecord(.host("dev-1"), key: key("2a2b2c2d", 3))], usedKids: ["0a0b0c0d", "1a1b1c1d", "2a2b2c2d", "3a3b3c3d"])
+        let handoff = try f.seal(keys: [f.accountKey], credentials: set)
+        XCTAssertEqual(try RemoteManagerHandoff(json: handoff.json()), handoff)
+        var plaintext = Data()
+        let authority = try handoff.open(log: f.log, identity: f.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: f.phoneEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            plaintext = try recipient.open(ciphertext, authenticating: aad)
+            return plaintext
+        }
+        XCTAssertEqual(authority.credentials, set)
+        XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
+
+        // The sealed part as every app reads it: keys in base64url, no id for Global.
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["keys", "custody", "credentials"])
+        func text(_ byte: UInt8) -> String { RemoteRecoveryKit.base64URL(Data(repeating: byte, count: 32)) }
+        XCTAssertEqual(fields["credentials"] as? NSDictionary, [
+            "index": ["kid": "0a0b0c0d", "key": text(1)],
+            "scopes": [["kind": "global", "kid": "1a1b1c1d", "key": text(2)],
+                       ["kind": "host", "id": "dev-1", "kid": "2a2b2c2d", "key": text(3)]],
+            "used_kids": ["0a0b0c0d", "1a1b1c1d", "2a2b2c2d", "3a3b3c3d"]] as NSDictionary)
+        let relaunched = try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: PropertyListEncoder().encode(authority))
+        XCTAssertEqual(relaunched, authority)
+
+        // A handoff without them, and one saved before handoffs carried any.
+        let plain = try f.open(f.seal(keys: [f.accountKey]))
+        XCTAssertNil(plain.credentials)
+        struct Earlier: Encodable {
+            let handoff: RemoteManagerHandoff
+            let keys: [RemoteDeviceEnrollmentHandoff.Key]
+            let custody: [RemoteCustodyBridge]
+        }
+        let earlier = try PropertyListDecoder().decode(RemoteManagerAuthority.self,
+            from: PropertyListEncoder().encode(Earlier(handoff: plain.handoff, keys: plain.keys, custody: plain.custody)))
+        XCTAssertEqual(earlier, plain)
+    }
+
+    @MainActor
+    func testACredentialKeySetOfMoreThan1024ScopesOrAnotherShapeIsRefused() throws {
+        let f = try HandoffFixture()
+        let most = RemoteCredentialKeySet.sample(repos: 1_023), tooMany = RemoteCredentialKeySet.sample(repos: 1_024)
+        XCTAssertEqual(most.scopes.count, 1_024)
+        XCTAssertNoThrow(try f.seal(keys: [], credentials: most))
+        XCTAssertThrowsError(try f.seal(keys: [], credentials: tooMany)) {
+            XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .invalidMessage)
+        }
+        let index = RemoteCredentialKey(kid: "0a0b0c0d", key: Data(repeating: 1, count: 32))
+        let global = RemoteCredentialScopeRecord(.global, key: RemoteCredentialKey(kid: "1a1b1c1d", key: Data(repeating: 2, count: 32)))
+        XCTAssertNoThrow(try f.seal(keys: [], credentials: RemoteCredentialKeySet(index: index, scopes: [global], usedKids: [])))
+        for (why, bad) in [
+            ("a scope twice", RemoteCredentialKeySet(index: index, scopes: [global, global], usedKids: [])),
+            ("a key of 31 bytes", RemoteCredentialKeySet(index: RemoteCredentialKey(kid: "0a0b0c0d", key: Data(repeating: 1, count: 31)),
+                scopes: [global], usedKids: [])),
+            ("a kid that isn't 8 hex digits", RemoteCredentialKeySet(index: index, scopes: [global], usedKids: ["0a0b0c"])),
+            ("a host scope with no id", RemoteCredentialKeySet(index: index, scopes: [RemoteCredentialScopeRecord(
+                CredScope(kind: .host, id: nil), key: global.key)], usedKids: []))
+        ] {
+            XCTAssertThrowsError(try f.seal(keys: [], credentials: bad), why)
+        }
+
+        // The target refuses what a signer shouldn't have sealed.
+        let handoff = try f.seal(keys: [])
+        func opened(_ credentials: RemoteCredentialKeySet?) throws -> RemoteManagerAuthority {
+            let payload = RemoteManagerHandoff.Payload(keys: [], custody: [], credentials: credentials)
+            return try handoff.open(log: f.log, identity: f.identity) { _, _, _, _ in Data(try RemoteEnrollmentCoding.json(payload).utf8) }
+        }
+        XCTAssertEqual(try opened(most).credentials, most)
+        XCTAssertThrowsError(try opened(tooMany)) { XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .invalidMessage) }
     }
 
     // MARK: A phone restored from the Recovery Kit

@@ -567,7 +567,9 @@ public final class RemoteAppleDeviceIdentity {
 
     public func open(enc: Data, ciphertext: Data, info: Data, aad: Data) throws -> Data {
         try checkStorage()
-        guard enc.count == 32, (16...262_144).contains(ciphertext.count), info.count <= 65_536, aad.count <= 65_536 else {
+        // The largest thing sealed to this device: a manager handoff's sealed part.
+        guard enc.count == 32, (16...RemoteManagerHandoff.maximumPayloadBytes + 16).contains(ciphertext.count),
+              info.count <= 65_536, aad.count <= 65_536 else {
             throw RemoteChannelError.invalidInput
         }
         return try crypto.open(enc: enc, ct: ciphertext, info: info, aad: aad, material: material)

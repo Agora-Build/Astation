@@ -158,15 +158,20 @@ public struct RemoteCredentialOverview: Sendable {
     public let hosts: [Host]
     /// The fetch log couldn't be read; the rest is current.
     public let fetchLogUnavailable: Bool
+    /// Waiting for keys from another manager: the Station's credentials verify, this device doesn't hold
+    /// their keys yet, and another current manager can hand them over. `status` is then `takeoverRequired`,
+    /// though no takeover is called for.
+    public let waitingForKeys: Bool
 
     public init(status: Status, directoryCounter: UInt64?, names: CredNamesList, scopes: [Scope], hosts: [Host],
-        fetchLogUnavailable: Bool) {
+        fetchLogUnavailable: Bool, waitingForKeys: Bool = false) {
         self.status = status
         self.directoryCounter = directoryCounter
         self.names = names
         self.scopes = scopes
         self.hosts = hosts
         self.fetchLogUnavailable = fetchLogUnavailable
+        self.waitingForKeys = waitingForKeys
     }
 
     /// Grants the device list calls for that a host with a certificate doesn't hold yet.
@@ -198,19 +203,27 @@ public actor RemoteCredentialCustodian {
     private let signing: RemoteCredentialSigning
     private let random: @Sendable (Int) throws -> Data
     private let clock: @Sendable () -> HostClock
+    private let handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])?
+    private let keysChanged: (@Sendable () -> Void)?
     /// The operations that use the keystore run one at a time: an actor's calls interleave at every await.
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// `listView` is the device list's part that decides who holds which key: its current hosts
-    /// and its live projects (by default the current hosts and no project).
+    /// and its live projects (by default the current hosts and no project). `handedKeys` gives the
+    /// key sets other managers handed to this device, asked when a key of the Station's directory
+    /// isn't here. `keysChanged` runs after this device's key set changed and was saved (a commit
+    /// that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand
+    /// the set on; it runs inside an operation, so it only starts that work.
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
         listView: @escaping @Sendable (MembershipLog) throws -> CredListView = {
             CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: [])
         },
         signing: RemoteCredentialSigning, random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
-        clock: @escaping @Sendable () -> HostClock = { RemoteSystemClock.now() }) {
+        clock: @escaping @Sendable () -> HostClock = { RemoteSystemClock.now() },
+        handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])? = nil,
+        keysChanged: (@Sendable () -> Void)? = nil) {
         self.account = account
         self.genesis = genesis
         self.signer = signer
@@ -222,6 +235,8 @@ public actor RemoteCredentialCustodian {
         self.signing = signing
         self.random = random
         self.clock = clock
+        self.handedKeys = handedKeys
+        self.keysChanged = keysChanged
     }
 
     private func enter() async {
@@ -302,17 +317,20 @@ public actor RemoteCredentialCustodian {
         switch loaded.base {
         case .empty: status = .empty
         case .mine: status = .ready
-        case .foreign(_, let signer): status = .takeoverRequired(signer: signer)
+        case .waiting(_, let signer), .foreign(_, let signer): status = .takeoverRequired(signer: signer)
         }
         return RemoteCredentialOverview(status: status, directoryCounter: loaded.base.directoryCounter, names: names,
-            scopes: scopes, hosts: overviewHosts, fetchLogUnavailable: fetchLogUnavailable)
+            scopes: scopes, hosts: overviewHosts, fetchLogUnavailable: fetchLogUnavailable,
+            waitingForKeys: loaded.base.waiting != nil)
     }
 
     /// The list of names: global's `atem.names` row, empty when it has none yet.
     public func names() async throws -> CredNamesList {
         await enter()
         defer { leave() }
-        return try await names(load())
+        let loaded = try await load()
+        if let waiting = loaded.base.waiting { throw waiting }
+        return try await names(loaded)
     }
 
     /// One credential's content, opened with this manager's scope key after the core checks its row.
@@ -320,7 +338,9 @@ public actor RemoteCredentialCustodian {
         await enter()
         defer { leave() }
         let loaded = try await load()
-        guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { throw RemoteCredentialError.notFound }
+        guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else {
+            throw loaded.base.waiting ?? RemoteCredentialError.notFound
+        }
         let scopeHmac = try Self.core { try credScopeHmac(indexKey: index.key, scope: scope) }
         guard let record = loaded.keystore.scopes[scopeHmac], let manifest = mine.manifests[scopeHmac] else {
             throw RemoteCredentialError.noScope
@@ -334,6 +354,14 @@ public actor RemoteCredentialCustodian {
             try credOpenValue(scopeKey: record.key.key, binding: Self.binding(row.row), reference: reference, scope: scope,
                 text: row.value)
         }
+    }
+
+    /// This device's credential keys, for the handoff it seals to another manager. Nil while it holds
+    /// no index key.
+    public func keySet() async throws -> RemoteCredentialKeySet? {
+        await enter()
+        defer { leave() }
+        return try readKeystore().keySet()
     }
 
     /// Every fetch-log entry (a few pages at most).
@@ -435,9 +463,20 @@ public actor RemoteCredentialCustodian {
             default: throw error
             }
         }
-        if case .landed = sent { keystore.applyPending() } else { keystore.pending = nil }
-        try save(keystore)
+        if case .landed = sent { try land(&keystore) } else {
+            keystore.pending = nil
+            try save(keystore)
+        }
         return sent
+    }
+
+    /// The pending commit is on the Station: its keys and floors become this device's, and once they
+    /// are saved a key set it changed is reported.
+    private func land(_ keystore: inout RemoteCredentialKeystore) throws {
+        let held = keystore.keySet()?.digest
+        keystore.applyPending()
+        try save(keystore)
+        if keystore.keySet()?.digest != held { keysChanged?() }
     }
 
     /// Seals and uploads every grant the device list calls for that a host with a certificate
@@ -532,14 +571,23 @@ public actor RemoteCredentialCustodian {
     enum Base {
         case empty
         case mine(Mine)
+        /// A verified directory whose keys another current manager can hand to this device.
+        case waiting(readCounter: UInt64, signer: String?)
+        /// A directory whose keys only a takeover replaces.
         case foreign(readCounter: UInt64, signer: String?)
 
         var directoryCounter: UInt64? {
             switch self {
             case .empty: return nil
             case .mine(let mine): return mine.directory.counter
-            case .foreign(let counter, _): return counter
+            case .waiting(let counter, _), .foreign(let counter, _): return counter
             }
+        }
+
+        /// What a read or a write throws while the keys are awaited.
+        var waiting: RemoteCredentialError? {
+            guard case .waiting(_, let signer) = self else { return nil }
+            return .waitingForKeys(signer: signer)
         }
     }
 
@@ -565,27 +613,35 @@ public actor RemoteCredentialCustodian {
         if let pending = keystore.pending {
             let hash = state.directory?.hash
             if hash == pending.directory.hash {
-                keystore.applyPending()
-                try save(keystore)
+                try land(&keystore)
             } else if hash == pending.base {
                 // The answer to our last commit was lost before the Station applied it: the same bytes again.
                 _ = try await send(pending, of: &keystore)
                 state = try await station.state(genesis: genesis)
             }
         }
-        let base = try classify(state, log: log, keystore: &keystore)
+        let classified = try classify(state, log: log, keystore: &keystore)
+        var base = classified.base
+        var adopted = false
+        if let directory = classified.lacking, let handedKeys {
+            // The keys another manager handed over, then the same state once more.
+            for set in try await handedKeys(log) where keystore.adopt(set, directory: directory) { adopted = true }
+            if adopted { base = try classify(state, log: log, keystore: &keystore).base }
+        }
         // Still pending: the state is neither its directory nor its base. A refused state (thrown above)
         // keeps it; a verified directory means its base is gone, so it can never land.
         if keystore.pending != nil, let hash = state.directory?.hash, keystore.directory?.hash == hash { keystore.pending = nil }
         try save(keystore)
+        if adopted { keysChanged?() }
         return Loaded(log: log, keystore: keystore, state: state, base: base)
     }
 
+    /// `lacking` is a verified directory this device doesn't hold every key of.
     private func classify(_ state: RemoteCredentialState, log: MembershipLog,
-        keystore: inout RemoteCredentialKeystore) throws -> Base {
+        keystore: inout RemoteCredentialKeystore) throws -> (base: Base, lacking: CredDirectory?) {
         guard let signed = state.directory else {
             if let floor = keystore.directory { throw RemoteCredentialError.withheld(floor.counter) }
-            return .empty
+            return (.empty, nil)
         }
         let floor = CredFloor(counter: keystore.directory?.counter ?? 0, hash: keystore.directory?.hash)
         let checked: CredCheckedDirectory
@@ -602,7 +658,7 @@ public actor RemoteCredentialCustodian {
                 if let mine = keystore.directory, parsed.counter <= mine.counter {
                     throw RemoteCredentialError.stale("directory \(parsed.counter) isn't above this Mac's \(mine.counter)")
                 }
-                return .foreign(readCounter: parsed.counter, signer: parsed.signer)
+                return (.foreign(readCounter: parsed.counter, signer: parsed.signer), nil)
             default:
                 throw RemoteCredentialError.invalidStation(detail)
             }
@@ -610,8 +666,12 @@ public actor RemoteCredentialCustodian {
         let directory = checked.directory
         guard let hash = checked.floor.hash else { throw RemoteCredentialError.invalidStation("no floor hash") }
         keystore.directory = RemoteCredentialFloorRecord(counter: checked.floor.counter, hash: hash)
-        guard directory.signer == signer, let index = keystore.index, index.kid == directory.indexKid else {
-            return .foreign(readCounter: directory.counter, signer: directory.signer)
+        // Any current manager's directory, verified above: this device goes on when it holds its keys.
+        guard keystore.index?.kid == directory.indexKid,
+              directory.entries.allSatisfy({ keystore.scopes[$0.scopeHmac]?.key.kid == $0.kid }) else {
+            let other = log.members().contains { $0.deviceId != signer && Self.isManager($0) }
+            return (other ? .waiting(readCounter: directory.counter, signer: directory.signer)
+                : .foreign(readCounter: directory.counter, signer: directory.signer), directory)
         }
         var manifests: [String: (signed: RemoteCredentialSigned, manifest: CredManifest)] = [:]
         for pin in directory.entries {
@@ -626,9 +686,6 @@ public actor RemoteCredentialCustodian {
             guard case .pinned(let verified) = pinned else {
                 throw RemoteCredentialError.invalidStation("a manifest isn't its directory's pin")
             }
-            guard keystore.scopes[pin.scopeHmac]?.key.kid == pin.kid else {
-                throw RemoteCredentialError.invalidStation("this Mac holds no key for a scope it signed")
-            }
             if let own = keystore.manifests[pin.scopeHmac],
                verified.counter < own.counter || (verified.counter == own.counter && manifest.hash != own.hash) {
                 throw RemoteCredentialError.stale("manifest \(verified.counter) isn't this Mac's \(own.counter)")
@@ -637,7 +694,12 @@ public actor RemoteCredentialCustodian {
             manifests[pin.scopeHmac] = (manifest, verified)
         }
         keystore.scopes = keystore.scopes.filter { manifests[$0.key] != nil }
-        return .mine(Mine(signed: signed, directory: directory, floor: checked.floor, manifests: manifests))
+        return (.mine(Mine(signed: signed, directory: directory, floor: checked.floor, manifests: manifests)), nil)
+    }
+
+    /// A current native manager with a P-256 device-list key: the kind that signs credentials.
+    private static func isManager(_ member: MemberInfo) -> Bool {
+        member.status == .active && member.kind == "native" && member.roles.contains("manage") && member.authKey.alg == .p256
     }
 
     private func requireSigner(_ log: MembershipLog) throws {
@@ -819,6 +881,8 @@ public actor RemoteCredentialCustodian {
             index = key
             mine = held
             scopes = loaded.keystore.scopes
+        case .waiting(_, let other):
+            throw RemoteCredentialError.waitingForKeys(signer: other)
         case .foreign(_, let other):
             throw RemoteCredentialError.takeoverRequired(signer: other)
         }
