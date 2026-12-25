@@ -139,6 +139,15 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
             credentials: payload.credentials)
     }
 
+    /// The credential keys of a handoff sealed to `device`, for a manager that keeps no handoff (the Mac): `open`'s
+    /// checks against the device's own verified list and keys, and nothing else of the sealed part.
+    @MainActor
+    public func credentials(log: MembershipLog, device: String, authKey: PublicKeyData, encryptionKey: PublicKeyData,
+        decrypt: (Data, Data, Data, Data) throws -> Data) throws -> RemoteCredentialKeySet? {
+        try open(log: log, identity: RemoteDevicePublicIdentity(deviceID: device, authKey: authKey,
+            encryptionKey: encryptionKey), decrypt: decrypt).credentials
+    }
+
     @MainActor
     func verify(in log: MembershipLog) throws {
         try verifyAnchor(in: log)

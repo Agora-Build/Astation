@@ -33,6 +33,9 @@ private final class Account {
             clock: { now })
     }
 
+    /// One more current manager of the account, who could hand this device the keys.
+    func addManager() throws { try CredVectors.addManager("mgr-2", to: log, now: now) }
+
     /// How many commits the Station was sent.
     var commits: Int { station.locked { station.commitBodies.count } }
 
@@ -391,6 +394,27 @@ final class RemoteCredentialStoreTests: XCTestCase {
             _ = try await other.read(RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", items: []))
             XCTFail("read as empty")
         } catch RemoteCredentialError.takeoverRequired {}
+    }
+
+    func testCredentialsWhoseKeysAnotherManagerCanHandOverAreWaitedFor() async throws {
+        let account = try await Account()
+        try await account.store.save(add(item("NPM_TOKEN", global), "npm-1"))
+        try account.addManager()
+        // This manager with none of the keys, while another current manager could hand them over: no takeover.
+        let other = RemoteCredentialStore(account.client())
+        do {
+            _ = try await credentials(other)
+            XCTFail("read as empty")
+        } catch RemoteCredentialError.waitingForKeys(let signer) { XCTAssertEqual(signer, "mgr-1") }
+        do {
+            _ = try await other.read(RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", items: []))
+            XCTFail("read as empty")
+        } catch RemoteCredentialError.waitingForKeys {}
+        do {
+            try await other.save(add(item("GH_TOKEN", global), "gh-1"))
+            XCTFail("saved")
+        } catch RemoteCredentialError.waitingForKeys {}
+        XCTAssertEqual(account.commits, 1)
     }
 
     func testAPlaceThatNamesNoScopeIsRefused() async throws {
