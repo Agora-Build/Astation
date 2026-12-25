@@ -46,6 +46,9 @@ final class AtemKeyControllerTests: XCTestCase {
     private var ready = ["host-a"]
     private var held: [String: Data] = [:]
     private var failWrites = false
+    /// Each reseal of the projects' repos: its kid, and the signatures and stored states before it.
+    private var reseals: [(kid: String, signed: Int, stored: Int)] = []
+    private var resealFails = false
     private let kid1 = "b982533d", kid2 = "7a3c9e10", kid3 = "5d1f0c24"
 
     override func setUp() async throws {
@@ -126,6 +129,10 @@ final class AtemKeyControllerTests: XCTestCase {
                 return id
             },
             ready: { [unowned self] in ready },
+            resealRepos: { [unowned self] _, _, kid in
+                reseals.append((kid, crypto.signingCalls, station.stored.count))
+                if resealFails { throw RemoteProjectReposError.unavailable }
+            },
             wall: { [unowned self] in wall }))
     }
 
@@ -366,6 +373,69 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertEqual(put.grants.map(\.kid), [kid1])
         XCTAssertEqual(station.stored.count, 1, "the stored on, not a second one")
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid1))
+    }
+
+    func testTheProjectsReposAreSealedAgainUnderANewKeyBeforeItsOnIsSigned() async throws {
+        reseals = []
+        try await committedEnabling()
+        XCTAssertEqual(reseals.count, 0, "an enabling waits for nothing")
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        var get = try XCTUnwrap(lastGet)
+        let signs = crypto.signingCalls
+
+        // One project's repos can't be stored: no on.
+        resealFails = true
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
+        try await settle { reseals.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(crypto.signingCalls, signs)
+        XCTAssertFalse(lastIsPut)
+        XCTAssertEqual(station.stored.count, 1, "no on for the Station")
+        let asked = sent.count
+        keys.poll(hints: [])
+        XCTAssertEqual(sent.count, asked, "not before the wait")
+
+        resealFails = false
+        wall += AtemKeyController.retryDelay
+        keys.poll(hints: [])
+        get = try XCTUnwrap(lastGet, "asked again after the wait")
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
+        try await settle { lastIsPut }
+        XCTAssertEqual(try lastPut().state?.mode, .on)
+        XCTAssertEqual(reseals.map(\.kid), [kid2, kid2])
+        XCTAssertEqual(reseals.last?.signed, signs, "sealed again and stored before the on was signed")
+        XCTAssertEqual(reseals.last?.stored, 1)
+    }
+
+    func testTheFirstKeysOnWaitsForTheProjectsReposAndTheHostsKeyDoesNot() async throws {
+        reseals = []
+        resealFails = true
+        head = 8
+        let keys = controller()
+        keys.committed(kid: kid1)
+        try await settle { reseals.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(station.stored.isEmpty, "no on")
+
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [])))
+        try await settle { lastIsPut }
+        XCTAssertNil(try lastPut().state)
+        XCTAssertEqual(try lastPut().grants.map(\.kid), [kid1], "the grant goes alone")
+        XCTAssertTrue(station.stored.isEmpty)
+
+        resealFails = false
+        keys.poll(hints: [])
+        try await settle { station.stored.count == 1 }
+        XCTAssertEqual(try keyStateParse(statement: station.stored[0].statement).mode, .on)
+        XCTAssertEqual(reseals.last?.stored, 0)
+        let tries = reseals.count
+        keys.poll(hints: [])
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(reseals.count, tries, "once per key")
     }
 
     func testTheStationIsReachedBeforeAnyHostAndAnUnreachableOneIsTriedAgainAtThePoll() async throws {

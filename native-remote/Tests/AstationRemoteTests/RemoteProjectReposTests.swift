@@ -123,6 +123,59 @@ final class RemoteProjectReposTests: XCTestCase {
         XCTAssertEqual(wrong.calls.map { $0.request.httpMethod }, ["GET"])
     }
 
+    /// Every live project with repos, each once; the first that can't be stored ends it.
+    func testAResealOfTheListStoresEveryProjectsDocumentUnderTheNewKey() async throws {
+        let (log, genesis, now) = try CredVectors.list()
+        var documents: [String: Data] = [:]
+        for (id, name, repos) in [(project, "Web", self.repos), (other, "Api", ["github.com/agora-build/dialf"])] {
+            let seen = Seen()
+            let hash = try await client(seen) { _ in (204, Data()) }.save(projectID: id, repos: repos, key: key,
+                genesis: genesis, device: device, time: time, sign: sign)
+            documents[hash] = try XCTUnwrap(seen.calls.first).body
+            try CredVectors.setProject(ProjectInfo(id: id, name: name, address: name, hosts: ["dev-1"], messaging: false,
+                reposHash: hash), to: log, now: now)
+        }
+        try CredVectors.setProject(ProjectInfo(id: "9c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", name: "Bare", address: "Bare", hosts: ["dev-1"],
+            messaging: false, reposHash: nil), to: log, now: now)
+        func reseal(_ seen: Seen, keys: [AccountKey]? = nil, keeps: @escaping (String) -> Bool = { _ in true },
+            put: Int = 204) async throws {
+            let station = try client(seen) { request in
+                guard request.httpMethod == "GET" else { return (put, Data()) }
+                let hash = try XCTUnwrap(request.url).lastPathComponent
+                return keeps(hash) ? (200, try XCTUnwrap(documents[hash])) : (404, Data())
+            }
+            try await station.resealAll(in: log, keys: keys ?? [key, spare], under: spare.kid, device: device, time: { self.time },
+                sign: sign)
+        }
+
+        var seen = Seen()
+        try await reseal(seen)
+        XCTAssertEqual(seen.calls.map { $0.request.httpMethod }, ["GET", "PUT", "GET", "PUT"])
+        let puts = seen.calls.filter { $0.request.httpMethod == "PUT" }
+        XCTAssertEqual(Set(puts.compactMap { $0.request.url?.lastPathComponent }), Set(documents.keys))
+        for put in puts { XCTAssertEqual(try fieldKid(text: XCTUnwrap(String(data: put.body, encoding: .utf8))), spare.kid) }
+
+        seen = Seen()
+        var error = await thrown { try await reseal(seen, put: 503) }
+        XCTAssertEqual(error as? RemoteProjectReposError, .unavailable)
+        XCTAssertEqual(seen.calls.map { $0.request.httpMethod }, ["GET", "PUT"], "ended at the first")
+
+        seen = Seen()
+        error = await thrown { try await reseal(seen, keeps: { _ in false }) }
+        XCTAssertEqual(error as? RemoteProjectReposError, .refused(404), "no copy to seal again")
+
+        seen = Seen()
+        error = await thrown { try await reseal(seen, keys: [self.key]) }
+        XCTAssertEqual(error as? RemoteProjectReposError, .missingKey(spare.kid))
+        XCTAssertEqual(seen.calls.count, 0)
+
+        // A list whose projects have no repos asks the Station nothing.
+        let (bare, _, _) = try CredVectors.list()
+        seen = Seen()
+        try await client(seen) { _ in (404, Data()) }.resealAll(in: bare, keys: [], under: spare.kid, device: device, sign: sign)
+        XCTAssertEqual(seen.calls.count, 0)
+    }
+
     func testASaveSendsOneSignedPutOfTheSealedDocument() async throws {
         let seen = Seen()
         var signed: [Data] = []

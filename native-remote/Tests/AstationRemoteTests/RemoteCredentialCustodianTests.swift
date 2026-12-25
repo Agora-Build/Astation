@@ -30,6 +30,25 @@ private final class ViewBox: @unchecked Sendable {
     }
 }
 
+/// The repos of the one document a list names; none for a list that names none.
+private final class RepoBox: @unchecked Sendable {
+    static let hash = String(repeating: "ab", count: 32)
+    private let lock = NSLock()
+    private let repos: [String]
+    private var _unreadable = false
+    var unreadable: Bool {
+        get { lock.withLock { _unreadable } }
+        set { lock.withLock { _unreadable = newValue } }
+    }
+
+    init(_ repos: [String]) { self.repos = repos }
+
+    func value(_ hash: String?) -> [String]? {
+        guard hash != nil else { return [] }
+        return unreadable ? nil : repos
+    }
+}
+
 final class RemoteCredentialCustodianTests: XCTestCase {
     private var log: MembershipLog!
     private var genesis: String!
@@ -1030,6 +1049,53 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(gone, CredKeyChanges(indexKey: true, newKeys: [.global], deleted: []))
         XCTAssertNotEqual(station.directoryStatement?.entries.first?.kid, global.kid)
         XCTAssertThrowsError(try station.hostValue("TOKEN"), "dev-1 holds no grant at the new kid")
+    }
+
+    func testAnEntryWhoseReposCannotBeReadMakesNoKeyAndTheCredentialsStayReadable() async throws {
+        struct Unreadable: Error {}
+        let station = try await certified(), signer = CredTestSigner(), repo = dialf
+        let repos = RepoBox([repo])
+        let custodian = custodian(station, signer: signer) { log in
+            CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: try log.projects().map {
+                guard let held = repos.value($0.reposHash) else { throw Unreadable() }
+                return CredLiveProject(projectId: $0.id, hosts: $0.hosts, repos: held)
+            })
+        }
+        func project(_ hash: String?) -> ProjectInfo {
+            ProjectInfo(id: CredVectors.projectID, name: "Web", address: "Web", hosts: ["dev-1"], messaging: false, reposHash: hash)
+        }
+        try CredVectors.setProject(project(RepoBox.hash), to: log, now: now)
+        try await custodian.save("GITHUB_TOKEN", "repo", in: CredVectors.repo)
+        XCTAssertEqual(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "repo", "its project's host holds the repo's key")
+        let kid = try await custodian.overview().scopes.first { $0.scope == CredVectors.repo }?.kid
+        let asked = signer.summaries.count, commits = station.locked { station.commitBodies.count }
+
+        // The repo leaves the project, and the older document can't be read: nothing is signed or written.
+        let before = log.snapshot()
+        try CredVectors.setProject(project(nil), to: log, now: now)
+        repos.unreadable = true
+        do {
+            _ = try await custodian.listChanged(before: before, after: log)
+            XCTFail("changed the keys with repos it couldn't read")
+        } catch { XCTAssertTrue(error is Unreadable, "\(error)") }
+        XCTAssertEqual(signer.summaries.count, asked)
+        XCTAssertEqual(station.locked { station.commitBodies.count }, commits)
+
+        // Reading the credentials needs no repos.
+        try CredVectors.setProject(project(RepoBox.hash), to: log, now: now)
+        var overview = try await custodian.overview()
+        XCTAssertEqual(overview.scopes.first { $0.scope == CredVectors.repo }?.rows.map(\.reference), ["GITHUB_TOKEN"])
+        XCTAssertEqual(overview.hosts.map(\.calledFor), [[]])
+
+        // Once it can be read, the repo's key is replaced and dev-1 gets no further one.
+        repos.unreadable = false
+        let held = log.snapshot()
+        try CredVectors.setProject(project(nil), to: log, now: now)
+        let calls = try await custodian.listChanged(before: held, after: log)
+        XCTAssertEqual(calls.newKeys, [CredVectors.repo])
+        overview = try await custodian.overview()
+        XCTAssertNotEqual(overview.scopes.first { $0.scope == CredVectors.repo }?.kid, kid)
+        XCTAssertThrowsError(try station.hostValue("GITHUB_TOKEN", in: CredVectors.repo), "dev-1 holds no grant at the new kid")
     }
 }
 

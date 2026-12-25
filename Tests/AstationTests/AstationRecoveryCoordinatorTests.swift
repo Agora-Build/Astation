@@ -3321,7 +3321,10 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                     return confirms
                 }
             },
-            settled: {}))
+            followed: { _ in
+                for follow in follows { await follow.value }
+                return true
+            }))
         await projects.refresh()
         XCTAssertEqual(projects.hostKeys, ["truck"])
         guard case .save(let builders, let reason) = ProjectPage.create(name: "Builders", hosts: ["truck", "genie"], repos: [],
@@ -3386,6 +3389,56 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(asked, [])
         XCTAssertEqual(try coordinator.custodyMembership().project(projectId: builders.id)?.messaging, true)
         XCTAssertEqual(signedHere, [true, true, true], "manager-a signed the other device's entry in this test")
+    }
+
+    /// The credentials read the list once the change that holds the account lock is over, except for a manager
+    /// handoff: it holds the lock until it has their keys.
+    func testTheCredentialsWaitForTheAccountLockAndAManagerHandoffDoesNotWaitForThem() async throws {
+        final class Item: RemoteCredentialKeystoreStorage, @unchecked Sendable {
+            var data: Data?
+            func read() throws -> Data? { data }
+            func write(_ data: Data) throws { self.data = data }
+        }
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let log = try coordinator.custodyMembership()
+        let service = AtemCredentialService(identity: h.identity, managerID: coordinator.managerID,
+            context: { (.init(account: coordinator.accountID, genesis: log.genesisHash(), relayURL: coordinator.relayURL), coordinator) },
+            accessToken: { _ in { throw AtemCredentialServiceError.signedOut } }, repos: { _, _, _ in [] }, storage: { _ in Item() },
+            authenticate: { _, _ in XCTFail("asked the owner"); return {} })
+
+        let entered = expectation(description: "owner confirmation is open")
+        var release: CheckedContinuation<Bool, Never>?
+        h.keys.nextGenerated = [rotationKey(0x23)]
+        h.ownerConfirmation = { _ in await withCheckedContinuation { release = $0; entered.fulfill() } }
+        let change = Task { try await coordinator.rotateKey(on: [], manual: true) }
+        await fulfillment(of: [entered], timeout: 5)
+        XCTAssertTrue(coordinator.isBusy)
+
+        var error: Error?
+        let read = Task { @MainActor in
+            do { _ = try await service.custodian().overview() } catch let thrown { error = thrown }
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(error, "still waiting for the lock")
+
+        // The handoff asks behind that read, which gives up its turn for it.
+        let start = AstationRecoveryCoordinator.clock().monoMs
+        _ = await service.keysToHand(at: log)
+        XCTAssertLessThan(AstationRecoveryCoordinator.clock().monoMs - start, 5_000)
+        await read.value
+        XCTAssertEqual(error as? RemoteRecoveryError, .busy)
+
+        error = nil
+        let again = Task { @MainActor in
+            do { _ = try await service.custodian().overview() } catch let thrown { error = thrown }
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(error)
+        release?.resume(returning: true)
+        _ = try await change.value
+        await again.value
+        XCTAssertEqual(error as? AtemCredentialServiceError, .signedOut, "the list was read, and the Station came next")
     }
 
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {

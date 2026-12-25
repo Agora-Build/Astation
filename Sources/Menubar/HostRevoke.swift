@@ -15,6 +15,11 @@ enum HostRevoke: Equatable {
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
         + "It’s removed from your account on all your devices, and your account key is replaced. To use it again, pair it again."
 
+    /// The host is off the list, and the credentials change that calls for failed.
+    static func credentialsNotUpdated(_ name: String) -> String {
+        "\(name) is off your account, but the change to your credentials’ keys didn’t finish."
+    }
+
     static func decision(host: String, log: MembershipLog?, account: String, thisMac: String) -> HostRevoke {
         guard let log, log.accountId() == account else { return .refused(listUnavailable) }
         guard let listed = log.host(hostId: host) else { return .refused(notListed) }
