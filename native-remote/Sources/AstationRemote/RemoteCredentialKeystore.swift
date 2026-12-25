@@ -67,6 +67,9 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
     public var manifests: [String: RemoteCredentialFloorRecord] = [:]
     public var grants: [RemoteCredentialIssuedGrant] = []
     public var pending: RemoteCredentialPendingCommit?
+    /// How many entries the device list had before the first one signed on this device that the credentials
+    /// haven't followed.
+    public var behind: Int?
 
     public init(account: String, genesis: String, signer: String) {
         self.account = account

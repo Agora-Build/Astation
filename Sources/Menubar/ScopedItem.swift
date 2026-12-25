@@ -92,6 +92,10 @@ struct ScopedItemStore {
     /// Every item of a kind on the account, in every scope.
     var read: (_ kind: ScopedItem.Kind) async throws -> [ScopedItem]
     var save: (_ change: ScopedChange, _ reason: String?) async throws -> Void
+    /// Whether the account's credentials weren't fully updated after a change to its hosts or projects. `finish`
+    /// updates them, once the owner confirms it.
+    var unfinished: () async throws -> Bool = { false }
+    var finish: () async throws -> Void = {}
 }
 
 /// What a sheet gives: a change to save, with a credential's Touch ID reason, or why not.
@@ -101,6 +105,7 @@ enum ScopedEdit: Equatable {
 }
 
 enum ScopedList {
+    static let unfinished = "Credentials weren’t fully updated after a change to your hosts or projects."
     static let allCredentials = "Everything agents can ask to use. Every host sees the names and descriptions. "
         + "Values go only where you give access."
     static let nothing = "Nothing in this scope."

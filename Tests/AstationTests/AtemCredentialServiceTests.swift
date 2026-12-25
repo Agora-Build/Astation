@@ -157,12 +157,9 @@ final class AtemCredentialServiceTests: XCTestCase {
         try list.append(["action": "remove_host", "host_id": "genie"])
         followed = await follow(service, fails: true)
         XCTAssertFalse(followed)
-        // A later entry's own change says nothing of the one before it, and that one stays told.
-        let removed = list.log.snapshot()
+        // A later entry's change makes up for the one before it.
         try list.append(["action": "remove_host", "host_id": "truck"])
         followed = await follow(service, fails: false)
-        XCTAssertFalse(followed)
-        followed = await service.followed(since: removed)
         XCTAssertTrue(followed)
 
         // The same entry signed on another device: nobody here is asked, or told.

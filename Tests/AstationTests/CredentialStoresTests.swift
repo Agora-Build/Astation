@@ -10,6 +10,13 @@ private final class MemoryKeystore: RemoteCredentialKeystoreStorage, @unchecked 
     private var data: Data?
     func read() throws -> Data? { lock.withLock { data } }
     func write(_ data: Data) throws { lock.withLock { self.data = data } }
+
+    /// The credentials missed the list's entry at `place`, as the client keeps it.
+    func miss(_ place: Int) throws {
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(read())) as? [String: Any])
+        saved["behind"] = place
+        try write(JSONSerialization.data(withJSONObject: saved))
+    }
 }
 
 /// The Station's credential routes in memory: a compare-and-swap on the directory, each scope's manifest and rows
@@ -156,7 +163,8 @@ private final class Account {
     let station: MemoryStation
     /// dev-1's certificate, which the Station holds unless the account is made without it.
     let certificate: RemoteCredentialCertificate
-    private(set) lazy var custodian = client()
+    let keystore = MemoryKeystore()
+    private(set) lazy var custodian = client(keystore)
     /// What the owner answers at Touch ID, and what each one showed.
     var approve = true
     private(set) var prompts: [String] = []
@@ -180,7 +188,7 @@ private final class Account {
     }
 
     /// The Mac's client for the account, with a keystore of its own: a second one is another setup of this Mac.
-    func client() -> RemoteCredentialCustodian {
+    func client(_ keystore: MemoryKeystore = MemoryKeystore()) -> RemoteCredentialCustodian {
         let manager = try! P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32))
         let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography(signing: manager))
         let signer = AtemCredentialSigner(identity: identity, keyID: "mgr-1", publicKey: try! identity.remotePublicKeys().signing) {
@@ -193,7 +201,7 @@ private final class Account {
         let view = CredListView(hosts: ["dev-1"],
             projects: [CredLiveProject(projectId: Self.project, hosts: ["dev-1"], repos: [Self.repo])])
         return RemoteCredentialCustodian(account: "acct-1", genesis: log.genesisHash(), signer: "mgr-1", keyID: "mgr-1",
-            station: station, storage: MemoryKeystore(), membership: { log }, listView: { _ in view }, signing: signer,
+            station: station, storage: keystore, membership: { log }, listView: { _ in view }, signing: signer,
             clock: { now })
     }
 
@@ -233,6 +241,19 @@ private func entry(_ reference: String, _ scopes: [CredScope], service: String? 
 
 @MainActor
 final class ScopedCredentialStoreTests: XCTestCase {
+    func testThePageLearnsThatTheCredentialsMissedAChangeAndUpdatesThem() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        try await store.save(.add(item("NPM_TOKEN", global), value: "npm-1"), nil)
+        var unfinished = try await store.unfinished()
+        XCTAssertFalse(unfinished)
+        try account.keystore.miss(1)
+        unfinished = try await store.unfinished()
+        XCTAssertTrue(unfinished)
+        try await store.finish()
+        unfinished = try await store.unfinished()
+        XCTAssertFalse(unfinished)
+    }
+
     private let global = CredScope.global, project = CredScope.project(Account.project), repo = CredScope.repo(Account.repo)
     private let host = CredScope.host("dev-1")
 

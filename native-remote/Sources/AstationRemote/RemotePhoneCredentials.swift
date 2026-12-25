@@ -67,14 +67,17 @@ struct RemotePhoneCredentialSigner: RemoteCredentialSigning {
 
 /// The phone's Credentials, Memory and Vaults pages, answered from the shared stores in the pages' own JSON.
 public enum RemotePhoneCredentialPage {
-    /// `scopedItems`: `{items: [...]}` of the page's `kind`.
+    /// `scopedItems`: `{items: [...]}` of the page's `kind`. `unfinished` is true for credentials that weren't fully
+    /// updated after a change to the hosts or projects, and left out otherwise: `finishCredentials` updates them.
     public static func items(_ kind: Any?, in store: some RemoteScopedStore, now: Date = Date(),
         calendar: Calendar = .current, locale: Locale = .current) async throws -> [String: Any] {
         guard let name = kind as? String, let kind = RemoteScopedItem.Kind(rawValue: name) else {
             throw RemoteChannelError.invalidInput
         }
         let items = try await store.items(kind) { when($0, now: now, calendar: calendar, locale: locale) }
-        return ["items": try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))]
+        var page = ["items": try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))]
+        if let credentials = store as? RemoteCredentialStore, try await credentials.unfinished() { page["unfinished"] = true }
+        return page
     }
 
     /// `saveScopedItem`: the page's `change`.

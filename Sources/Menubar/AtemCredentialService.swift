@@ -164,7 +164,9 @@ final class AtemCredentialService {
     typealias Repos = @MainActor (_ project: String, _ hash: String, MembershipLog) async throws -> [String]
 
     /// The title over what says a change signed on this Mac was saved and its credentials change failed.
-    static let notUpdatedTitle = "Credentials Weren’t Fully Updated"
+    nonisolated static let notUpdatedTitle = "Credentials Weren’t Fully Updated"
+    /// What the owner does about it: the page says so too, and has the button.
+    nonisolated static let finish = "Open Credentials to finish."
 
     nonisolated static let keystoreService = "build.agora.astation.atem-credentials-v2"
 
@@ -173,28 +175,33 @@ final class AtemCredentialService {
     private let context: @MainActor () throws -> (Context, AstationRecoveryCoordinator)
     private let accessToken: @MainActor (String) -> @Sendable () async throws -> String
     private let repos: Repos
+    /// A host's name, else its ID.
+    private let hostName: @MainActor (String) -> String
     private let storage: (String) -> RemoteCredentialKeystoreStorage
+    private let ceremonies: (_ account: String) -> AtemHostCeremonyStore
     private let authenticate: LocalCredentialActions.Authenticate
     private var cached: (context: Context, custodian: RemoteCredentialCustodian)?
     private var listWork: Task<Void, Never>?
     /// The last entry signed on this Mac that the credentials didn't follow: its list, and its place there.
     private var missed: (genesis: String, seq: UInt64)?
-    /// Handoffs waiting for this Mac's credential keys.
-    private var handing = 0
 
     init(identity: AtemE2EIdentity, managerID: String,
         context: @escaping @MainActor () throws -> (Context, AstationRecoveryCoordinator),
         accessToken: @escaping @MainActor (String) -> @Sendable () async throws -> String, repos: @escaping Repos,
+        hostName: @escaping @MainActor (String) -> String = { $0 },
         storage: @escaping (_ account: String) -> RemoteCredentialKeystoreStorage = {
             AtemCredentialKeychainItem(service: AtemCredentialService.keystoreService, account: $0)
         },
+        ceremonies: @escaping (_ account: String) -> AtemHostCeremonyStore = { AtemHostCeremonyStore(account: $0) },
         authenticate: @escaping LocalCredentialActions.Authenticate = LocalCredentialActions.deviceOwner) {
         self.identity = identity
         self.managerID = managerID
         self.context = context
         self.accessToken = accessToken
         self.repos = repos
+        self.hostName = hostName
         self.storage = storage
+        self.ceremonies = ceremonies
         self.authenticate = authenticate
     }
 
@@ -238,24 +245,27 @@ final class AtemCredentialService {
                     guard let self, let current = try? self.context(), current.0 == context else { return }
                     current.1.credentialKeysChanged()
                 }
-            })
+            },
+            certificates: { @MainActor [ceremonies] in try ceremonies(context.account).certificates(genesis: context.genesis) },
+            hostName: { @MainActor [hostName] in hostName($0) })
         cached = (context, custodian)
         return (context, custodian)
     }
 
     /// This Mac's credential keys for a handoff sealed at `log`: nil when it holds none, or they aren't that list's.
+    /// A handoff that holds the account lock takes the saved ones, since what reads the list waits for that lock.
     func keysToHand(at log: MembershipLog) async -> RemoteCredentialKeySet? {
         guard let (context, custodian) = try? client(), context.account == log.accountId(),
               context.genesis == log.genesisHash() else { return nil }
-        handing += 1; defer { handing -= 1 }
+        if (try? self.context())?.1.isBusy == true { return await custodian.savedKeys() }
         return await custodian.handing()?.keys
     }
 
     /// Waits while another change holds the account lock the list is read under, as the account key's rotation does
-    /// after a revoke. Not while a manager handoff asks for the keys: it holds the lock until it has them.
+    /// after a revoke.
     private func listTurn() async throws {
         let deadline = AstationRecoveryCoordinator.clock().monoMs + 30_000
-        while handing == 0, AstationRecoveryCoordinator.clock().monoMs < deadline, try context().1.isBusy {
+        while AstationRecoveryCoordinator.clock().monoMs < deadline, try context().1.isBusy {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -275,19 +285,35 @@ final class AtemCredentialService {
     /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac. Not a
     /// `k_backup`, which a rotation by rule signs with nobody asked and which changes no host's keys.
     nonisolated static func signedHere(_ log: MembershipLog, manager: String) -> Bool {
-        guard let entry = log.entries().last, let body = try? signedObjectInfo(json: entry).bodyJcs,
-              let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return false }
+        guard let entry = log.entries().last, let fields = body(entry) else { return false }
         return fields["signer"] as? String == manager && fields["action"] as? String != "k_backup"
+    }
+
+    private nonisolated static func body(_ entry: String) -> [String: Any]? {
+        guard let body = try? signedObjectInfo(json: entry).bodyJcs else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+    }
+
+    /// The host that a pairing's `add_host` lists.
+    private nonisolated static func paired(_ entry: String) -> String? {
+        guard let fields = body(entry), fields["action"] as? String == "add_host" else { return nil }
+        return (fields["host"] as? [String: Any])?["host_id"] as? String
     }
 
     /// Gives the credentials client one device-list entry this Mac applied, in the order they were applied: a
     /// host that left gets no further key, and a grant that is due is sent. For an entry the owner confirmed on
-    /// this Mac that is under the same answer, and asks them again once it is old. One signed on another device is
-    /// applied with nobody asked: what needs the owner is left out.
+    /// this Mac that is under the same answer, and asks them again once it is old. A host paired on this Mac waits for
+    /// `hostVerified`. An entry signed on another device is applied with nobody asked: what needs the owner is left
+    /// out.
     func listEntryApplied(before: MembershipLog, after: MembershipLog, confirmedAt: UInt64? = nil) {
         guard let (context, custodian) = try? client(), context.account == after.accountId(),
               context.genesis == after.genesisHash() else { return }
-        follow(after, confirmedAt: confirmedAt) { try await custodian.listChanged(before: before, after: after, routineOnly: $0) }
+        let entries = after.entries()
+        if Self.signedHere(after, manager: managerID), entries.last.flatMap(Self.paired) != nil { return }
+        follow(after, confirmedAt: confirmedAt) { quiet in
+            if quiet { try await custodian.listChanged(before: before, after: after, routineOnly: true) }
+            else { try await custodian.listChanged(signedAt: entries.count - 1, in: after) }
+        }
     }
 
     /// Runs `change`, the credentials change of the entry `list` ends with, after the ones before it. `quiet`: nobody
@@ -300,6 +326,8 @@ final class AtemCredentialService {
             await earlier?.value
             do {
                 try await AtemCredentialSigner.$entry.withValue(OwnerConfirmation(at: confirmedAt)) { try await change(quiet) }
+                // It made up for the entries missed before it.
+                if !quiet { missed = nil }
             } catch where quiet {
                 Log.info("[Credentials] A device-list change signed on another device wasn't applied to the credentials here: \(error.localizedDescription)")
             } catch {
@@ -321,24 +349,29 @@ final class AtemCredentialService {
     /// when they appear. A page says itself why the credentials can't be read.
     func offerCertificates() async {
         guard let (context, custodian) = try? client(),
-              let held = try? AtemHostCeremonyStore(account: context.account).certificates(genesis: context.genesis) else { return }
+              let held = try? ceremonies(context.account).certificates(genesis: context.genesis) else { return }
         try? await custodian.offer(held) { _, error in
             Log.warn("[Credentials] The Station refused a host certificate: \(error.localizedDescription)")
         }
     }
 
-    /// Keeps a newly verified host's certificate and offers it to the Station.
-    func hostVerified(account: String, genesis: String, host: String, certificate: RemoteCredentialCertificate) {
-        do { try AtemHostCeremonyStore(account: account).record(genesis: genesis, host: host, certificate: certificate) }
-        catch { Log.warn("[Credentials] Could not keep a host certificate: \(error.localizedDescription)") }
-        Task { @MainActor in
-            do {
-                let (context, custodian) = try self.client()
-                guard context.account == account, context.genesis == genesis else { return }
-                try await custodian.uploadCertificate(device: host, certificate: certificate)
-            } catch {
-                Log.info("[Credentials] A host certificate waits for Credentials or Connections to open: \(error.localizedDescription)")
+    /// Keeps the certificate of a host just paired and gives the host its keys, under the pairing's own answer. The
+    /// Station gets the certificate first.
+    func hostVerified(account: String, genesis: String, host: String, certificate: RemoteCredentialCertificate,
+        confirmedAt: UInt64) {
+        let kept = Result { try ceremonies(account).record(genesis: genesis, host: host, certificate: certificate) }
+        do {
+            let (context, custodian) = try client(), log = try self.context().1.custodyMembership(), entries = log.entries()
+            guard context.account == account, context.genesis == genesis,
+                  let place = entries.lastIndex(where: { Self.paired($0) == host }) else { return }
+            let list = try MembershipLog.verify(accountId: account, genesisHash: genesis,
+                entries: Array(entries.prefix(place + 1)), now: AstationRecoveryCoordinator.clock())
+            follow(list, confirmedAt: confirmedAt) { _ in
+                try kept.get()
+                try await custodian.listChanged(signedAt: place, in: list)
             }
+        } catch {
+            Log.warn("[Credentials] The credentials of a paired host wait for Credentials or Connections to open: \(error.localizedDescription)")
         }
     }
 }

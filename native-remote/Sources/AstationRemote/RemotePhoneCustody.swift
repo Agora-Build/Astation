@@ -595,7 +595,8 @@ public final class RemotePhoneCustody {
     /// An offline host locks when it is back.
     public func lockHost(_ host: String) async throws { try await lockSession().locks.lock(host) }
 
-    /// `confirm` is the owner's fresh confirmation, asked only to switch it on.
+    /// `confirm` is the owner's fresh confirmation, asked only when the core needs it: to switch it on, or off once the
+    /// lock's last signer is gone.
     public func setAutomaticUnlock(_ host: String, _ on: Bool, confirm: @MainActor () async -> Bool) async throws {
         try await lockSession().locks.setAutomatic(host, on) {
             guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }

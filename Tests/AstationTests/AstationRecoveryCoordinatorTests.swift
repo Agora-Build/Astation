@@ -2657,8 +2657,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(time, "a declined question gives no answer to reuse")
     }
 
-    /// The credentials read the list once the change that holds the account lock is over, except for a manager
-    /// handoff: it holds the lock until it has their keys.
+    /// The credentials read the list once the change that holds the account lock is over. A manager handoff holds the
+    /// lock until it has their keys, so it takes the saved ones, and what waits for the lock goes on waiting.
     func testTheCredentialsWaitForTheAccountLockAndAManagerHandoffDoesNotWaitForThem() async throws {
         final class Item: RemoteCredentialKeystoreStorage, @unchecked Sendable {
             var data: Data?
@@ -2688,23 +2688,50 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertNil(error, "still waiting for the lock")
 
-        // The handoff asks behind that read, which gives up its turn for it.
         let start = AstationRecoveryCoordinator.clock().monoMs
         _ = await service.keysToHand(at: log)
         XCTAssertLessThan(AstationRecoveryCoordinator.clock().monoMs - start, 5_000)
-        await read.value
-        XCTAssertEqual(error as? RemoteRecoveryError, .busy)
-
-        error = nil
-        let again = Task { @MainActor in
-            do { _ = try await service.custodian().overview() } catch let thrown { error = thrown }
-        }
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertNil(error)
+        XCTAssertNil(error, "the handoff ended nobody's wait")
         release?.resume(returning: true)
         _ = try await change.value
-        await again.value
+        await read.value
         XCTAssertEqual(error as? AtemCredentialServiceError, .signedOut, "the list was read, and the Station came next")
+    }
+
+    /// A paired host's credentials wait until it verified: its certificate is kept first. What then fails is kept as
+    /// missed, to be made up for later.
+    func testAPairedHostsCredentialsFollowOnceItVerified() async throws {
+        final class Item: RemoteCredentialKeystoreStorage, @unchecked Sendable {
+            var data: Data?
+            func read() throws -> Data? { data }
+            func write(_ data: Data) throws { self.data = data }
+        }
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(), keystore = Item(), kept = Item()
+        _ = try await coordinator.setup()
+        let start = try coordinator.custodyMembership(), genesis = start.genesisHash()
+        let service = AtemCredentialService(identity: h.identity, managerID: coordinator.managerID,
+            context: { (.init(account: coordinator.accountID, genesis: genesis, relayURL: coordinator.relayURL), coordinator) },
+            accessToken: { _ in { throw AtemCredentialServiceError.signedOut } }, repos: { _, _, _ in [] }, storage: { _ in keystore },
+            ceremonies: { AtemHostCeremonyStore(account: $0, storage: kept) },
+            authenticate: { _, _ in XCTFail("asked the owner"); return {} })
+        coordinator.onListEntry = { service.listEntryApplied(before: $0, after: $1, confirmedAt: $2) }
+        _ = try await pairedHosts(["host-a"], keyed: [], h, coordinator)
+        var followed = await service.followed(since: start)
+        XCTAssertTrue(followed)
+        XCTAssertNil(keystore.data, "nothing is changed before the host verified")
+
+        let certificate = RemoteCredentialCertificate(hostTrustGen: 1,
+            certificate: RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64)),
+            hostChannelPub: Data(repeating: 2, count: 32), nonceA: Data(repeating: 3, count: 32), nonceS: Data(repeating: 4, count: 32))
+        service.hostVerified(account: coordinator.accountID, genesis: genesis, host: "host-a", certificate: certificate,
+            confirmedAt: AstationRecoveryCoordinator.clock().monoMs)
+        followed = await service.followed(since: start)
+        XCTAssertFalse(followed, "the Station can't be reached")
+        XCTAssertEqual(try AtemHostCeremonyStore(account: "account-a", storage: kept).certificates(genesis: genesis), ["host-a": certificate])
+        let saved = try JSONSerialization.jsonObject(with: XCTUnwrap(keystore.data)) as? [String: Any]
+        let place = try coordinator.custodyMembership().entries().lastIndex { $0.contains("add_host") }
+        XCTAssertEqual(saved?["behind"] as? Int, place)
     }
 
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {

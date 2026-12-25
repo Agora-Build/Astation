@@ -424,9 +424,12 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         defer { f.close() }
         let station = CredMemoryStation(log: f.list.log), genesis = f.list.log.genesisHash()
         let (phone, host) = try pairingPhone(f, station)
-        var upload: Task<Void, Never>?
-        _ = try await host.pair { upload = phone.hostVerified($0, $1, confirmed: $2, account: "account-a", genesis: genesis) }
-        await upload?.value
+        var paired: (certificate: RemoteCredentialCertificate, confirmed: HostClock)?
+        _ = try await host.pair { _, certificate, confirmed in paired = (certificate, confirmed) }
+        try f.publish()
+        _ = try await phone.currentMembership(current: { true })
+        let (built, confirmed) = try XCTUnwrap(paired)
+        await phone.hostVerified("host-a", built, confirmed: confirmed, account: "account-a", genesis: genesis).value
 
         let certificate = try XCTUnwrap(station.certificates["host-a"])
         XCTAssertEqual(RemoteCredentialHostCheck.check(log: f.list.log, hostID: "host-a", certificate: certificate, now: f.list.now),

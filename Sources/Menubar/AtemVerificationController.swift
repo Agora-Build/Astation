@@ -64,8 +64,10 @@ final class AtemVerificationController {
     private let prepareHost: (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys,
         @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void
     private let now: () -> Date
-    /// A host verified: its certificate and ceremony values, for the credentials Station.
-    private let verified: (_ account: String, _ genesis: String, _ host: String, RemoteCredentialCertificate) -> Void
+    /// A host verified: its certificate and ceremony values, for the credentials Station, with when the owner
+    /// confirmed the pairing.
+    private let verified: (_ account: String, _ genesis: String, _ host: String, RemoteCredentialCertificate,
+        _ confirmedAt: UInt64) -> Void
     /// A host paired whose owner chose a project for it, with when they confirmed the pairing.
     private let addToProject: (AtemVerificationRoute, ProjectInfo, _ confirmedAt: UInt64) -> Void
     private var attempts: [AtemVerificationRoute: Attempt] = [:]
@@ -83,7 +85,7 @@ final class AtemVerificationController {
         prepareHost: @escaping (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys,
             @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void,
         now: @escaping () -> Date = Date.init,
-        verified: @escaping (String, String, String, RemoteCredentialCertificate) -> Void = { _, _, _, _ in },
+        verified: @escaping (String, String, String, RemoteCredentialCertificate, UInt64) -> Void = { _, _, _, _, _ in },
         addToProject: @escaping (AtemVerificationRoute, ProjectInfo, UInt64) -> Void = { _, _, _ in }) {
         self.identity = identity
         self.account = account
@@ -180,7 +182,8 @@ final class AtemVerificationController {
                                     self.verified(attempt.commit.context.accountID, genesis, route.deviceId, RemoteCredentialCertificate(hostTrustGen: attempt.commit.hostTrustGeneration,
                                         certificate: RemoteCredentialSigned(statement: certificate.deviceVerified.statement,
                                             signature: certificate.deviceVerified.signature),
-                                        hostChannelPub: capturedReveal.hostChannelPublicKey, nonceA: capturedReveal.nonce, nonceS: keys.nonce))
+                                        hostChannelPub: capturedReveal.hostChannelPublicKey, nonceA: capturedReveal.nonce, nonceS: keys.nonce),
+                                        confirmedAt)
                                 }
                                 if let project { self.addToProject(route, project, confirmedAt) }
                             } catch { self.abort(route, reason: error.localizedDescription) }

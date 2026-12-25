@@ -856,6 +856,7 @@ public final class RemotePhoneEnrollment {
     /// `RemoteManagerOffer.candidates`.
     public func offerManagerAccess(to device: String, name: String, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemotePhoneManagerOfferStatus {
+        try await sendSavedDecision(current: current)
         let (offers, genesis) = try await beginManagerOffers(current: current)
         let status: RemotePhoneManagerOfferStatus
         do {
@@ -1710,6 +1711,16 @@ public final class RemotePhoneEnrollment {
             confirmed = now()
             return true
         }
+        // An earlier change goes first; this same one, or a host's key it needs, goes again as it is.
+        let revision = try await sendSavedDecision(reviewed: revision, current: current, credentials: credentials) { saved in
+            switch saved {
+            case .project(.set(var held)):
+                held.reposHash = project.reposHash
+                return held == project
+            case .hostKey(let key): return project.messaging && project.hosts.contains(key.hostID)
+            default: return false
+            }
+        }
         try await RemotePhoneProjectPage.save(project, repos: repos, revision: revision, membership: { [self] in
             let log = try await currentMembership(current: current)
             try requireHomeManager(in: log)
@@ -1850,6 +1861,7 @@ public final class RemotePhoneEnrollment {
             mailbox: transport, append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
             membership: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
+                try await self.sendSavedDecision(current: current)
                 let latest = try await self.currentMembership(current: current)
                 try self.requireHomeManager(in: latest)
                 return latest
@@ -1873,14 +1885,7 @@ public final class RemotePhoneEnrollment {
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
         let receipt = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-integration-receipt")
         return RemotePhoneDecisionPublisher(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
-            read: store.read, write: store.write, readServiceReceipt: receipt.read, writeServiceReceipt: receipt.write, archiveSupersededHostEntry: { bytes in
-                let archive = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-superseded-host-decisions")
-                var entries = try archive.read().map { try PropertyListDecoder().decode([Data].self, from: $0) } ?? []
-                if entries.contains(bytes) { return }
-                guard entries.count < 16 else { throw RemoteRecoveryError.requiresReview }
-                entries.append(bytes)
-                try archive.write(PropertyListEncoder().encode(entries))
-            })
+            read: store.read, write: store.write, readServiceReceipt: receipt.read, writeServiceReceipt: receipt.write)
     }
 
     public func decideRecovery(genesis: String, head: String, target: String, allow: Bool,
@@ -1997,9 +2002,66 @@ public final class RemotePhoneEnrollment {
         current: () -> Bool, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck? = nil,
         reusing confirmation: @autoclosure () -> HostClock? = nil, credentials: RemotePhoneCredentialFollow? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
+        // An earlier decision sent first can be one the credentials follow.
+        let credentials = credentials ?? RemotePhoneCredentialFollow(current: credentialApp?.current ?? { false })
         try await appendDecision(change, genesis: genesis, head: head, current: current, deviceCheck: deviceCheck,
             reusing: confirmation(), credentials: credentials, confirm: confirm)
-        if let credentials { await follow(credentials) }
+        await follow(credentials)
+    }
+
+    /// Sends a decision the owner confirmed earlier that never reached the Station: nothing else can be signed before
+    /// it. Returns the head at which what was reviewed at `head` holds then. `unless`: it is the caller's own to publish.
+    @discardableResult
+    private func sendSavedDecision(reviewed head: String = "", current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil,
+        unless own: (RemotePhoneMemberDecision) -> Bool = { _ in false }) async throws -> String {
+        let pinned = try localMembership(), genesis = pinned.genesisHash(), decisions = try decisionPublisher(genesis: genesis)
+        guard try decisions.hasOutstanding(in: pinned) else { return head }
+        try await waitForMembershipRefresh(current: current)
+        guard !busy else { throw RemoteRecoveryError.busy }
+        let credentials = credentials ?? RemotePhoneCredentialFollow(current: credentialApp?.current ?? { false })
+        busy = true
+        let holds: String
+        do {
+            defer { busy = false }
+            func verified() async throws -> MembershipLog { try await decisionMembership(genesis: genesis, current: current) }
+            holds = try await decisions.sendSaved(in: verified(), reviewed: head, unless: own, verified: verified, check: {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }, validate: { try await self.checkWithPortal($0, current: current) }, credentials: credentials).head
+        }
+        await follow(credentials)
+        return holds
+    }
+
+    /// The integration's record on Portal now.
+    private func portalRecord(_ approval: RemoteServiceApproval, current: () -> Bool) async throws -> PortalIntegrationRecord {
+        guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
+        let records = try await portal.owned(stationOrigin: station)
+        try Task.checkCancellation()
+        guard current(), let record = records.first(where: { $0.id == approval.integrationID }) else { throw AccountLoginError.changed }
+        return record
+    }
+
+    /// Whether Portal's record is still what a service's entry was reviewed for, and an approval's time hasn't run out.
+    private func checkWithPortal(_ decision: RemotePhoneMemberDecision, current: () -> Bool) async throws {
+        switch decision {
+        case .service(let grant):
+            let approval = grant.approval, record = try await portalRecord(approval, current: current)
+            guard record == grant.record else { throw AccountLoginError.changed }
+            if approval.change == .enrollSDK { try approval.checkSDKEnrollment(record: record, now: now().wallMs) }
+            else if approval.previousExpiry != nil { try approval.checkExistingGrant(record: record, now: now().wallMs) }
+            else {
+                guard try RemoteServiceReview(approval: approval).expiresAt
+                    > Date(timeIntervalSince1970: Double(now().wallMs) / 1000) else { throw AccountLoginError.changed }
+            }
+        case .removeService(let removal):
+            guard let portal = custodyPortal, portal.ownerAccount == owner, portal.configuration.issuer == issuer
+            else { throw AccountLoginError.signInRequired }
+            let records = try await portal.owned(stationOrigin: station)
+            try Task.checkCancellation()
+            guard current(), records.contains(where: removal.matches) else { throw AccountLoginError.changed }
+        default: break
+        }
     }
 
     private func appendDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
@@ -2020,28 +2082,14 @@ public final class RemotePhoneEnrollment {
             return try await decisionMembership(genesis: genesis, current: current)
         }
         let decision = try decisionPublisher(genesis: genesis)
+        func validate(_ decision: RemotePhoneMemberDecision) async throws { try await checkWithPortal(decision, current: current) }
         if case .service(let grant) = change {
             guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
             let approval = grant.approval
-            func currentRecord() async throws -> PortalIntegrationRecord {
-                let records = try await portal.owned(stationOrigin: station)
-                try check()
-                guard let record = records.first(where: { $0.id == approval.integrationID }) else { throw AccountLoginError.changed }
-                return record
-            }
             func date() -> Date { Date(timeIntervalSince1970: Double(now().wallMs) / 1000) }
             try await decision.publish(head: head, decision: change, verified: verified, check: check,
-                deviceCheck: deviceCheck, validatePolicy: {
-                    let record = try await currentRecord()
-                    guard record == grant.record else { throw AccountLoginError.changed }
-                    if approval.change == .enrollSDK { try approval.checkSDKEnrollment(record: record, now: now().wallMs) }
-                    else if approval.previousExpiry != nil { try approval.checkExistingGrant(record: record, now: now().wallMs) }
-                    else {
-                        guard try RemoteServiceReview(approval: approval).expiresAt > date()
-                        else { throw AccountLoginError.changed }
-                    }
-                }, confirm: confirm)
-            let record = try await currentRecord()
+                deviceCheck: deviceCheck, validate: validate, credentials: credentials, confirm: confirm)
+            let record = try await portalRecord(approval, current: current)
             let latest = try await verified()
             try await grant.finish(record, in: latest, now: date()) {
                 _ = try await portal.approve(approval, committedLog: latest, current: current, now: date())
@@ -2050,13 +2098,8 @@ public final class RemotePhoneEnrollment {
             try grant.checkCommitted(in: final, now: date())
             try decision.finishReceipt(grant)
         } else if case .removeService(let removal) = change {
-            guard let portal = custodyPortal, portal.ownerAccount == owner, portal.configuration.issuer == issuer
-            else { throw AccountLoginError.signInRequired }
-            try await decision.publish(head: head, decision: change, verified: verified, check: check, validatePolicy: {
-                let records = try await portal.owned(stationOrigin: self.station)
-                try check()
-                guard records.contains(where: removal.matches) else { throw AccountLoginError.changed }
-            }, confirm: confirm)
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, validate: validate,
+                credentials: credentials, confirm: confirm)
             let latest = try await verified()
             guard let member = latest.member(deviceId: removal.device), member.kind == "service", member.status == .removed,
                   try RemoteServiceKeyFingerprint.compute(member.authKey) == removal.fingerprint else {
@@ -2064,7 +2107,7 @@ public final class RemotePhoneEnrollment {
             }
         } else {
             try await decision.publish(head: head, decision: change, verified: verified, check: check,
-                deviceCheck: deviceCheck, reusing: confirmation(), credentials: credentials, confirm: confirm)
+                deviceCheck: deviceCheck, validate: validate, reusing: confirmation(), credentials: credentials, confirm: confirm)
         }
     }
 
@@ -2122,6 +2165,7 @@ public final class RemotePhoneEnrollment {
             station: station, astationID: identity.publicIdentity.deviceID)
         let authority = try authority(for: pinned)
         let pairing = RemotePhonePairing(context: context, transport: transport, authority: authority, register: { [self] in
+            try await sendSavedDecision(current: current)
             let log = try await currentMembership(current: current)
             try requireHomeManager(in: log)
             guard current(), log.accountId() == context.account, log.genesisHash() == pinned.genesisHash() else {
@@ -2370,7 +2414,9 @@ public final class RemotePhoneEnrollment {
                     self.keysHandedHead = nil
                     self.handOnKeys(at: head, current: app.current)
                 }
-            })
+            }, certificates: { @MainActor in
+                try RemotePhoneHostCertificates(account: account, genesis: genesis, device: device).kept()
+            }, hostName: { HostNameCache().name(for: $0).map(HostDisplayName.isolated) ?? $0 })
         credentialClient = (genesis, custodian)
         return custodian
     }
@@ -2409,7 +2455,8 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Makes the credentials change each entry of `credentials` calls for (`RemoteCredentialCustodian.listChanged`),
-    /// under the confirmation the entry was signed with while that covers it.
+    /// under the confirmation the entry was signed with while that covers it. One that fails is made up for by the next,
+    /// or by the Credentials page.
     private func follow(_ credentials: RemotePhoneCredentialFollow) async {
         for entry in credentials.takeLanded() {
             await credentials.attempt { try await follow(credentials, from: Int(entry.expected.seq)) }
@@ -2418,28 +2465,27 @@ public final class RemotePhoneEnrollment {
 
     /// The change that the one entry after the list's first `count` calls for.
     private func follow(_ credentials: RemotePhoneCredentialFollow, from count: Int) async throws {
-        let log = try localMembership(), entries = log.entries()
-        func list(_ count: Int) throws -> MembershipLog {
-            let list = try MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
-                entries: Array(entries.prefix(count)), now: now())
-            guard list.head().seq == UInt64(count) else { throw RemoteRecoveryError.requiresReview }
-            return list
-        }
-        let before = try list(count), after = try list(count + 1), custodian = try self.credentials()
+        let log = try localMembership()
+        let after = try MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
+            entries: Array(log.entries().prefix(count + 1)), now: now())
+        guard after.head().seq == UInt64(count + 1) else { throw RemoteRecoveryError.requiresReview }
+        let custodian = try self.credentials()
         try await RemotePhoneCredentialFollow.$running.withValue(credentials) {
             _ = try await withCredentials(current: credentials.current) { _ in
-                try await custodian.listChanged(before: before, after: after)
+                try await custodian.listChanged(signedAt: count, in: after)
             }
         }
     }
 
-    /// Keeps a newly paired host's certificate and gives it to the Station, then makes the credentials change its
-    /// pairing calls for under the pairing's own confirmation: keys are sealed to that certificate. None of it undoes
-    /// the pairing. A certificate the Station didn't take is offered when the Credentials page reads.
+    /// Keeps a newly paired host's certificate, then makes the credentials change its pairing calls for under the
+    /// pairing's own confirmation, which first gives the Station the certificate its keys are sealed to. None of it
+    /// undoes the pairing.
     @discardableResult
     func hostVerified(_ host: String, _ certificate: RemoteCredentialCertificate, confirmed: HostClock, account: String,
         genesis: String) -> Task<Void, Never> {
-        try? RemotePhoneHostCertificates(account: account, genesis: genesis, device: deviceID).keep(certificate, host: host)
+        let kept = Result {
+            try RemotePhoneHostCertificates(account: account, genesis: genesis, device: deviceID).keep(certificate, host: host)
+        }
         custody?.paired(host, account: account, genesis: genesis)
         return Task {
             guard let app = self.credentialApp, let custodian = try? self.credentials(), custodian.account == account,
@@ -2447,7 +2493,7 @@ public final class RemotePhoneEnrollment {
             let credentials = RemotePhoneCredentialFollow(current: app.current)
             credentials.confirmed(at: confirmed)
             await credentials.attempt {
-                try await custodian.uploadCertificate(device: host, certificate: certificate)
+                try kept.get()
                 let added = try self.localMembership().entries().lastIndex { try Self.adds(host, entry: $0) }
                 guard let added else { throw RemoteRecoveryError.notCommitted }
                 try await self.follow(credentials, from: added)

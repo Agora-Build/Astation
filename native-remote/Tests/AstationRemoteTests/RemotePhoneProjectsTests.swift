@@ -216,14 +216,16 @@ private final class SigningPhoneFixture {
             XCTAssertEqual(try log.extend(entries: [request.entryJson], now: list.now).appended, 1)
             return .stored
         }, now: { [self] in list.now }, read: { [self] in saved }, write: { [self] in saved = $0 },
-            readServiceReceipt: { nil }, writeServiceReceipt: { _ in }, archiveSupersededHostEntry: { _ in })
+            readServiceReceipt: { nil }, writeServiceReceipt: { _ in })
     }
 
     /// `deviceCheck` stands in for the device check: one that passes when left out, none for nil.
     func publish(_ change: RemotePhoneMemberDecision, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck? = { _, _ in { _ in } },
-        reusing confirmation: HostClock? = nil) async throws {
+        validate: (RemotePhoneMemberDecision) async throws -> Void = { _ in }, reusing confirmation: HostClock? = nil,
+        credentials: RemotePhoneCredentialFollow? = nil) async throws {
         try await publisher.publish(head: log.head().hash, decision: change, verified: { [self] in log.snapshot() },
-            check: {}, deviceCheck: deviceCheck, reusing: confirmation, confirm: { [self] _ in asked += 1; return true })
+            check: {}, deviceCheck: deviceCheck, validate: validate, reusing: confirmation, credentials: credentials,
+            confirm: { [self] _ in asked += 1; return true })
     }
 }
 
@@ -265,6 +267,50 @@ final class RemotePhoneProjectSigningTests: XCTestCase {
         XCTAssertEqual(f.appended.count, 2)
         XCTAssertEqual(f.log.projects(), [project])
         XCTAssertNil(try f.publisher.pendingProject(in: f.log))
+    }
+
+    private func site(_ name: String) -> RemotePhoneMemberDecision {
+        .project(.set(ProjectInfo(id: projectID, name: name, address: "site", hosts: ["host-a"], messaging: false, reposHash: nil)))
+    }
+
+    /// The owner confirmed a change that never arrived. The next change sends it first, as it was signed, and asks
+    /// only for itself.
+    func testAnEarlierSignedChangeGoesFirst() async throws {
+        let f = try SigningPhoneFixture()
+        f.loseAppend = true
+        do {
+            try await f.publish(site("Site"))
+            XCTFail("the append was lost")
+        } catch { XCTAssertTrue(error is URLError) }
+        let signed = try XCTUnwrap(f.saved)
+        XCTAssertEqual(f.asked, 1)
+
+        let credentials = RemotePhoneCredentialFollow(current: { true })
+        try await f.publish(.removeHost("host-a"), credentials: credentials)
+        XCTAssertEqual(f.asked, 2)
+        XCTAssertEqual(f.appended.count, 2)
+        XCTAssertEqual(f.appended.first.map { Data($0.utf8) }, signed)
+        XCTAssertEqual(f.log.project(projectId: projectID)?.name, "Site")
+        XCTAssertNil(f.log.host(hostId: "host-a"))
+        XCTAssertEqual(credentials.takeLanded().map(\.entryJson), f.appended, "the credentials follow both")
+        XCTAssertEqual(f.saved, Data())
+    }
+
+    /// One that isn't valid any more is dropped, and holds nothing up.
+    func testAnEarlierSignedChangeThatIsNoLongerValidIsDropped() async throws {
+        let f = try SigningPhoneFixture()
+        f.loseAppend = true
+        do {
+            try await f.publish(site("Site"))
+            XCTFail("the append was lost")
+        } catch { XCTAssertTrue(error is URLError) }
+        try await f.publish(site("Lab"), validate: { [self] in
+            if $0 == site("Site") { throw RemoteRecoveryError.requiresReview }
+        })
+        XCTAssertEqual(f.asked, 2)
+        XCTAssertEqual(f.appended.count, 1)
+        XCTAssertEqual(f.log.project(projectId: projectID)?.name, "Lab")
+        XCTAssertEqual(f.saved, Data())
     }
 
     func testTheDeviceCheckRunsBeforeTheOwnerIsAskedAndHoldsAtTheSignature() async throws {
@@ -540,7 +586,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         XCTAssertThrowsError(try missed.check("The project was saved.")) {
             let failure = RemotePhoneProjectPage.failure($0)
             XCTAssertEqual(failure.code, "credentials_unchanged")
-            XCTAssertEqual(failure.message, "The project was saved. The credentials weren’t changed.")
+            XCTAssertEqual(failure.message, "The project was saved. The credentials weren’t changed. Open Credentials to finish.")
         }
         try await f.settle()
     }

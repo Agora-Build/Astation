@@ -1613,7 +1613,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if case .failure(let error) = answer { failed(error) } else { reply(nil) }
         }
       }
-    case "scopedItems", "saveScopedItem":
+    case "scopedItems", "saveScopedItem", "finishCredentials":
       guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
@@ -1633,6 +1633,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }
             try await RemotePhoneCredentialPage.save(args["change"], in: store)
             return nil
+          }
+          if call.method == "finishCredentials" {
+            try await device.withCredentials(current: current) { _ = try await $0.finish() }
+            guard current() else { throw AccountLoginError.changed }
+            reply(nil)
+            return
           }
           let kind = args["kind"] ?? ((args["change"] as? [String: Any])?["item"] as? [String: Any])?["kind"]
           let answer: [String: Any]?

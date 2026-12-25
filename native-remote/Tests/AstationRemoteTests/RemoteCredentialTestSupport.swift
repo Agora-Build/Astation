@@ -51,8 +51,8 @@ enum CredVectors {
     }
 
     /// One more current host, added by mgr-1.
-    static func addHost(_ id: String, to log: MembershipLog, now: HostClock) throws {
-        try append(["action": "add_host", "host": ["host_id": id, "host_trust_gen": 1,
+    static func addHost(_ id: String, trust: Int = 1, to log: MembershipLog, now: HostClock) throws {
+        try append(["action": "add_host", "host": ["host_id": id, "host_trust_gen": trust,
             "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 0x33, count: 32))]]], to: log, now: now)
     }
 
@@ -65,9 +65,10 @@ enum CredVectors {
             "roles": ["control", "manage", "view"]]], to: log, now: now)
     }
 
-    /// A host removed by mgr-1.
-    static func removeHost(_ id: String, from log: MembershipLog, now: HostClock) throws {
-        try append(["action": "remove_host", "host_id": id], to: log, now: now)
+    /// A host removed by mgr-1, or by another manager.
+    static func removeHost(_ id: String, by signer: String = "mgr-1", secret: Data = managerSecret, from log: MembershipLog,
+        now: HostClock) throws {
+        try append(["action": "remove_host", "host_id": id], by: signer, secret: secret, to: log, now: now)
     }
 
     /// A member removed by mgr-1.
@@ -81,16 +82,23 @@ enum CredVectors {
         try append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(action.utf8)) as? [String: Any]), to: log, now: now)
     }
 
-    /// One more entry, signed by mgr-1.
-    private static func append(_ action: [String: Any], to log: MembershipLog, now: HostClock) throws {
-        let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs,
+    /// A project removed by mgr-1.
+    static func removeProject(_ id: String, from log: MembershipLog, now: HostClock) throws {
+        let action = try RemoteMessagingProjectChange.remove(projectID: id).action(in: log, signedAt: now.wallMs)
+        try append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(action.utf8)) as? [String: Any]), to: log, now: now)
+    }
+
+    /// One more entry, signed by mgr-1 unless another manager does.
+    private static func append(_ action: [String: Any], by signer: String = "mgr-1", secret: Data = managerSecret,
+        to log: MembershipLog, now: HostClock) throws {
+        let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: signer, signedAt: now.wallMs,
             actionJson: String(decoding: JSONSerialization.data(withJSONObject: action), as: UTF8.self)).utf8))
         func entry(_ signature: Data) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: ["body": body, "sig": RemoteRecoveryKit.base64URL(signature)]),
                 as: UTF8.self)
         }
         let input = try signedObjectInfo(json: entry(Data(repeating: 0, count: 64))).signingInput
-        XCTAssertEqual(try log.extend(entries: [entry(sign(input))], now: now).appended, 1)
+        XCTAssertEqual(try log.extend(entries: [entry(sign(input, secret: secret))], now: now).appended, 1)
     }
 
     static func devicePub() throws -> Data {
