@@ -362,9 +362,9 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     /// The atem_device_ids on `genesisHash`'s current head that a channel opened now would reach. Any reply but a
-    /// 200 with exactly `{"connected":[...],"copies":[...]}`, each sorted and without duplicates, throws. `copies`,
-    /// the hosts with a second copy connected, isn't shown yet.
-    public func hostPresence(genesisHash: String) async throws -> Set<String> {
+    /// 200 with exactly `{"connected":[...],"copies":[...]}`, each sorted and without duplicates, throws. `copies` are
+    /// the hosts with a second copy connected.
+    public func hostPresence(genesisHash: String) async throws -> (connected: Set<String>, copies: Set<String>) {
         guard RemoteRecoveryKit.validHash(genesisHash), let origin = URL(string: stationOrigin),
               var url = URLComponents(url: origin.appendingPathComponent("api/remote/v1/hosts/presence"),
                 resolvingAgainstBaseURL: false) else { throw RemoteChannelError.invalidInput }
@@ -373,8 +373,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let (_, data) = try await perform(url: endpoint, method: "GET")
         let object = try Self.dictionary(data)
         guard Set(object.keys) == ["connected", "copies"], let connected = Self.hostList(object["connected"]),
-              Self.hostList(object["copies"]) != nil else { throw RemoteRecoveryTransportError.invalidResponse }
-        return connected
+              let copies = Self.hostList(object["copies"]) else { throw RemoteRecoveryTransportError.invalidResponse }
+        return (connected, copies)
     }
 
     private static func hostList(_ value: Any?) -> Set<String>? {

@@ -90,7 +90,7 @@ final class HostLockTests: XCTestCase {
             }, endSessions: { host in
                 try self.send("end \(host)", host) { self.set(&$0, .locked, .manager) }
             }, setAutomatic: { host, on, reason in
-                try self.send("automatic \(host) \(on ? "on" : "off"): \(reason ?? "no Touch ID")", host) {
+                try self.send("automatic \(host) \(on ? "on" : "off"): \(reason)", host) {
                     $0.statement = HostLockStatement(counter: ($0.statement?.counter ?? 0) + 1, locked: false, auto: on,
                         time: at(22, 21, 50))
                 }
@@ -200,6 +200,21 @@ final class HostLockTests: XCTestCase {
         XCTAssertEqual(bar?.actions, [.unlock])
         XCTAssertEqual(HostLockPage.bar(byHand, host: truck, denied: true)?.text,
             "You denied the request, so it stays locked until you unlock it.")
+    }
+
+    /// Until Atem says who asks and what changed, only a second copy is known.
+    func testARequestWithNoAskSaysOnlyWhatAstationKnows() throws {
+        let asks = HostLock(state: state(.locked, .start), request: HostUnlockRequest(id: "u7", by: .host(nil)))
+        XCTAssertEqual(HostLockPage.bar(asks, host: truck)?.text, "Atem on this host asks.")
+        XCTAssertEqual(lines(try review(asks, host: truck)), ["Asked by: Atem on this host", "Locked: When it restarted at 21:40"])
+        XCTAssertTrue(try review(asks, host: truck).offersRevoke)
+        var copy = asks
+        copy.copied = true
+        copy.request = HostUnlockRequest(id: "u8", by: .host(.copy))
+        XCTAssertEqual(lines(try review(copy, host: truck)).last, "What changed: Another machine says it is this host")
+        copy.request = nil
+        XCTAssertEqual(HostLockPage.bar(copy, host: truck)?.text,
+            "Another machine says it is this host, so it stays locked until you unlock it.")
     }
 
     func testALockWithNoOneToNameSaysOnlyThatItStays() {
@@ -430,13 +445,14 @@ final class HostLockTests: XCTestCase {
 
     // MARK: - Unlock Automatically
 
-    func testTurningAutomaticUnlockOffNeedsNoTouchID() async {
+    func testTurningAutomaticUnlockOff() async {
         let hosts = Hosts([truck.id: unlocked])
         let locks = await read(hosts)
         XCTAssertTrue(locks.automatic(truck), "on by default")
         XCTAssertTrue(locks.automatic(runner), "also for a host that has reported nothing")
         await locks.setAutomatic(truck, false)
-        XCTAssertEqual(hosts.sent, ["automatic Truck-1a2b off: no Touch ID"])
+        XCTAssertEqual(hosts.sent, ["automatic Truck-1a2b off: stop unlocking Truck by itself after a restart"],
+            "shown only when the last statement's signer isn't a manager any more")
         XCTAssertEqual(locks.message, "Truck asks you after every restart")
         XCTAssertFalse(locks.automatic(truck))
     }

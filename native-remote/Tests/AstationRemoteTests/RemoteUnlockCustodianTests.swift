@@ -23,6 +23,8 @@ final class RemoteUnlockCustodianTests: XCTestCase {
     private var refreshes = 0
     private var refreshError: Error?
     private var refreshed: MembershipLog?
+    private var station: HostLockMemoryStation?
+    private var locks: RemoteHostLocks?
 
     private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
     private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
@@ -59,7 +61,28 @@ final class RemoteUnlockCustodianTests: XCTestCase {
             send: { [unowned self] path, id, body in sent.append((path, id, body)) },
             revoke: { [unowned self] host, generation in revoked.append((host, generation)) },
             notify: { [unowned self] in notices.append($0) },
-            after: { [unowned self] delay, work in timers.append((delay, work)) }))
+            after: { [unowned self] delay, work in timers.append((delay, work)) }, locks: locks))
+    }
+
+    /// The flow with host-a's lock statements at a Station, dev-mac's to sign.
+    private func lockingSubject(_ lock: (locked: Bool, auto: Bool)? = nil) throws -> (RemoteUnlockCustodian, HostLockMemoryStation) {
+        let station = HostLockMemoryStation(log: log)
+        locks = RemoteHostLocks(custodian: custodian, environment: .init(log: { [unowned self] in log },
+            refreshLog: { [unowned self] in log }, station: station, genesis: vectors.genesis, keyID: "dev-mac",
+            sign: { [unowned self] request, _ in try provider.auth.signature(for: request.input).rawRepresentation },
+            signReport: { [unowned self] in try provider.auth.signature(for: $0).rawRepresentation },
+            send: { host, _ in station.note("host_lock \(host)") }, cred: { _ in nil }, unlocking: { _ in false }))
+        if let lock { station.locks["host-a"] = try statement(1, locked: lock.locked, auto: lock.auto) }
+        self.station = station
+        return (subject(), station)
+    }
+
+    private func statement(_ counter: UInt64, locked: Bool, auto: Bool) throws -> RemoteCredentialSigned {
+        func u64(_ value: UInt64) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        let bytes = encodeFields(fields: [Data("atem-host-lock-v1".utf8), Data(vectors.account.utf8), Data("dev-mac".utf8), Data("host-a".utf8),
+            u64(counter), Data([locked ? 1 : 0]), Data([auto ? 1 : 0]), u64(1_793_264_100_000)])
+        return RemoteCredentialSigned(statement: bytes,
+            signature: try RemoteP256Signature.normalize(provider.auth.signature(for: bytes).rawRepresentation))
     }
 
     private func settle(until done: () -> Bool) async throws {
@@ -281,6 +304,103 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         XCTAssertTrue(flow.knows(first), "the first request's window doesn't end the second")
     }
 
+    func testALockByHandIsClearedUnderTheSameConfirmationBeforeTheGrant() async throws {
+        let (flow, station) = try lockingSubject((locked: true, auto: false))
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .channel("host-a"))
+        try await settle { prompts.count == 1 }
+        XCTAssertTrue(station.events.isEmpty, "nothing is cleared before the owner approves")
+        var asked = 0
+        try await flow.approve(first) { asked += 1; return [.fresh] }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(station.events, ["lock 2", "host_lock host-a"])
+        XCTAssertEqual(station.held("host-a").map { [$0.locked, $0.auto] }, [false, false])
+        guard sent.count == 1, case .grant = sent[0].body else { return XCTFail("the grant after the clearing statement") }
+        XCTAssertTrue(station.reports.isEmpty, "the host hasn't taken it yet")
+        flow.result(unlockID: first, outcome: .accepted, host: "host-a")
+        flow.result(unlockID: first, outcome: .accepted, host: "host-a")
+        try await settle { station.reports.count == 1 }
+        XCTAssertEqual(station.reports[0].device, "dev-mac")
+        XCTAssertTrue(notices.isEmpty)
+    }
+
+    func testAClearingStatementThatDoesntGoStopsTheGrant() async throws {
+        let (flow, station) = try lockingSubject((locked: true, auto: true))
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .channel("host-a"))
+        try await settle { prompts.count == 1 }
+        station.beforeStore = { throw RemoteCustodyStationError.unavailable }
+        do { try await flow.approve(first) { [.fresh] }; XCTFail("a grant with the lock still stored") }
+        catch { XCTAssertEqual(error as? RemoteCustodyStationError, .unavailable) }
+        XCTAssertTrue(sent.isEmpty && provider.signed.isEmpty)
+        XCTAssertTrue(flow.isPrompting(first), "the owner can approve it again")
+        XCTAssertTrue(cancelled.isEmpty)
+
+        // Another manager turns the switch off while the owner confirms: nothing is signed over it.
+        let changed = try self.statement(2, locked: true, auto: false)
+        do {
+            try await flow.approve(first) { station.locks["host-a"] = changed; return [.fresh] }
+            XCTFail("signed over a change the owner didn't see")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        do { try await flow.approve(first) { throw CancellationError() }; XCTFail("a grant without the owner") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(station.held("host-a")?.counter, 2)
+        XCTAssertTrue(sent.isEmpty && provider.signed.isEmpty)
+
+        try await flow.approve(first) { [.fresh] }
+        XCTAssertEqual(station.held("host-a").map { [$0.locked, $0.auto] }, [false, false])
+        guard sent.count == 1, case .grant = sent[0].body else { return XCTFail("the grant") }
+        do { try await flow.approve(first) { [.fresh] }; XCTFail("answered already") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+    }
+
+    func testAnUnlockThatEndsWhileTheOwnerConfirmsIsntGranted() async throws {
+        let (flow, station) = try lockingSubject((locked: true, auto: true))
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .channel("host-a"))
+        try await settle { prompts.count == 1 }
+        do { try await flow.approve(first) { flow.resolved(unlockID: self.first); return [.fresh] }; XCTFail("granted a closed unlock") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertEqual(cancelled, [first])
+        XCTAssertTrue(sent.isEmpty && station.events.isEmpty)
+    }
+
+    func testAGrantOverTheStationLinkIsReportedOnceTheHostSaysItIsOpen() async throws {
+        let (flow, station) = try lockingSubject()
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .link("conn-1"))
+        try await settle { prompts.count == 1 }
+        func cred(_ by: String) throws -> RemoteHostCred {
+            try XCTUnwrap(RemoteHostCred(message: #"{"cred":{"state":"unlocked","since":1,"cause":"grant","by":"\#(by)","lock":0,"defaults":[]}}"#))
+        }
+        locks?.reported(try cred("dev-mac"), host: "host-a")
+        // An app that confirms in its own prompt decides as before, and the lock is still looked at.
+        prompts[0].decide(.approve([.fresh]))
+        try await settle { sent.count == 1 }
+        XCTAssertTrue(station.events.isEmpty, "no lock to clear")
+        locks?.reported(try cred("dev-phone"), host: "host-a")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(station.reports.isEmpty, "another manager's grant isn't this one's to report")
+        locks?.reported(try cred("dev-mac"), host: "host-a")
+        try await settle { station.reports.count == 1 }
+        locks?.reported(try cred("dev-mac"), host: "host-a")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(station.reports.count, 1)
+    }
+
+    func testARefusedGrantIsntReported() async throws {
+        let (flow, station) = try lockingSubject()
+        let (statement, signature) = try request("for-epoch-2")
+        flow.request(unlockID: first, statement: statement, signature: signature, via: .channel("host-a"))
+        try await settle { prompts.count == 1 }
+        try await flow.approve(first) { [.fresh] }
+        flow.result(unlockID: first, outcome: .refused, host: "host-a")
+        flow.result(unlockID: first, outcome: .accepted, host: "host-a")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(station.reports.isEmpty)
+        XCTAssertEqual(notices, [.grantRefused(host: "host-a")])
+    }
+
     func testOnePathCantCrowdOutTheOthersAndJunkIsntKept() async throws {
         let flow = subject()
         let (statement, signature) = try request("for-epoch-2")
@@ -433,5 +553,85 @@ final class RemoteCustodyHTTPTests: XCTestCase {
             XCTFail("hints are signed JSON text")
         } catch { XCTAssertEqual(error as? RemoteCustodyStationError, .invalidResponse) }
         XCTAssertThrowsError(try RemoteCustodyHTTP(relayURL: "http://station.invalid", accessToken: { "t" }))
+    }
+
+    // MARK: The host-lock calls (designs/projects/host-lock-station.md)
+
+    private let genesis = String(repeating: "ab", count: 32)
+    private let lock = RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64))
+    private var lockJSON: String {
+        #"{"statement":"\#(lock.statement.base64EncodedString())","signature":"\#(lock.signature.base64EncodedString())"}"#
+    }
+
+    func testReadingAHostsLockAndLink() async throws {
+        for (body, expected) in [(#"{"lock":\#(lockJSON)}"#, lock), (#"{"lock":null}"#, nil)] as [(String, RemoteCredentialSigned?)] {
+            let station = try transport { [genesis] request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/remote/v1/logs/\(genesis)/hosts/host-a/lock")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-test-token")
+                return (200, Data(body.utf8))
+            }
+            let read = try await station.hostLock(genesis: genesis, host: "host-a")
+            XCTAssertEqual(read, expected)
+        }
+        let linked = try transport { [genesis, lockJSON] request in
+            XCTAssertEqual(request.url?.path, "/api/remote/v1/logs/\(genesis)/hosts/host-a/link")
+            return (200, Data(#"{"connected":true,"network":"same","copies":true,"lock":\#(lockJSON)}"#.utf8))
+        }
+        let link = try await linked.hostLink(genesis: genesis, host: "host-a")
+        XCTAssertEqual(link, RemoteHostLink(copies: true, lock: lock))
+        for body in ["{}", "[]", #"{"lock":1}"#, #"{"lock":{"statement":"YQ=="}}"#, #"{"lock":null,"counter":1}"#,
+            #"{"connected":true,"network":"same","copies":1,"lock":null}"#, #"{"connected":true,"copies":false,"lock":null}"#] {
+            let station = try transport { _ in (200, Data(body.utf8)) }
+            do { _ = try await station.hostLock(genesis: genesis, host: "host-a"); XCTFail(body) }
+            catch { XCTAssertEqual(error as? RemoteCustodyStationError, .invalidResponse) }
+            do { _ = try await station.hostLink(genesis: genesis, host: "host-a"); XCTFail(body) }
+            catch { XCTAssertEqual(error as? RemoteCustodyStationError, .invalidResponse) }
+        }
+    }
+
+    func testStoringAHostsLock() async throws {
+        let replies: [(Int, String, Result<RemoteHostLockStore, RemoteCustodyStationError>)] = [
+            (200, #"{"counter":7}"#, .success(.stored(7))),
+            (200, #"{"counter":"7"}"#, .failure(.invalidResponse)),
+            (409, #"{"error":{"code":"lock_conflict"},"lock":\#(lockJSON)}"#, .success(.conflict(lock))),
+            (409, #"{"error":{"code":"lock_conflict"},"lock":null}"#, .success(.conflict(nil))),
+            (409, #"{"error":{"code":"lock_conflict"}}"#, .failure(.invalidResponse)),
+            (403, #"{"error":{"code":"lock_refused"}}"#, .failure(.refused(403, "lock_refused"))),
+            (404, #"{"error":{"code":"host_not_found"}}"#, .failure(.refused(404, "host_not_found"))),
+            (503, #"{"error":{"code":"lock_unavailable"}}"#, .failure(.unavailable)),
+            (401, #"{"error":{"code":"account_login_required"}}"#, .failure(.unauthorized))
+        ]
+        for (status, body, expected) in replies {
+            let station = try transport { [genesis, lockJSON] request in
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(request.url?.path, "/api/remote/v1/logs/\(genesis)/hosts/host-a/lock")
+                XCTAssertEqual(try JSONSerialization.jsonObject(with: Self.body(request)) as? NSDictionary,
+                    try JSONSerialization.jsonObject(with: Data(lockJSON.utf8)) as? NSDictionary)
+                return (status, Data(body.utf8))
+            }
+            do {
+                let stored = try await station.storeHostLock(lock, genesis: genesis, host: "host-a")
+                XCTAssertEqual(.success(stored), expected, body)
+            } catch { XCTAssertEqual(.failure(try XCTUnwrap(error as? RemoteCustodyStationError)), expected, body) }
+        }
+    }
+
+    func testReportingAnUnlock() async throws {
+        let signature = Data(repeating: 3, count: 64), challenge = RemoteRecoveryKit.base64URL(Data(repeating: 7, count: 32))
+        let station = try transport { [genesis] request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/remote/v1/logs/\(genesis)/hosts/host-a/custody/dev-mac/unlocked")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Astation-Custody-Challenge"), challenge)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Astation-Custody-Signature"), RemoteRecoveryKit.base64URL(signature))
+            XCTAssertTrue(try Self.body(request).isEmpty)
+            return (204, Data())
+        }
+        try await station.hostUnlocked(genesis: genesis, host: "host-a", device: "dev-mac", challenge: challenge, signature: signature)
+        let offline = try transport { _ in (409, Self.error("host_not_connected")) }
+        do {
+            try await offline.hostUnlocked(genesis: genesis, host: "host-a", device: "dev-mac", challenge: challenge, signature: signature)
+            XCTFail("a host that isn't connected")
+        } catch { XCTAssertEqual(error as? RemoteCustodyStationError, .refused(409, "host_not_connected")) }
     }
 }

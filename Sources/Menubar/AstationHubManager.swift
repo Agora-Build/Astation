@@ -746,12 +746,12 @@ class AstationHubManager: ObservableObject {
                     $0.context.device == host && $0.context.account == self.e2eDataAccount && $0.sendUnlock(operation)
                 }
             },
-            present: { [weak self] prompt, decide in
-                AtemVerificationUI.custodyUnlock(prompt, hostName: self?.custodyHostName(prompt.hostID) ?? prompt.hostID,
-                    completion: decide)
-            },
+            present: { [weak self] prompt, decide in self?.hostUnlockRequests.present(prompt, decide) ?? {} },
             revoke: { [weak self] host, generation in self?.removeHostFromAccount(host, generation: generation) },
             notify: { [weak self] notice in self?.custodyNotice(notice) },
+            cred: { [weak self] host in self?.hostCred(host) },
+            sendLock: { [weak self] host, lock in self?.r9Connections(to: host).forEach { $0.sendHostLock(lock) } },
+            lockChanged: { [weak self] host in self?.hostLockChanged(host) },
             started: { [weak self] in
                 self?.offerPendingHostRemoval()
                 self?.atemKeys.resync()
@@ -904,6 +904,63 @@ class AstationHubManager: ObservableObject {
         guard body["account_id"] as? String == e2eDataAccount, atemCustody.receiveTaskHint(json) else { return true }
         startIdentityRelay()
         return true
+    }
+
+    // MARK: - Host locks
+
+    /// The unlocks that wait for the owner; each brings up the Agents window with its sheet.
+    @MainActor private lazy var hostUnlockRequests: HostUnlockRequests = {
+        let requests = HostUnlockRequests()
+        requests.changed = { [weak self] host in self?.hostLockChanged(host) }
+        return requests
+    }()
+    /// The hosts' locks, for their pages in the Agents window.
+    @MainActor private(set) lazy var hostLocks = HostLocks(store: HostLockStore(custody: atemCustody, requests: hostUnlockRequests,
+        state: { [weak self] host in
+            self?.hostCred(host).flatMap { HostLockState($0, session: { self?.hostLockSession($0, host: host) ?? .init(id: $0, name: "An agent") }) }
+        }, releaseOldKey: { [weak self] host, stale in
+            try await HostLockStore.releaseOldKey(self?.lockHost(host).name ?? host, stale)
+        }))
+    var showAgentsWindow: (() -> Void)?
+
+    @MainActor private func r9Connections(to host: String) -> [AstationR9Connection] {
+        r9Connections.values.filter { $0.context.device == host && $0.context.account == e2eDataAccount }
+    }
+
+    /// The host's own report of its lock, while a channel to it says.
+    @MainActor private func hostCred(_ host: String) -> RemoteHostCred? {
+        r9Connections(to: host).compactMap(\.hostCred).max { $0.since < $1.since }
+    }
+
+    @MainActor private func hostLockChanged(_ host: String) {
+        Task { @MainActor [weak self] in
+            await self?.hostLocks.read(host)
+            self?.reviewNextUnlock()
+        }
+    }
+
+    /// Shows the next unlock the owner hasn't been shown, one sheet at a time.
+    @MainActor func reviewNextUnlock() {
+        guard hostLocks.sheet == nil, !hostLocks.busy,
+              let host = hostUnlockRequests.next({ hostLocks.locks[$0]?.request != nil }) else { return }
+        hostLocks.sheet = .request(lockHost(host))
+        showAgentsWindow?()
+    }
+
+    /// A host as its lock's views name it. They don't ask for its messaging key.
+    @MainActor func lockHost(_ host: String) -> ProjectHost {
+        let client = supportedAtemClients.first { $0.atemId == host }
+        let name = client?.displayName ?? stationHostName(host)
+        return ProjectHost(id: host, name: HostDisplayName.read(name) ?? host, label: HostDisplayName.label(name: name, atemID: host),
+            pairing: pairedOnLabel(host: host), status: hostStatus(clientID: client?.id ?? StationHostSessions.clientID(host)), hasKey: false)
+    }
+
+    /// "Claude Code in Astation", for a session the host is unlocked for.
+    @MainActor private func hostLockSession(_ id: String, host: String) -> HostLockSession? {
+        let clients = r9Connections(to: host).map(\.context.route.clientId)
+        return clients.compactMap { agentsByClientId[$0]?.first { $0.id == id } }.first.map {
+            HostLockSession(id: id, name: $0.name == $0.kind ? $0.kind : "\($0.kind) in \($0.name)")
+        }
     }
 
     @MainActor private func custodyNoticeName(_ host: String) -> String { host.isEmpty ? "A Host" : custodyHostName(host) }
@@ -1220,6 +1277,7 @@ class AstationHubManager: ObservableObject {
         verified: { [weak self] account, genesis, host, certificate in
             MainActor.assumeIsolated {
                 self?.atemCredentials.hostVerified(account: account, genesis: genesis, host: host, certificate: certificate)
+                self?.atemCustody.paired(host: host, account: account, genesis: genesis)
             }
         }
     )
@@ -2868,6 +2926,12 @@ class AstationHubManager: ObservableObject {
                     case .reply(let reply): self.atemKeys.channelReply(host: context.device, reply)
                     case let .refused(re, code): self.atemKeys.channelRefused(host: context.device, re: re, code: code)
                     }
+                }, credChanged: { [weak self] in
+                    guard let self, context.account == self.e2eDataAccount else { return }
+                    if let cred = self.r9Connections[context.route.clientId]?.hostCred {
+                        self.atemCustody.credChanged(host: context.device, cred)
+                    }
+                    self.hostLockChanged(context.device)
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
                     self.activityChanged?(ActivityEntry(entry), context.device)
@@ -3028,7 +3092,11 @@ class AstationHubManager: ObservableObject {
             read = { try await injected(scope.genesis) }
         } else {
             let http = try verifierTransport(for: scope.origin, current: current)
-            read = { try await http.hostPresence(genesisHash: scope.genesis) }
+            read = { [weak self] in
+                let hosts = try await http.hostPresence(genesisHash: scope.genesis)
+                if current() { self?.atemCustody.secondCopies(hosts.copies, genesis: scope.genesis) }
+                return hosts.connected
+            }
         }
         return RemoteHostPresence(read: read, changed: { [weak self] in self?.publishStationPresence() })
     }

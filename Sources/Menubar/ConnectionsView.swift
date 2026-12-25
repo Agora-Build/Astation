@@ -136,7 +136,7 @@ struct ConnectionsView: View {
 
     var body: some View {
         HSplitView {
-            ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox,
+            ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
                 selectedClientId: $selectedClientId, onPairHost: onPairHost)
                 .frame(minWidth: 230, maxWidth: 310)
 
@@ -151,6 +151,7 @@ struct ConnectionsView: View {
                 .frame(minWidth: 520)
         }
         .frame(minWidth: 780, minHeight: 400)
+        .modifier(HostLockWindow(hubManager: hubManager, locks: hubManager.hostLocks))
         // The page belongs to its host's row: another row, or none, leaves the agent.
         .onChange(of: selectedClientId) { _, selected in
             if terminal.opened?.clientID != selected { terminal.close() }
@@ -201,6 +202,7 @@ struct ConnectionsView: View {
 private struct ClientListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var inbox: ApprovalInbox
+    @ObservedObject var locks: HostLocks
     @Binding var selectedClientId: String?
     let onPairHost: () -> Void
 
@@ -249,6 +251,7 @@ private struct ClientListPanel: View {
                         ForEach(rows) { row in
                             HostRowView(
                                 row: row,
+                                detail: detail(row),
                                 isSelected: selectedClientId == row.id,
                                 isPinned: hubManager.pinnedClientId == row.id,
                                 isFocused: hubManager.client(withId: row.id)?.isFocused == true && row.route != .station,
@@ -273,6 +276,12 @@ private struct ClientListPanel: View {
             .help("Enter the code that atem pair shows on the host")
         }
         .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    /// "Connected · Locked · Paired on Truck"
+    private func detail(_ row: AtemClientListModel.HostRow) -> String {
+        guard let pairing = row.pairing else { return row.detail }
+        return [locks.status(hubManager.lockHost(row.atemId)), pairing].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// A Station row opens its session when it can; an offline host is only shown.
@@ -303,6 +312,7 @@ private struct ClientListPanel: View {
 
 private struct HostRowView: View {
     let row: AtemClientListModel.HostRow
+    let detail: String
     let isSelected: Bool
     let isPinned: Bool
     let isFocused: Bool
@@ -346,7 +356,7 @@ private struct HostRowView: View {
                             .help(row.waiting > 0 ? "An agent on this host waits for your approval" : "Agents running on this host")
                     }
                 }
-                Text(row.detail)
+                Text(detail)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

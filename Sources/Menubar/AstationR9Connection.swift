@@ -39,6 +39,10 @@ final class AstationR9Connection {
     private var unlockOperations = UnlockOperations()
     private let keyEvent: (KeyEvent) -> Void
     private var keyOperations = UnlockOperations()
+    /// The host's own report of its lock, from its welcome and each `cred_changed`; nil when it can't be read.
+    private(set) var hostCred: RemoteHostCred?
+    private let credChanged: () -> Void
+    private var lockOperations = UnlockOperations()
     /// The host's messages and tasks, from its welcome until the channel closes.
     private(set) var items: RemoteHostItems?
     private let activityChanged: (AtemClient.ActivityEntry) -> Void
@@ -57,6 +61,7 @@ final class AstationR9Connection {
          hostWorkEvent: @escaping (String) -> Bool = { _ in false },
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          keyEvent: @escaping (KeyEvent) -> Void = { _ in },
+         credChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
          verifierGate: RemoteVerifierSigningGate? = nil,
          transport: RemoteChannelTransport? = nil,
@@ -73,6 +78,7 @@ final class AstationR9Connection {
         self.hostWorkEvent = hostWorkEvent
         self.unlockEvent = unlockEvent
         self.keyEvent = keyEvent
+        self.credChanged = credChanged
         self.activityChanged = activityChanged
         self.verifierGate = verifierGate
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
@@ -163,6 +169,16 @@ final class AstationR9Connection {
         }
     }
 
+    /// `host_lock`, to a host whose welcome lists `host.creds`.
+    func sendHostLock(_ lock: RemoteCredentialSigned) {
+        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.creds") == true else { return }
+        let id = UUID().uuidString.lowercased()
+        do {
+            _ = try channel.perform(.message(RemoteHostLocks.message(id: id, lock: lock)))
+            lockOperations.insert(id, now: ProcessInfo.processInfo.systemUptime)
+        } catch { Log.warn("[Custody] \(context.device) reads its lock from the Station: the channel didn't take it") }
+    }
+
     func sendHostWork(_ json: String) -> Bool {
         guard !closed, current(), let channel, channel.phase == .ready else { return false }
         do { try channel.perform(.message(json)); return true }
@@ -211,6 +227,7 @@ final class AstationR9Connection {
         else { queue.disconnect() }
         router.linkLost()
         channel = nil
+        if hostCred != nil { hostCred = nil; credChanged() }
     }
 
     enum UnlockEvent {
@@ -255,6 +272,7 @@ final class AstationR9Connection {
                 controlCarriage = carriage
                 carriage.welcomed(info)
             }
+            if !closed, current() { read(cred: info.json) }
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
         case .update(let update):
@@ -270,6 +288,13 @@ final class AstationR9Connection {
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
+            case .family("session", "cred_changed", let json): read(cred: json)
+            case .family("session", "host_lock_result", let json):
+                if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                   let re = (root["data"] as? [String: Any])?["re"] as? String { _ = lockOperations.remove(re) }
+            case .error(let code, let re?, _, _) where lockOperations.contains(re):
+                _ = lockOperations.remove(re)
+                Log.warn("[Custody] \(context.device) refused a lock statement (\(code))")
             case .family("session", let op?, _) where op == "key_info" || op == "key_put_result":
                 guard let reply = try? RemoteKeyCustodian.Reply.read(update) else {
                     Log.warn("[Keys] \(context.device) sent an unreadable \(op)"); return
@@ -318,6 +343,13 @@ final class AstationR9Connection {
                 : Self.connectionFailureMessage(error, host: context.device), kind: kind, sendClose: false)
         default: break
         }
+    }
+
+    private func read(cred json: String) {
+        let cred = RemoteHostCred(message: json)
+        guard cred != hostCred else { return }
+        hostCred = cred
+        credChanged()
     }
 
     static func failureKind(_ error: Error?) -> AtemSessionClient.ChannelFailure {
