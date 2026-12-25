@@ -411,7 +411,9 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? =
+        // What the removed review pages saved: a read leaves it out, so the next save drops it.
+        checkpoint(homeSlot(station), next)?.apply { listOf("process_rosters", "process_report_history", "station_servers").forEach(::remove) }
 
     /**
      * Where this device keeps its credential keys for [genesis]'s account: sealed as the manager checkpoint is, in a
