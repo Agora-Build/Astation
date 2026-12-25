@@ -697,10 +697,36 @@ class PreviewGateway implements AstationGateway {
   String? taskNotice;
   List<AgentTask> tasks = [];
   final sentTasks = <(String, Duration)>[];
-  final cancelledTasks = <String>[];
-  final stoppedTasks = <String>[];
   final removedTasks = <String>[];
-  final readTasks = <String>[];
+
+  /// What the next task fails with.
+  String? taskFailure;
+
+  /// A task for the Codex chat as Genie lists it, from the Mac unless told
+  /// otherwise.
+  static AgentTask task(
+    String id,
+    MessageStatus status, {
+    String? reason,
+    int n = 1,
+    String from = 'member:mac',
+    String? prompt,
+    bool mine = false,
+    DateTime? createdAt,
+  }) => AgentTask(
+    ActivityEntry(
+      id: id,
+      kind: MessageKind.task,
+      from: from,
+      host: codex.host,
+      status: status,
+      reason: reason,
+      n: n,
+      createdAt: createdAt ?? DateTime.now(),
+    ),
+    prompt: prompt,
+    mine: mine,
+  );
   bool claudeSignInNeeded = false;
 
   /// Start goes through `opening` until the next query.
@@ -1197,32 +1223,16 @@ class PreviewGateway implements AstationGateway {
     String text, {
     required Duration deadline,
   }) async {
+    final failure = taskFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
     sentTasks.add((text, deadline));
     final id = 'task-${sentTasks.length}';
     tasks = [
-      AgentTask(id: id, state: 'sent', prompt: text, deadline: deadline),
+      task(id, MessageStatus.sent, n: 0, prompt: text, mine: true),
       ...tasks,
     ];
     emit();
     return id;
-  }
-
-  @override
-  Future<void> cancelTask(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    cancelledTasks.add(taskId);
-  }
-
-  @override
-  Future<void> stopTask(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    stoppedTasks.add(taskId);
   }
 
   @override
@@ -1234,15 +1244,6 @@ class PreviewGateway implements AstationGateway {
     removedTasks.add(taskId);
     tasks = [...tasks.where((task) => task.id != taskId)];
     emit();
-  }
-
-  @override
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    readTasks.add(taskId);
   }
 
   int forgetCalls = 0;

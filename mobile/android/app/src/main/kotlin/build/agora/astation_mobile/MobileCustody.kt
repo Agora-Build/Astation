@@ -137,6 +137,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         fun sendHostLock(host: String, message: String) {}
         /** A verified, opened hint of an agent's message to the people in Astation. */
         fun messageHinted(message: MobileAstationMessage) {}
+        /** A verified, opened hint about a task this device sent. */
+        fun taskHinted(hint: MobileTaskHint) {}
         fun changed()
         fun after(delayMs: Long, work: () -> Unit)
         fun wall(): Long
@@ -176,6 +178,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private class Session(val scope: Scope, val keys: MobileCustodyKeys, val custodian: MobileCustodian, val station: MobileCustodyStationApi) {
         val hints = MobileUnlockHints(scope.device, MobileCustodyKeys.ENC, keys)
         val messages = MobileAstationMessages(scope.device, MobileCustodyKeys.ENC, keys)
+        val tasks = MobileTaskHints(scope.device, MobileCustodyKeys.ENC, keys)
         lateinit var flow: MobileUnlockCustodian
         lateinit var locks: MobileHostLocks
         /** Hosts this phone sent a grant to that hasn't been reported, until when it may still be accepted. */
@@ -308,9 +311,13 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         takeBridge(session)
         val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
         // Before the custodian check: a manager that is no custodian reads its message hints too.
-        readMessageHints(session.station, session.scope.genesis, log.member(session.scope.device),
+        val member = log.member(session.scope.device)
+        readMessageHints(session.station, session.scope.genesis, member,
             { json -> env.withKeys(session.keys) { session.messages.receive(json, log, env.wall().toULong()) } },
             { if (this.session === session) env.messageHinted(it) })
+        readTaskHints(session.station, session.scope.genesis, member,
+            { json -> env.withKeys(session.keys) { session.tasks.receive(json, log, env.wall().toULong()) } },
+            { if (this.session === session) env.taskHinted(it) })
         if (this.session !== session || custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
         val next = try {
             val hints = session.station.unlockHints(session.scope.genesis, session.scope.device)
@@ -964,11 +971,21 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         suspend fun readMessageHints(station: MobileCustodyStationApi, genesis: String, member: MemberInfo?,
             receive: suspend (String) -> MobileAstationMessage?, hinted: (MobileAstationMessage) -> Unit) {
             if (member?.status != MemberStatusKind.ACTIVE || "manage" !in member.roles) return
-            val hints = try { station.messageHints(genesis, member.deviceId) }
-                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
+            readHints({ station.messageHints(genesis, member.deviceId) }, receive, hinted)
+        }
+
+        /** The same for the hints about the tasks a device without `manage` sent: a manager's list says more by itself. */
+        suspend fun readTaskHints(station: MobileCustodyStationApi, genesis: String, member: MemberInfo?,
+            receive: suspend (String) -> MobileTaskHint?, hinted: (MobileTaskHint) -> Unit) {
+            if (member?.status != MemberStatusKind.ACTIVE || "control" !in member.roles || "manage" in member.roles) return
+            readHints({ station.taskHints(genesis, member.deviceId) }, receive, hinted)
+        }
+
+        private suspend fun <T : Any> readHints(read: suspend () -> List<String>, receive: suspend (String) -> T?, hinted: (T) -> Unit) {
+            val hints = try { read() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
             for (json in hints) {
-                val message = try { receive(json) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-                if (message != null) hinted(message)
+                val hint = try { receive(json) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                if (hint != null) hinted(hint)
             }
         }
 

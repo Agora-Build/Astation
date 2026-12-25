@@ -127,21 +127,17 @@ abstract class AstationGateway {
   Future<void> renameDevice(String context, String name);
   Future<void> pairHost(String context);
 
-  /// Sends [text] as a task to [target]; answers its ID.
+  /// Sends [text] as a task to [target]; answers its ID once the host took
+  /// it.
   Future<String> sendTask(
     String context,
     AgentTarget target,
     String text, {
     required Duration deadline,
   });
-  Future<void> cancelTask(String context, AgentTarget target, String taskId);
-  Future<void> stopTask(String context, AgentTarget target, String taskId);
+
+  /// This phone stops showing a Completed or Cancelled task.
   Future<void> removeTask(String context, AgentTarget target, String taskId);
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  );
   Future<IntegrationCleanup> readIntegrationRevocation(
     WorkspaceSnapshot state,
     PhoneIntegration removed,
@@ -1098,30 +1094,12 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<void> cancelTask(String context, AgentTarget target, String taskId) =>
-      _task('cancelTask', context, target, taskId);
-  @override
-  Future<void> stopTask(String context, AgentTarget target, String taskId) =>
-      _task('stopTask', context, target, taskId);
-  @override
   Future<void> removeTask(String context, AgentTarget target, String taskId) =>
-      _task('removeTask', context, target, taskId);
-  @override
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) => _task('readTaskResult', context, target, taskId);
-  Future<void> _task(
-    String method,
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) => _invoke<void>(method, {
-    'context': context,
-    'target': target.toJson(),
-    'taskId': taskId,
-  });
+      _invoke<void>('removeTask', {
+        'context': context,
+        'target': target.toJson(),
+        'taskId': taskId,
+      });
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -786,83 +787,76 @@ void main() {
       expect(gateway.sentTasks, isEmpty);
     });
 
-    test('delete withdraws an unstarted task and forgets an ended one; stop is for a running one', () async {
-      gateway.tasks = const [
-        AgentTask(id: 'queued', state: 'queued'),
-        AgentTask(id: 'running', state: 'submitted'),
-        AgentTask(
-          id: 'stopped',
-          state: 'awaiting_result',
-          detail: 'turn interrupted',
+    test('a decision is one the task offers, sent to its host', () async {
+      gateway.tasks = [
+        PreviewGateway.task('working', MessageStatus.working),
+        PreviewGateway.task(
+          'halted',
+          MessageStatus.paused,
+          reason: 'interrupted',
         ),
-        AgentTask(id: 'done', state: 'completed'),
+        PreviewGateway.task('done', MessageStatus.completed),
       ];
+      await controller.decideTask(codex, 'working', MessageAction.cancel);
+      expect(gateway.workRequests, isEmpty, reason: 'its chat is not open');
       await controller.selectConversation(codex);
       gateway.emit();
       await pumpEventQueue();
-      final [queued, running, stopped, done] = controller
-          .conversation(codex)!
-          .tasks;
-      expect(stopped.label, 'Stopped');
-      await controller.cancelTask(codex, running);
-      await controller.cancelTask(codex, done);
-      await controller.cancelTask(codex, queued);
-      expect(gateway.cancelledTasks, ['queued']);
-      await controller.removeTask(codex, queued);
-      await controller.removeTask(codex, running);
-      await controller.removeTask(codex, stopped);
-      await controller.removeTask(codex, done);
-      expect(gateway.removedTasks, ['stopped', 'done']);
-      await controller.stopTask(codex, queued);
-      await controller.stopTask(codex, done);
-      await controller.stopTask(codex, running);
-      expect(gateway.stoppedTasks, ['running']);
-      await controller.readTaskResult(codex, queued);
-      await controller.readTaskResult(codex, running);
-      gateway.tasks = const [
-        AgentTask(id: 'failed', state: 'failed'),
-        AgentTask(id: 'halting', state: 'running', stopping: true),
-      ];
-      gateway.emit();
-      await pumpEventQueue();
-      final [failed, halting] = controller.conversation(codex)!.tasks;
-      await controller.readTaskResult(codex, failed);
-      expect(gateway.readTasks, ['failed']);
-      await controller.stopTask(codex, halting);
-      expect(gateway.stoppedTasks, ['running'], reason: 'one stop at a time');
+      await controller.decideTask(codex, 'working', MessageAction.resume);
+      await controller.decideTask(codex, 'done', MessageAction.cancel);
+      await controller.decideTask(codex, 'gone', MessageAction.cancel);
+      expect(gateway.workRequests, isEmpty);
+      await controller.decideTask(codex, 'working', MessageAction.cancel);
+      await controller.decideTask(codex, 'halted', MessageAction.resume);
+      await controller.decideTask(codex, 'halted', MessageAction.markDone);
+      expect(gateway.workRequests, [
+        (codex.host, 'working', WorkRequest.cancel),
+        (codex.host, 'halted', WorkRequest.resume),
+        (codex.host, 'halted', WorkRequest.done),
+      ]);
+      gateway.workFailure = 'The host didn’t answer. Try again.';
+      await controller.decideTask(codex, 'working', MessageAction.cancel);
+      expect(controller.error, 'The host didn’t answer. Try again.');
     });
 
-    test('send again repeats an ended task\'s words and deadline', () async {
-      gateway.canSendTask = true;
-      gateway.tasks = const [
-        AgentTask(
-          id: 'done',
-          state: 'completed',
-          prompt: 'Run the checks',
-          deadline: Duration(hours: 4),
-        ),
-        AgentTask(id: 'reopened', state: 'failed'),
-        AgentTask(
-          id: 'odd',
-          state: 'expired',
-          prompt: 'Odd deadline',
-          deadline: Duration(minutes: 5),
+    test('delete is for a completed or cancelled task', () async {
+      gateway.tasks = [
+        PreviewGateway.task('delivered', MessageStatus.delivered),
+        PreviewGateway.task('halted', MessageStatus.paused, reason: 'failed'),
+        PreviewGateway.task('done', MessageStatus.completed),
+        PreviewGateway.task(
+          'over',
+          MessageStatus.cancelled,
+          reason: 'by sender',
         ),
       ];
       await controller.selectConversation(codex);
       gateway.emit();
       await pumpEventQueue();
-      final [done, reopened, odd] = controller.conversation(codex)!.tasks;
+      for (final id in ['delivered', 'halted', 'done', 'over', 'gone']) {
+        await controller.removeTask(codex, id);
+      }
+      expect(gateway.removedTasks, ['done', 'over']);
+    });
+
+    test('send again goes by the deadline chosen now', () async {
+      gateway.canSendTask = true;
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
       controller.saveDraft(codex, 'Keep this draft');
-      expect(await controller.sendTaskAgain(codex, done), 'task-1');
-      // Saved history keeps no words, so a reopened task can't be resent.
-      expect(await controller.sendTaskAgain(codex, reopened), isNull);
-      expect(await controller.sendTaskAgain(codex, odd), 'task-2');
+      expect(await controller.sendTaskAgain(codex, 'Run the checks'), 'task-1');
+      controller.setTaskDeadline(codex, const Duration(hours: 4));
+      expect(await controller.sendTaskAgain(codex, 'Run the checks'), 'task-2');
       expect(gateway.sentTasks, [
+        ('Run the checks', const Duration(hours: 1)),
         ('Run the checks', const Duration(hours: 4)),
-        ('Odd deadline', const Duration(hours: 1)),
       ]);
       expect(controller.draft(codex), 'Keep this draft');
+      gateway.canSendTask = false;
+      gateway.emit();
+      await pumpEventQueue();
+      expect(await controller.sendTaskAgain(codex, 'Run the checks'), isNull);
     });
 
     test('task choices go with the account', () async {

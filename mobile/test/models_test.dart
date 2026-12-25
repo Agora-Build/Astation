@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -138,43 +139,82 @@ void main() {
     }
   });
 
-  test('a chat carries its tasks in Atem\'s states', () {
+  test('a chat carries its tasks as the host lists them', () {
+    const mine = '7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a';
+    const framed = 'b7e20b49-bdc7-4436-b996-6fee5ed487a6';
+    const tag = '[atem ABAB-RYEP-CREZ]';
     final chat = Conversation.fromJson({
       'target': target(),
-      'messages': [],
+      'messages': [
+        {
+          'id': 'framed',
+          'role': 'user',
+          'markdown':
+              '$tag Atem task $framed / workflow w from host:truck\n'
+              '$tag begin prompt (8 bytes)\nTell me\n$tag end prompt',
+          'createdAt': '2026-12-25T06:00:00Z',
+          'tools': [],
+        },
+      ],
       'loading': false,
       'canLoadEarlier': false,
       'canSendTask': true,
       'tasks': [
         {
-          'id': 'task-a',
-          'state': 'blocked',
-          'detail': 'paused',
+          'id': mine,
+          'kind': 'task',
+          'from': 'member:phone',
+          'host': 'host',
+          'status': 'paused',
+          'reason': 'needs a decision',
+          'n': 4,
+          'createdAt': 1793264005000,
           'prompt': 'Run the suite',
-          'sentAt': '2026-11-03T12:00:00Z',
-          'deadline': 14400000,
+          'mine': true,
         },
         {
-          'id': 'task-b',
-          'state': 'completed',
-          'reply': {'state': 'answered', 'text': 'All green'},
+          'id': framed,
+          'kind': 'task',
+          'from': 'host:truck',
+          'host': 'host',
+          'project': 'p1',
+          'status': 'completed',
+          'n': 5,
+          'createdAt': 1793264004000,
         },
-        {'id': 'task-c', 'state': 'cancelled', 'cancelRefusal': 'busy'},
+        {
+          'id': 'fc116ea5-0000-4000-8000-000000000001',
+          'kind': 'task',
+          'from': 'member:mac',
+          'host': 'host',
+          'status': 'cancelled',
+          'reason': 'expired',
+          'n': 0,
+          'createdAt': 1793264003000,
+        },
       ],
     });
     expect(chat.canSendTask, isTrue);
     expect(chat.taskNotice, isNull);
-    final [paused, done, deleted] = chat.tasks;
-    expect(paused.label, 'Paused');
-    expect(paused.notStarted, isTrue);
-    expect(paused.deadline, const Duration(hours: 4));
-    expect(paused.prompt, 'Run the suite');
-    expect(done.label, 'Done');
-    expect(done.hasResult, isTrue);
-    expect(done.reply?.text, 'All green');
-    expect(deleted.label, 'Deleted');
-    expect(deleted.isFinished, isTrue);
-    expect(deleted.cancelRefusal, 'busy');
+    final [own, other, expired] = chat.tasks;
+    expect(own.entry.status, MessageStatus.paused);
+    expect(own.entry.needsDecision, isTrue);
+    expect(own.entry.actions, [
+      MessageAction.resume,
+      MessageAction.markDone,
+      MessageAction.cancel,
+    ]);
+    expect(own.prompt, 'Run the suite');
+    expect(own.sender(const {}), 'from this phone');
+    expect(other.entry.isFinal, isTrue);
+    expect(other.prompt, isNull);
+    expect(other.mine, isFalse);
+    expect(other.sender(const {'truck': 'Truck'}), 'from Truck');
+    expect(other.sender(const {}), 'from truck');
+    expect(expired.entry.reason, 'expired');
+    expect(expired.sender(const {}), 'from Astation');
+    // The chat has the words of a task this phone didn't send.
+    expect(chat.framedTasks, {framed: 'Tell me'});
 
     final plain = Conversation.fromJson({
       'target': target(),
@@ -186,11 +226,20 @@ void main() {
     expect(plain.canSendTask, isFalse);
     expect(plain.tasks, isEmpty);
     expect(plain.taskNotice, contains('control access'));
-    expect(const AgentTask(id: 'x', state: 'submitted').label, 'Running');
-    expect(const AgentTask(id: 'x', state: 'blocked').label, 'Waiting');
+  });
+
+  test('a chat refuses a task in one of the old states', () {
     expect(
-      const AgentTask(id: 'x', state: 'awaiting_result').notStarted,
-      isFalse,
+      () => Conversation.fromJson({
+        'target': target(),
+        'messages': [],
+        'loading': false,
+        'canLoadEarlier': false,
+        'tasks': [
+          {'id': 'task-a', 'state': 'queued'},
+        ],
+      }),
+      throwsFormatException,
     );
   });
 

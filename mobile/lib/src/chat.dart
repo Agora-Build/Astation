@@ -4,9 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'account_widgets.dart';
+import 'activity.dart';
 import 'agent_auth.dart';
 import 'controller.dart';
 import 'gateway.dart';
+import 'message_status.dart';
 import 'models.dart';
 import 'note.dart';
 import 'theme.dart';
@@ -227,7 +230,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               child: _ModeSwitch(
                 tasks: taskMode,
                 open: conversation.tasks
-                    .where((task) => !task.isRemovable)
+                    .where((task) => !task.entry.isFinal)
                     .length,
                 onChanged: (tasks) =>
                     controller.setComposingTask(agent.target, tasks),
@@ -276,8 +279,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ? _TaskThread(
                         key: const ValueKey('task-thread'),
                         controller: controller,
-                        target: agent.target,
-                        tasks: conversation.tasks,
+                        conversation: conversation,
+                        onAsk: _askTask,
                       )
                     : _ChatTimeline(
                         key: const ValueKey('chat-thread'),
@@ -542,18 +545,23 @@ class _ConversationPaneState extends State<ConversationPane> {
     AgentTarget target,
   ) async {
     final original = _draft.text;
-    final id = await controller.sendTask(target);
+    await _askTask(() => controller.sendTask(target));
     if (!mounted || controller.selected != target) return;
-    if (id == null) {
-      if (controller.error case final problem?) {
-        showNote(context, problem, problem: true, below: _title);
-        controller.clearError();
-      }
-      return;
-    }
     // The new task shows at the foot of the list.
     if (_draft.text == original && controller.draft(target).isEmpty) {
       _draft.clear();
+    }
+  }
+
+  /// One request about a task. A failure shows as a note, and the task stays
+  /// where it is.
+  Future<void> _askTask(Future<void> Function() request) async {
+    final controller = widget.controller;
+    await request();
+    if (!mounted || controller.selected != widget.target) return;
+    if (controller.error case final problem?) {
+      showNote(context, problem, problem: true, below: _title);
+      controller.clearError();
     }
   }
 
@@ -861,23 +869,23 @@ class _MenuChip extends StatelessWidget {
   );
 }
 
-/// The agent's tasks from this phone, oldest first, so a new one lands by
-/// the composer.
+/// The agent's tasks, oldest first, so a new one lands by the composer.
 class _TaskThread extends StatelessWidget {
   const _TaskThread({
     super.key,
     required this.controller,
-    required this.target,
-    required this.tasks,
+    required this.conversation,
+    required this.onAsk,
   });
   final WorkspaceController controller;
-  final AgentTarget target;
+  final Conversation conversation;
 
-  /// Newest first, as the host lists them.
-  final List<AgentTask> tasks;
+  /// Runs a request of a task's buttons and shows why it failed.
+  final ValueChanged<Future<void> Function()> onAsk;
 
   @override
   Widget build(BuildContext context) {
+    final tasks = conversation.tasks;
     if (tasks.isEmpty) {
       return const Center(
         child: Padding(
@@ -907,7 +915,11 @@ class _TaskThread extends StatelessWidget {
         ),
       );
     }
+    final paired = controller.snapshot?.hosts ?? const <HostSummary>[];
+    final hosts = {for (final host in paired) host.id: hostTitle(host, paired)};
+    final framed = conversation.framedTasks;
     final now = DateTime.now();
+    final dates = MaterialLocalizations.of(context);
     return _ChatTimeline(
       children: [
         const SizedBox(height: 8),
@@ -915,9 +927,14 @@ class _TaskThread extends StatelessWidget {
           TaskTile(
             key: ValueKey(('task', task.id)),
             controller: controller,
-            target: target,
+            target: conversation.target,
             task: task,
-            now: now,
+            words: task.prompt ?? framed[task.id],
+            origin:
+                '${task.sender(hosts)} · '
+                '${activityTime(task.entry.createdAt, now, dates)}',
+            reason: task.entry.shownReason(hosts),
+            onAsk: onAsk,
           ),
       ],
     );
@@ -930,40 +947,31 @@ class TaskTile extends StatelessWidget {
     required this.controller,
     required this.target,
     required this.task,
-    required this.now,
+    required this.words,
+    required this.origin,
+    required this.reason,
+    required this.onAsk,
   });
   final WorkspaceController controller;
   final AgentTarget target;
   final AgentTask task;
-  final DateTime now;
+
+  /// Null while this phone doesn't know them.
+  final String? words;
+
+  /// "from Genie · 9:41 AM"
+  final String origin;
+  final String? reason;
+  final ValueChanged<Future<void> Function()> onAsk;
 
   @override
   Widget build(BuildContext context) {
-    final color = switch (task.state) {
-      'submitting' || 'submitted' || 'running' => AppColors.live,
-      'completed' => AppColors.deep,
-      'failed' => AppColors.amber,
-      _ => AppColors.muted,
-    };
-    final reply = task.reply;
-    final stopping = task.stopping || task.stopResult == 'stopping';
-    final when = [
-      if (task.sentAt case final sent?) relativeTime(sent, now),
-      if (task.deadline case final deadline?) '${_hours(deadline)} deadline',
-    ].join(' · ');
-    // Atem waits for a result no ordinary agent sends; its answer is in Chat.
-    final answeredInChat = task.state == 'awaiting_result' && !task.wasStopped;
-    final detail = answeredInChat
-        ? 'The agent answered in Chat. Atem keeps the task open until it '
-              'gets a result.'
-        : task.detail;
-    final note = switch ((task.cancelRefusal, task.stopResult)) {
-      ('busy', _) => 'It had already started, so it wasn’t deleted.',
-      (final code?, _) => 'Atem wouldn’t delete it ($code).',
-      (_, 'not running') => 'It wasn’t running, so there was nothing to stop.',
-      (_, final code?) when code != 'stopping' =>
-        'Atem wouldn’t stop it ($code).',
-      _ => null,
+    final entry = task.entry, words = this.words, reason = this.reason;
+    final color = switch (entry.status) {
+      MessageStatus.cancelled => AppColors.muted,
+      MessageStatus.paused => AppColors.amber,
+      MessageStatus.completed => AppColors.deep,
+      _ => AppColors.live,
     };
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -979,7 +987,7 @@ class TaskTile extends StatelessWidget {
           Row(
             children: [
               Container(
-                key: const ValueKey('task-state'),
+                key: const ValueKey('task-status'),
                 padding: const EdgeInsets.fromLTRB(8, 3, 9, 3),
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: .12),
@@ -998,7 +1006,7 @@ class TaskTile extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      task.label,
+                      entry.status.label,
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -1011,7 +1019,7 @@ class TaskTile extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  when,
+                  origin,
                   textAlign: TextAlign.end,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -1025,61 +1033,28 @@ class TaskTile extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: Text(
-              task.prompt ?? 'Task ${task.id.substring(0, 8)}',
+              words ?? 'Task ${entry.shortId}',
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 15,
                 height: 1.45,
-                color: task.prompt == null ? AppColors.muted : AppColors.ink,
+                color: words == null ? AppColors.muted : AppColors.ink,
               ),
             ),
           ),
-          if (detail != null &&
-              detail.isNotEmpty &&
-              detail != task.state &&
-              !task.wasStopped)
+          if (reason != null)
             Padding(
               padding: const EdgeInsets.only(top: 6, right: 8),
               child: Text(
-                detail,
-                style: const TextStyle(fontSize: 12, color: AppColors.muted),
-              ),
-            ),
-          if (note != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6, right: 8),
-              child: Text(
-                note,
-                style: const TextStyle(fontSize: 12, color: AppColors.amber),
-              ),
-            ),
-          if (reply != null)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 10, right: 8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                border: Border.all(color: AppColors.line),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: switch (reply.state) {
-                'reading' => const LinearProgressIndicator(minHeight: 2),
-                'answered' => SelectableText(
-                  reply.text ?? '',
-                  key: const ValueKey('task-result'),
-                  style: const TextStyle(fontSize: 14, height: 1.5),
+                reason,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: entry.status == MessageStatus.paused
+                      ? AppColors.amber
+                      : AppColors.muted,
                 ),
-                'none' => const Text(
-                  'The agent left no result.',
-                  style: TextStyle(fontSize: 13, color: AppColors.muted),
-                ),
-                _ => Text(
-                  reply.text ?? 'Couldn’t read the result.',
-                  style: const TextStyle(fontSize: 13, color: AppColors.amber),
-                ),
-              },
+              ),
             ),
           const SizedBox(height: 4),
           Align(
@@ -1087,53 +1062,40 @@ class TaskTile extends StatelessWidget {
             child: Wrap(
               alignment: WrapAlignment.end,
               children: [
-                if (task.hasResult)
-                  _TaskAction(
-                    icon: Icons.article_outlined,
-                    label: reply == null ? 'Read result' : 'Read again',
-                    onPressed: reply?.state == 'reading'
-                        ? null
-                        : () => controller.readTaskResult(target, task),
-                  ),
-                if (answeredInChat)
-                  _TaskAction(
-                    key: const ValueKey('task-chat'),
-                    icon: Icons.chat_bubble_outline_rounded,
-                    label: 'See in Chat',
-                    onPressed: () => controller.setComposingTask(target, false),
-                  ),
-                if (task.prompt != null && task.isRemovable)
-                  _TaskAction(
-                    key: const ValueKey('task-again'),
-                    icon: Icons.replay_rounded,
-                    label: 'Send again',
-                    onPressed: controller.canSendTask(target)
-                        ? () => controller.sendTaskAgain(target, task)
-                        : null,
-                  ),
-                if (task.isRunning)
-                  _TaskAction(
-                    key: const ValueKey('task-stop'),
-                    icon: Icons.stop_circle_outlined,
-                    label: stopping ? 'Stopping…' : 'Stop',
-                    color: AppColors.amber,
-                    onPressed: stopping
-                        ? null
-                        : () => controller.stopTask(target, task),
-                  )
-                else
+                if (entry.isFinal) ...[
+                  if (words != null)
+                    _TaskAction(
+                      key: const ValueKey('task-again'),
+                      icon: Icons.replay_rounded,
+                      label: 'Send again',
+                      onPressed: controller.canSendTask(target)
+                          ? () => onAsk(
+                              () => controller.sendTaskAgain(target, words),
+                            )
+                          : null,
+                    ),
                   _TaskAction(
                     key: const ValueKey('task-delete'),
                     icon: Icons.delete_outline_rounded,
-                    label: task.cancelling ? 'Deleting…' : 'Delete',
+                    label: 'Delete',
                     color: AppColors.muted,
-                    onPressed: task.cancelling
-                        ? null
-                        : task.notStarted
-                        ? () => controller.cancelTask(target, task)
-                        : task.isRemovable
-                        ? () => controller.removeTask(target, task)
-                        : null,
+                    onPressed: () =>
+                        onAsk(() => controller.removeTask(target, task.id)),
+                  ),
+                ] else if (entry.needsDecision)
+                  for (final action in entry.actions)
+                    _decision(action, action.title, switch (action) {
+                      MessageAction.tryAgain => Icons.replay_rounded,
+                      MessageAction.resume => Icons.play_arrow_rounded,
+                      MessageAction.markDone => Icons.check_rounded,
+                      MessageAction.cancel => Icons.close_rounded,
+                    })
+                else
+                  _decision(
+                    MessageAction.cancel,
+                    'Stop',
+                    Icons.stop_circle_outlined,
+                    color: AppColors.amber,
                   ),
               ],
             ),
@@ -1142,6 +1104,20 @@ class TaskTile extends StatelessWidget {
       ),
     );
   }
+
+  Widget _decision(
+    MessageAction action,
+    String label,
+    IconData icon, {
+    Color color = AppColors.deep,
+  }) => _TaskAction(
+    icon: icon,
+    label: label,
+    color: color,
+    onPressed: controller.canReview(target)
+        ? () => onAsk(() => controller.decideTask(target, task.id, action))
+        : null,
+  );
 }
 
 class _TaskAction extends StatelessWidget {
@@ -1502,7 +1478,7 @@ class MessageView extends StatelessWidget {
   }
 
   /// A task the agent received shows its words under a Task label, with its
-  /// state and a way to its card when this phone tracks it.
+  /// status and a way to its card when Tasks lists it.
   Widget _framedTask(FramedTask framed, Widget body) {
     final target = this.target;
     final task = target == null
@@ -1519,7 +1495,7 @@ class MessageView extends StatelessWidget {
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            task == null ? 'Task' : 'Task · ${task.label}',
+            task == null ? 'Task' : 'Task · ${task.entry.status.label}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(

@@ -53,9 +53,9 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
     }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [cred] hears each
- * message of the host that may carry its lock's state. */
-internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it;
+ * [cred] hears each message of the host that may carry its lock's state. */
+internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
     private val current: () -> Boolean, private val cred: (String) -> Unit, private val changed: () -> Unit) {
     var head: String? = null
         private set
@@ -118,21 +118,27 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 launches = MobileLaunchRecovery(info, journal, { online }) { json ->
                     relay.frame(client.sendJson(json, now().toULong()))
                 }
-                items = MobileHostItems({ request ->
+                tasks.opened(device)
+                val lists = "manage" in log.member(device)?.roles.orEmpty() && "host.activity" in info.features
+                val items = MobileHostItems({ request ->
                     val time = now().toULong()
                     when (request) {
                         is MobileHostItems.Request.Activity -> client.sendActivityList(request.project, request.after.toULong(), time)
                         is MobileHostItems.Request.Resume -> client.sendWorkResume(request.task, request.request, time)
                         is MobileHostItems.Request.Done -> client.sendWorkDone(request.task, request.request, time)
-                        // The core has no typed `work_cancel`: it goes as a host-work message.
-                        is MobileHostItems.Request.Cancel -> UUID.randomUUID().toString().let { id ->
-                            Outgoing(id, client.sendJson(info.hostWorkRequest("work_cancel", id,
-                                fields = JSONObject().put("task_id", request.item)), time))
+                        is MobileHostItems.Request.Cancel -> client.sendWorkCancel(request.item, time)
+                        is MobileHostItems.Request.Query -> client.sendWorkQuery(request.task, time)
+                        // The core has no typed `work_enqueue`: it goes as a host-work message.
+                        is MobileHostItems.Request.Enqueue -> UUID.randomUUID().toString().let { id ->
+                            Outgoing(id, client.sendJson(info.hostWorkRequest("work_enqueue", id,
+                                fields = JSONObject().put("task", request.task)), time))
                         }
                     }
-                }, relay::frame)
+                }, relay::frame, tasks, lists, changed)
+                this.items = items
                 changed()
                 coroutineScope {
+                    launch { items.follow() }
                     launch {
                         while (true) {
                             delay(250)
@@ -226,6 +232,29 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         check(online)
         requireNotNull(items).decide(id, request)
     }
+
+    private val canSendTask get() = access == "control" && welcome?.features?.contains("host.work") == true
+
+    /** Sends `text` to the selected agent as a task to start within `deadline` ms. Its ID, once the host took it. */
+    suspend fun sendTask(input: Map<*, *>, text: String, deadline: Long): String {
+        val row = checkTarget(input)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen && canSendTask && text.isNotBlank() &&
+            text.toByteArray().size <= 32_768 && deadline in 1_000L..86_400_000L)
+        val info = requireNotNull(welcome)
+        val target = JSONObject().put("account_id", info.accountId).put("atem_device_id", info.atemDeviceId)
+            .put("host_trust_gen", info.hostTrustGen.toLong()).put("session_id", row.sessionId).put("process_gen", row.processGen)
+        return requireNotNull(items).send(target, text, deadline)
+    }
+
+    /** This phone stops showing a finished task. */
+    fun removeTask(input: Map<*, *>, task: String) {
+        checkTarget(input)
+        tasks.remove(task)
+        changed()
+    }
+
+    /** A verified hint about one of this device's tasks. */
+    fun taskHinted(task: String) { items?.ask(task) }
 
     private fun receiveHostWork(json: String): Boolean {
         if (hostExchanges.isEmpty()) return false
@@ -321,6 +350,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op == "cred_changed" -> cred(event.json)
+                event.family == "session" && event.op == "activity_changed" ->
+                    if (items?.receiveChange(event.json) == true) update = true
                 event.family == "session" && event.op == "host_work_result" -> {
                     if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
                         launchProfiles?.receive(event.json) == true) update = true
@@ -453,6 +484,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +
-            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()))
+            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()) +
+            ("tasks" to items?.rows(row.sessionId).orEmpty()) + ("canSendTask" to canSendTask) +
+            ("taskNotice" to if (access == "control") null else "Tasks need control access on this phone."))
     }
 }

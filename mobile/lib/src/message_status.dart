@@ -118,6 +118,10 @@ class ActivityEntry {
   /// The item is held where it is: by a person, or until its reason passes.
   bool get waiting => status == MessageStatus.paused || reason != null;
 
+  /// A task Paused with its turn over goes on only when a person decides.
+  bool get needsDecision =>
+      status == MessageStatus.paused && MessageReason.turnOver.contains(reason);
+
   /// "Truck → Genie". [hosts] is every paired host's name by its ID; a host
   /// without one shows its ID. An item from one of the account's own devices is
   /// from the owner, in Astation.
@@ -128,16 +132,22 @@ class ActivityEntry {
         '${target == null ? 'Astation' : hosts[target] ?? target}';
   }
 
-  /// "Delivered · agent not ready". `<host> is offline` names the host.
+  /// "Delivered · agent not ready"
   String line(Map<String, String> hosts) {
-    var why = reason;
-    if (why == null) return status.label;
-    if (status == MessageStatus.relayed &&
-        why.endsWith(MessageReason.offline)) {
-      final id = why.substring(0, why.length - MessageReason.offline.length);
-      why = '${hosts[id] ?? id}${MessageReason.offline}';
+    final why = shownReason(hosts);
+    return why == null ? status.label : '${status.label} · $why';
+  }
+
+  /// The reason as a row shows it: `<host> is offline` names the host.
+  String? shownReason(Map<String, String> hosts) {
+    final why = reason;
+    if (why == null ||
+        status != MessageStatus.relayed ||
+        !why.endsWith(MessageReason.offline)) {
+      return why;
     }
-    return '${status.label} · $why';
+    final id = why.substring(0, why.length - MessageReason.offline.length);
+    return '${hosts[id] ?? id}${MessageReason.offline}';
   }
 
   /// The steps the bar draws: a message's four, or a task's six with Paused
@@ -166,10 +176,7 @@ class ActivityEntry {
   /// failed, otherwise Resume or Mark done.
   List<MessageAction> get actions {
     if (isFinal) return const [];
-    if (status != MessageStatus.paused ||
-        !MessageReason.turnOver.contains(reason)) {
-      return const [MessageAction.cancel];
-    }
+    if (!needsDecision) return const [MessageAction.cancel];
     return reason == MessageReason.failed
         ? const [MessageAction.tryAgain, MessageAction.cancel]
         : const [

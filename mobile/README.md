@@ -339,16 +339,26 @@ request ID. Once the host confirms the session and running process, the sheet
 opens its chat. Each phone protects its launch journal with device storage and
 scopes it to the signed-in account, device list, Station and host pairing.
 
-On the iPhone, tap **Open tasks** on the device-enrollment screen, choose the
-verified host, and tap **Send a task** to select a running agent. Android has no
-task screen. Enter a message and send it. To check delivery after a disconnect, reconnect to the
+An agent's chat has a **Tasks** page on both phones. A phone with control access
+sends a task there, with a deadline of 1, 4 or 24 hours. A phone that manages
+the account shows all of the agent's tasks, whoever sent them; one that only has
+control shows those it sent since the app started. Each task shows its status:
+**Stop** cancels one that hasn't finished, and a finished one can be sent again
+or deleted, which only hides it on this phone. The agent's answer is in its chat.
+Phones save no task text: a task's words are shown when this phone sent it since
+the app started, or when the chat has them.
+
+A task that needs a decision is paused. It offers **Try again** when it failed,
+else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
+and, on a phone that manages the account, in its project's **Activity**: connect
+to the task's host in **Agents**, then open the project under **Account →
+Projects**.
+
+The iPhone's device-enrollment screen also has **Open tasks**: choose the
+verified host, and tap **Send a task** to select a running agent. Enter a
+message and send it. To check delivery after a disconnect, reconnect to the
 same host and choose the original ID in **Recent tasks**. You can also enter
 the original task ID to read its status and saved reply.
-
-A task that needs a decision is paused. On a phone that manages the account,
-connect to the task's host in **Agents**, open its project under **Account →
-Projects** and choose **Activity**: the task offers **Try again** when it failed,
-else **Resume** or **Mark done**, and **Cancel**.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the
