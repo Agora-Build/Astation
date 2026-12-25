@@ -536,6 +536,15 @@ final class AtemE2EIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
     }
 
+    /// Opens a manager handoff sealed to this Mac's `enc_key`, as a current manager of `log`. It is the open a
+    /// custody copy gets: no owner prompt.
+    func openManagerHandoff(enc: Data, ciphertext: Data, info: Data, aad: Data, log: MembershipLog, managerID: String) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        return try crypto.openCustody(enc: enc, ct: ciphertext, info: info, aad: aad, material: record.material)
+    }
+
     /// A manager offer, or this manager's withdrawal of one, after the owner confirmed it in the offer window.
     func signManagerOffer(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
         lock.lock(); defer { lock.unlock() }

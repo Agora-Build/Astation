@@ -269,14 +269,17 @@ final class AstationRecoveryCoordinator {
     private var publication: RemoteMembershipPublication?
     /// What this process last handed off to each manager. One that left custody copies out is tried again.
     private struct SentHandoff {
-        /// List head, mode and kid.
+        /// `handoffMarker` when it was sealed.
         let marker: String
-        /// The copies carried (`RemoteCustodyBridging.digest`).
-        let custody: String
+        /// What it carried: the list head, the custody copies (`RemoteCustodyBridging.digest`) and the credential
+        /// keys (`RemoteCredentialKeySet.digest`).
+        let carried: String
         /// Nothing this Mac could hand was left out.
         let complete: Bool
     }
     private var sentManagerHandoffs: [String: SentHandoff] = [:]
+    /// How often this Mac's credential key set changed in this process: part of `handoffMarker`.
+    private var credentialKeyChanges = 0
     private var backup: RemoteRecoveryBackup?
     private var restoreOperation: RemoteRecoveryRestore?
     private var membershipLog: MembershipLog?
@@ -303,6 +306,9 @@ final class AstationRecoveryCoordinator {
     /// It throws only when nothing could be decided (a locked key store), and the handoff then waits. `quiet` is
     /// the watcher's round, which nobody asked for: a copy that doesn't open is logged there, not shown.
     var custodyHandover: ((MembershipLog, _ quiet: Bool) async throws -> RemoteCustodyHanding?)?
+    /// This Mac's credential keys for the handoffs at a head (`RemoteCredentialCustodian.handing`), or nil when it
+    /// holds none.
+    var credentialKeys: ((MembershipLog) async -> RemoteCredentialKeySet?)?
     /// Drops a stale verification pin of this account (see `sweepHostPins`), given the host's entry in the
     /// committed list or nil, throwing while it can't.
     var dropHostPin: ((_ host: String, _ listed: HostInfo?) throws -> Void)? { didSet { sweepHostPins() } }
@@ -1416,18 +1422,20 @@ final class AstationRecoveryCoordinator {
             guard promoted(log) else { throw RemoteRecoveryError.requiresReview }
         }
         try await handOff(to: promotion.target, log: log, marker: handoffMarker(log),
-            handover: custodyHandover?(log, false) ?? nil)
+            handover: custodyHandover?(log, false) ?? nil, credentials: credentialKeys?(log) ?? nil)
         try persist { $0.publication = nil; $0.managerPromotion = nil }
         publication = nil
     }
 
     /// Hands the current keys again to every other native manager whose copy may be out of date, such as
-    /// after rotating the account key, and tries again a handoff that left custody copies out.
+    /// after rotating the account key or a change of this Mac's credential keys, and tries again a handoff that
+    /// left custody copies out.
     func refreshManagerHandoffs(current: () -> Bool) async throws {
         try begin(); defer { busy = false }
         let (_, log) = try await managerAccessContext(current: current)
         let marker = handoffMarker(log)
         var handover: RemoteCustodyHanding?
+        var credentials: RemoteCredentialKeySet?
         var handoverRead = false
         for target in otherManagers(log) {
             guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
@@ -1436,22 +1444,25 @@ final class AstationRecoveryCoordinator {
                 try requireListedKeys(log)
                 // Read once for every target at this head.
                 handover = try await custodyHandover?(log, false) ?? nil
+                credentials = await credentialKeys?(log) ?? nil
                 handoverRead = true
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
             }
             do {
-                try await handOff(to: target, log: log, marker: marker, handover: handover)
+                try await handOff(to: target, log: log, marker: marker, handover: handover, credentials: credentials)
             } catch RemoteDeviceEnrollmentTransportError.conflict {
                 // Another manager handed off at a newer head.
-                sentManagerHandoffs[target] = .init(marker: marker, custody: "", complete: true)
+                sentManagerHandoffs[target] = .init(marker: marker, carried: "", complete: true)
             }
         }
     }
 
-    /// The watcher's key round: hands the keys to each other manager not handed to yet at the committed head, so a
-    /// manager that lacks them gets them while Astation runs. It reads no list and never takes `busy`, so an
-    /// operation the owner starts never waits for it or fails as busy; a round skips while one runs or waits. A
-    /// handoff that left custody copies out isn't read again here: the manager window does that.
+    /// The watcher's key round: hands the keys to each other manager not handed to yet at the committed head, or
+    /// since this Mac's credential keys changed, so a manager that lacks them gets them while Astation runs. It
+    /// reads no list and never takes `busy` itself, so an operation the owner starts never waits for it; a round
+    /// skips while one runs or waits. Only a round with a handoff to send reads this Mac's credential keys, which
+    /// refreshes the list as any credentials read does. A handoff that left custody copies out isn't read again
+    /// here: the manager window does that.
     func sendManagerKeys(current: () -> Bool) async throws {
         guard http is RemoteRecoveryHTTP, let log = try committedManagerLog() else { return }
         let marker = handoffMarker(log)
@@ -1459,15 +1470,41 @@ final class AstationRecoveryCoordinator {
         guard !owed.isEmpty, idle else { return }
         try requireListedKeys(log)
         let handover = try await custodyHandover?(log, true) ?? nil
+        let credentials = await credentialKeys?(log) ?? nil
         for target in owed {
             guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
             // Synchronous from here to the handoff's PUT, so the keys sealed are the ones this list commits.
-            guard idle, membershipLog?.head().hash == marker else { return }
+            guard idle, membershipLog?.head().hash == log.head().hash else { return }
             do {
-                try await handOff(to: target, log: log, marker: marker, handover: handover)
+                try await handOff(to: target, log: log, marker: marker, handover: handover, credentials: credentials)
             } catch RemoteDeviceEnrollmentTransportError.conflict {
-                sentManagerHandoffs[target] = .init(marker: marker, custody: "", complete: true)
+                sentManagerHandoffs[target] = .init(marker: marker, carried: "", complete: true)
             }
+        }
+    }
+
+    /// This Mac's credential key set changed (the custodian's `keysChanged`): every other manager is owed a
+    /// handoff again, which the key round or the manager window sends.
+    func credentialKeysChanged() { credentialKeyChanges += 1 }
+
+    /// The credential keys in the handoff the Station holds for this Mac, for its credential custodian. The handoff
+    /// is verified against `log` and opened with this Mac's key, as a phone opens its own; one that doesn't verify
+    /// or open brings none. Nothing of it is kept.
+    func handedCredentialKeys(in log: MembershipLog) async throws -> [RemoteCredentialKeySet] {
+        guard let station = http as? RemoteRecoveryHTTP,
+              let handoff = try await station.managerHandoff(log: log, target: managerID) else { return [] }
+        do {
+            let keys = try identity.remotePublicKeys(create: false)
+            let credentials = try handoff.credentials(log: log, device: managerID,
+                authKey: PublicKeyData(alg: .p256, raw: keys.signing),
+                encryptionKey: PublicKeyData(alg: .x25519, raw: keys.encryption)) { enc, ciphertext, info, aad in
+                    try self.identity.openManagerHandoff(enc: enc, ciphertext: ciphertext, info: info, aad: aad, log: log,
+                        managerID: self.managerID)
+                }
+            return credentials.map { [$0] } ?? []
+        } catch {
+            Log.warn("[Credentials] The manager handoff for this Mac wasn't used: \(error.localizedDescription)")
+            return []
         }
     }
 
@@ -1490,23 +1527,26 @@ final class AstationRecoveryCoordinator {
         guard (log.kBackup()?.kids ?? []).allSatisfy(held.contains) else { throw AstationKeyRotationError.keysMissing }
     }
 
-    /// A new key is a new k_backup, so the head alone says when a handoff is out of date.
-    private func handoffMarker(_ log: MembershipLog) -> String { log.head().hash }
+    /// A new key is a new k_backup, so the head says when a handoff's account keys are out of date. The count says
+    /// when its credential keys may be: a round takes its marker before it reads them, so no change is missed.
+    private func handoffMarker(_ log: MembershipLog) -> String { "\(log.head().hash)+\(credentialKeyChanges)" }
 
-    /// Seals every account key and the custody copies it holds to another manager, unless the last handoff this
-    /// process sent it at `marker` carried the same copies. A copy left out is logged. Account states aren't handed:
-    /// the target reads them from the Station.
-    private func handOff(to target: String, log: MembershipLog, marker: String, handover: RemoteCustodyHanding?) async throws {
+    /// Seals every account key, the custody copies and the credential keys this Mac holds to another manager, unless
+    /// the last handoff this process sent it carried the same at this head. A copy left out is logged. Account
+    /// states aren't handed: the target reads them from the Station.
+    private func handOff(to target: String, log: MembershipLog, marker: String, handover: RemoteCustodyHanding?,
+        credentials: RemoteCredentialKeySet?) async throws {
         guard let station = http as? RemoteRecoveryHTTP else { throw RemoteRecoveryTransportError.unavailable }
         try requireManager(log)
         let recovery = try dataKeys.recoveryKeys(dataAccount: accountID)
         let keys = recovery.map { AccountKey(kid: $0.kid, k: $0.key) }
         let checked = try handover?.bridges(to: target, log: log) ?? .none
-        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys)
+        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, credentials: credentials)
         let custody = RemoteCustodyBridging(bridges: fitted.bridges, leftOut: checked.leftOut + fitted.leftOut)
-        let sent = SentHandoff(marker: marker, custody: custody.digest,
+        let sent = SentHandoff(marker: marker,
+            carried: [log.head().hash, custody.digest, credentials?.digest ?? ""].joined(separator: "+"),
             complete: custodyHandover == nil || (handover != nil && custody.leftOut.isEmpty))
-        if let last = sentManagerHandoffs[target], last.marker == marker, last.custody == sent.custody {
+        if sentManagerHandoffs[target]?.carried == sent.carried {
             sentManagerHandoffs[target] = sent
             return
         }
@@ -1514,7 +1554,7 @@ final class AstationRecoveryCoordinator {
             Log.warn("[Custody] \(refusal.host)'s copy isn't handed to \(target): \(refusal.code)")
         }
         let handoff = try RemoteManagerHandoff.seal(log: log, signer: managerID, target: target,
-            keys: keys, custody: custody.bridges) { input in
+            keys: keys, custody: custody.bridges, credentials: credentials) { input in
                 try self.identity.signManagerHandoff(input, log: log, managerID: self.managerID)
             }
         try await station.publishManagerHandoff(handoff, log: log)

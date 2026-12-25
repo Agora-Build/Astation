@@ -1097,6 +1097,11 @@ class AstationHubManager: ObservableObject {
             guard let self else { throw RemoteChannelError.staleLink }
             return try await self.atemCustody.handover(log: log, quiet: quiet)
         }
+        coordinator.credentialKeys = { [weak self, weak coordinator] log in
+            guard let self, let coordinator, self.accountRecovery === coordinator, self.e2eDataAccount == account,
+                  self.stationRelayUrl == targetRelay else { return nil }
+            return await self.atemCredentials.keysToHand(at: log)
+        }
         coordinator.onLocalVerifierSlotChange = { [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator else { return }
             self.updateVerifierPolling()
