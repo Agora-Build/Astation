@@ -3163,14 +3163,18 @@ async fn handle_ws(
                                 flush_writer = true;
                                 break;
                             }
-                            Ok(Err(crate::remote_api::recovery::HostRouteError::Removed(refusal, removal))) if !carrier_a => {
+                            Ok(Err(crate::remote_api::recovery::HostRouteError::Removed(refusal, removal))) => {
+                                if carrier_a {
+                                    // The room listed it while its proof was out: it leaves, and hears no peer again.
+                                    local.set_role(&connection_id, SocketRole::HostCandidate);
+                                    leave_atem(&hub, &code, &atem_id, &connection_id).await;
+                                }
                                 local.send(&connection_id, refusal.to_string());
                                 removal.serve(&local, &connection_id, &mut ws_stream, &mut reader_close).await;
                                 flush_writer = true;
                                 break;
                             }
-                            Ok(Err(crate::remote_api::recovery::HostRouteError::Refused(refusal)
-                                | crate::remote_api::recovery::HostRouteError::Removed(refusal, _))) => {
+                            Ok(Err(crate::remote_api::recovery::HostRouteError::Refused(refusal))) => {
                                 if !carrier_a {
                                     local.send(&connection_id, refusal.to_string());
                                     flush_writer = true;
@@ -3454,33 +3458,7 @@ async fn handle_ws(
 
     // Cleanup: leave the room (a stale close can't remove a newer connection).
     match role.as_str() {
-        "atem" => match hub.directory().leave_atem(&code, &atem_id, &connection_id).await {
-            Ok(leave) => {
-                if leave.removed || leave.room_removed {
-                    hub.room_changed(&code).await;
-                }
-                if let Some(owner) = &leave.owner {
-                    hub.owner_channel_closed(owner, &hub.me(&connection_id), None).await;
-                }
-                if leave.removed {
-                    if let Some(owner) = leave.owner {
-                        hub.deliver(
-                            &owner,
-                            relay_connection_event(&atem_id, &connection_id, "disconnected"),
-                        )
-                        .await;
-                    }
-                }
-                if leave.room_removed {
-                    tracing::info!("Room {} removed (all sides disconnected)", mask_code(&code));
-                }
-            }
-            Err(error) => tracing::warn!(
-                "Could not remove an Atem from room {}: {}",
-                mask_code(&code),
-                error
-            ),
-        },
+        "atem" => leave_atem(&hub, &code, &atem_id, &connection_id).await,
         _ => match hub.directory().leave_astation(&code, &connection_id).await {
             Ok(room_removed) => {
                 hub.room_changed(&code).await;
@@ -3500,6 +3478,30 @@ async fn handle_ws(
     local.evict(&connection_id);
     write_task.abort();
     tracing::info!("WS disconnected: role={} code={}", role, mask_code(&code));
+}
+
+/// Takes this socket's Atem out of its room and tells the room's Astation. Does
+/// nothing for one that already left, or that a newer socket replaced.
+async fn leave_atem(hub: &RelayHub, code: &str, atem_id: &str, connection_id: &str) {
+    match hub.directory().leave_atem(code, atem_id, connection_id).await {
+        Ok(leave) => {
+            if leave.removed || leave.room_removed {
+                hub.room_changed(code).await;
+            }
+            if let Some(owner) = &leave.owner {
+                hub.owner_channel_closed(owner, &hub.me(connection_id), None).await;
+            }
+            if leave.removed {
+                if let Some(owner) = leave.owner {
+                    hub.deliver(&owner, relay_connection_event(atem_id, connection_id, "disconnected")).await;
+                }
+            }
+            if leave.room_removed {
+                tracing::info!("Room {} removed (all sides disconnected)", mask_code(code));
+            }
+        }
+        Err(error) => tracing::warn!("Could not remove an Atem from room {}: {}", mask_code(code), error),
+    }
 }
 
 fn status_update<'a>(payload: &'a serde_json::Value) -> Option<(&'a str, &'a serde_json::Value)> {

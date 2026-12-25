@@ -137,8 +137,9 @@ A host the device list doesn't name as current gets `host_route_refused` with
 link stays open for 60 seconds and answers `membership_fetch` up to and
 including the entry that removed the host; every other frame is ignored. The
 link is no route: rooms, presence and the host's recorded network know nothing
-of it. It counts toward `RELAY_WS_MAX_PER_IP`. While the room's Astation is
-connected the relay sends a host no refusal, so there is no such link.
+of it, and a room whose Astation is connected drops it at the refusal. It counts
+toward `RELAY_WS_MAX_PER_IP`. Every other refusal is silent while the room's
+Astation is connected, because that Astation may be pairing the host.
 
 ### Astation relay identity + session bindings
 Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
