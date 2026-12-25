@@ -31,15 +31,21 @@ class MobileHostPresenceTest {
     }
 
     @Test fun parseAcceptsOnlyTheExactSortedReply() {
-        assertEquals(emptySet<String>(), MobileHostPresence.parse(JSONObject("""{"connected":[]}""")))
-        assertEquals(setOf("Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"), MobileHostPresence.parse(
-            JSONObject("""{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]}""")))
-        assertEquals(setOf("A", "B", "a"), MobileHostPresence.parse(JSONObject("""{"connected":["A","B","a"]}""")))
+        fun parse(connected: String, copies: String = "[]") =
+            MobileHostPresence.parse(JSONObject("""{"connected":$connected,"copies":$copies}"""))
+        assertEquals(emptySet<String>(), parse("[]"))
+        assertEquals(setOf("Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"),
+            parse("""["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]""", """["Genie-0fed436-b744b8c3"]"""))
+        assertEquals(setOf("A", "B", "a"), parse("""["A","B","a"]"""))
+        assertEquals("a second copy isn't a connection", emptySet<String>(), parse("[]", """["Genie-0fed436-b744b8c3"]"""))
         val long = "a".repeat(129)
-        for (body in listOf("""{"connected":["b","a"]}""", """{"connected":["a","a"]}""", """{"connected":["B","a","A"]}""",
-            """{"connected":["a",1]}""", """{"connected":[null]}""", """{"connected":[""]}""", """{"connected":[["a"]]}""",
-            """{"connected":"a"}""", """{"connected":null}""", """{"connected":{}}""", """{"connected":[],"live":[]}""",
-            """{}""", """{"connected":["$long"]}""")) {
+        for (list in listOf("""["b","a"]""", """["a","a"]""", """["B","a","A"]""", """["a",1]""", "[null]", """[""]""",
+            """[["a"]]""", "\"a\"", "null", "{}", """["$long"]""")) {
+            for ((connected, copies) in listOf(list to "[]", "[]" to list)) {
+                try { parse(connected, copies); fail("accepted $connected, $copies") } catch (_: Exception) {}
+            }
+        }
+        for (body in listOf("""{"connected":[]}""", """{"copies":[]}""", """{"connected":[],"copies":[],"live":[]}""", "{}")) {
             try { MobileHostPresence.parse(JSONObject(body)); fail("accepted $body") } catch (_: Exception) {}
         }
     }

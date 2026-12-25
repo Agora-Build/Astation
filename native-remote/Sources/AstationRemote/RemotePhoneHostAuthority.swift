@@ -236,7 +236,7 @@ final class RemotePhoneHostAuthority {
             body = try signedObjectInfo(json: entry.entryJson).bodyJcs
         } else {
             body = try publication.prepareHost(commit: commit, hostChannelKey: PublicKeyData(alg: .ed25519,
-                raw: reveal.hostChannelPublicKey), signer: id, signedAt: now().wallMs)
+                raw: reveal.hostChannelPublicKey), machine: reveal.machine, signer: id, signedAt: now().wallMs)
         }
         let add = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: id)
         _ = try RemotePairingMembershipReview(addHost: add, commit: commit, keys: keys, reveal: reveal)

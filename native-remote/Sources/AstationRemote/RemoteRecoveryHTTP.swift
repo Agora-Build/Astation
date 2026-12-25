@@ -362,7 +362,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     /// The atem_device_ids on `genesisHash`'s current head that a channel opened now would reach. Any reply but a
-    /// 200 with exactly `{"connected":[...]}`, sorted and without duplicates, throws.
+    /// 200 with exactly `{"connected":[...],"copies":[...]}`, each sorted and without duplicates, throws. `copies`,
+    /// the hosts with a second copy connected, isn't shown yet.
     public func hostPresence(genesisHash: String) async throws -> Set<String> {
         guard RemoteRecoveryKit.validHash(genesisHash), let origin = URL(string: stationOrigin),
               var url = URLComponents(url: origin.appendingPathComponent("api/remote/v1/hosts/presence"),
@@ -371,12 +372,15 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard let endpoint = url.url else { throw RemoteChannelError.invalidInput }
         let (_, data) = try await perform(url: endpoint, method: "GET")
         let object = try Self.dictionary(data)
-        guard Set(object.keys) == ["connected"], let rows = object["connected"] as? [Any],
-              let hosts = rows as? [String], hosts.count == rows.count,
+        guard Set(object.keys) == ["connected", "copies"], let connected = Self.hostList(object["connected"]),
+              Self.hostList(object["copies"]) != nil else { throw RemoteRecoveryTransportError.invalidResponse }
+        return connected
+    }
+
+    private static func hostList(_ value: Any?) -> Set<String>? {
+        guard let rows = value as? [Any], let hosts = rows as? [String], hosts.count == rows.count,
               hosts.allSatisfy({ (1...128).contains($0.utf8.count) }),
-              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else {
-            throw RemoteRecoveryTransportError.invalidResponse
-        }
+              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else { return nil }
         return Set(hosts)
     }
 

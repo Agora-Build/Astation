@@ -58,6 +58,39 @@ final class RemotePairingSafetyTests: XCTestCase {
         XCTAssertEqual(data["sign_pub"] as? String, try keys().signingPublicKey.base64EncodedString())
     }
 
+    func testAMachineProofIsReadInItsExactFormAndStaysOutOfTheCode() throws {
+        let plain = try RemotePairingReveal(originalJSON: message(fields()))
+        XCTAssertNil(plain.machine)
+        XCTAssertTrue(plain.machineMatches(["host_id": "host-a"]))
+        let key = ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(try keys().signingPublicKey)]
+        let print = String(repeating: "ab", count: 32)
+        let proofs: [[String: Any]] = [["kind": "secure_enclave", "key": key], ["kind": "tpm2", "key": key],
+            ["kind": "fingerprint", "value": print]]
+        for proof in proofs {
+            var changed = try fields()
+            changed["machine"] = proof
+            let reveal = try RemotePairingReveal(originalJSON: message(changed))
+            XCTAssertEqual(reveal.machine?.kind, proof["kind"] as? String)
+            XCTAssertEqual(try reveal.commitment(), try plain.commitment())
+            XCTAssertEqual(try reveal.safetyCode(keys: keys()), try plain.safetyCode(keys: keys()))
+            for host in proofs {
+                XCTAssertEqual(reveal.machineMatches(["machine": host]), host["kind"] as? String == proof["kind"] as? String)
+            }
+            XCTAssertFalse(reveal.machineMatches(["host_id": "host-a"]), "a proof the host gave can't be left out")
+            XCTAssertFalse(plain.machineMatches(["machine": proof]), "nor one added that it didn't give")
+        }
+        let malformed: [Any] = ["fingerprint", NSNull(), ["kind": "fingerprint"], ["kind": "fingerprint", "value": print.uppercased()],
+            ["kind": "fingerprint", "value": print, "key": key], ["kind": "fingerprint", "value": print, "note": ""],
+            ["kind": "tpm2", "value": print], ["kind": "tpm2", "key": ["alg": "ed25519", "pub": key["pub"]!]],
+            ["kind": "tpm2", "key": key.merging(["note": ""]) { value, _ in value }],
+            ["kind": "tpm2", "key": ["alg": "p256", "pub": "AAAA"]], ["kind": "serial", "value": print]]
+        for proof in malformed {
+            var changed = try fields()
+            changed["machine"] = proof
+            XCTAssertThrowsError(try RemotePairingReveal(originalJSON: message(changed)), "\(proof)")
+        }
+    }
+
     func testMessagingKeyGetReadsOnlyTheCorrelatedCurrentKey() throws {
         let reveal = try RemotePairingReveal(originalJSON: message(fields()))
         let id = UUID().uuidString.lowercased()

@@ -1999,24 +1999,39 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
-    private func hostAttempt(_ coordinator: AstationRecoveryCoordinator, generation: UInt64, hostID: String = "host-a") async throws
+    private func hostAttempt(_ coordinator: AstationRecoveryCoordinator, generation: UInt64, hostID: String = "host-a",
+        machine: [String: Any]? = nil) async throws
         -> (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys) {
         let keys = try await coordinator.pairingKeys(nonce: Data(repeating: 8, count: 32))
         let channel = Curve25519.Signing.PrivateKey()
         let hostKey = try testPairingHostKey(channel: channel, account: XCTUnwrap(keys.accountID),
             genesis: XCTUnwrap(keys.genesisHash), host: hostID, generation: generation)
+        var fields: [String: Any] = [
+            "device_pub": Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+            "device_sign_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+            "unlock_auth_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+            "host_channel_pub": recoveryTestBase64(channel.publicKey.rawRepresentation),
+            "host_enc_key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(hostKey)),
+            "nonce": Data(repeating: 9, count: 32).base64EncodedString()]
+        fields["machine"] = machine
         let reveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: [
-            "type": "verifyReveal", "data": [
-                "device_pub": Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
-                "device_sign_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
-                "unlock_auth_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
-                "host_channel_pub": recoveryTestBase64(channel.publicKey.rawRepresentation),
-                "host_enc_key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(hostKey)),
-                "nonce": Data(repeating: 9, count: 32).base64EncodedString()
-            ]]))
+            "type": "verifyReveal", "data": fields]))
         let commit = try RemotePairingCommit(context: RemotePairingContext(accountID: "account-a", hostID: hostID, linkGeneration: UUID()),
             hostTrustGeneration: generation, commitment: reveal.commitment())
         return (commit, reveal, keys)
+    }
+
+    /// The entry the Mac signs carries what the host revealed, and a draft kept from before is used only for the same proof.
+    func testAHostsMachineProofGoesIntoTheEntryTheMacSigns() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let machine: [String: Any] = ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, machine: machine)
+        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(draft.bodyJson).utf8)) as? [String: Any])
+        XCTAssertEqual((body["host"] as? [String: Any])?["machine"] as? NSDictionary, machine as NSDictionary)
+        let entries = try await coordinator.commitHost(request: draft,
+            confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        XCTAssertTrue(try XCTUnwrap(entries.last).contains("fingerprint"))
     }
 
     func testDenyAndRevokeRemovesTheHostAfterItsOwnConfirmationAndResumesADeclinedOne() async throws {
