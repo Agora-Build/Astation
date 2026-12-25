@@ -1861,6 +1861,10 @@ mod channel_crypto_tests;
 mod revoked_device_tests;
 
 #[cfg(test)]
+#[path = "fresh_start_tests.rs"]
+mod fresh_start_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
