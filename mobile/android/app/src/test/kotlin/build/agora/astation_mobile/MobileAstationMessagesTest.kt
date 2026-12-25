@@ -14,8 +14,8 @@ import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.PublicKeyData
 
 /**
- * The `astation_message` hints on the JVM: the Station call, and the custody poll's read of them with [receive] standing
- * in for the reader. The reader (the core's verification, opening and book) and the poll around the read need a device.
+ * The `astation_message` and `task_status` hints on the JVM: the Station calls, and the custody poll's read of them
+ * without the readers: those (the core's verification, opening and book) and the poll around the read need a device.
  */
 class MobileAstationMessagesTest {
     private val genesis = "ab".repeat(32)
@@ -41,6 +41,7 @@ class MobileAstationMessagesTest {
             failure?.let { throw it }
             return texts
         }
+        override suspend fun taskHints(genesis: String, device: String) = messageHints(genesis, device)
     }
 
     private fun member(vararg roles: String, status: MemberStatusKind = MemberStatusKind.ACTIVE, auth: KeyAlg = KeyAlg.P256) =
@@ -60,7 +61,33 @@ class MobileAstationMessagesTest {
         MobileCustody.readMessageHints(station, genesis, member, ::receive) { hinted += it }
     }
 
-    @Test fun messageHintsAreReadFromTheirRoute() {
+    private fun pollTasks(member: MemberInfo?): List<MobileTaskHint> {
+        val hinted = mutableListOf<MobileTaskHint>()
+        runBlocking {
+            MobileCustody.readTaskHints(station, genesis, member,
+                { json -> if (taken.add(json)) MobileTaskHint("host-a", 1uL, json) else null }) { hinted += it }
+        }
+        return hinted
+    }
+
+    @Test fun taskHintsAreForAMemberWithControlThatCantReadTheList() {
+        station.texts = listOf("t1")
+        for (other in listOf(member("control", "manage"), member("view"), member("control", status = MemberStatusKind.REMOVED), null))
+            assertEquals(emptyList<MobileTaskHint>(), pollTasks(other))
+        assertTrue("a manager's list says more by itself", station.asked.isEmpty())
+        assertEquals(listOf(MobileTaskHint("host-a", 1uL, "t1")), pollTasks(member("view", "control")))
+        station.texts = listOf("t1", "t2")
+        assertEquals("the repeat isn't handed over again", listOf(MobileTaskHint("host-a", 1uL, "t2")),
+            pollTasks(member("view", "control")))
+    }
+
+    @Test fun hintsAreReadFromTheirRoutes() {
+        assertEquals("message-hints", route { messageHints(genesis, "dev-phone") })
+        assertEquals("task-hints", route { taskHints(genesis, "dev-phone") })
+    }
+
+    /** The route a read asks this device's hints of. */
+    private fun route(read: suspend MobileCustodyStation.() -> List<String>): String {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
             server.soTimeout = 2_000
             var request: String? = null
@@ -74,12 +101,10 @@ class MobileAstationMessagesTest {
                         "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
                 }
             }
-            val read = runBlocking {
-                MobileCustodyStation("http://127.0.0.1:${server.localPort}") { "token" }.messageHints(genesis, "dev-phone")
-            }
+            val hints = runBlocking { MobileCustodyStation("http://127.0.0.1:${server.localPort}") { "token" }.read() }
             serving.join()
-            assertEquals("GET /api/remote/v1/logs/$genesis/message-hints/dev-phone HTTP/1.1", request)
-            assertEquals(listOf("""{"body":{}}"""), read)
+            assertEquals(listOf("""{"body":{}}"""), hints)
+            return Regex("GET /api/remote/v1/logs/$genesis/([a-z-]+)/dev-phone HTTP/1.1").matchEntire(request!!)!!.groupValues[1]
         }
     }
 

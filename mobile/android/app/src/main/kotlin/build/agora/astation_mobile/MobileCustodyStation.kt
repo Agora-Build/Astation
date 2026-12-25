@@ -24,6 +24,8 @@ internal interface MobileCustodyStationApi {
     suspend fun unlockHints(genesis: String, device: String): List<String>
     /** The `astation_message` hints addressed to this device: one per message, until it is stale. */
     suspend fun messageHints(genesis: String, device: String): List<String>
+    /** The latest `task_status` hint of each task this device sent. */
+    suspend fun taskHints(genesis: String, device: String): List<String>
     /** K rotation v2's `key_needed` hints for this custodian. */
     suspend fun keyHints(genesis: String, device: String): List<String>
     /** [host]'s newest lock statement, unchecked; null when it has none (designs/projects/host-lock-station.md). */
@@ -101,6 +103,8 @@ internal class MobileCustodyStation(private val station: String, private val tok
     override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
 
     override suspend fun messageHints(genesis: String, device: String) = hints(url(genesis, "message-hints", device))
+
+    override suspend fun taskHints(genesis: String, device: String) = hints(url(genesis, "task-hints", device))
 
     override suspend fun keyHints(genesis: String, device: String) = hints(url(genesis, "key-hints", device))
 

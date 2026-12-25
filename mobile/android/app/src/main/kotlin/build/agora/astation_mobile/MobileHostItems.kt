@@ -1,94 +1,188 @@
 package build.agora.astation_mobile
 
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ActivityEntry
 import uniffi.atem_client_ffi.ActivityPage
 import uniffi.atem_client_ffi.ActivityTo
+import uniffi.atem_client_ffi.ItemInfo
 import uniffi.atem_client_ffi.ItemKind
 import uniffi.atem_client_ffi.ItemResult
 import uniffi.atem_client_ffi.ItemResultMessage
 import uniffi.atem_client_ffi.ItemStatus
 import uniffi.atem_client_ffi.Outgoing
+import uniffi.atem_client_ffi.activityChangedRead
 import uniffi.atem_client_ffi.itemResultRead
 import uniffi.atem_client_ffi.itemStatusInfo
 
 /**
- * A host channel's messages and tasks (Atem's messages-and-tasks contract): a page of its activity list (section 12)
- * and the owner's decisions on an item (sections 9 and 10). `activity_list`, `work_resume` and `work_done` are the
- * shared core's typed requests, whose answers the connection checks; `work_cancel` has none, so its answer is
- * checked here against the item it named.
+ * A host channel's messages and tasks (Atem's messages-and-tasks contract): a page of its activity list (section 12),
+ * the owner's decisions on an item (sections 9 and 10), and [tasks], sent from here and kept current. The connection
+ * checks the answers.
  */
 internal class MobileHostItems(
     /** Seals one request for the host's ready channel. */
     private val seal: (Request) -> Outgoing,
     private val frame: (ByteArray) -> Unit,
+    private val tasks: MobileHostTasks,
+    /** This device may read the host's activity list. */
+    private val lists: Boolean,
+    private val changed: () -> Unit = {},
     private val read: (String) -> ItemResultMessage = { itemResultRead(it) },
+    private val readChange: (String) -> ActivityEntry = { activityChangedRead(it).entry },
     private val statusName: (ItemStatus) -> String = { itemStatusInfo(it).name },
+    private val now: () -> Long = System::currentTimeMillis,
     private val makeId: () -> String = { UUID.randomUUID().toString() },
 ) {
     sealed interface Request {
-        /** `activity_list {project_id, after}` */
-        data class Activity(val project: String, val after: Long) : Request
+        /** `activity_list {project_id?, after}` */
+        data class Activity(val project: String?, val after: Long) : Request
         /** `work_resume {task_id, request_id}` */
         data class Resume(val task: String, val request: String) : Request
         /** `work_done {task_id, request_id}` */
         data class Done(val task: String, val request: String) : Request
         /** `work_cancel {task_id}`, with a task's ID or a message's. */
         data class Cancel(val item: String) : Request
+        /** `work_query {task_id}` */
+        data class Query(val task: String) : Request
+        /** `work_enqueue {task}` */
+        data class Enqueue(val task: JSONObject) : Request
     }
 
-    private val pending = mutableMapOf<String, CompletableDeferred<ItemResult>>()
+    /** A sent request. Its answer is null when it isn't read. */
+    private class Waiting(val reads: Boolean) { val answer = CompletableDeferred<ItemResult?>() }
+
+    private val pending = mutableMapOf<String, Waiting>()
+    /** The `seq` of the last entry read without a project. */
+    private var cursor = 0L
+    /** Tasks to ask the host about. */
+    private val asked = linkedSetOf<String>()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** One page as the gateway hands it over. `after` is the `seq` of the last entry read, 0 at first. */
     suspend fun activity(project: String, after: Long): Map<String, Any> {
-        val result = exchange(Request.Activity(project, after)) as? ItemResult.Activity ?: throw HostWorkRefused("changed")
-        return presentation(result.page)
+        val page = page(project, after)
+        // The latest answered list decides which changes the host sends: now only this project's.
+        if (lists) wake.trySend(Unit)
+        return presentation(page)
     }
 
     /** The owner's `cancel`, `resume` or `done` on the item `id`. The host answers the item's status. */
     suspend fun decide(id: String, request: String) {
-        val result = exchange(when (request) {
+        tasks.take(item(id, when (request) {
             "cancel" -> Request.Cancel(id)
             "resume" -> Request.Resume(id, makeId())
             "done" -> Request.Done(id, makeId())
             else -> throw IllegalArgumentException(request)
-        })
-        if ((result as? ItemResult.Item)?.item?.id != id) throw HostWorkRefused("changed")
+        }))
+        ask(id)
+        changed()
     }
 
-    private suspend fun exchange(request: Request): ItemResult {
+    /** Sends `words` as a task to the session `target` names, to start within `deadline` ms. Its ID, once the host took it. */
+    suspend fun send(target: JSONObject, words: String, deadline: Long): String {
+        val id = makeId()
+        val at = now()
+        exchange(Request.Enqueue(JSONObject().put("task_id", id).put("workflow_id", makeId()).put("target", target)
+            .put("expires_at", at + deadline).put("prompt", words).put("context", JSONArray())))
+        tasks.sent(id, target.getString("session_id"), words, at)
+        ask(id)
+        changed()
+        return id
+    }
+
+    /** Keeps [tasks] current while the channel lasts. A failed read goes on when the next one is due. */
+    suspend fun follow() {
+        // A hint may have come while no channel was open.
+        if (!lists) asked += tasks.unfinished
+        while (true) {
+            if (lists) attempt(::readTasks)
+            while (asked.isNotEmpty()) {
+                val id = asked.first()
+                asked -= id
+                attempt { tasks.take(item(id, Request.Query(id))) }
+                changed()
+            }
+            wake.receive()
+        }
+    }
+
+    private suspend fun readTasks() {
+        do {
+            val page = page(null, cursor)
+            page.entries.forEach(tasks::take)
+            cursor = page.next.toLong()
+            changed()
+        } while (page.more)
+        tasks.listed()
+    }
+
+    private suspend fun attempt(read: suspend () -> Unit) {
+        try { read() }
+        catch (_: TimeoutCancellationException) {}
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {}
+    }
+
+    /** Reads the status of a task sent from here, unless the list already brings it. */
+    fun ask(id: String) {
+        if (lists || !tasks.isSent(id)) return
+        asked += id
+        wake.trySend(Unit)
+    }
+
+    private suspend fun page(project: String?, after: Long): ActivityPage =
+        (exchange(Request.Activity(project, after)) as? ItemResult.Activity ?: throw HostWorkRefused("changed")).page
+
+    private suspend fun item(id: String, request: Request): ItemInfo =
+        (exchange(request) as? ItemResult.Item)?.item?.takeIf { it.id == id } ?: throw HostWorkRefused("changed")
+
+    private suspend fun exchange(request: Request): ItemResult? {
         check(pending.size < 4)
         val sent = seal(request)
-        val answer = CompletableDeferred<ItemResult>()
-        pending[sent.id] = answer
+        // An accepted task's answer isn't read: its shape changes with the core.
+        val waiting = Waiting(reads = request !is Request.Enqueue)
+        pending[sent.id] = waiting
         try {
             frame(sent.frame)
-            return withTimeout(15_000) { answer.await() }
+            return withTimeout(15_000) { waiting.answer.await() }
         } finally { pending.remove(sent.id) }
     }
 
     /** A `host_work_result`. True when it answers one of these requests. */
     fun receive(json: String): Boolean {
         if (pending.isEmpty()) return false
-        val answer = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
-        try { answer.complete(read(json).result) } catch (_: Exception) { answer.completeExceptionally(HostWorkRefused("changed")) }
+        val waiting = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
+        try { waiting.answer.complete(if (waiting.reads) read(json).result else null) }
+        catch (_: Exception) { waiting.answer.completeExceptionally(HostWorkRefused("changed")) }
+        return true
+    }
+
+    /** An `activity_changed`. */
+    fun receiveChange(json: String): Boolean {
+        tasks.take(try { readChange(json) } catch (_: Exception) { return false })
         return true
     }
 
     fun refused(re: String?, code: String) {
-        pending[re]?.completeExceptionally(HostWorkRefused(code))
+        pending[re]?.answer?.completeExceptionally(HostWorkRefused(code))
     }
 
     fun disconnect() {
         // A waiting request may resume in place and take itself out of the map.
         val waiting = pending.values.toList()
         pending.clear()
-        for (answer in waiting) answer.completeExceptionally(HostWorkRefused("disconnected"))
+        for (request in waiting) request.answer.completeExceptionally(HostWorkRefused("disconnected"))
     }
+
+    /** The agent's tasks as the gateway hands them over. */
+    fun rows(session: String) = tasks.rows(session, ::presentation)
 
     fun presentation(page: ActivityPage): Map<String, Any> =
         mapOf("entries" to page.entries.map(::presentation), "next" to page.next.toLong(), "more" to page.more)

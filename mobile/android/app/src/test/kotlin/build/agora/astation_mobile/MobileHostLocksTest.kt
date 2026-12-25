@@ -65,6 +65,7 @@ class MobileHostLocksTest {
             throw UnsupportedOperationException()
         override suspend fun unlockHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun messageHints(genesis: String, device: String) = throw UnsupportedOperationException()
+        override suspend fun taskHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun keyHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) =
             throw UnsupportedOperationException()

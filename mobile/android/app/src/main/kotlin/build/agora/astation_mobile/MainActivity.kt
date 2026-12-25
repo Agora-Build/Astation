@@ -72,6 +72,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var deviceListGenesis: String? = null
     private var deviceListHead: String? = null
     private var agentWorkspace: MobileAgentWorkspace? = null
+    /** Each host's tasks in this run, by its ID and trust generation. */
+    private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private var agentJob: Job? = null
@@ -302,6 +304,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             deviceRoundJob?.cancel()
             deviceRoundHead = null
             disconnectAgents()
+            hostTasks.clear()
             recentChats = emptyList()
             directoryJob?.cancel()
             homeJob?.cancel()
@@ -790,6 +793,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error(code, message, null)
                 }
             }
+            "sendTask", "removeTask" -> accountScope.launch {
+                val workspace = agentWorkspace
+                try {
+                    require(call.argument<String>("context") == contextId && foreground && workspace != null &&
+                        workspace.owner == account?.subject && workspace.head == deviceListHead &&
+                        hostDirectory[workspace.host] == workspace.trust)
+                    val target = requireNotNull(call.argument<Map<*, *>>("target"))
+                    result.success(if (call.method == "sendTask") mapOf("taskId" to workspace.sendTask(target,
+                        requireNotNull(call.argument<String>("text")), requireNotNull(call.argument<Number>("deadline")).toLong()))
+                    else {
+                        workspace.removeTask(target, requireNotNull(call.argument<String>("taskId")))
+                        null
+                    })
+                } catch (error: Exception) {
+                    val (code, message) = MobileHostItems.failure(error)
+                    result.error(code, message, null)
+                }
+            }
             "launchAgent", "queryLaunch" -> {
                 val workspace = agentWorkspace
                 val trust = call.argument<Any>("trustGeneration")
@@ -1094,6 +1115,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 identity.signHostLock(request, log, confirmed)
             }
 
+        override fun taskHinted(hint: MobileTaskHint) {
+            agentWorkspace?.takeIf { it.host == hint.host && it.trust.toULong() == hint.generation }?.taskHinted(hint.task)
+        }
+
         override fun sendHostLock(host: String, message: String) {
             agentWorkspace?.takeIf { it.host == host }?.sendHostLock(message)
         }
@@ -1321,7 +1346,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, ::current, { message ->
+        val tasks = hostTasks.getOrPut(host to trust) { MobileHostTasks(this, owner, host) }
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks, ::current, { message ->
             accountScope.launch { custody.credReported(host, message) }
         }) { publish() }
         agentWorkspace = workspace

@@ -2,8 +2,11 @@ package build.agora.astation_mobile
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -23,7 +26,7 @@ import uniffi.atem_client_ffi.ItemStatus
 import uniffi.atem_client_ffi.Outgoing
 
 /**
- * A host's activity list and the owner's decisions on the JVM, from host-work-items-v1.json read without the core:
+ * A host's activity list, the owner's decisions and an agent's tasks on the JVM, from host-work-items-v1.json read without the core:
  * the core's own sends and readers need a device. `seal` and `read` stand for them as the vectors show them.
  */
 class MobileHostItemsTest {
@@ -80,17 +83,37 @@ class MobileHostItemsTest {
         val host = JSONObject().put("account_id", "acct-test-1").put("atem_device_id", "host-a").put("host_trust_gen", 1)
         val data = JSONObject().put("v", 1).put("id", exchange).put("host", host)
         when (request) {
+            // JSONObject leaves a null out, as the core does.
             is Request.Activity -> data.put("op", "activity_list").put("project_id", request.project).put("after", request.after)
             is Request.Resume -> data.put("op", "work_resume").put("task_id", request.task).put("request_id", request.request)
             is Request.Done -> data.put("op", "work_done").put("task_id", request.task).put("request_id", request.request)
             is Request.Cancel -> data.put("op", "work_cancel").put("task_id", request.item)
+            is Request.Query -> data.put("op", "work_query").put("task_id", request.task)
+            is Request.Enqueue -> data.put("op", "work_enqueue").put("task", request.task)
         }
         val message = JSONObject().put("type", "session").put("data", data)
         sealed += message
         return Outgoing(exchange, message.toString().toByteArray())
     }
 
-    private fun items() = MobileHostItems(::seal, { frames += it }, ::read, { statuses[it.ordinal] }) { "22222222-2222-4222-8222-222222222222" }
+    private val session = "ses-aaaaaaaaaaaa"
+    private val other = "ses-bbbbbbbbbbbb"
+    private var hidden = emptySet<String>()
+    private var published = 0
+
+    private fun tasks(host: String = "host-a") = MobileHostTasks(host, { hidden }, { hidden = it }).apply { opened("dev-phone") }
+
+    private fun items(tasks: MobileHostTasks = tasks(), lists: Boolean = true,
+        makeId: () -> String = { "22222222-2222-4222-8222-222222222222" }, seal: (Request) -> Outgoing = ::seal) =
+        MobileHostItems(seal, { frames += it }, tasks, lists, { published++ }, ::read,
+            { entry(JSONObject(it).getJSONObject("data").getJSONObject("entry")) }, { statuses[it.ordinal] }, { created }, makeId)
+
+    private fun op() = sealed.last().getJSONObject("data").getString("op")
+    private fun change(name: String) = named("activity_changed", name).getJSONObject("message").toString()
+
+    /** The text rows show of a task: its status, `n` and what this phone adds. */
+    private fun rows(items: MobileHostItems, session: String = this.session) =
+        items.rows(session).map { listOf(it["id"], it["status"], it["n"], it["prompt"], it["mine"]) }
 
     /** A `host_work_result` as the channel hands it over. */
     private fun result(data: JSONObject) = JSONObject().put("type", "session").put("data", data).toString()
@@ -109,7 +132,7 @@ class MobileHostItemsTest {
 
     @Test fun aDisconnectFailsEveryWaitingRequest() = runBlocking {
         var sent = 0
-        val items = MobileHostItems({ Outgoing("request-${sent++}", seal(it).frame) }, { }, ::read, { statuses[it.ordinal] })
+        val items = items { Outgoing("request-${sent++}", seal(it).frame) }
         // Unconfined: each request resumes in place when it is failed, as on the main thread.
         val waiting = List(3) { async(Dispatchers.Unconfined) { runCatching { items.decide(task, "done") }.exceptionOrNull() } }
         items.disconnect()
@@ -188,7 +211,7 @@ class MobileHostItemsTest {
     }
 
     @Test fun eachDecisionHasItsOwnRequestId() = runBlocking {
-        val items = MobileHostItems(::seal, { frames += it }, ::read)
+        val items = items(makeId = { UUID.randomUUID().toString() })
         for (request in listOf("resume", "done")) {
             val decision = async { items.decide(task, request) }
             yield()
@@ -243,5 +266,197 @@ class MobileHostItemsTest {
         }
         assertThrows(IllegalArgumentException::class.java) { runBlocking { items.decide(task, "complete") } }
         assertEquals("an unknown decision seals nothing", 1, sealed.size)
+    }
+
+    @Test fun aManagersTasksAreTheListsAndItsChanges() = runBlocking {
+        val items = items()
+        val following = launch { items.follow() }
+        yield()
+        assertEquals(plain(named("requests", "the activity list from its start").getJSONObject("message")), plain(sealed.single()))
+        assertTrue(items.receive(result("the first page, more to come")))
+        yield()
+        assertEquals("on from the page's cursor", 4L, sealed.last().getJSONObject("data").getLong("after"))
+        assertTrue(items.receive(result("the last page")))
+        yield()
+        assertEquals("a message and another host's task aren't an agent's", listOf(
+            listOf("aaaaaaaa-0000-4000-8000-000000000007", "paused", 5L, null, null), listOf(task, "working", 4L, null, true)),
+            rows(items).sortedByDescending { it[0].toString() })
+        assertTrue("aaaaaaaa-0000-4000-8000-000000000006" in items.rows(other).map { it["id"] })
+        assertEquals("each page is shown, and nothing else is asked", 2 to 2, published to sealed.size)
+        items.ask(task)
+        yield()
+        assertEquals("a hint brings nothing the list doesn't", 2, sealed.size)
+        following.cancelAndJoin()
+    }
+
+    @Test fun aChangeReplacesOnlyAnOlderState() {
+        val items = items()
+        assertTrue(items.receiveChange(change("a task's change")))
+        assertEquals(listOf(listOf(task, "working", 4L, null, true)), rows(items))
+        val older = JSONObject(change("a task's change")).apply {
+            getJSONObject("data").getJSONObject("entry").put("n", 2).put("status", "delivered")
+        }
+        items.receiveChange(older.toString())
+        assertEquals("working", items.rows(session).single()["status"])
+        assertTrue(items.receiveChange(change("a message to the people in Astation, read")))
+        assertEquals("another agent's", listOf(task), items.rows(session).map { it["id"] })
+        assertFalse("one that doesn't read changes nothing", items.receiveChange("{}"))
+    }
+
+    @Test fun aProjectsPageIsFollowedByAReadWithoutAProject() = runBlocking {
+        val items = items()
+        val following = launch { items.follow() }
+        yield()
+        assertTrue(items.receive(result("nothing new")))
+        yield()
+        val page = async { items.activity(project, 0) }
+        yield()
+        assertEquals(project, sealed.last().getJSONObject("data").getString("project_id"))
+        assertTrue(items.receive(result("the first page, more to come")))
+        page.await()
+        yield()
+        val again = sealed.last().getJSONObject("data")
+        assertEquals("from the last entry read without one", listOf(false, 9L), listOf(again.has("project_id"), again.getLong("after")))
+        assertEquals(3, sealed.size)
+        following.cancelAndJoin()
+    }
+
+    @Test fun aFailedReadLeavesTheChannelAndTheNextOneGoesOn() = runBlocking {
+        val items = items()
+        val following = launch { items.follow() }
+        yield()
+        items.refused(exchange, "busy")
+        yield()
+        assertTrue(following.isActive)
+        val page = async { items.activity(project, 0) }
+        yield()
+        assertTrue(items.receive(result("nothing new")))
+        page.await()
+        yield()
+        assertEquals(0L, sealed.last().getJSONObject("data").getLong("after"))
+        following.cancelAndJoin()
+    }
+
+    private val target = JSONObject().put("account_id", "acct-test-1").put("atem_device_id", "host-a").put("host_trust_gen", 1)
+        .put("session_id", session).put("process_gen", "66666666-6666-4666-8666-666666666666")
+
+    /** An answer in a shape the core doesn't read. */
+    private val accepted = result(JSONObject().put("re", exchange).put("result", JSONObject().put("kind", "work")))
+
+    @Test fun aTaskIsListedAsSentOnceTheHostTookIt() = runBlocking {
+        val ids = ArrayDeque(listOf(task, "77777777-7777-4777-8777-777777777777"))
+        val items = items(makeId = { ids.removeFirst() })
+        val sent = async { items.send(target, "Check the build", 3_600_000) }
+        yield()
+        assertEquals(mapOf("task_id" to task, "workflow_id" to "77777777-7777-4777-8777-777777777777", "target" to plain(target),
+            "expires_at" to created + 3_600_000, "prompt" to "Check the build", "context" to emptyList<Any>()),
+            plain(sealed.single().getJSONObject("data").getJSONObject("task")))
+        assertTrue("nothing before the answer", items.rows(session).isEmpty())
+        assertTrue(items.receive(accepted))
+        assertEquals(task, sent.await())
+        assertEquals(mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "status" to "sent",
+            "n" to 0L, "createdAt" to created, "prompt" to "Check the build", "mine" to true), items.rows(session).single())
+        assertTrue(items.rows(other).isEmpty())
+        assertTrue(items.receiveChange(change("a task's change")))
+        assertEquals("the host's entry keeps the words", listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
+    }
+
+    @Test fun aHostsEntryThatCameFirstStays() = runBlocking {
+        val items = items(makeId = { task })
+        val sent = async { items.send(target, "Check the build", 3_600_000) }
+        yield()
+        assertTrue(items.receiveChange(change("a task's change")))
+        assertTrue(items.receive(accepted))
+        sent.await()
+        assertEquals(listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
+    }
+
+    @Test fun aRefusedOrUnansweredTaskIsNotListed() {
+        val items = items(makeId = { task })
+        for ((reason, answer) in listOf<Pair<String, () -> Unit>>("expired" to { items.refused(exchange, "expired") },
+            "disconnected" to items::disconnect)) {
+            assertEquals(reason, refused({ items.send(target, "Check the build", 3_600_000) }, answer))
+            assertTrue(items.rows(session).isEmpty())
+        }
+    }
+
+    @Test fun aDeviceThatCantReadTheListAsksAboutItsOwnTasks() = runBlocking {
+        val tasks = tasks()
+        val items = items(tasks, lists = false, makeId = { task })
+        val following = launch { items.follow() }
+        yield()
+        assertTrue("it never asks for the list", sealed.isEmpty())
+        val sent = async { items.send(target, "Check the build", 3_600_000) }
+        yield()
+        assertTrue(items.receive(accepted))
+        sent.await()
+        yield()
+        assertEquals(plain(named("requests", "a task's status").getJSONObject("message")), plain(sealed.last()))
+        assertTrue(items.receive(itemResult("a task paused, its turn over")))
+        yield()
+        assertEquals(listOf(listOf(task, "paused", 6L, "Check the build", true)), rows(items))
+        assertEquals("interrupted", items.rows(session).single()["reason"])
+
+        items.ask(message)
+        yield()
+        assertEquals("a hint about another task asks nothing", 2, sealed.size)
+        items.ask(task)
+        yield()
+        assertEquals(3 to "work_query", sealed.size to op())
+        assertTrue(items.receive(itemResult("a task paused, its turn over")))
+        yield()
+
+        val decision = async { items.decide(task, "resume") }
+        yield()
+        assertEquals("work_resume", op())
+        assertTrue(items.receive(result("a resumed task, delivered to its agent again")))
+        decision.await()
+        assertEquals("the answer is the row's status", "delivered", items.rows(session).single()["status"])
+        yield()
+        assertEquals("work_query", op())
+        following.cancelAndJoin()
+
+        tasks.opened("dev-phone")
+        val again = launch { items(tasks, lists = false).follow() }
+        yield()
+        assertEquals("a new channel asks about the unfinished ones", 6 to "work_query", sealed.size to op())
+        again.cancelAndJoin()
+    }
+
+    @Test fun deletingHidesAFinishedTaskByItsIdAlone() = runBlocking {
+        val tasks = tasks()
+        val items = items(tasks)
+        assertTrue(items.receiveChange(change("a task's change")))
+        assertThrows(IllegalArgumentException::class.java) { tasks.remove(task) }
+        assertThrows(IllegalArgumentException::class.java) { tasks.remove(message) }
+        val done = async { items.decide(task, "done") }
+        yield()
+        assertTrue(items.receive(result("a task done as it stands")))
+        done.await()
+        tasks.remove(task)
+        assertTrue(items.rows(session).isEmpty())
+        assertEquals(setOf(task), hidden)
+
+        hidden = hidden + message
+        tasks.opened("dev-phone")
+        val channel = items(tasks)
+        val following = launch { channel.follow() }
+        yield()
+        assertTrue(channel.receive(result("the first page, more to come")))
+        yield()
+        assertEquals("not before the whole list was read", setOf(task, message), hidden)
+        assertTrue(channel.receive(result("the last page")))
+        yield()
+        assertEquals("one the host no longer lists is dropped", setOf(task), hidden)
+        assertFalse(channel.rows(session).any { it["id"] == task })
+        following.cancelAndJoin()
+    }
+
+    @Test fun anAgentShowsItsNewestTasks() {
+        val items = items()
+        for (number in 0 until 40) items.receiveChange(JSONObject(change("a task's change")).apply {
+            getJSONObject("data").getJSONObject("entry").put("id", "task-$number").put("created_at", created + number)
+        }.toString())
+        assertEquals((39 downTo 8).map { "task-$it" }, items.rows(session).map { it["id"] })
     }
 }
