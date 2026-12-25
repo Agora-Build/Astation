@@ -87,10 +87,10 @@ enum AtemVerificationUI {
     }
 
     static func verificationAlert() -> NSAlert {
-        let alert = authenticationAlert(title: "Verify Atem Safety Code",
-            message: "Compare the safety code with the one shown by atem pair.")
-        alert.addButton(withTitle: "Codes Match")
-        alert.addButton(withTitle: "Deny")
+        let alert = authenticationAlert(title: "Do these codes match?",
+            message: "Compare this with the safety code shown by atem pair on the host.")
+        alert.addButton(withTitle: "Pair with Touch ID")
+        alert.addButton(withTitle: "They Don’t Match")
         return alert
     }
 

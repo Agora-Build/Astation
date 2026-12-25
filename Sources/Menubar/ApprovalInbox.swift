@@ -241,7 +241,7 @@ struct ApprovalRequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: inChat ? 8 : 10) {
             HStack {
-                Text(inChat ? "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
+                Text(inChat ? entry.request.tool == "Bash" ? "Approve this command?" : "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
                     : "\(entry.provider.capitalized) on \(entry.host)").font(.headline)
                 Spacer()
                 if !inChat { Text(entry.request.tool).font(.caption.monospaced()).foregroundStyle(.secondary) }
@@ -253,7 +253,7 @@ struct ApprovalRequestCard: View {
             } else {
                 Text(entry.request.summary.isEmpty ? "Permission requested" : entry.request.summary).textSelection(.enabled)
             }
-            Text(entry.status).font(.caption).foregroundStyle(.secondary)
+            if !inChat || !entry.canAnswer { Text(entry.status).font(.caption).foregroundStyle(.secondary) }
             if entry.canAnswer {
                 if inChat {
                     HStack {
@@ -273,7 +273,7 @@ struct ApprovalRequestCard: View {
                 }
             }
         }.padding(inChat ? 12 : 16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+            .background(inChat ? AnyShapeStyle(Color.orange.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.4)), in: RoundedRectangle(cornerRadius: 12))
             .background(ApprovalAttendanceView(entry: entry))
     }
 

@@ -158,33 +158,39 @@ final class TerminalHubFixture {
 
 @MainActor
 final class RemoteTerminalHubTests: XCTestCase {
+    /// Offers once. A failed write leaves it uncertain, as the control reminders are.
+    private final class Reminders {
+        private var offered: Bool
+        private(set) var uncertain = false
+        private let persist: () throws -> Void
+
+        init(offered: Bool, persist: @escaping () throws -> Void) { (self.offered, self.persist) = (offered, persist) }
+
+        func offer() throws -> Bool {
+            guard !offered else { return false }
+            do { try persist() } catch { uncertain = true; throw error }
+            offered = true
+            return true
+        }
+    }
+
     func testReminderReloadAfterAnUncertainWriteUsesTheDurableOffer() throws {
-        let host = RemoteWorkHost(account: "account", device: "host", trust: 1)
-        let row: [String: Any] = ["alert_id": UUID().uuidString, "seq": 1, "kind": "outcome_unknown",
-            "host_id": host.atem_device_id, "session_id": "session", "task_id": UUID().uuidString,
-            "sender": "member:owner", "reason": "Worker exited", "created_at": 1000]
-        let alert = try JSONDecoder().decode(RemoteOutcomeAlert.self, from: JSONSerialization.data(withJSONObject: row))
-        let genesis = String(repeating: "a", count: 64)
         for committedBeforeError in [false, true] {
-            var cache = ReminderCache<RemoteOutcomeReminders>()
-            var checkpoint: Data?
-            var locked = false
-            var failWrite = true
-            var opens = 0
-            weak var previous: RemoteOutcomeReminders?
+            var cache = ReminderCache<Reminders>()
+            var saved = false, locked = false, failWrite = true, opens = 0
+            weak var previous: Reminders?
             func poll() throws -> Bool {
-                let book = try cache.book(for: genesis, isUncertain: { $0.storageUncertain }) {
+                let book = try cache.book(for: "account", isUncertain: { $0.uncertain }) {
                     XCTAssertNil(previous, "The previous book must release the store before it is reopened.")
                     opens += 1
                     if locked { throw RemoteRecoveryStoreError.locked }
-                    return try RemoteOutcomeReminders(accountID: host.account_id, genesisHash: genesis, deviceID: "owner",
-                        checkpoint: checkpoint, persist: { data in
-                            if !failWrite || committedBeforeError { checkpoint = data }
-                            if failWrite { throw RemoteRecoveryStoreError.changed }
-                        })
+                    return Reminders(offered: saved) {
+                        if !failWrite || committedBeforeError { saved = true }
+                        if failWrite { throw RemoteRecoveryStoreError.changed }
+                    }
                 }
                 previous = book
-                return try book.offer(host: host, alerts: [alert], now: 1000)
+                return try book.offer()
             }
 
             XCTAssertThrowsError(try poll())
@@ -198,105 +204,33 @@ final class RemoteTerminalHubTests: XCTestCase {
         }
     }
 
-    func testOutcomeBannerDismissesResolvedTaskWhenSiblingRemains() throws {
+    func testAPausedTaskIsToldOnceAndItsBannerGoesOnceDecided() throws {
         _ = NSApplication.shared
-        let notifications = ApprovalNotifications(platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
-        func alert(_ seq: Int) throws -> RemoteOutcomeAlert {
-            let row: [String: Any] = ["alert_id": UUID().uuidString, "seq": seq, "kind": "outcome_unknown",
-                "host_id": "host", "session_id": "session-\(seq)", "task_id": UUID().uuidString,
-                "sender": "member:owner", "reason": "Worker exited", "created_at": 1000]
-            return try JSONDecoder().decode(RemoteOutcomeAlert.self, from: JSONSerialization.data(withJSONObject: row))
+        let suite = "paused-tasks-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifications = ApprovalNotifications(defaults: defaults, platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
+        func task(_ id: String, n: UInt64 = 4) -> ActivityEntry {
+            ActivityEntry(seq: 1, id: id, kind: .task, from: "host:truck", host: "genie", status: .paused, n: n, createdAt: Date(timeIntervalSince1970: 1))
         }
-        let first = try alert(1), second = try alert(2)
-        func update(_ source: String, _ alerts: [RemoteOutcomeAlert], notify: Bool = false) {
-            notifications.updateOutcomeBanner(sourceID: source, alerts: alerts, notify: notify) {
-                XCTFail("Updating the banner must not open a review")
-            }
-        }
-        update("genie", [first, second], notify: true)
-        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.identifier?.rawValue == "hostOutcomeBanner" && $0.isVisible })
+        func update(_ tasks: [ActivityEntry]) { notifications.pausedTasksChanged(tasks) { $0 } }
+        let first = task("t1"), second = task("t2")
+        update([first, second])
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.identifier?.rawValue == "pausedTaskBanner" && $0.isVisible })
         defer { panel.orderOut(nil) }
-        update("other-host", [])
-        update("genie", [first, second])
-        XCTAssertTrue(panel.isVisible)
-        update("genie", [second])
+        update([first])
+        XCTAssertTrue(panel.isVisible, "it shows the first, which still waits")
+        update([])
         XCTAssertFalse(panel.isVisible)
-
-        update("genie", [second], notify: true)
-        XCTAssertTrue(panel.isVisible)
+        update([first, second])
+        XCTAssertFalse(panel.isVisible, "told already")
+        update([task("t1", n: 6)])
+        XCTAssertTrue(panel.isVisible, "paused again after it went on")
         NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
         XCTAssertFalse(panel.isVisible)
-    }
 
-    func testForegroundRefreshesOutcomesOnlyOnCurrentControlSessions() async throws {
-        let f = try TerminalHubFixture()
-        try await f.start()
-        try await f.authenticate()
-        let session = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
-        let context = try XCTUnwrap(session.context)
-        let app = AstationApp()
-        app.hubManager = f.hub
-        let activation = Notification(name: NSApplication.didBecomeActiveNotification)
-
-        for permissions in [["view", "control"], ["view"]] {
-            session.channelMembershipRefreshed(context: context, reopenChannel: { _ in })
-            var welcome = AtemSessionMessage(op: "welcome")
-            welcome.revision = 9
-            welcome.account_id = context.account
-            welcome.atem_device_id = context.device
-            welcome.host_trust_gen = 1
-            welcome.client_kind = "native"
-            welcome.runtime_gen = f.generation.lowercased()
-            welcome.controller_session = UUID().uuidString.lowercased()
-            welcome.attachment_gen = UUID().uuidString.lowercased()
-            welcome.authorization_ms_left = 60_000
-            welcome.server_time = 1_760_500_000_000
-            welcome.features = ["host.alerts", "host.delegated"]
-            welcome.permissions = permissions
-            session.channelWelcomed(welcome, from: context.route)
-            var registry = AtemSessionMessage(op: "sessions")
-            registry.runtime_epoch = 1
-            registry.runtime_gen = welcome.runtime_gen
-            registry.seq = 1
-            registry.sessions = []
-            session.receive(registry, from: context.route)
-            XCTAssertTrue(session.hasRegistrySnapshot)
-            let canReview = permissions.contains("control")
-            XCTAssertEqual(f.hub.canReviewHostOutcomes(for: f.clientId), canReview)
-
-            var refreshed: [String] = []
-            f.hub.hostOutcomesDidChange = { id, _ in refreshed.append(id) }
-            app.applicationDidBecomeActive(activation)
-            XCTAssertEqual(refreshed, canReview ? [f.clientId] : [])
-            XCTAssertTrue(session.hasRegistrySnapshot)
-            f.hub.hostOutcomesDidChange = nil
-        }
-    }
-
-    func testOutcomeLookupFollowsTheReconnectedHostWithoutCreatingAClient() async throws {
-        let f = try TerminalHubFixture()
-        func current() -> RemoteHostWork? {
-            f.hub.outcomeReviewClient(for: f.clientId)
-        }
-        XCTAssertNil(current())
-        try await f.start()
-        try await f.authenticate()
-        _ = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
-        XCTAssertNil(current())
-        let first = try XCTUnwrap(f.hub.hostWorkClient(for: f.clientId))
-        XCTAssertTrue(current() === first)
-
-        try f.socket.emit(["atem_id": f.deviceId, "connection_id": f.generation, "relay_event": "disconnected"])
-        await f.drain()
-        XCTAssertNil(current())
-
-        f.generation = UUID().uuidString
-        try await f.authenticate()
-        _ = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
-        XCTAssertNil(current())
-        let replacement = try XCTUnwrap(f.hub.hostWorkClient(for: f.clientId))
-        XCTAssertFalse(first === replacement)
-        XCTAssertTrue(current() === replacement)
+        notifications.setInAppEnabled(false)
+        update([task("t3")])
+        XCTAssertFalse(panel.isVisible, "in-app alerts are off")
     }
 
     func testUnsupportedHostIsHiddenWithoutLosingItsPairingOrFallingBack() async throws {

@@ -47,13 +47,16 @@ final class AccountProjects: ObservableObject {
     /// Why the projects can't be read, in place of the ones shown.
     @Published private(set) var unread: String?
     private let access: Access
-    /// The head of the list shown, which a new project's save is checked against.
-    private var revision: String?
+    /// The head of the list shown, which a new project's save is checked against. nil while none could be read.
+    private(set) var revision: String?
     /// By `repos_hash`: a document never changes under its hash.
     private var documents: [String: [String]] = [:]
     private var shows = 0
 
     init(access: Access) { self.access = access }
+
+    /// A project's name, for an agent that runs in it.
+    func name(_ id: String?) -> String? { projects.first { $0.id == id }?.name }
 
     var saving: ProjectSaving {
         ProjectSaving(set: { try await self.set($0, reason: $1) },

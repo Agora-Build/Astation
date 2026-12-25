@@ -74,6 +74,8 @@ struct ActivityEntry: Equatable {
     let createdAt: Date
     /// The item's project; nil for an item with none.
     var project: String? = nil
+    /// The agents the item reached on its target host.
+    var sessions: [String] = []
 
     /// The row an entry belongs to: its item on its target.
     var row: String { "\(id) \(host ?? "astation")" }
@@ -128,6 +130,9 @@ struct ActivityEntry: Equatable {
         return reason.kind == .failed ? [.tryAgain, .cancel] : [.resume, .markDone, .cancel]
     }
 
+    /// A task Paused with its turn over goes on only when a person decides.
+    var needsDecision: Bool { kind == .task && status == .paused && reason?.turnOver == true }
+
     /// Whether this entry replaces `listed`, the same row as an earlier read or another host gave it. A reader
     /// keeps the highest `n`. At the same `n` the later status is a host's own record: Sent then Relayed before
     /// the target's first receipt, or a cancel. At the same `n` and status only the host that listed the row
@@ -143,15 +148,15 @@ struct ActivityEntry: Equatable {
 extension ActivityEntry {
     /// An entry as the shared core read it from a host's page or its `activity_changed`.
     init(_ entry: AtemClient.ActivityEntry) {
-        var host: String?
-        if case .host(let id, _) = entry.to { host = id }
+        var host: String?, sessions: [String] = []
+        if case .host(let id, let reached) = entry.to { (host, sessions) = (id, reached) }
         self.init(seq: entry.seq, id: entry.id, kind: entry.kind, from: entry.from.sender, host: host, status: entry.status,
             reason: entry.reason, n: entry.n, createdAt: Date(timeIntervalSince1970: TimeInterval(entry.createdAt) / 1000),
-            project: entry.projectId)
+            project: entry.projectId, sessions: sessions)
     }
 }
 
-/// What a host answers to `activity_list {project_id, after}`: at most 64 entries in ascending `seq`.
+/// What a host answers to `activity_list {after}`: at most 64 entries in ascending `seq`.
 struct ActivityAnswer: Equatable {
     var entries: [ActivityEntry]
     /// The next page's `after`.
@@ -194,9 +199,10 @@ enum ActivityFailure: LocalizedError, Equatable {
 /// How the Activity list reads and acts. Each host lists its own items, sent and received, so either host of a
 /// pair answers for an item, and Station keeps nothing.
 struct ActivityReading {
-    /// `activity_list {project_id, after}` on one host's channel. `after` is the `seq` of the last entry read
-    /// from that host, 0 at first.
-    var list: (_ host: String, _ project: String, _ after: UInt64) async throws -> ActivityAnswer
+    /// `activity_list {after}` on one host's channel, for every project: a channel's latest list decides which
+    /// changes the host pushes on it, and the project pages and the Agents window share the channel. `after` is
+    /// the `seq` of the last entry read from that host, 0 at first.
+    var list: (_ host: String, _ after: UInt64) async throws -> ActivityAnswer
     /// A decision on the entry's item.
     var send: (_ request: WorkRequest, _ entry: ActivityEntry) async throws -> Void
 }
@@ -206,10 +212,10 @@ extension ActivityReading {
     /// none.
     static func hosts(_ items: @escaping @MainActor (_ host: String) -> RemoteHostItems?) -> ActivityReading {
         ActivityReading(
-            list: { @MainActor host, project, after in
+            list: { @MainActor host, after in
                 guard let channel = items(host) else { throw ActivityFailure.notSent }
                 let page: ActivityPage = try await withCheckedThrowingContinuation { reply in
-                    channel.list(project: project, after: after) { answer in
+                    channel.list(project: nil, after: after) { answer in
                         reply.resume(with: answer.mapError { error -> Error in
                             error == .refused("stale_target") ? ActivityReadError.staleTarget : ActivityFailure(error)
                         })
@@ -266,14 +272,15 @@ struct ActivityList: Equatable {
     }
 }
 
-/// The Activity list of one project: what its hosts list, and the owner's decisions on their way.
+/// The Activity list of one project, or of every one: what the hosts list, and the owner's decisions on their way.
 @MainActor
 final class ActivityModel: ObservableObject {
     static let unread = "Couldn’t read this project’s messages and tasks."
 
-    let project: String
-    /// The project's hosts.
-    let hosts: [String]
+    /// nil for the items of every project, and of none.
+    let project: String?
+    /// The hosts to read.
+    var hosts: [String]
     private let reading: ActivityReading
     @Published private(set) var list = ActivityList()
     /// A host has answered, or the project has none to ask.
@@ -292,7 +299,7 @@ final class ActivityModel: ObservableObject {
     /// was cancelled doesn't keep the next from running.
     private var loading: Task<Void, Never>?
 
-    init(project: String, hosts: [String], reading: ActivityReading) {
+    init(project: String?, hosts: [String], reading: ActivityReading) {
         self.project = project
         self.hosts = hosts
         self.reading = reading
@@ -308,6 +315,13 @@ final class ActivityModel: ObservableObject {
         }
         loading = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Another account's: nothing read so far is this one's.
+    func clear() {
+        loading?.cancel()
+        (hosts, cursors, caughtUp) = ([], [:], [])
+        (list, read, unread) = (ActivityList(), false, false)
     }
 
     /// A cancelled read says nothing: the list stays as it is, for the next one.
@@ -332,9 +346,9 @@ final class ActivityModel: ObservableObject {
         caughtUp.remove(host)
         while true {
             let after = cursors[host] ?? 0
-            let answer = try await reading.list(host, project, after)
+            let answer = try await reading.list(host, after)
             read = true
-            answer.entries.forEach { list.take($0, from: host) }
+            answer.entries.filter(admits).forEach { list.take($0, from: host) }
             cursors[host] = max(after, answer.next)
             guard answer.more else {
                 caughtUp.insert(host)
@@ -345,12 +359,13 @@ final class ActivityModel: ObservableObject {
         }
     }
 
+    private func admits(_ entry: ActivityEntry) -> Bool { project == nil || entry.project == project }
+
     /// `activity_changed {entry}` from a host this Mac is attached to. It moves the cursor only once the paged
     /// read of that host has caught up: before, the entries between the last page and this one are still unread.
-    /// A host pushes what its latest answered `activity_list` admits, which another project's page may have
-    /// sent: an entry of another project, or from a host that isn't this project's, is not this list's.
+    /// An entry of another project, or from a host that isn't this project's, is not this list's.
     func take(_ entry: ActivityEntry, from host: String) {
-        guard entry.project == project, hosts.contains(host) else { return }
+        guard admits(entry), hosts.contains(host) else { return }
         list.take(entry, from: host)
         if caughtUp.contains(host) { cursors[host] = max(cursors[host] ?? 0, entry.seq) }
     }

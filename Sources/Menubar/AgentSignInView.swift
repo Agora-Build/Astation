@@ -14,22 +14,25 @@ enum AgentAuthText {
     /// Whose key Atem Credentials serves the agent: OpenAI's for Codex, otherwise Anthropic's.
     static func keyName(_ provider: String?) -> String { self.provider(provider ?? "") == "Codex" ? "OpenAI" : "Anthropic" }
 
+    /// The account an agent signs in with.
+    private static func account(_ provider: String) -> String { self.provider(provider) == "Codex" ? "ChatGPT" : self.provider(provider) }
+
     static func modeLabel(_ mode: String, provider: String) -> String {
         switch mode {
-        case "oauth": return "\(self.provider(provider)) sign-in"
-        case "env": return "API key"
+        case "oauth": return "\(account(provider)) sign-in"
+        case "env": return "API key on the host"
         case "credentials": return "Atem Credentials"
         default: return "Host setup"
         }
     }
 
     static func modeLine(_ mode: String, provider: String) -> String {
-        let name = self.provider(provider)
+        let codex = self.provider(provider) == "Codex"
         switch mode {
-        case "oauth": return "Your \(name == "Codex" ? "ChatGPT" : name) account, signed in on the host"
-        case "env": return "The API key set for this profile on the host"
-        case "credentials": return "Your account's \(keyName(provider)) key from Atem Credentials, never given to the agent"
-        default: return "\(name) as already set up on the host"
+        case "oauth": return "Your \(account(provider)) account, signed in on the host."
+        case "env": return "The key already set on this host."
+        case "credentials": return "Uses \(codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"). The agent never sees the key."
+        default: return "\(codex ? "Codex" : "Claude Code") as it’s already set up on the host."
         }
     }
 
@@ -96,41 +99,6 @@ enum AgentAuthText {
         let parts = [check ?? (report.auth.check == "refused" ? nil : modeLabel(report.auth.mode, provider: provider)),
                      report.model.map { "Model: \(modelLabel($0))" }].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-}
-
-/// Sign-in mode and model for one profile. A picker appears only with more than one choice.
-struct AgentLaunchOptionsView: View {
-    let options: RemoteAgentOptions
-    let provider: String
-    @Binding var auth: String?
-    @Binding var model: String?
-    let enabled: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if options.auth.count > 1 {
-                Picker("Sign in", selection: Binding(get: { auth ?? options.auth[0] }, set: { auth = $0 })) {
-                    ForEach(options.auth, id: \.self) { mode in
-                        Text(AgentAuthText.modeLabel(mode, provider: provider)).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text(AgentAuthText.modeLine(auth ?? options.auth[0], provider: provider))
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if let mode = options.auth.first {
-                Text(AgentAuthText.modeLine(mode, provider: provider)).font(.caption).foregroundStyle(.secondary)
-            }
-            if options.models.count > 1 {
-                Picker("Model", selection: Binding(get: { model ?? options.model }, set: { model = $0 })) {
-                    if options.model == nil { Text("Agent default").tag(String?.none) }
-                    ForEach(options.models, id: \.self) { Text(AgentAuthText.modelLabel($0)).tag(Optional($0)) }
-                }
-            } else if let only = options.models.first {
-                Text("Model: \(AgentAuthText.modelLabel(only))").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .disabled(!enabled)
     }
 }
 

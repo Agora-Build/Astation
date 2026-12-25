@@ -57,10 +57,7 @@ struct ActivityListView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(entries.enumerated()), id: \.element.row) { index, entry in
                             if index > 0 { Divider() }
-                            ActivityRow(entry: entry, route: entry.route(name: name), reason: entry.shownReason(name: name),
-                                busy: model.acting.contains(entry.row)) { action in
-                                    Task { await model.perform(action, on: entry) }
-                                }
+                            ActivityRow(model: model, entry: entry, route: entry.route(name: name), reason: entry.shownReason(name: name))
                                 .padding(.vertical, 8).padding(.horizontal, 4)
                         }
                     }
@@ -82,9 +79,7 @@ struct ActivityListView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task { await model.load() }
-        .alert(model.failure?.title ?? "", isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.failure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(model.failure?.text ?? "") }
+        .modifier(ActivityFailureAlert(model: model))
     }
 
     /// The time for an item of today, with its date for an earlier one.
@@ -93,13 +88,38 @@ struct ActivityListView: View {
     }
 }
 
+/// Why a decision didn't go through.
+struct ActivityFailureAlert: ViewModifier {
+    @ObservedObject var model: ActivityModel
+
+    func body(content: Content) -> some View {
+        content.alert(model.failure?.title ?? "", isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.failure?.text ?? "") }
+    }
+}
+
+/// The decisions an item offers.
+struct ActivityActions: View {
+    @ObservedObject var model: ActivityModel
+    let entry: ActivityEntry
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(entry.actions, id: \.self) { action in
+                Button(action.title) { Task { await model.perform(action, on: entry) } }.controlSize(.small).fixedSize()
+            }
+        }
+        .disabled(model.acting.contains(entry.row))
+    }
+}
+
 private struct ActivityRow: View {
+    let model: ActivityModel
     let entry: ActivityEntry
     /// "Truck → Genie"
     let route: String
     let reason: String?
-    let busy: Bool
-    let perform: (MessageAction) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -108,14 +128,14 @@ private struct ActivityRow: View {
                 HStack(spacing: 8) {
                     heading
                     Spacer(minLength: 8)
-                    actions
+                    ActivityActions(model: model, entry: entry)
                 }
                 VStack(alignment: .trailing, spacing: 6) {
                     HStack(spacing: 8) {
                         heading
                         Spacer(minLength: 0)
                     }
-                    actions
+                    ActivityActions(model: model, entry: entry)
                 }
             }
             if let current = entry.current {
@@ -146,15 +166,6 @@ private struct ActivityRow: View {
             .fixedSize()
         Text(route).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
         Text(ActivityListView.when(entry.createdAt)).font(.caption).foregroundStyle(.tertiary).fixedSize()
-    }
-
-    private var actions: some View {
-        HStack(spacing: 8) {
-            ForEach(entry.actions, id: \.self) { action in
-                Button(action.title) { perform(action) }.controlSize(.small).fixedSize()
-            }
-        }
-        .disabled(busy)
     }
 
     private var status: some View {

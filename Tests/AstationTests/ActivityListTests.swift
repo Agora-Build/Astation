@@ -95,6 +95,15 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(entry(status: .delivered, reason: "failed", n: 1).actions, [.cancel], "Only a paused task waits for a decision")
     }
 
+    func testOnlyAPausedTaskWhoseTurnIsOverNeedsADecision() {
+        for reason in ["failed", "needs a decision", "interrupted", "answer not read"] {
+            XCTAssertTrue(entry(status: .paused, reason: reason, n: 4).needsDecision, reason)
+        }
+        XCTAssertFalse(entry(status: .paused, reason: "waiting for approval", n: 4).needsDecision, "It is answered in the chat")
+        XCTAssertFalse(entry(status: .working, n: 3).needsDecision)
+        XCTAssertFalse(entry(status: .completed, n: 5).needsDecision)
+    }
+
     func testTheSharedCoreSaysWhetherAPausedTasksTurnIsOver() throws {
         var over = 0
         for item in try vectors("reasons") where item["status"] as? String == "paused" {
@@ -322,10 +331,10 @@ final class ActivityListTests: XCTestCase {
         /// A read waits until it is cancelled.
         var hangs = false
 
-        func model(_ hosts: [String] = ["truck", "genie"]) -> ActivityModel {
-            ActivityModel(project: "p1", hosts: hosts, reading: ActivityReading(
-                list: { host, project, after in
-                    self.reads.append("\(host) \(project) \(after)")
+        func model(_ hosts: [String] = ["truck", "genie"], project: String? = "p1") -> ActivityModel {
+            ActivityModel(project: project, hosts: hosts, reading: ActivityReading(
+                list: { host, after in
+                    self.reads.append("\(host) \(after)")
                     if self.hangs { try await Task.sleep(nanoseconds: 60_000_000_000) }
                     return try (self.answers["\(host) \(after)"] ?? .success(ActivityAnswer(entries: [], next: after, more: false))).get()
                 },
@@ -346,7 +355,7 @@ final class ActivityListTests: XCTestCase {
         XCTAssertFalse(model.read)
 
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 2", "genie p1 0"])
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 2", "genie 0"])
         XCTAssertTrue(model.read)
         XCTAssertFalse(model.unread)
         XCTAssertEqual(model.list.entries.map(\.id), ["c", "b", "a"], "The newest are on the last page, and first in the list")
@@ -364,11 +373,11 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(model.list.entries.map(\.status), [.relayed], "activity_changed changes the row")
         hosts.answers["truck 6"] = .success(ActivityAnswer(entries: [entry("a", status: .delivered, n: 1, seq: 7)], next: 7, more: false))
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 6"], "And moves the cursor")
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 6"], "And moves the cursor")
         XCTAssertEqual(model.list.entries.map(\.status), [.delivered])
     }
 
-    /// A host pushes by its latest answered `activity_list`, which another project's page may have sent.
+    /// The channel lists every project, so a host pushes the others' entries too.
     @MainActor
     func testAPushedEntryOfAnotherProjectOrHostIsNotTaken() async {
         let hosts = Hosts()
@@ -381,10 +390,33 @@ final class ActivityListTests: XCTestCase {
         model.take(entry("d", seq: 9), from: "genie")
         XCTAssertEqual(model.list.entries.map(\.id), ["a"])
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 5"], "And none of them moves the cursor")
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 5"], "And none of them moves the cursor")
 
         model.take(entry("e", seq: 6, minutes: 1), from: "truck")
         XCTAssertEqual(model.list.entries.map(\.id), ["e", "a"], "The project's own is taken")
+    }
+
+    /// The channel lists every project, so one read serves the project pages and the Agents window.
+    @MainActor
+    func testAProjectShowsItsOwnItemsAndTheAgentsWindowEveryOne() async {
+        let hosts = Hosts()
+        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1, minutes: 1), entry("b", seq: 2, minutes: 2, project: "p2"),
+            entry("c", seq: 3, minutes: 3, project: nil)], next: 3, more: false))
+        let project = hosts.model(["truck"]), all = hosts.model(["truck"], project: nil)
+        await project.load()
+        await all.load()
+        XCTAssertEqual(project.list.entries.map(\.id), ["a"])
+        XCTAssertEqual(all.list.entries.map(\.id), ["c", "b", "a"])
+        await project.load()
+        XCTAssertEqual(hosts.reads.last, "truck 3", "What it leaves out moves its cursor too")
+
+        all.take(entry("b", status: .delivered, n: 1, seq: 4, minutes: 2, project: "p2"), from: "truck")
+        XCTAssertEqual(all.list.entries.map(\.status), [.sent, .delivered, .sent])
+        all.clear()
+        XCTAssertEqual(all.list.entries, [], "Another account's list is not this one's")
+        all.hosts = ["truck"]
+        await all.load()
+        XCTAssertEqual(hosts.reads.last, "truck 0")
     }
 
     @MainActor
@@ -395,19 +427,19 @@ final class ActivityListTests: XCTestCase {
         let model = hosts.model(["truck"])
         model.take(entry("c", seq: 9, minutes: 3), from: "truck")
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 1"], "An entry pushed before the first read doesn't skip it")
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 1"], "An entry pushed before the first read doesn't skip it")
 
         model.take(entry("c", status: .relayed, seq: 10, minutes: 3), from: "truck")
         XCTAssertEqual(model.list.entries.map(\.line), ["Relayed", "Sent"], "The row shows what was pushed")
         hosts.answers["truck 1"] = .success(ActivityAnswer(
             entries: [entry("b", seq: 2, minutes: 2), entry("c", status: .relayed, seq: 10, minutes: 3)], next: 10, more: false))
         await model.load()
-        XCTAssertEqual(hosts.reads.last, "truck p1 1", "The read goes on from its last page, so what lay between isn't skipped")
+        XCTAssertEqual(hosts.reads.last, "truck 1", "The read goes on from its last page, so what lay between isn't skipped")
         XCTAssertEqual(model.list.entries.map(\.id), ["c", "b", "a"])
 
         model.take(entry("c", status: .delivered, n: 1, seq: 11, minutes: 3), from: "truck")
         await model.load()
-        XCTAssertEqual(hosts.reads.last, "truck p1 11", "Once the host was read to its end, a pushed entry moves the cursor")
+        XCTAssertEqual(hosts.reads.last, "truck 11", "Once the host was read to its end, a pushed entry moves the cursor")
     }
 
     @MainActor
@@ -427,12 +459,12 @@ final class ActivityListTests: XCTestCase {
         await first.value
         XCTAssertFalse(model.unread, "A cancelled read says nothing")
         await second.value
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 0"], "The second read runs once the first is out of the way")
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 0"], "The second read runs once the first is out of the way")
         XCTAssertEqual(model.list.entries.map(\.id), ["a"])
         XCTAssertTrue(model.read)
 
         await model.load()
-        XCTAssertEqual(hosts.reads.last, "truck p1 1", "And the model reads on as usual")
+        XCTAssertEqual(hosts.reads.last, "truck 1", "And the model reads on as usual")
     }
 
     @MainActor
@@ -441,7 +473,7 @@ final class ActivityListTests: XCTestCase {
         hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1)], next: 0, more: true))
         let model = hosts.model(["truck"])
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0"])
+        XCTAssertEqual(hosts.reads, ["truck 0"])
         XCTAssertEqual(model.list.entries.map(\.id), ["a"])
     }
 
@@ -455,10 +487,10 @@ final class ActivityListTests: XCTestCase {
         hosts.answers["truck 9"] = .failure(ActivityReadError.staleTarget)
         hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", status: .delivered, n: 1, seq: 2), entry("b", seq: 1, minutes: 1)], next: 2, more: false))
         await model.load()
-        XCTAssertEqual(hosts.reads, ["truck p1 0", "truck p1 9", "truck p1 0"])
+        XCTAssertEqual(hosts.reads, ["truck 0", "truck 9", "truck 0"])
         XCTAssertEqual(model.list.entries.map(\.line), ["Sent", "Delivered"])
         await model.load()
-        XCTAssertEqual(hosts.reads.last, "truck p1 2")
+        XCTAssertEqual(hosts.reads.last, "truck 2")
     }
 
     @MainActor
@@ -531,6 +563,7 @@ final class ActivityListTests: XCTestCase {
             XCTAssertEqual(read.kind == .task ? "task" : "message", wire["kind"] as? String, name)
             XCTAssertEqual(read.from, (wire["from"] as? [String: Any])?["sender"] as? String, name)
             XCTAssertEqual(read.host, (wire["to"] as? [String: Any])?["host_id"] as? String, name)
+            XCTAssertEqual(read.sessions, (wire["to"] as? [String: Any])?["sessions"] as? [String] ?? [], name)
             XCTAssertEqual(read.status, itemStatusRead(name: try XCTUnwrap(wire["status"] as? String)), name)
             XCTAssertEqual(read.reason?.text, wire["reason"] as? String, name)
             XCTAssertEqual(read.n, wire["n"] as? UInt64, name)
@@ -568,7 +601,6 @@ final class ActivityListTests: XCTestCase {
 
     // MARK: - Reading and deciding over the hosts' channels
 
-    private let project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
     private let task = "7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a"
     private let decision = "22222222-2222-4222-8222-222222222222"
 
@@ -625,18 +657,18 @@ final class ActivityListTests: XCTestCase {
         channels.connect("host-a")
         let reading = channels.reading
 
-        let first = Task { try await reading.list("host-a", self.project, 0) }
+        let first = Task { try await reading.list("host-a", 0) }
         await channels.sent(1)
-        XCTAssertEqual(channels.sent[0].operation, .activityList(project: project, after: 0))
+        XCTAssertEqual(channels.sent[0].operation, .activityList(project: nil, after: 0))
         try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
         let page = try await first.value
         XCTAssertEqual(page.entries.map(\.line), ["Working", "Delivered · taken by 1 of 3 agents", "Sent", "Relayed · host-b is offline"])
         XCTAssertEqual(page.next, 4)
         XCTAssertTrue(page.more)
 
-        let last = Task { try await reading.list("host-a", self.project, 4) }
+        let last = Task { try await reading.list("host-a", 4) }
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 4))
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 4))
         try channels.answer("host-a", vector("results", "the last page")["result"])
         let rest = try await last.value
         XCTAssertEqual(rest.entries.map(\.seq), [5, 6, 7, 8, 9])
@@ -650,30 +682,30 @@ final class ActivityListTests: XCTestCase {
         channels.connect("host-a")
         let reading = channels.reading
 
-        let stale = Task { try await reading.list("host-a", self.project, 99) }
+        let stale = Task { try await reading.list("host-a", 99) }
         await channels.sent(1)
         try channels.refuse("host-a", "stale_target")
         guard case ActivityReadError.staleTarget? = await failure(stale) else { return XCTFail("A cursor beyond the host's last seq reads from 0") }
 
-        let refused = Task { try await reading.list("host-a", self.project, 0) }
+        let refused = Task { try await reading.list("host-a", 0) }
         await channels.sent(2)
         try channels.refuse("host-a", "forbidden")
         let forbidden = await failure(refused)
         XCTAssertEqual(forbidden as? ActivityFailure, .refused("forbidden"))
 
-        let unanswered = Task { try await reading.list("host-a", self.project, 0) }
+        let unanswered = Task { try await reading.list("host-a", 0) }
         await channels.sent(3)
         channels.time += 15_000
         channels.items["host-a"]?.tick()
         let late = await failure(unanswered)
         XCTAssertEqual(late as? ActivityFailure, .noAnswer)
 
-        let cut = Task { try await reading.list("host-a", self.project, 0) }
+        let cut = Task { try await reading.list("host-a", 0) }
         await channels.sent(4)
         channels.disconnect("host-a")
         let closed = await failure(cut)
         XCTAssertEqual(closed as? ActivityFailure, .noAnswer)
-        let unsent = await failure(Task { try await reading.list("host-a", self.project, 0) })
+        let unsent = await failure(Task { try await reading.list("host-a", 0) })
         XCTAssertEqual(unsent as? ActivityFailure, .notSent, "This Mac has no channel to the host")
     }
 
@@ -681,14 +713,14 @@ final class ActivityListTests: XCTestCase {
     func testTheListReadsItsHostsChannelsAndTakesWhatTheyPush() async throws {
         let channels = Channels()
         channels.connect("host-a")
-        let model = ActivityModel(project: project, hosts: ["host-a", "host-b"], reading: channels.reading)
+        let model = ActivityModel(project: nil, hosts: ["host-a", "host-b"], reading: channels.reading)
         channels.items["host-a"]?.onChanged = { model.take(ActivityEntry($0), from: "host-a") }
 
         let load = Task { await model.load() }
         await channels.sent(1)
         try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 4))
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 4))
         try channels.answer("host-a", vector("results", "the last page")["result"])
         await load.value
         XCTAssertEqual(channels.sent.map(\.host), ["host-a", "host-a"], "A host with no channel isn't asked")
@@ -719,7 +751,7 @@ final class ActivityListTests: XCTestCase {
 
         let reload = Task { await model.load() }
         await channels.sent(4)
-        XCTAssertEqual(channels.sent[3].operation, .activityList(project: project, after: 10), "A pushed entry moved the cursor")
+        XCTAssertEqual(channels.sent[3].operation, .activityList(project: nil, after: 10), "A pushed entry moved the cursor")
         try channels.answer("host-a", vector("results", "nothing new")["result"])
         await reload.value
     }
@@ -728,7 +760,7 @@ final class ActivityListTests: XCTestCase {
     func testACancelledReadOverAChannelSaysNothing() async throws {
         let channels = Channels()
         channels.connect("host-a")
-        let model = ActivityModel(project: project, hosts: ["host-a"], reading: channels.reading)
+        let model = ActivityModel(project: nil, hosts: ["host-a"], reading: channels.reading)
         let load = Task { await model.load() }
         await channels.sent(1)
         load.cancel()
@@ -740,7 +772,7 @@ final class ActivityListTests: XCTestCase {
 
         let again = Task { await model.load() }
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: project, after: 0), "The cursor stayed where it was")
+        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 0), "The cursor stayed where it was")
         try channels.answer("host-a", vector("results", "the last page")["result"])
         await again.value
         XCTAssertEqual(model.list.entries.count, 5)
@@ -791,7 +823,7 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(busy?.localizedDescription, "Atem refused the request (busy).")
 
         channels.disconnect("host-a")
-        let model = ActivityModel(project: project, hosts: [], reading: reading)
+        let model = ActivityModel(project: nil, hosts: [], reading: reading)
         await model.perform(.cancel, on: entry(task, status: .working, n: 4, from: "member:mac-1", to: "host-a"))
         XCTAssertEqual(channels.sent.count, 4)
         XCTAssertEqual(model.failure?.title, "Couldn’t Cancel")

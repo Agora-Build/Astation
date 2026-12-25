@@ -29,7 +29,8 @@ page addresses its own original session.
 ## Open and control
 
 1. Open **Tools > Agents** and select the online host. A connected host's row
-   shows how many agents it runs, or that one needs you. **Pair Host…**, under
+   shows how many agents it runs, or that something there needs you: an approval,
+   a paused task, or the host itself asking to be unlocked. **Pair Host…**, under
    the list, adds a host.
 2. Click its agent. The agent's page opens in the same window, with **Chat**,
    **Tasks** and **Terminal**. The back button returns to the host's agents.
@@ -45,9 +46,15 @@ page addresses its own original session.
 
 **Chat** shows the agent's messages, tools and approvals as Atem records them,
 and sends a prompt from the field at the bottom. If another controller holds
-the session, Send asks before taking over. **Tasks** shows the requests this
-Mac sent to the agent with their receipts, tasks that need a decision, and
-receipt lookup by ID. The terminal keeps running behind the other two.
+the session, Send asks before taking over. **Tasks** lists the
+agent's tasks as its host does, each with its status and the decisions that
+apply: **Try Again** for a failed one, **Resume** or **Mark Done** for one that
+needs a decision, and **Cancel** until it is done. The terminal keeps running
+behind the other two.
+
+A task that waits for your decision also shows on its host's page, with
+**Review**, and in its project's Activity. In-app alerts tell you once about
+each; the alert's **Review** opens the agent at Tasks.
 
 When the agent asks to use a tool, the request appears in its Chat, above the
 message field, with **Allow Once**, **Always Allow for This Agent** (when the
@@ -169,12 +176,13 @@ shows the host's status instead, and none while it's unknown.
 
 On the Mac, each listed host also reads "Paired on" and the name Station's device
 list gives the Astation that last paired it (the signer of its newest `add_host`).
-This Mac falls back to its own name. A device Station doesn't list reads
+This Mac falls back to its own name, and is marked "(this Mac)". A device Station doesn't list reads
 "another device".
 
 **Host page.** Selecting a host in **Tools > Agents** shows its page: the host's
-name, its status and "Paired on", **New Agent…**, its agents, and a ⋯ menu with
-**Copy Host ID** and **Revoke Host from Account…**.
+name, its status and "Paired on", the folders its agents start in, its projects,
+**New Agent…**, tasks that wait for your decision, its agents, and a ⋯ menu with
+**Copy Host ID**, the host's lock and **Revoke Host from Account…**.
 
 **Revoke Host from Account…** removes the host from your account on all your
 devices (the device list's `remove_host`) and replaces the account key, also

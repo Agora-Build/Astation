@@ -286,7 +286,7 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(context.policies.isEmpty)
         XCTAssertTrue(results.isEmpty)
         XCTAssertTrue(textFields(in: try XCTUnwrap(prompt.alert.accessoryView)).contains { $0.stringValue == "MacForged" })
-        XCTAssertEqual(prompt.alert.buttons.map(\.title), ["Codes Match", "Deny"])
+        XCTAssertEqual(prompt.alert.buttons.map(\.title), ["Pair with Touch ID", "They Don’t Match"])
         XCTAssertEqual(prompt.safetyCode.stringValue, request.safetyCode)
         XCTAssertTrue(prompt.safetyCode.isSelectable)
         XCTAssertEqual(prompt.safetyCode.font?.pointSize, 26)
@@ -459,7 +459,7 @@ final class AtemVerificationUITests: XCTestCase {
         let cancel = AtemVerificationUI.approve(verificationRequest, context: context) { results.append($0) }
         defer { cancel() }
         func matchButton(in view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.title == "Codes Match" { return button }
+            if let button = view as? NSButton, button.title == "Pair with Touch ID" { return button }
             return view.subviews.compactMap { matchButton(in: $0) }.first
         }
         let button = try XCTUnwrap(NSApp.windows.filter(\.isVisible).compactMap { window in

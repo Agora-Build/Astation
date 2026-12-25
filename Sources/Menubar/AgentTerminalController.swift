@@ -9,7 +9,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         var editable = false
         var canSend = false
         var title = "Send"
-        var placeholder = "Message this agent"
+        var placeholder = "Message"
         var receipt = ""
         var receiptID: String?
     }
@@ -26,7 +26,11 @@ final class AgentTerminalController: NSObject, ObservableObject {
         let target: AtemSessionTarget
     }
 
+    /// The host list's selected row, by its client ID.
+    @Published var selectedClientId: String?
     @Published private(set) var opened: Opened?
+    /// The open agent's tab.
+    @Published var tab = AgentPageTab.chat
     @Published private(set) var composer = Composer()
     @Published private(set) var canStop = false
     @Published private(set) var session: OpenSession?
@@ -110,7 +114,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
     }
 
     /// Opens `agent`'s session on `clientId`, viewing only. With no agent, the host's first terminal.
-    func open(clientId: String, agent: AtemAgentInfo?) {
+    func open(clientId: String, agent: AtemAgentInfo?, tab: AgentPageTab = .chat) {
         sessions.releaseAll()
         terminal.close()
         promptDraft = nil
@@ -122,6 +126,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         hostName = hubManager.client(withId: clientId)?.label ?? "Atem"
         if terminalView == nil { createTerminalView() }
         isOpen = true
+        self.tab = tab
         opened = agent.map { Opened(clientID: clientId, agentID: $0.id, kind: $0.kind, name: $0.name) }
         sessions.start()
         terminal.open(preferredTerminalId: nil, preferredAgentId: agent?.id)
@@ -281,9 +286,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
         var composer = Composer(editable: canSend && promptDraft == nil,
             canSend: canSend && !confirmingTakeover && (promptDraft == nil || refusedHolder != nil),
             title: refusedHolder != nil ? "Take Over & Send" : "Send",
-            placeholder: supportsPrompts || terminal.session == nil ? "Message this agent"
+            placeholder: supportsPrompts || terminal.session == nil ? "Message " + (opened?.kind ?? "this agent")
                 : "This agent takes input in its terminal only",
-            receipt: sessions.status)
+            receipt: sessions.status == AtemSessionClient.viewing ? "" : sessions.status)
         if let receipt = sessions.latestReceipt, receipt.target.session_id == terminal.session?.terminalId,
            receipt.target.process_gen == terminal.session?.generation {
             composer.receipt = receipt.kind.capitalized + " - " + receipt.state.rawValue.replacingOccurrences(of: "_", with: " ")
@@ -411,13 +416,18 @@ final class AgentTerminalController: NSObject, ObservableObject {
         } else { renderer?.paste(text, epoch: inputEpoch, submit: submit) }
     }
 
+    static func stopText(kind: String, workspace: String?, host: String) -> String {
+        "\(kind)\(workspace.map { " in " + $0 } ?? "") on \(host) will end. Its files stay as they are, and a running task becomes Paused."
+    }
+
     /// Asks, then stops the agent's process on the host. Needs this Mac in control of its terminal.
     func stopAgent() {
         guard terminal.canInput, let window = terminalView?.window, let session = terminal.session else { return }
         let originalStream = terminal.stream
         let alert = NSAlert()
-        alert.messageText = "Stop \(session.provider == "claude" ? "Claude Code" : "Codex") on \(hostName)?"
-        alert.informativeText = "This stops the original agent process. Going back or releasing control keeps it running."
+        alert.messageText = "Stop this agent?"
+        alert.informativeText = Self.stopText(kind: session.provider == "claude" ? "Claude Code" : "Codex",
+            workspace: opened?.name, host: hostName)
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Stop Agent")

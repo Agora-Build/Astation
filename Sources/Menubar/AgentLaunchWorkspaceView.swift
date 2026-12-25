@@ -1,7 +1,7 @@
 import AstationRemote
 import SwiftUI
 
-private struct HostFolder: Hashable {
+struct HostFolder: Hashable {
     let root: String
     let path: String
     let id: String?
@@ -9,51 +9,28 @@ private struct HostFolder: Hashable {
     var selection: [String: String] { id.map { ["id": $0] } ?? ["root": root, "path": path] }
 }
 
+/// The chosen workspace, and the host's folders to choose from.
 struct AgentLaunchWorkspaceView: View {
     let work: RemoteHostWork
     let attachment: String
-    let profile: RemoteLaunchProfile
-    let launchPending: Bool
-    @State private var selected: HostFolder?
+    @Binding var selected: HostFolder?
     @State private var choosing = false
-    @State private var launchError: String?
-    @State private var auth: String?
-    @State private var model: String?
-
-    /// nil on a host without `host.agent_options`; there a launch carries neither field, as before.
-    private var options: RemoteAgentOptions? { work.agentOptions(for: profile) }
-    private var optionsMissing: Bool { work.supportsAgentOptions && options == nil }
 
     var body: some View {
-        if let options {
-            AgentLaunchOptionsView(options: options, provider: profile.provider, auth: $auth, model: $model,
-                enabled: !launchPending)
-        } else if optionsMissing {
-            Text("Atem did not return this profile's sign-in options. Refresh Profiles to try again.")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            Button(selected?.displayPath ?? "Choose Workspace...") { choosing = true }
-                .popover(isPresented: $choosing) {
-                    HostFolderPicker(work: work, attachment: attachment) { folder in
-                        guard work.workspaceAttachment == attachment else { return }
-                        selected = folder
-                        launchError = nil
-                        choosing = false
-                    }
-                }
-            Spacer()
-            Button("Launch Agent") {
-                guard let selected, !selected.path.isEmpty, work.workspaceAttachment == attachment, !optionsMissing else { return }
-                let mode = options.map { options in auth.flatMap { options.auth.contains($0) ? $0 : nil } ?? options.auth[0] }
-                let chosen = options.flatMap { options in (model ?? options.model).flatMap { options.models.contains($0) ? $0 : nil } }
-                launchError = work.launch(profile, workspace: selected.selection, auth: mode, model: chosen) == nil
-                    ? "Could not start the launch. Refresh the profiles and choose a workspace again." : nil
+        Button { choosing = true } label: {
+            HStack {
+                Text(selected?.displayPath ?? "Choose a folder…").lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(selected == nil || launchPending || optionsMissing)
         }
-        if let launchError { Text(launchError).foregroundStyle(.secondary) }
+        .popover(isPresented: $choosing) {
+            HostFolderPicker(work: work, attachment: attachment) { folder in
+                guard work.workspaceAttachment == attachment else { return }
+                selected = folder
+                choosing = false
+            }
+        }
     }
 }
 

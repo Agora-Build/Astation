@@ -49,7 +49,7 @@ Password...** button invalidates that attempt and creates a separate, nonembedde
 entry when the lid is closed, biometrics are unavailable or the user selects the
 system password option. Astation never collects, stores or relays the password.
 
-Verification enables either method only after **Codes Match**. Switching methods
+Verification enables either method only after **Pair with Touch ID**. Switching methods
 invalidates the previous attempt before presenting the next; late or queued
 callbacks cannot approve a successor. Denial, revocation, window close, peer
 cancellation and expiry invalidate all active contexts and complete at most once.

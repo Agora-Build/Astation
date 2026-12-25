@@ -7,10 +7,11 @@ class AgentsWindowController: NSWindowController {
     private var terminal: AgentTerminalController?
     private weak var hubManager: AstationHubManager?
 
-    convenience init(hubManager: AstationHubManager, pairHost: @escaping @MainActor () -> Void = {}) {
+    convenience init(hubManager: AstationHubManager, pairHost: @escaping @MainActor () -> Void = {},
+        showProjects: @escaping @MainActor () -> Void = {}) {
         let terminal = AgentTerminalController(hubManager: hubManager)
         let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal,
-            onPairHost: { MainActor.assumeIsolated(pairHost) }))
+            onPairHost: { MainActor.assumeIsolated(pairHost) }, onShowProjects: { MainActor.assumeIsolated(showProjects) }))
 
         let window = NSWindow(contentViewController: host)
         window.title = "Agents"
@@ -32,6 +33,17 @@ class AgentsWindowController: NSWindowController {
         NotificationCenter.default.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) {
             [weak terminal] _ in MainActor.assumeIsolated { terminal?.releaseForegroundControl() }
         }
+    }
+
+    /// A paused task, on its agent's page. On the host's, where it can be decided too, when the host no longer
+    /// lists the agent.
+    @MainActor func show(_ task: ActivityEntry) {
+        showAndFocus()
+        guard let hubManager, let host = task.host else { return }
+        let client = hubManager.clientID(host: host)
+        terminal?.selectedClientId = client
+        if let agent = hubManager.agent(of: task, clientID: client) { terminal?.open(clientId: client, agent: agent, tab: .tasks) }
+        else { terminal?.close() }
     }
 
     func showAndFocus() {

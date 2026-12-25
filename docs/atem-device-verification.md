@@ -51,10 +51,10 @@ generation, the data account, and a fresh 32-byte nonce. Attempts expire
 after three minutes. The revealed keys must match the original commitment
 before the Mac displays a safety code. Approval requires matching codes
 and fresh device-owner authentication. One window displays the safety code and
-the embedded system Touch ID control. After comparing both codes, click **Codes Match**, then use
-Touch ID in that window. The code remains visible; Codes Match alone cannot
+the embedded system Touch ID control. After comparing both codes, click **Pair with Touch ID**, then use
+Touch ID in that window. The code remains visible; the click alone cannot
 approve the device, and biometrics do not start before confirmation. There is
-an explicit **Use Mac Password...** button after Codes Match. It opens macOS's
+an explicit **Use Mac Password...** button after that click. It opens macOS's
 authentication dialog using a separate context. macOS asks for the Mac login
 password when Touch ID is unavailable; if it offers Touch ID first, choose its
 Use Password option. Astation never receives or stores that password. The first

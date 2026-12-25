@@ -8,7 +8,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
     let authenticationView: LAAuthenticationView
     let passwordButton = NSButton(title: "Use Mac Password...", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString:
-        "After comparing the codes, click Codes Match, then use Touch ID or your Mac password.")
+        "If the codes match, choose Pair with Touch ID. You can use your Mac password instead.")
     private let authentication: AtemOwnerAuthentication
     private var completion: ((Bool) -> Void)?
     private var shown = false
@@ -46,7 +46,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         }
         sections.append(contentsOf: [AtemAuthenticationLayout.code(safetyCode),
             AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton),
-            AtemAuthenticationLayout.note("If the codes differ, choose Deny and pair again.")
+            AtemAuthenticationLayout.note("Any of your Astation devices can start agents on a paired host.")
         ])
         alert.accessoryView = AtemAuthenticationLayout.content(sections)
     }
@@ -79,7 +79,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         if !authentication.biometrics(reason: "verify this Atem's safety code", completion: { [weak self] accepted in
             guard let self, self.isActive else { return }
             if accepted { self.finish(true) }
-            else { self.status.stringValue = "Touch ID did not complete. Choose Use Mac Password to continue, or Deny." }
+            else { self.status.stringValue = "Touch ID did not complete. Choose Use Mac Password to continue, or They Don’t Match." }
         }) {
             status.stringValue = "Touch ID is unavailable. Choose Use Mac Password to verify with your Mac login password."
         }
@@ -101,7 +101,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
 
     private func passwordFailed() {
         passwordButton.isEnabled = true
-        status.stringValue = "Authentication did not complete. Choose Use Mac Password to retry, or Deny."
+        status.stringValue = "Authentication did not complete. Choose Use Mac Password to retry, or They Don’t Match."
     }
 
     @objc private func deny() { finish(false) }

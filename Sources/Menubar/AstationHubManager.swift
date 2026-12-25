@@ -70,7 +70,10 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var agoraConnection: PortalAgoraConnection?
     private var projectLoadTask: Task<Void, Never>?
     @Published private var accountGeneration = UUID() {
-        didSet { verifierReportTasks.values.forEach { $0.cancel() } }
+        didSet {
+            verifierReportTasks.values.forEach { $0.cancel() }
+            MainActor.assumeIsolated { activity.clear() }
+        }
     }
     var integrationAccountGeneration: UUID { accountGeneration }
     var integrationAccountChanges: AnyPublisher<Void, Never> {
@@ -400,8 +403,6 @@ class AstationHubManager: ObservableObject {
     private var verifierWakeGeneration = UUID()
     @MainActor private var approvalPushHints: RemotePushHints?
     @MainActor private var approvalPushScope: String?
-    @MainActor private var outcomeReminders = ReminderCache<RemoteOutcomeReminders>()
-    var hostOutcomesDidChange: (@MainActor (String, RemoteHostWork) -> Void)?
     @MainActor private var controlReminders = ReminderCache<RemoteControlReminders>()
     private var controlReviewTimer: Timer?
     struct ControlReviewNotice {
@@ -595,32 +596,6 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    @MainActor func takeOutcomeReminder(clientID: String, work: RemoteHostWork) -> Bool {
-        guard hostWorkClients[clientID] === work, work.canReviewOutcomes, work.alertsLoaded,
-              !work.loadingAlerts, let context = sessionContext(for: clientID),
-              let welcome = nativeSessionClients[clientID]?.welcome,
-              welcome.account_id == context.account, welcome.atem_device_id == context.device,
-              let trust = welcome.host_trust_gen else { return false }
-        do {
-            let log = try recoveryCoordinator().channelMembership(hostID: context.device)
-            guard log.accountId() == context.account, log.host(hostId: context.device)?.hostTrustGen == trust,
-                  let member = log.member(deviceId: AstationIdentity.shared.id), member.kind == "native",
-                  member.status == .active, member.roles.contains("control") else { return false }
-            let scope = log.accountId() + ":" + log.genesisHash()
-            let reminders = try outcomeReminders.book(for: scope, isUncertain: { $0.storageUncertain }) {
-                let store = try RemoteRecoveryStore(outcomeAccountID: log.accountId(), genesisHash: log.genesisHash(),
-                    deviceID: AstationIdentity.shared.id)
-                return try RemoteOutcomeReminders(accountID: log.accountId(), genesisHash: log.genesisHash(),
-                    deviceID: AstationIdentity.shared.id, checkpoint: store.read(), persist: { try store.write($0) })
-            }
-            return try reminders.offer(host: RemoteWorkHost(account: context.account, device: context.device, trust: trust),
-                alerts: work.alerts, now: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
-        } catch {
-            Log.warn("[Outcomes] Protected reminder state is unavailable; authenticated outcome review remains available")
-            return false
-        }
-    }
-
     @MainActor func verifyApprovalPush(_ userInfo: [AnyHashable: Any], tapped: Bool) -> ApprovalPushHint? {
         do {
             guard let (json, log, hints, now) = try pushVerificationContext(userInfo) else { return nil }
@@ -659,43 +634,6 @@ class AstationHubManager: ObservableObject {
         }
         guard let hints = approvalPushHints else { return nil }
         return (json, log, hints, UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
-    }
-
-    @MainActor func isCurrentOutcomeNotification(_ notification: OutcomePushHint) -> Bool {
-        notification.accountGeneration == accountGeneration && notification.station == stationRelayUrl &&
-            notification.alert.accountId == e2eDataAccount
-    }
-
-    @MainActor func outcomeConnection(for notification: OutcomePushHint) -> RemoteTerminalConnection? {
-        guard isCurrentOutcomeNotification(notification) else { return nil }
-        for client in connectedClients {
-            guard canReviewHostOutcomes(for: client.id), let session = nativeSessionClients[client.id],
-                  let welcome = session.welcome, welcome.account_id == notification.alert.accountId,
-                  welcome.atem_device_id == notification.alert.hostId,
-                  welcome.host_trust_gen == notification.alert.hostTrustGen,
-                  let link = r9Connections[client.id], link.context == session.context,
-                  link.matchesOutcomeNotification(notification) else { continue }
-            return link.context.route
-        }
-        return nil
-    }
-
-    /// A verified hint can open the review while its authenticated host is offline.
-    @MainActor func handleOutcomePush(_ userInfo: [AnyHashable: Any], tapped: Bool) -> OutcomePushHint? {
-        do {
-            guard let (json, log, hints, now) = try pushVerificationContext(userInfo),
-                  let notification = try OutcomePushHint(hintJSON: json, log: log, hints: hints, now: now,
-                    tapped: tapped, memberID: AstationIdentity.shared.id, station: stationRelayUrl,
-                    accountGeneration: accountGeneration) else { return nil }
-            startIdentityRelay()
-            if !tapped, let route = outcomeConnection(for: notification) {
-                hostWorkClient(for: route.clientId)?.refreshAlerts()
-            }
-            return notification
-        } catch {
-            Log.warn("[Outcomes] Sealed hint could not be verified; reconnect for current host state")
-            return nil
-        }
     }
 
     /// A pushed `unlock_requested` hint (`r9_hint`). The custodian verifies it against the list, and only
@@ -2623,33 +2561,17 @@ class AstationHubManager: ObservableObject {
         hostWorkClients[clientID]?.connected(host: nil, attachment: nil, features: [], control: false)
         let work = RemoteHostWork(load: { [hostWorkJournal] in
             try hostWorkJournal.load(account: context.account, device: context.device)
-        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, resolutionAuthority: { [weak self] host in
-            guard let self, let current = self.sessionContext(for: clientID),
-                  current.account == host.account_id, current.device == host.atem_device_id,
-                  AccountServerEnvironment.permitsOutcomeTest(station: self.stationRelayUrl,
-                      configuredStation: self.configuredStationOrigin, host: host.atem_device_id) else { return nil }
-            return self.accountGeneration
-        }, send: { [weak self] json in
+        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, send: { [weak self] json in
             guard let self, let current = self.sessionContext(for: clientID),
                   current.account == context.account, current.device == context.device else { return false }
             return self.r9Connections[clientID]?.sendHostWork(json) ?? false
         })
-        work.onChange = { [weak self, weak work] in
-            guard let self, let work else { return }
-            self.hostWorkRevision &+= 1
-            self.hostOutcomesDidChange?(clientID, work)
-        }
+        work.onChange = { [weak self] in self?.hostWorkRevision &+= 1 }
         work.onStarted = { [weak self] _ in self?.requestAgentList(from: clientID) }
         hostWorkClients[clientID] = work
         hostWorkAccounts[clientID] = owner
         updateHostWork(clientID: clientID)
         return work
-    }
-
-    @MainActor func outcomeReviewClient(for clientID: String) -> RemoteHostWork? {
-        guard let context = nativeSessionClients[clientID]?.context, context.account == e2eDataAccount,
-              hostWorkAccounts[clientID] == context.account + "\u{0}" + context.device else { return nil }
-        return hostWorkClients[clientID]
     }
 
     /// How a project's Activity list reads and decides: over each host's ready r9 channel on this account.
@@ -2669,25 +2591,44 @@ class AstationHubManager: ObservableObject {
     /// Each `activity_changed`, with the host it came from.
     let activityChanges = PassthroughSubject<(entry: ActivityEntry, host: String), Never>()
 
-    @MainActor func canReviewHostOutcomes(for clientID: String) -> Bool {
-        guard let client = nativeSessionClients[clientID] else { return false }
-        return client.hasRegistrySnapshot && client.canReviewApprovals && client.features.contains("host.alerts")
+    /// The messages and tasks of every host this Mac has a channel to: its agents' tasks, and those that wait for the
+    /// owner's decision.
+    @MainActor private(set) lazy var activity = ActivityModel(project: nil, hosts: [], reading: activityReading)
+
+    /// Reads on in what the reached hosts list.
+    @MainActor func readActivity() async {
+        activity.hosts = activityHosts.sorted()
+        await activity.load()
     }
 
-    @MainActor func refreshHostOutcomeAlerts() {
-        for (id, work) in hostWorkClients where canReviewHostOutcomes(for: id) {
-            work.refreshAlerts()
-        }
+    /// The tasks a host's agents have or had, newest first.
+    @MainActor func tasks(clientID: String) -> [ActivityEntry] {
+        guard let host = StationHostSessions.host(clientID: clientID) ?? client(withId: clientID)?.atemId else { return [] }
+        return activity.list.entries.filter { $0.kind == .task && $0.host == host }
+    }
+
+    /// Those that wait for the owner's decision.
+    @MainActor func pausedTasks(clientID: String) -> [ActivityEntry] { tasks(clientID: clientID).filter(\.needsDecision) }
+
+    /// The listed agent a task reached.
+    func agent(of task: ActivityEntry, clientID: String) -> AtemAgentInfo? {
+        agentsByClientId[clientID]?.first { task.sessions.contains($0.id) }
+    }
+
+    /// A message's or task's sender or target by name, as the project pages name it.
+    @MainActor func activityName(_ principal: String) -> String {
+        guard principal.hasPrefix("host:") else { return ProjectActivityView.name(principal, names: [:]) }
+        return lockHost(String(principal.dropFirst("host:".count))).name
+    }
+
+    /// The client ID of a host's row: its own link's, else its Station session's.
+    func clientID(host: String) -> String {
+        supportedAtemClients.first { $0.atemId == host }?.id ?? StationHostSessions.clientID(host)
     }
 
     @MainActor private func updateHostWork(clientID: String) {
-        let session = nativeSessionClients[clientID]
-        // A verified control session owns its alert client even with the window closed.
-        if canReviewHostOutcomes(for: clientID), outcomeReviewClient(for: clientID) == nil {
-            _ = hostWorkClient(for: clientID)
-            return
-        }
         guard let work = hostWorkClients[clientID] else { return }
+        let session = nativeSessionClients[clientID]
         let welcome = session?.hasRegistrySnapshot == true ? session?.welcome : nil
         let host = welcome.flatMap { value in
             value.account_id.flatMap { account in value.atem_device_id.flatMap { device in
@@ -2919,6 +2860,7 @@ class AstationHubManager: ObservableObject {
                 }, welcomed: { [weak self] welcome in
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
+                    Task { await self?.readActivity() }
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
                 }, failed: { [weak self] message, kind in
@@ -2955,7 +2897,9 @@ class AstationHubManager: ObservableObject {
                     self.hostLockChanged(context.device)
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
-                    self.activityChanges.send((ActivityEntry(entry), context.device))
+                    let entry = ActivityEntry(entry)
+                    self.activity.take(entry, from: context.device)
+                    self.activityChanges.send((entry, context.device))
                 }, transport: StationHostSessions.host(clientID: context.route.clientId) != nil ? .relay : nil,
                 generation: generation)
             r9Connections[context.route.clientId] = link

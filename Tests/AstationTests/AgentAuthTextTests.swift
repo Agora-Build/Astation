@@ -18,10 +18,12 @@ final class AgentAuthTextTests: XCTestCase {
     }
 
     func testModesNameWhatTheyUse() {
-        XCTAssertEqual(AgentAuthText.modeLabel("env", provider: "claude"), "API key")
+        XCTAssertEqual(AgentAuthText.modeLabel("env", provider: "claude"), "API key on the host")
         XCTAssertEqual(AgentAuthText.modeLabel("none", provider: "claude"), "Host setup")
-        XCTAssertEqual(AgentAuthText.modeLine("oauth", provider: "codex"), "Your ChatGPT account, signed in on the host")
-        XCTAssertEqual(AgentAuthText.modeLine("env", provider: "claude"), "The API key set for this profile on the host")
+        XCTAssertEqual(AgentAuthText.modeLine("oauth", provider: "codex"), "Your ChatGPT account, signed in on the host.")
+        XCTAssertEqual(AgentAuthText.modeLabel("oauth", provider: "codex"), "ChatGPT sign-in")
+        XCTAssertEqual(AgentAuthText.modeLine("none", provider: "claude"), "Claude Code as it’s already set up on the host.")
+        XCTAssertEqual(AgentAuthText.modeLine("env", provider: "claude"), "The key already set on this host.")
     }
 
     func testCredentialsModeAndItsRefusals() {
@@ -37,9 +39,9 @@ final class AgentAuthTextTests: XCTestCase {
 
     func testCredentialsTextsNameTheProvidersKey() {
         XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "claude"),
-            "Your account's Anthropic key from Atem Credentials, never given to the agent")
+            "Uses ANTHROPIC_API_KEY. The agent never sees the key.")
         XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "codex"),
-            "Your account's OpenAI key from Atem Credentials, never given to the agent")
+            "Uses OPENAI_API_KEY. The agent never sees the key.")
         XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "credentials", provider: "codex"),
             "Atem Credentials has no usable OpenAI key for this workspace. Add one in Credentials, or choose another sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "codex"),
