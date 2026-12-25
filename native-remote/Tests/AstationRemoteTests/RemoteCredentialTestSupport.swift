@@ -75,6 +75,12 @@ enum CredVectors {
         try append(["action": "remove", "device_id": id], to: log, now: now)
     }
 
+    /// A project saved by mgr-1.
+    static func setProject(_ project: ProjectInfo, to log: MembershipLog, now: HostClock) throws {
+        let action = try RemoteMessagingProjectChange.set(project).action(in: log, signedAt: now.wallMs)
+        try append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(action.utf8)) as? [String: Any]), to: log, now: now)
+    }
+
     /// One more entry, signed by mgr-1.
     private static func append(_ action: [String: Any], to log: MembershipLog, now: HostClock) throws {
         let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs,

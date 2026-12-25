@@ -880,6 +880,13 @@ class AstationHubManager: ObservableObject {
                 return self.r9Connections.values.filter { $0.context.account == self.e2eDataAccount && $0.advertisesKeys }
                     .map(\.context.device)
             },
+            resealRepos: { [accountAuth, atemE2EIdentity] scope, log, kid in
+                let keys = try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: scope.account).map { AccountKey(kid: $0.kid, k: $0.key) }
+                let signing = try atemE2EIdentity.remotePublicKeys(create: false).signing
+                try await RemoteProjectReposHTTP(relayURL: scope.station,
+                    accessToken: { try await accountAuth.accessToken(relayURL: scope.station) }).resealAll(in: log, keys: keys,
+                        under: kid, device: scope.device, sign: { try atemE2EIdentity.signRowsRequest($0, expectedPublicKey: signing) })
+            },
             changed: { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) })
     }
 

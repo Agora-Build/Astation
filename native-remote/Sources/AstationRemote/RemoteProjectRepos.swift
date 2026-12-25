@@ -95,6 +95,18 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
         return true
     }
 
+    /// Before the `on` of the new account key `kid`: the document of every live project in `log`, stored again
+    /// under it. Throws at the first one that can't be, one the Station keeps no copy of included.
+    public func resealAll(in log: MembershipLog, keys: [AccountKey], under kid: String, device: String,
+        time: () -> UInt64 = { RemoteSystemClock.now().wallMs }, sign: (Data) throws -> Data) async throws {
+        for project in log.projects() {
+            guard let hash = project.reposHash else { continue }
+            guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
+            guard try await reseal(projectID: project.id, reposHash: hash, keys: keys, under: key, genesis: log.genesisHash(),
+                device: device, time: time(), sign: sign) else { throw RemoteProjectReposError.refused(404) }
+        }
+    }
+
     /// The document's bytes, opened and accepted against the hash and the project; nil for a `404`.
     private func accepted(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
         device: String) async throws -> Data? {
