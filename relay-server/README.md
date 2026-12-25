@@ -139,6 +139,14 @@ authenticator. Astation sends a v2 challenge, verifies the Atem HMAC proof, and
 only then returns `authenticated`. The relay does not derive bindings from that
 traffic. See [`SECURITY.md`](SECURITY.md) for the security status.
 
+A host the device list doesn't name as current gets `host_route_refused` with
+`unknown_host`. When the shared core says the proof is a removed host's, its
+link stays open for 60 seconds and answers `membership_fetch` up to and
+including the entry that removed the host; every other frame is ignored. The
+link is no route: rooms, presence and the host's recorded network know nothing
+of it. It counts toward `RELAY_WS_MAX_PER_IP`. While the room's Astation is
+connected the relay sends a host no refusal, so there is no such link.
+
 ### Astation relay identity + session bindings
 Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
 "Extension: Astation proof-of-possession + durable pairing". All frames are

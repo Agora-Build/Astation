@@ -10,7 +10,7 @@ use atem_client::{
         ControlSyncResult, FeedEntry, FeedHead, Heads, LinkAssociation, MembershipFetchResult,
         RefusalCode, RefusalReason, RefusedCall, RelayError, ToStation,
     },
-    membership::{Action, Head, MemberKind, MemberStatus, Membership, RolesChange},
+    membership::{Action, Entry, Head, MemberKind, MemberStatus, Membership, RolesChange},
     station_route::normalize_relay,
 };
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,30 @@ impl Fault {
         .to_json()
         .ok()
     }
+}
+
+/// The answer to `membership_fetch{after}` for a list that ends at `entries`' last one.
+pub(super) fn membership_page(entries: &[Entry], after: u64) -> Result<Value, Fault> {
+    let last = entries.last().ok_or(Fault::Unavailable)?;
+    let mut page = MembershipFetchResult {
+        head: Head { seq: last.seq, hash: last.hash() },
+        entries: Vec::new(),
+    };
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.seq > after)
+        .take(MAX_FETCH_ENTRIES)
+    {
+        page.entries.push(entry.object().clone());
+        if matches!(page.to_json(), Err(RelayError::TooLarge)) {
+            page.entries.pop();
+            if page.entries.is_empty() {
+                return Err(Fault::Unavailable);
+            }
+            break;
+        }
+    }
+    page.to_json().map_err(|_| Fault::Unavailable)
 }
 
 pub(super) fn recovery_record_review(record: &ControlRecord, log: &Membership) -> Value {
@@ -305,28 +329,7 @@ impl Stored {
                 }
                 page.to_json().map(Some).map_err(|_| Fault::Unavailable)
             }
-            ToStation::MembershipFetch(call) => {
-                let mut page = MembershipFetchResult {
-                    head: log.head(),
-                    entries: Vec::new(),
-                };
-                for entry in log
-                    .entries()
-                    .iter()
-                    .filter(|entry| entry.seq > call.after)
-                    .take(MAX_FETCH_ENTRIES)
-                {
-                    page.entries.push(entry.object().clone());
-                    if matches!(page.to_json(), Err(RelayError::TooLarge)) {
-                        page.entries.pop();
-                        if page.entries.is_empty() {
-                            return Err(Fault::Unavailable);
-                        }
-                        break;
-                    }
-                }
-                page.to_json().map(Some).map_err(|_| Fault::Unavailable)
-            }
+            ToStation::MembershipFetch(call) => membership_page(log.entries(), call.after).map(Some),
             ToStation::ControlAck(_) => Ok(None),
             // The relay answers a custody put before it reaches the delegated store.
             ToStation::CustodyPut(_) => Err(Fault::Invalid),
