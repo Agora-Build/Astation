@@ -4,6 +4,31 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
+enum VerifierReportTestSupport {
+    static let wall: UInt64 = 1_792_400_000_000
+
+    static func signed(_ body: Any, sign: (Data) throws -> Data) throws -> String {
+        let info = try signedObjectInfo(json: String(decoding: JSONSerialization.data(withJSONObject: [
+            "body": body, "sig": RemoteRecoveryKit.base64URL(Data(repeating: 0, count: 64))]), as: UTF8.self))
+        return String(decoding: try JSONSerialization.data(withJSONObject: ["body": body,
+            "sig": RemoteRecoveryKit.base64URL(sign(info.signingInput))]), as: UTF8.self)
+    }
+
+    static func log(account: String, member: String, auth: PublicKeyData, encryption: PublicKeyData,
+                    sign: (Data) throws -> Data) throws -> MembershipLog {
+        let publicKey: [String: Any] = ["alg": auth.alg == .p256 ? "p256" : "ed25519",
+            "pub": RemoteRecoveryKit.base64URL(auth.raw)]
+        let body: [String: Any] = ["type": "atem-membership-entry", "v": 1, "account_id": account,
+            "seq": 1, "prev_hash": String(repeating: "0", count: 64), "action": "genesis", "signer": member,
+            "signed_at": wall, "member": ["device_id": member, "kind": "native", "roles": ["control", "manage", "view"],
+                "auth_key": publicKey, "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(encryption.raw)]],
+            "recovery_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]
+        let genesis = try signed(body, sign: sign)
+        return try MembershipLog.verify(accountId: account, genesisHash: signedObjectInfo(json: genesis).entryHash!,
+            entries: [genesis], now: HostClock(wallMs: wall, monoMs: 100, bootId: "member-report-tests"))
+    }
+}
+
 /// The Station's part of the device check, answered from what a test hands it.
 final class DeviceCheckStation: RemoteDeviceCheck.Station, @unchecked Sendable {
     /// Each challenge minted, in order.
@@ -508,5 +533,14 @@ final class RemoteDeviceCheckTests: XCTestCase {
         f.station.reports = { _ in [] }
         try await f.check.askSilent(in: f.log, device: "tablet", station: f.station, origin: f.origin, current: {})
         XCTAssertEqual(try parseVerifierReportChallenge(challengeJson: XCTUnwrap(f.station.minted.last)).signer, "member:manager")
+    }
+
+    func testAnAnsweringDeviceIsAnchoredToItsOwnListAndMayMoveAlongIt() throws {
+        let f = try DeviceCheckFixture(), other = try DeviceCheckFixture()
+        let anchor = try RemoteVerifierReportAnchor(log: f.log)
+        XCTAssertNoThrow(try anchor.require(f.log))
+        XCTAssertThrowsError(try anchor.require(other.log))
+        try f.append(["action": "remove_host", "host_id": "peer"])
+        XCTAssertNoThrow(try anchor.require(f.log))
     }
 }

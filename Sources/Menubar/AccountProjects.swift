@@ -33,9 +33,10 @@ final class AccountProjects: ObservableObject {
         var saveRepos: @MainActor (_ projectID: String, _ repos: [String], MembershipLog) async throws -> String
         /// Asks a host for its messaging key over its verified link at `head`.
         var hostKey: @MainActor (_ host: String, _ head: LogHead) async throws -> RemotePairingHostKey
-        /// Signs one entry at `head` once the owner confirms `reason`, and gives the list with it.
-        var sign: @MainActor (AstationRecoveryCoordinator.HostMessagingChange, _ head: LogHead, _ reason: String) async throws
-            -> MembershipLog
+        /// Signs the hosts' missing keys and then the project change, from `head`, once the owner confirms `reason`,
+        /// and gives the list the project's own entry follows.
+        var sign: @MainActor (RemoteMessagingProjectChange, _ keys: [RemotePairingHostKey], _ head: LogHead, _ reason: String)
+            async throws -> MembershipLog
         /// Waits for the credentials to follow the entries this Mac applied. False when they didn't follow one it
         /// signed after `list`.
         var followed: @MainActor (_ list: MembershipLog) async -> Bool
@@ -123,11 +124,9 @@ final class AccountProjects: ObservableObject {
         return repos
     }
 
-    /// `project_set`, after a `host_enc_key` for each of its hosts whose messaging key the list lacks. The signer
-    /// confirms one exact entry, and the project's can only be drafted once the keys are on the list, so the owner
-    /// confirms `reason` once per entry.
+    /// `project_set`, after a `host_enc_key` for each of its hosts whose messaging key the list lacks.
     private func set(_ project: AccountProject, reason: String) async throws {
-        var log = try access.list()
+        let log = try access.list()
         guard log.head().hash == (project.revision ?? revision) else { throw StaleRevision() }
         let hosts = Array(Set(project.hosts)).sorted()
         var reposHash: String?
@@ -140,51 +139,23 @@ final class AccountProjects: ObservableObject {
             documents[hash] = project.repos
             reposHash = hash
         }
-        var keys: [(host: String, key: RemotePairingHostKey)] = []
+        var keys: [RemotePairingHostKey] = []
         if project.messaging {
             for host in hosts where !RemoteMessagingProjectChange.eligible(host, in: log) {
-                keys.append((host, try await access.hostKey(host, log.head())))
+                keys.append(try await access.hostKey(host, log.head()))
             }
         }
         let saved = ProjectInfo(id: project.id, name: project.name, address: project.address, hosts: hosts,
             messaging: project.messaging, reposHash: reposHash)
-        do {
-            for (host, key) in keys {
-                let before = log
-                log = try await access.sign(.enrollKey(host: host, key: key), log.head(), reason)
-                // The credentials read the list under the lock the next entry is signed under. What they miss here,
-                // the project's own entry makes up for.
-                _ = await access.followed(before)
-            }
-            _ = try await access.sign(.project(.set(saved)), log.head(), reason)
-        } catch {
+        let before: MembershipLog
+        do { before = try await access.sign(.set(saved), keys, log.head(), reason) } catch {
             // A key signed before the failure stays on the list.
             await refresh()
             throw error
         }
         await refresh()
-        guard await access.followed(log) else { throw AccountProjectsError.credentialsNotUpdated }
-    }
-}
-
-extension AstationRecoveryCoordinator {
-    /// Signs one entry of a project's save at `head` once `ask` has the owner's confirmation, and gives the list
-    /// with it. The owner declining throws `CancellationError`, and a list that moved since `head` `StaleRevision`.
-    func signProjectEntry(_ change: HostMessagingChange, at head: LogHead, collect: CollectMembershipCheck,
-        current: @escaping () -> Bool, ask: @escaping () async -> Bool) async throws -> MembershipLog {
-        var declined = false
-        do {
-            try await approveHostMessaging(change, expected: head, collect: collect, review: { _ in true }, current: current,
-                confirm: { _ in
-                    declined = !(await ask())
-                    return !declined
-                })
-        } catch {
-            if declined { throw CancellationError() }
-            if committedHead != head { throw StaleRevision() }
-            throw error
-        }
-        return try custodyMembership()
+        // What the credentials miss of a key's entry, the project's own makes up for.
+        guard await access.followed(before) else { throw AccountProjectsError.credentialsNotUpdated }
     }
 }
 
@@ -231,17 +202,25 @@ extension AccountProjects {
                 }
                 return try await link.requestMessagingKey()
             },
-            sign: { change, head, reason in
+            sign: { change, keys, head, reason in
                 let coordinator = try coordinator()
                 let origin = hub.stationRelayUrl, epoch = hub.integrationAccountGeneration
                 let current = { hub.stationRelayUrl == origin && hub.integrationAccountGeneration == epoch && !hub.needsAccountSignIn }
-                return try await hub.withHostMembershipCollector(for: coordinator, current: current) { collect in
-                    try await coordinator.signProjectEntry(change, at: head, collect: collect, current: current) {
+                // One answer covers connecting to the hosts the device check reaches and every entry.
+                let owner = OwnerConfirmation()
+                let confirm: () async -> UInt64? = {
+                    await owner.answer {
                         await withCheckedContinuation { done in
                             DeviceOwnerAuth.authenticate(reason: reason) { done.resume(returning: $0) }
                         }
                     }
                 }
+                do {
+                    return try await hub.withListedHostChannels(for: coordinator, current: current, confirm: { await confirm() != nil }) { reach in
+                        try await coordinator.signProject(change, adding: keys, expected: head, reach: reach, current: current,
+                            confirm: confirm)
+                    }
+                } catch { throw hub.named(error) }
             },
             followed: { await hub.atemCredentials.followed(since: $0) }))
     }

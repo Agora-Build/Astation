@@ -300,7 +300,7 @@ final class ProjectsPageTests: XCTestCase {
             hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation], revision: "r7"),
             "the ticked hosts with messaging on; the revision read goes back with the change")
         XCTAssertNil(save.refusal)
-        XCTAssertEqual(ProjectSave.note, "One Touch ID signs everything as one change.")
+        XCTAssertEqual(ProjectSave.note, "One Touch ID signs everything.")
     }
 
     func testEnableMessagingListsAndSignsTheRepoEdits() {

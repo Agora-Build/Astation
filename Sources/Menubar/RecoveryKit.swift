@@ -75,3 +75,26 @@ enum DeviceOwnerAuth {
         }
     }
 }
+
+/// One answer of the owner for everything one change signs. It counts for 25 seconds, since a signature must
+/// follow its answer within 30; after that the owner is asked again.
+@MainActor
+final class OwnerConfirmation {
+    private var at: UInt64?
+    private let now: () -> UInt64
+
+    /// `at` is an answer the change was already signed under.
+    init(at: UInt64? = nil, now: @escaping () -> UInt64 = { AstationRecoveryCoordinator.clock().monoMs }) {
+        self.at = at
+        self.now = now
+    }
+
+    /// When the owner confirmed, or nil when they didn't.
+    func answer(_ ask: () async -> Bool) async -> UInt64? {
+        let time = now()
+        if let at, time >= at, time - at < 25_000 { return at }
+        guard await ask() else { return nil }
+        at = now()
+        return at
+    }
+}

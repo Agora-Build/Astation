@@ -83,7 +83,6 @@ public final class RemoteAgentChannel {
     }
     public var sessions: [SessionInfo] { phase == .ready ? core.sessions : [] }
     private let core: RemoteChannelCore
-    private let verifierEvidence: RemoteHostVerifierEvidence?
     private var verifierWelcome: (info: WelcomeInfo, receivedAt: UInt64)?
     private let welcomed: ((WelcomeInfo) -> Void)?
     private let clock: () -> UInt64
@@ -99,7 +98,6 @@ public final class RemoteAgentChannel {
     public convenience init(
         route: RemoteChannelRoute, hostID: String, identity: ClientIdentity, log: MembershipLog,
         needBefore: UInt64? = nil,
-        verifierGate: RemoteVerifierSigningGate? = nil,
         deviceCheck: RemoteDeviceCheck? = nil,
         clock: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         sign: @escaping (SignRequest) async throws -> Data,
@@ -109,22 +107,19 @@ public final class RemoteAgentChannel {
     ) throws {
         let core = try SharedRemoteChannelCore(hostID: hostID, identity: identity, log: log, needBefore: needBefore)
         self.init(route: route, core: core, clock: clock,
-            verifierEvidence: verifierGate.map { RemoteHostVerifierEvidence(gate: $0, hostID: hostID) },
             welcomed: deviceCheck.map { check in { check.remember($0, in: log) } },
             sign: sign, send: send, close: close, observe: observe)
     }
 
     init(
         route: RemoteChannelRoute, core: RemoteChannelCore, clock: @escaping () -> UInt64,
-        automaticTimer: Bool = true, verifierEvidence: RemoteHostVerifierEvidence? = nil,
-        welcomed: ((WelcomeInfo) -> Void)? = nil,
+        automaticTimer: Bool = true, welcomed: ((WelcomeInfo) -> Void)? = nil,
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
         close: @escaping (RemoteChannelRoute) -> Void, observe: @escaping (Event) -> Void
     ) {
         self.route = route
         self.core = core
-        self.verifierEvidence = verifierEvidence
         self.welcomed = welcomed
         self.clock = clock
         self.automaticTimer = automaticTimer
@@ -139,7 +134,6 @@ public final class RemoteAgentChannel {
     public func start() throws {
         guard phase == .new else { throw RemoteChannelError.alreadyStarted }
         do {
-            try verifierEvidence?.start()
             let frame = try core.start(now: clock())
             deadline = core.acceptDeadline
             transition(.awaitingAccept)
@@ -187,7 +181,6 @@ public final class RemoteAgentChannel {
                 guard welcome.authorizationMsLeft > 0 else { throw RemoteChannelError.deadlineExceeded }
                 deadline = try addingDeadline(welcome.authorizationMsLeft)
                 verifierWelcome = (welcome, receivedAt)
-                verifierEvidence?.welcome(welcome, receivedAt: receivedAt)
                 welcomed?(welcome)
                 transition(.ready)
                 if phase == .ready { observe(.ready(welcome)) }
@@ -198,12 +191,10 @@ public final class RemoteAgentChannel {
                     case .outgoing(let outgoing): try transmit(outgoing)
                     case .fenced:
                         verifierWelcome = nil
-                        verifierEvidence?.disconnect()
                         observe(.update(event))
                         finish(nil)
                     case .membershipHead(_, let head, _):
                         if head != verifierWelcome?.info.head { verifierWelcome = nil }
-                        verifierEvidence?.membershipHead(head)
                         observe(.update(event))
                     default: observe(.update(event))
                     }
@@ -222,13 +213,6 @@ public final class RemoteAgentChannel {
                 head: log.head(), trust: log.host(hostId: hostID)?.hostTrustGen, receivedAt: receivedAt, current: now),
               now < deadline else { return nil }
         return welcome
-    }
-
-    public func hasLiveVerifierReport(hostID: String, in gate: RemoteVerifierSigningGate,
-                                      requirement: VerifierRequirement? = nil) -> Bool {
-        guard phase == .ready, let verifierWelcome else { return false }
-        return gate.hasHostReport(verifierWelcome.info, id: hostID, receivedAt: verifierWelcome.receivedAt,
-            requirement: requirement)
     }
 
     /// Caller retains request IDs durably before submitting; this adapter never retries a command.
@@ -278,7 +262,6 @@ public final class RemoteAgentChannel {
         guard phase != .closed else { return }
         phase = .closed
         verifierWelcome = nil
-        verifierEvidence?.disconnect()
         timer?.cancel(); timer = nil
         signer?.cancel(); signer = nil
         core.disconnect()

@@ -322,15 +322,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         fields["state"] = "ready"; fields["r9Svc"] = String(repeating: "0", count: 64)
         XCTAssertThrowsError(try review.checkExistingGrant(record: record(), now: f.clock.wallMs))
         fields["r9Svc"] = initial.fingerprint
-        let request = try review.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
-        let roster = try RemoteStationVerifierRoster(origin: initial.stationOrigin, generation: 1, replicas: ["a"])
-        let gate = try RemoteVerifierSigningGate(log: log, station: roster)
-        XCTAssertNoThrow(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], sessionRestriction: (request, sessions)))
-        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], sessionRestriction: (request, [sessions[0]])))
-        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], renewalRequest: request))
+        _ = try review.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
         let resumed = try f.restore()
         let saved = try JSONDecoder().decode(RemoteServiceApproval.self, from: XCTUnwrap(resumed.operationContext))
         XCTAssertEqual(saved, review)

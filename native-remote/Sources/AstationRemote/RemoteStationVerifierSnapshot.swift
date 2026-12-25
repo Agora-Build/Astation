@@ -1,25 +1,15 @@
 import AtemClient
-import CryptoKit
 import Foundation
 
 public protocol RemoteStationVerifierTransport: Sendable {
     func stationVerifiers(genesisHash: String) async throws -> RemoteStationVerifierSnapshot
 }
 
-/// Persist this roster only after protected manager review. An HTTP response cannot
-/// authorize removing an unavailable participant from a previously accepted roster.
-public struct RemoteStationVerifierRoster: Codable, Equatable, Sendable {
+/// The servers a Station says it runs.
+public struct RemoteStationVerifierRoster: Equatable, Sendable {
     public let origin: String
     public let generation: UInt64
     public let replicas: [String]
-
-    private enum CodingKeys: String, CodingKey { case origin, generation, replicas }
-
-    public init(from decoder: Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(origin: fields.decode(String.self, forKey: .origin),
-            generation: fields.decode(UInt64.self, forKey: .generation), replicas: fields.decode([String].self, forKey: .replicas))
-    }
 
     public init(origin: String, generation: UInt64, replicas: [String]) throws {
         guard try RemoteRecoveryKit.checkedRelayURL(origin) == origin,
@@ -34,11 +24,6 @@ public struct RemoteStationVerifierRoster: Codable, Equatable, Sendable {
             throw RemoteRecoveryTransportError.invalidResponse
         }
         self.origin = origin; self.generation = generation; self.replicas = replicas
-    }
-
-    public func verifierID(_ replica: String) -> RemoteVerifierID {
-        let digest = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
-        return .stationReplica(digest + ":" + replica)
     }
 
     private static func validID(_ value: String) -> Bool {
@@ -121,132 +106,5 @@ public struct RemoteStationVerifierSnapshot: Sendable {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
               (1...maximum).contains(n.uint64Value), n.stringValue == String(n.uint64Value) else { return nil }
         return n.uint64Value
-    }
-}
-
-/// One owner accepts the roster; each HTTP poll supplies only short-lived evidence
-/// for that exact roster/head. No report or confirmation survives reconstruction.
-@MainActor
-public final class RemoteStationVerifierEvidence {
-    public struct Poll: Equatable { fileprivate let id: UUID }
-    private let gate: RemoteVerifierSigningGate
-    private let roster: RemoteStationVerifierRoster
-    private let account: String
-    private let genesis: String
-    private let head: LogHead
-    private var poll: Poll?
-    private var connections: [String: RemoteVerifierSigningGate.Connection] = [:]
-    private var generations: [String: UInt64] = [:]
-    private var approvalGenerations: [UInt64]?
-    private var approvalDeadline: UInt64?
-    private var approvalCurrent = false
-
-    public init(gate: RemoteVerifierSigningGate, roster: RemoteStationVerifierRoster, log: MembershipLog) throws {
-        try gate.requireMembership(log)
-        // Revalidate decoded checkpoints instead of trusting synthesized Codable initializers.
-        _ = try RemoteStationVerifierRoster(origin: roster.origin, generation: roster.generation, replicas: roster.replicas)
-        self.gate = gate; self.roster = roster
-        account = log.accountId(); genesis = log.genesisHash(); head = log.head()
-    }
-
-    deinit { for connection in connections.values { gate.disconnect(connection) } }
-
-    public func begin() -> Poll {
-        approvalCurrent = false
-        let next = Poll(id: UUID()); poll = next
-        return next
-    }
-
-    /// Fetch from the selected Station and withdraw this poll's evidence if its context changes.
-    /// The returned IDs are reviewed replicas that supplied no live inventory in this snapshot.
-    public func inspect(using transport: any RemoteStationVerifierTransport,
-                        current: @MainActor () throws -> Void) async throws -> [String] {
-        try await fetch(using: transport, current: current) { snapshot in
-            snapshot.replicas.filter { $0.inventory == nil }.map(\.id)
-        }
-    }
-
-    private func fetch<T>(using transport: any RemoteStationVerifierTransport, current: @MainActor () throws -> Void,
-                          inspect: (RemoteStationVerifierSnapshot) throws -> T) async throws -> T {
-        let expected = begin()
-        do {
-            try Task.checkCancellation()
-            try current()
-            let snapshot = try await transport.stationVerifiers(genesisHash: genesis)
-            try Task.checkCancellation()
-            try current()
-            try receive(snapshot, for: expected)
-            return try inspect(snapshot)
-        } catch {
-            failed(expected)
-            throw error
-        }
-    }
-
-    /// One approval checks the same replica processes before and after consent.
-    @discardableResult
-    public func refreshApproval(using transport: any RemoteStationVerifierTransport, requirement: VerifierRequirement,
-                                current: @MainActor () throws -> Void) async throws -> [UInt64] {
-        try await fetch(using: transport, current: current) { snapshot in
-            let processes = snapshot.replicas.compactMap(\.connectionGeneration)
-            guard processes.count == roster.replicas.count, approvalGenerations == nil || approvalGenerations == processes,
-                  snapshot.replicas.allSatisfy({ replica in
-                      guard let inventory = replica.inventory else { return false }
-                      return inventory.version >= requirement.minimumVersion && inventory.actions.contains(requirement.action)
-                  }), let lease = snapshot.replicas.compactMap(\.authorizationMilliseconds).min()
-            else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-            let deadline = snapshot.requestStartedAt.addingReportingOverflow(lease)
-            guard !deadline.overflow else { throw RemoteVerifierGateError.staleConnection }
-            let bound = min(approvalDeadline ?? deadline.partialValue, deadline.partialValue)
-            try gate.requireLiveDeadline(bound)
-            approvalGenerations = processes
-            approvalDeadline = bound
-            approvalCurrent = true
-            return processes
-        }
-    }
-
-    public func requireApproval(log: MembershipLog) throws {
-        try gate.requireMembership(log)
-        guard approvalCurrent, let approvalDeadline else { throw RemoteVerifierGateError.staleConnection }
-        try gate.requireLiveDeadline(approvalDeadline)
-    }
-
-    public func receive(_ snapshot: RemoteStationVerifierSnapshot, for expected: Poll) throws {
-        guard poll == expected else { throw RemoteVerifierGateError.staleConnection }
-        poll = nil
-        disconnectEvidence()
-        guard snapshot.roster == roster, snapshot.accountID == account, snapshot.genesisHash == genesis, snapshot.head == head else {
-            throw RemoteVerifierGateError.staleMembership
-        }
-        for replica in snapshot.replicas {
-            if let previous = generations[replica.id], let current = replica.connectionGeneration, current < previous {
-                throw RemoteVerifierGateError.staleConnection
-            }
-        }
-        do {
-            for replica in snapshot.replicas {
-                if let generation = replica.connectionGeneration { generations[replica.id] = generation }
-                let connection = try gate.connect(roster.verifierID(replica.id))
-                connections[replica.id] = connection
-                if let inventory = replica.inventory, let lifetime = replica.authorizationMilliseconds {
-                    try gate.observeConsumer(inventory, on: connection, receivedAt: snapshot.requestStartedAt,
-                        authorizationMilliseconds: lifetime)
-                }
-            }
-        } catch { disconnectEvidence(); throw error }
-    }
-
-    public func failed(_ expected: Poll) {
-        guard poll == expected else { return }
-        disconnect()
-    }
-
-    public func disconnect() { poll = nil; disconnectEvidence() }
-
-    private func disconnectEvidence() {
-        approvalCurrent = false
-        for connection in connections.values { gate.disconnect(connection) }
-        connections.removeAll()
     }
 }

@@ -26,7 +26,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
     private let export = NSButton(title: "Save Signed Copy...", target: nil, action: nil)
     private let sendCopy = NSButton(title: "Send to Station", target: nil, action: nil)
     private let loadReview = NSButton(title: "Load Station Review", target: nil, action: nil)
-    private let exportRoster = NSButton(title: "Save Reviewed Processes...", target: nil, action: nil)
     private let checkHold = NSButton(title: "Check Signing Hold", target: nil, action: nil)
     private var heldPlan: RemoteControlRecoveryContext?
     private let report = NSButton(title: "Review Signing Report...", target: nil, action: nil)
@@ -75,7 +74,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         details.isVerticallyResizable = true; details.isHorizontallyResizable = false
         details.autoresizingMask = .width; details.textContainer?.widthTracksTextView = true
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = details
-        let reviewActions = NSStackView(views: [loadReview, exportRoster, refresh]); reviewActions.spacing = 12
+        let reviewActions = NSStackView(views: [loadReview, refresh]); reviewActions.spacing = 12
         let authorActions = NSStackView(views: [report, retryReport, checkHold]); authorActions.spacing = 12
         let originalActions = NSStackView(views: [originalChoices, prepare]); originalActions.spacing = 12
         originalChoices.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -110,7 +109,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         export.target = self; export.action = #selector(saveCopy)
         sendCopy.target = self; sendCopy.action = #selector(retainCopy)
         loadReview.target = self; loadReview.action = #selector(loadStationReview)
-        exportRoster.target = self; exportRoster.action = #selector(saveRoster)
         checkHold.target = self; checkHold.action = #selector(checkSigningHold)
         report.target = self; report.action = #selector(reviewReport)
         retryReport.target = self; retryReport.action = #selector(retrySignedReport)
@@ -433,8 +431,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         export.isEnabled = available && selected?.signed == true
         sendCopy.isEnabled = available && selected?.signed == true && access?.canSign() == true
         loadReview.isEnabled = available && access?.canSign() == true
-        exportRoster.isEnabled = available && preparation != nil && access?.canSign() == true &&
-            access?.coordinator.processReviewAvailable == true
         checkHold.isEnabled = available && heldPlan != nil && access?.canSign() == true
         report.isEnabled = available && preparation != nil && access?.canSign() == true &&
             access?.coordinator.delegatedControlsAvailable == true
@@ -493,21 +489,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         }
     }
 
-    @objc private func saveRoster() {
-        guard exportRoster.isEnabled, let access, let preparation else { return }
-        saveEvidence(access, filename: "Astation Reviewed Processes.json",
-            message: "Confirm the reviewed process list with your device to sign it for this Station's recovery operator.",
-            success: "Signed process list saved for the Station recovery operator.",
-            signFile: { reviewed, current in
-                try await access.coordinator.signAuthorRoster(preparation, reviewed: reviewed,
-                    current: { current() && access.canSign() })
-            }) { current in
-            try access.coordinator.exportAuthorRoster(preparation, current: current)
-        }
-    }
-
     private func saveEvidence(_ access: Access, filename: String, message: String, success: String,
-        signFile: ((String, @escaping () -> Bool) async throws -> String)? = nil,
         read: @escaping (() -> Bool) throws -> String) {
         guard let window else { return }
         let epoch = generation
@@ -521,21 +503,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
                 self.panel = nil
                 defer { self.render() }
                 guard response == .OK, let url = panel.url, self.isCurrent(access, epoch: epoch) else { return }
-                if let signFile {
-                    self.task = Task {
-                        defer { self.task = nil; self.render() }
-                        do {
-                            let file = try await signFile(json, { self.isCurrent(access, epoch: epoch) })
-                            guard self.isCurrent(access, epoch: epoch), access.canSign() else { return }
-                            try RecoveryKit.save(file, to: url)
-                            self.status.stringValue = success
-                        } catch {
-                            guard self.isCurrent(access, epoch: epoch) else { return }
-                            self.status.stringValue = "Could not save file: " + error.localizedDescription
-                        }
-                    }
-                    return
-                }
                 do {
                     guard try read({ self.isCurrent(access, epoch: epoch) }) == json else {
                         throw RemoteRecoveryError.requiresReview

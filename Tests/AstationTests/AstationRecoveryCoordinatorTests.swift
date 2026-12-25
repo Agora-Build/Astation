@@ -8,54 +8,10 @@ import Vision
 import XCTest
 @testable import Menubar
 
-private actor ApprovalReportMailbox: AstationRecoveryCoordinator.EnrollmentTransport {
-    private let station: RecoveryMemoryRelay?
-    private var serviceKey: PublicKeyData?
-    func setManagedKey(_ key: PublicKeyData?) { serviceKey = key }
-
-    init(station: RecoveryMemoryRelay? = nil, serviceKey: PublicKeyData? = nil) {
-        self.station = station
-        self.serviceKey = serviceKey
-    }
-
-    func stationVerifiers(genesisHash: String) async throws -> RemoteStationVerifierSnapshot {
-        try await XCTUnwrap(station).stationVerifiers(genesisHash: genesisHash)
-    }
-
-    func managedServiceVerifiers(genesisHash: String, memberIDs: [String], expected: LogHead) async throws -> RemoteManagedServiceVerifierSnapshot {
-        let snapshot = try await stationVerifiers(genesisHash: genesisHash)
-        XCTAssertEqual(snapshot.head, expected)
-        XCTAssertEqual(memberIDs, ["service-test"])
-        return RemoteManagedServiceVerifierSnapshot(station: snapshot,
-            services: serviceKey.map { ["service-test": $0] } ?? [:], memberIDs: memberIDs)
-    }
-
-    private var reports: [String: [String]] = [:]
-    private(set) var reads: [String] = []
-    var discardOnRead = false
-    func discardReports() { discardOnRead = true }
-
-    func submitVerifierChallenge(genesisHash: String, challengeJSON: String, expected: LogHead) throws -> RemoteVerifierReportMailbox {
-        XCTAssertNil(reports[challengeJSON], "Approval must not reissue a nonce after confirmation")
-        reports[challengeJSON] = []
-        return RemoteVerifierReportMailbox(challengeJSON: challengeJSON, reports: [])
-    }
-    func verifierReports(genesisHash: String, challengeJSON: String, expected: LogHead) throws -> RemoteVerifierReportMailbox {
-        reads.append(challengeJSON)
-        return RemoteVerifierReportMailbox(challengeJSON: challengeJSON,
-            reports: discardOnRead ? [] : try XCTUnwrap(reports[challengeJSON]))
-    }
-    func verifierChallenges(genesisHash: String, signer: String, slot: String, expected: LogHead) throws -> [String] {
-        try reports.keys.filter {
-            let challenge = try parseVerifierReportChallenge(challengeJson: $0)
-            return challenge.signer == signer && challenge.slot == slot
-        }
-    }
-    func publishVerifierReport(genesisHash: String, challengeJSON: String, expected: LogHead, reportJSON: String) throws -> RemoteVerifierReportMailbox {
-        XCTAssertNotNil(reports[challengeJSON])
-        reports[challengeJSON] = [reportJSON]
-        return RemoteVerifierReportMailbox(challengeJSON: challengeJSON, reports: [reportJSON])
-    }
+/// A device check of `account-a` whose answers stay in memory, with no wait between two collections.
+@MainActor func memoryDeviceCheck(_ genesis: String) -> RemoteDeviceCheck {
+    var saved: Data?
+    return RemoteDeviceCheck(account: "account-a", genesis: genesis, read: { saved }, write: { saved = $0 }, wait: { _ in })
 }
 
 private final class RecoveryReportHTTPStub: URLProtocol {
@@ -95,8 +51,6 @@ private final class RecoveryMemoryCheckpoint: AstationRecoveryCheckpointStorage 
     var failAtEntryCount: Int?
     var failOnRemoval = false
     var failOnControlSignature = false
-    var failOnVerifierRoster = false
-    var failOnProcessRoster = false
     var writes = 0
     var readFailure = false
     func read() throws -> Data? {
@@ -106,18 +60,6 @@ private final class RecoveryMemoryCheckpoint: AstationRecoveryCheckpointStorage 
     func write(_ data: Data) throws {
         writes += 1
         bytes = data
-        if failOnProcessRoster,
-           let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-           saved["processRosters"] != nil {
-            failOnProcessRoster = false
-            throw RemoteRecoveryError.storageUncertain
-        }
-        if failOnVerifierRoster,
-           let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-           (saved["verifierRosters"] as? [String: Any])?.isEmpty == false {
-            failOnVerifierRoster = false
-            throw RemoteRecoveryError.storageUncertain
-        }
         if failOnControlSignature,
            let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
            let controls = saved["controlPublications"] as? [String: Data],
@@ -172,7 +114,7 @@ private final class RecoveryMemoryKeys: AstationRecoveryDataKeys {
     }
 }
 
-private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport {
+private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteDeviceCheck.Station {
     nonisolated let controlStationOrigin: String
     private var messagingEnrollment = false
     func setMessagingEnrollment(_ enabled: Bool) { messagingEnrollment = enabled }
@@ -227,8 +169,6 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var holdControlSync = false
     var controlSyncWaiter: CheckedContinuation<Void, Never>?
     var wrongSyncCorrelation = false
-    var verifierGeneration: UInt64 = 1
-    var verifierReplicas = ["a", "b"]
     var preparedRecovery: RemoteControlRecoveryPreparation?
     var recoveryReviewWaiter: CheckedContinuation<Void, Never>?
     var holdRecoveryReview = false
@@ -270,16 +210,37 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
         return preparedRecovery
     }
 
-    func setVerifierRoster(generation: UInt64, replicas: [String]) { verifierGeneration = generation; verifierReplicas = replicas }
-    private var verifierConnection: UInt64?
+    /// The challenges the device check left here, and the signed reports each one got.
+    private(set) var deviceChallenges: [String] = []
+    private var deviceReports: [String: [String]] = [:]
+    func submitVerifierChallenge(genesisHash: String, challengeJSON: String, expected: LogHead) throws -> RemoteVerifierReportMailbox {
+        XCTAssertEqual(log?.head(), expected)
+        deviceChallenges.append(challengeJSON)
+        return RemoteVerifierReportMailbox(challengeJSON: challengeJSON, reports: [])
+    }
+    func verifierReports(genesisHash: String, challengeJSON: String, expected: LogHead) throws -> RemoteVerifierReportMailbox {
+        RemoteVerifierReportMailbox(challengeJSON: challengeJSON, reports: deviceReports[challengeJSON] ?? [])
+    }
+    func verifierChallenges(genesisHash: String, signer: String, slot: String, expected: LogHead) throws -> [String] {
+        try deviceChallenges.filter {
+            let challenge = try parseVerifierReportChallenge(challengeJson: $0)
+            return challenge.signer == signer && challenge.slot == slot
+        }
+    }
+    func publishVerifierReport(genesisHash: String, challengeJSON: String, expected: LogHead, reportJSON: String) throws -> RemoteVerifierReportMailbox {
+        deviceReports[challengeJSON] = [reportJSON]
+        return RemoteVerifierReportMailbox(challengeJSON: challengeJSON, reports: [reportJSON])
+    }
+    /// The connection both servers confirm this list on, or nil while neither answers.
+    private var verifierConnection: UInt64? = 1
     func setVerifierConnection(_ value: UInt64?) { verifierConnection = value }
     func stationVerifiers(genesisHash: String) throws -> RemoteStationVerifierSnapshot {
         let log = try XCTUnwrap(log)
         XCTAssertEqual(genesisHash, log.genesisHash())
         let data = try JSONSerialization.data(withJSONObject: ["origin": controlStationOrigin,
-            "roster_generation": verifierGeneration, "account_id": account, "genesis_hash": genesisHash,
+            "roster_generation": 1, "account_id": account, "genesis_hash": genesisHash,
             "head": ["seq": log.head().seq, "hash": log.head().hash],
-            "replicas": verifierReplicas.map { id -> [String: Any] in
+            "replicas": ["a", "b"].map { id -> [String: Any] in
                 guard let verifierConnection else { return ["id": id] }
                 let inventory = verifierInventory()
                 return ["id": id, "connection_generation": verifierConnection, "authorization_ms_left": 30_000,
@@ -585,7 +546,10 @@ private final class RecoveryCoordinatorHarness {
     let keys = RecoveryMemoryKeys()
     let relay = RecoveryMemoryRelay()
     var authorBytes: [String: Data] = [:]
-    var verifierHistoryBytes: [String: Data] = [:]
+    /// What the device check remembers.
+    var deviceAnswers: Data?
+    /// Runs in place of the device check's waits.
+    var onDeviceWait: (() async throws -> Void)?
     var protectedJournal: ((MembershipLog, String) throws -> RemoteControlSigningJournal)?
     let identityStorage = TestAtemStorage()
     let identityCryptography = TestAtemCryptography()
@@ -603,12 +567,8 @@ private final class RecoveryCoordinatorHarness {
         hostSenderTestAccount: String? = nil,
         authorizeDelegatedControl: ((MembershipLog) throws -> Void)? = nil,
         controlRecoveryAuthority: RemoteControlRecoveryAuthorizing? = nil,
-        authorizeNewMembership: ((SignRequest, MembershipLog) throws -> Void)? = nil,
         additionalControlStations: ((MembershipLog) throws -> [String: RemoteControlStationTransport])? = nil,
         retainedControlTransport: ((String) throws -> RemoteControlStationTransport)? = nil,
-        confirmVerifierRoster: ((AstationRecoveryCoordinator.VerifierRosterReview) async -> Bool)? = nil,
-        confirmProcessRoster: (() async -> Bool)? = nil,
-        verifierTime: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         now: @escaping () -> HostClock = { AstationRecoveryCoordinator.clock() }) throws -> AstationRecoveryCoordinator {
         try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: identity,
             relayURL: relayURL, store: checkpointStore ?? store, transport: transport ?? relay, dataKeys: keys,
@@ -628,14 +588,45 @@ private final class RecoveryCoordinatorHarness {
                 return try RemoteControlSigningJournal(log: log, memberID: member, read: { self.authorBytes[member] },
                     persist: { self.authorBytes[member] = $0 })
             },
-            authorizeNewMembership: authorizeNewMembership, enrollmentTestStation: enrollmentTestStation, hostSenderTestAccount: hostSenderTestAccount,
+            enrollmentTestStation: enrollmentTestStation, hostSenderTestAccount: hostSenderTestAccount,
             additionalControlStations: additionalControlStations,
             retainedControlTransport: retainedControlTransport,
-            confirmVerifierRoster: confirmVerifierRoster, confirmProcessRoster: confirmProcessRoster,
-            verifierHistory: { [unowned self] log, origin, creating in
-                try RemoteMemberVerifierJournal(log: log, origin: origin, creating: creating,
-                    read: { self.verifierHistoryBytes[origin] }, persist: { self.verifierHistoryBytes[origin] = $0 })
-            }, verifierTime: verifierTime, now: now)
+            deviceCheck: { [unowned self] genesis in
+                RemoteDeviceCheck(account: "account-a", genesis: genesis, read: { self.deviceAnswers },
+                    write: { self.deviceAnswers = $0 }, wait: { _ in try await self.onDeviceWait?() })
+            }, now: now)
+    }
+
+    /// Each host of `hosts` says in a welcome that it can read what `verifier` lists.
+    func welcome(_ hosts: [String], to coordinator: AstationRecoveryCoordinator, verifier: VerifierInventory? = verifierInventory()) throws {
+        let log = try coordinator.custodyMembership()
+        for host in hosts {
+            coordinator.deviceCheck(for: log).remember(WelcomeInfo(principal: "member:manager-a", clientKind: "native",
+                permissions: ["control", "manage", "view"], revision: 9, features: [], accountId: "account-a", atemDeviceId: host,
+                hostTrustGen: try XCTUnwrap(log.host(hostId: host)).hostTrustGen, attachmentGen: "attachment",
+                controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 100_000, serverTime: 0,
+                head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifier,
+                displayName: nil, json: ""), in: log)
+        }
+    }
+
+    /// A build that reads fewer changes than this one.
+    static var olderVerifier: VerifierInventory {
+        VerifierInventory(version: verifierInventory().version - 1, actions: verifierInventory().actions)
+    }
+
+    /// `member`'s app answers every check left for it on the Station.
+    func answer(as member: String, with identity: AtemE2EIdentity) async throws {
+        let stored = await relay.log
+        let log = try XCTUnwrap(stored), origin = relay.controlStationOrigin
+        for challenge in try await relay.verifierChallenges(genesisHash: log.genesisHash(), signer: "member:" + member,
+            slot: RemoteDeviceCheck.slot, expected: log.head()) {
+            let report = try identity.verifierReport(log: log, anchor: RemoteVerifierReportAnchor(log: log), memberID: member,
+                challengeJSON: challenge, slot: RemoteDeviceCheck.slot, origin: origin,
+                wallMs: AstationRecoveryCoordinator.clock().wallMs, current: { true })
+            _ = try await relay.publishVerifierReport(genesisHash: log.genesisHash(), challengeJSON: challenge,
+                expected: log.head(), reportJSON: report)
+        }
     }
 }
 
@@ -717,416 +708,53 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(checked.signer, "member:manager-a")
     }
 
-    func testVerifierRosterAcceptanceIsProtectedDurableAndGrantsNoLiveSigningEvidence() async throws {
+    func testTheMacAnswersOtherDevicesChecksOnTheOneSlotAndRetriesOnlyUnconfirmedReports() async throws {
         let h = RecoveryCoordinatorHarness()
-        var confirmations = 0
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in confirmations += 1; return true })
-        _ = try await coordinator.setup()
-        let before = h.ownerRequests.count
-        let review = try await coordinator.prepareStationVerifierRoster(current: { true })
-        XCTAssertNil(try coordinator.acceptedStationVerifierRoster())
-        XCTAssertEqual(review.candidate.replicas, ["a", "b"])
-        try await coordinator.acceptStationVerifierRoster(review, current: { true })
-        XCTAssertEqual(confirmations, 1)
-        XCTAssertEqual(try coordinator.acceptedStationVerifierRoster(), review.candidate)
-        XCTAssertEqual(h.ownerRequests.count, before, "Roster acceptance must not repurpose a membership signing request")
-        let restarted = try h.coordinator()
-        XCTAssertEqual(try restarted.acceptedStationVerifierRoster(), review.candidate)
-    }
-
-    func testVerifierRosterDenyAndAccountChangeNeverSaveAcceptance() async throws {
-        for fault in ["deny", "account"] {
-            let h = RecoveryCoordinatorHarness()
-            var active = true
-            let coordinator = try h.coordinator(confirmVerifierRoster: { _ in
-                if fault == "account" { active = false }
-                return fault != "deny"
-            })
-            _ = try await coordinator.setup()
-            let review = try await coordinator.prepareStationVerifierRoster(current: { active })
-            do { try await coordinator.acceptStationVerifierRoster(review, current: { active }); XCTFail("accepted \(fault)") }
-            catch { }
-            XCTAssertNil(try coordinator.acceptedStationVerifierRoster())
+        let coordinator = try h.coordinator()
+        XCTAssertFalse(coordinator.answersDeviceChecks, "this Mac has no list yet")
+        try await coordinator.answerDeviceChecks(current: { true }) { _ in
+            XCTFail("a Mac with no list started a request"); throw AccountLoginError.changed
         }
-    }
-
-    func testProcessReviewPersistsAllSlotsAndCanBeRevisedAtANewerHead() async throws {
-        let h = RecoveryCoordinatorHarness(), process = verifierReportProcess()
-        let member = "manager-a", active = { true }
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        XCTAssertEqual(try coordinator.memberProcessReviews(), [.init(member: member, status: .needsReview)])
-        let review = try await coordinator.prepareProcessReview(member: member, current: active)
-        let lines = ["desktop " + process, "offline AQEBAQEBAQEBAQEBAQEBAQ"]
-        try await coordinator.acceptProcessReview(review, lines: lines, current: active)
-        let restarted = try h.coordinator(confirmProcessRoster: { true })
-        let log = try await restarted.hostSenderMembership()
-        XCTAssertEqual(try restarted.reviewedProcessSlots(member: member, log: log).map(\.slot), ["desktop", "offline"])
-        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: member, status: .reviewed(slots: 2))])
-        do { try await coordinator.acceptProcessReview(review, lines: lines, current: active); XCTFail("replayed review") } catch {}
-        let foreign = try h.coordinator(relayURL: "https://another.example")
-        XCTAssertThrowsError(try foreign.reviewedProcessSlots(member: member, log: log))
-        XCTAssertEqual(try foreign.memberProcessReviews(), [.init(member: member, status: .needsReview)])
-        _ = try await addSecondManager(harness: h)
-        let changed = try await restarted.hostSenderMembership()
-        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: member, status: .reviewed(slots: 2)),
-            .init(member: "manager-b", status: .needsReview)])
-        XCTAssertEqual(try restarted.reviewedProcessSlots(member: member, log: changed).map(\.slot), ["desktop", "offline"])
-        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: member, log: log), "only the committed list")
-        let next = try await restarted.prepareProcessReview(member: member, current: active)
-        XCTAssertEqual(next.previous?.lines, lines, "Keep offline slots visible while re-reviewing the newer head")
-        try await restarted.acceptProcessReview(next, lines: [lines[0]], current: active)
-        XCTAssertEqual(try restarted.reviewedProcessSlots(member: member, log: changed).count, 1)
-    }
-
-    /// Rewrites the saved roster of `member` at the configured Station, as an older build or a damaged store left it.
-    private func editSavedRoster(_ h: RecoveryCoordinatorHarness, member: String,
-                                 _ edit: (inout [String: Any], inout [String: Any]) throws -> Void) throws {
-        var saved = try checkpoint(h.store)
-        var rosters = try XCTUnwrap(saved["processRosters"] as? [String: [String: [String: Any]]])
-        var roster = try XCTUnwrap(rosters["https://configured.example"]?[member])
-        try edit(&saved, &roster)
-        rosters["https://configured.example"]?[member] = roster
-        saved["processRosters"] = rosters
-        h.store.bytes = try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0)
-    }
-
-    private func reviewProcesses(_ coordinator: AstationRecoveryCoordinator, member: String, lines: [String]) async throws {
-        let review = try await coordinator.prepareProcessReview(member: member, current: { true })
-        try await coordinator.acceptProcessReview(review, lines: lines, current: { true })
-    }
-
-    func testAnUntouchedMemberKeepsItsReviewAcrossUnrelatedListChanges() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
-        let reviewedAt = try await coordinator.hostSenderMembership().head()
-        XCTAssertEqual(try checkpoint(h.store)["version"] as? Int, 16, "older readers must refuse a roster digest")
-        // Another member arrives and leaves, and a host is added: none of it is manager-a's entry.
-        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
-        try await append(["action": "remove", "device_id": "phone-c"], harness: h)
-        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-b")
-        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-        _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        let restarted = try h.coordinator(confirmProcessRoster: { true })
-        let log = try await restarted.hostSenderMembership()
-        XCTAssertGreaterThan(log.head().seq, reviewedAt.seq + 2)
-        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1))])
-        XCTAssertEqual(try restarted.reviewedProcessSlots(member: "manager-a", log: log).map(\.slot), ["truck"])
-        XCTAssertEqual(restarted.localVerifierOrigins, [restarted.relayURL])
-    }
-
-    func testAChangeToAMembersRolesOrKeysNeedsAReview() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        _ = try await addSecondManager(harness: h)
-        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
-        try await reviewProcesses(coordinator, member: "manager-b", lines: ["phone AQEBAQEBAQEBAQEBAQEBAQ"])
-        try await append(["action": "set_roles", "device_id": "manager-b", "roles": ["control", "view"]], harness: h)
-        let log = try await coordinator.hostSenderMembership()
-        XCTAssertEqual(try coordinator.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1)),
-            .init(member: "manager-b", status: .previousRevision)])
-        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-b", log: log)) {
-            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
-        }
-
-        // Keys can't change under a device ID through the list, so model a review taken while manager-a had other keys.
-        var member = try XCTUnwrap(log.member(deviceId: "manager-a"))
-        let digest = try XCTUnwrap(AstationProcessRoster.memberDigest(member))
-        let changes: [(inout MemberInfo) -> Void] = [
-            { $0.authKey = PublicKeyData(alg: .p256, raw: Data(repeating: 7, count: 65)) },
-            { $0.encKey = PublicKeyData(alg: .x25519, raw: Data(repeating: 7, count: 32)) }, { $0.encKey = nil },
-            { $0.roles = ["view"] }, { $0.kind = "service" }, { $0.expiresAt = 1 }, { $0.scopeJson = "{}" },
-            { $0.pendingEntryHash = String(repeating: "d", count: 64) }, { $0.memberJson += " " }]
-        for change in changes {
-            var other = member
-            change(&other)
-            XCTAssertNotEqual(AstationProcessRoster.memberDigest(other), digest)
-        }
-        member.status = .removed
-        XCTAssertNil(AstationProcessRoster.memberDigest(member))
-        member.status = .active
-        member.authKey = PublicKeyData(alg: .p256, raw: Data(repeating: 7, count: 65))
-        let earlierKeys = try XCTUnwrap(AstationProcessRoster.memberDigest(member))
-        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
-        try editSavedRoster(h, member: "manager-a") { _, roster in roster["memberDigest"] = earlierKeys }
-        let restarted = try h.coordinator()
-        let changed = try await restarted.hostSenderMembership()
-        XCTAssertEqual(try restarted.memberProcessReviews().first?.status, .previousRevision)
-        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: "manager-a", log: changed))
-        XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
-    }
-
-    /// A roster whose review head isn't on this checkpoint's chain means the checkpoint is damaged, as for a roster
-    /// at the current revision with another hash. It never counts, and the review lists refuse it rather than offer a review.
-    func testARosterFromAnotherChainIsRejected() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
-        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
-        try editSavedRoster(h, member: "manager-a") { _, roster in roster["headHash"] = String(repeating: "c", count: 64) }
-        let restarted = try h.coordinator(confirmProcessRoster: { true })
-        let log = try await restarted.hostSenderMembership()
-        XCTAssertThrowsError(try restarted.memberProcessReviews()) {
-            XCTAssertEqual($0 as? RemoteRecoveryError, .invalidCheckpoint)
-        }
-        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: "manager-a", log: log)) {
-            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
-        }
-        XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
-        do { _ = try await restarted.prepareProcessReview(member: "manager-a", current: { true }); XCTFail("reviewed over a foreign roster") }
-        catch { XCTAssertEqual(error as? RemoteRecoveryError, .invalidCheckpoint) }
-    }
-
-    func testARemovedMembersRosterDoesNotCount() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
-        try await reviewProcesses(coordinator, member: "phone-c", lines: ["phone AQEBAQEBAQEBAQEBAQEBAQ"])
-        try await append(["action": "remove", "device_id": "phone-c"], harness: h)
-        let log = try await coordinator.hostSenderMembership()
-        XCTAssertEqual(try coordinator.memberProcessReviews(), [.init(member: "manager-a", status: .needsReview)])
-        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "phone-c", log: log)) {
-            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
-        }
-    }
-
-    func testARosterSavedWithoutADigestCountsOnlyAtItsExactHead() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
-        let reviewed = try await coordinator.hostSenderMembership()
-        try editSavedRoster(h, member: "manager-a") { saved, roster in saved["version"] = 15; roster["memberDigest"] = nil }
-        let earlier = try h.coordinator()
-        XCTAssertEqual(try earlier.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1))])
-        XCTAssertEqual(try earlier.reviewedProcessSlots(member: "manager-a", log: reviewed).count, 1)
-        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
-        let log = try await earlier.hostSenderMembership()
-        XCTAssertEqual(try earlier.memberProcessReviews().first, .init(member: "manager-a", status: .previousRevision))
-        XCTAssertThrowsError(try earlier.reviewedProcessSlots(member: "manager-a", log: log))
-        XCTAssertTrue(earlier.localVerifierOrigins.isEmpty)
-
-        // A digest under an older version is a checkpoint an older reader could have rewritten.
-        let digest = try XCTUnwrap(AstationProcessRoster.memberDigest(XCTUnwrap(log.member(deviceId: "manager-a"))))
-        try editSavedRoster(h, member: "manager-a") { saved, roster in saved["version"] = 15; roster["memberDigest"] = digest }
-        XCTAssertThrowsError(try h.coordinator()) { XCTAssertEqual($0 as? RemoteRecoveryError, .invalidCheckpoint) }
-    }
-
-    func testMacCollectsSignedReportsAcrossReviewedSlotsAndRefusesMissingHistory() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        _ = try await addSecondManager(harness: h)
-        let station = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(station, current: { true })
-        let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-        try await coordinator.acceptProcessReview(review, lines: ["offline AQEBAQEBAQEBAQEBAQEBAQ",
-            "truck " + verifierReportProcess()], current: { true })
-        let peerOrigin = "https://second.example"
-        let peer = RecoveryMemoryRelay(stationOrigin: peerOrigin)
-        await peer.replaceLog(try await coordinator.hostSenderMembership())
-        let peerManager = try h.coordinator(relayURL: peerOrigin, transport: peer,
-            confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
-        let peerServers = try await peerManager.prepareStationVerifierRoster(current: { true })
-        try await peerManager.acceptStationVerifierRoster(peerServers, current: { true })
-        let peerReview = try await peerManager.prepareProcessReview(member: coordinator.managerID, current: { true })
-        try await peerManager.acceptProcessReview(peerReview, lines: ["truck " + verifierReportProcess()], current: { true })
-        let restarted = try h.coordinator()
-        let log = try await restarted.hostSenderMembership()
-        let origin = restarted.relayURL, member = restarted.managerID, identity = h.identity
-        let anchor = try RemoteVerifierReportAnchor(log: log)
-        let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryReportHTTPStub.self]
-        var issued: [String: String] = [:]
-        var reads = 0
-        var rosterGeneration = 1
-        let inventory = verifierInventory()
-        RecoveryReportHTTPStub.lock.withLock {
-            RecoveryReportHTTPStub.response = { request, data in
-                let requestOrigin = "https://" + (try XCTUnwrap(request.url?.host))
-                XCTAssertTrue([origin, peerOrigin].contains(requestOrigin))
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + (requestOrigin == origin ? "selected-token" : "peer-token"))
-                if request.url?.lastPathComponent == "verifiers" {
-                    XCTAssertEqual(request.httpMethod, "GET")
-                    let rows: [[String: Any]] = [
-                        ["id": "a", "connection_generation": 2, "authorization_ms_left": 30_000,
-                         "verifier": ["version": inventory.version, "actions": inventory.actions]],
-                        ["id": "b", "connection_generation": 1]]
-                    return try JSONSerialization.data(withJSONObject: ["origin": requestOrigin, "account_id": log.accountId(),
-                        "genesis_hash": log.genesisHash(), "roster_generation": rosterGeneration, "head": head, "replicas": rows])
-                }
-                let nonce: String
-                if request.httpMethod == "POST" {
-                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-                    XCTAssertEqual(body["expected"] as? NSDictionary, head as NSDictionary)
-                    let bytes = try JSONSerialization.data(withJSONObject: XCTUnwrap(body["challenge"]))
-                    let json = String(decoding: bytes, as: UTF8.self)
-                    nonce = try parseVerifierReportChallenge(challengeJson: json).nonce
-                    issued[nonce] = json
-                } else {
-                    XCTAssertEqual(request.httpMethod, "GET")
-                    nonce = try XCTUnwrap(request.url?.lastPathComponent)
-                    reads += 1
-                }
-                let json = try XCTUnwrap(issued[nonce])
-                let challenge = try parseVerifierReportChallenge(challengeJson: json)
-                var reports: [Any] = []
-                XCTAssertEqual(challenge.origin, requestOrigin)
-                if request.httpMethod == "GET", challenge.slot == "truck", requestOrigin == origin {
-                    let report = try identity.verifierReport(log: log, anchor: anchor, memberID: member,
-                        challengeJSON: json, slot: challenge.slot, origin: origin,
-                        wallMs: AstationRecoveryCoordinator.clock().wallMs, current: { true })
-                    reports.append(try JSONSerialization.jsonObject(with: Data(report.utf8)))
-                }
-                return try JSONSerialization.data(withJSONObject: ["challenge": JSONSerialization.jsonObject(with: Data(json.utf8)),
-                    "expected": head, "reports": reports] as [String: Any])
-            }
-        }
-        defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
-        var activeAccount = true
-        func check(wait: @escaping @Sendable () async throws -> Void = {}) async throws -> AstationRecoveryCoordinator.ProcessCheck {
-            try await restarted.checkMemberProcesses(current: { activeAccount }, transport: { target, active in
-                try RemoteRecoveryHTTP(relayURL: target, configuration: config) {
-                    guard await active() else { throw AccountLoginError.changed }
-                    return target == origin ? "selected-token" : "peer-token"
-                }
-            }, waitForReport: wait, progress: { _, _, _ in })
-        }
-        let result = try await check()
-        XCTAssertEqual(issued.count, 3)
-        XCTAssertEqual(reads, 1 + 2 * AstationRecoveryCoordinator.processReportReads, "only silent slots are read again")
-        XCTAssertEqual(result.stations.map(\.origin), [origin, peerOrigin])
-        let first = try XCTUnwrap(result.stations.first { $0.origin == origin })
-        let second = try XCTUnwrap(result.stations.first { $0.origin == peerOrigin })
-        XCTAssertEqual(first.slots, 2)
-        XCTAssertEqual(first.unanswered.map(\.slot), ["offline"])
-        XCTAssertEqual(first.pendingMembers, ["manager-b"])
-        XCTAssertEqual(first.serverCount, 2)
-        XCTAssertEqual(first.unconfirmedServers, ["b"])
-        XCTAssertEqual(second.slots, 1)
-        XCTAssertEqual(second.unanswered.map(\.slot), ["truck"])
-        XCTAssertEqual(second.pendingMembers, [])
-        XCTAssertEqual(second.serverCount, 2)
-        XCTAssertEqual(second.unconfirmedServers, ["b"])
-        rosterGeneration = 2
-        do { _ = try await check(); XCTFail("unreviewed server roster accepted") }
-        catch RemoteVerifierGateError.staleMembership {}
-        XCTAssertEqual(issued.count, 3, "validate the reviewed server list before creating challenges")
-        rosterGeneration = 1
-        do {
-            _ = try await check { await MainActor.run { activeAccount = false } }
-            XCTFail("signed-out check returned a result")
-        } catch {}
-        XCTAssertEqual(reads, 1 + 2 * AstationRecoveryCoordinator.processReportReads, "a retired inspection cannot read the mailbox")
-        activeAccount = true
-        let requestsBeforeStorageLoss = issued.count
-        h.verifierHistoryBytes.removeValue(forKey: origin)
-        do { _ = try await check(); XCTFail("a missing journal was recreated") }
-        catch RemoteVerifierGateError.invalidInventory {}
-        XCTAssertEqual(issued.count, requestsBeforeStorageLoss)
-        XCTAssertNil(h.verifierHistoryBytes[origin])
-    }
-
-    func testLiveServerCheckWorksBeforeProcessReviewAndDropsRepliesAfterAccountChange() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true })
-        _ = try await coordinator.setup()
-        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
-        let request = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-        _ = try await coordinator.commitHost(request: request, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
-            current: { true })
-        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-        let log = try await coordinator.hostSenderMembership()
-        let origin = coordinator.relayURL
-        let body = try JSONSerialization.data(withJSONObject: ["origin": origin, "account_id": log.accountId(),
-            "genesis_hash": log.genesisHash(), "roster_generation": 1, "replicas": [["id": "a"], ["id": "b"]],
-            "head": ["seq": log.head().seq, "hash": log.head().hash]])
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryReportHTTPStub.self]
-        RecoveryReportHTTPStub.lock.withLock {
-            RecoveryReportHTTPStub.response = { request, _ in
-                XCTAssertEqual(request.url?.lastPathComponent, "verifiers")
-                return body
-            }
-        }
-        defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
-        var selected = true
-        func check(switchAccount: Bool) async throws -> AstationRecoveryCoordinator.ProcessCheck {
-            try await coordinator.checkMemberProcesses(current: { selected }, transport: { target, _ in
-                try RemoteRecoveryHTTP(relayURL: target, configuration: config) {
-                    if switchAccount { await MainActor.run { selected = false } }
-                    return "test-token"
-                }
-            }, progress: { _, _, _ in })
-        }
-        let result = try await check(switchAccount: false)
-        let station = try XCTUnwrap(result.stations.first)
-        XCTAssertEqual(station.unconfirmedServers, ["a", "b"])
-        XCTAssertEqual(result.hostCount, 1)
-        XCTAssertEqual(result.unconfirmedHosts, ["host-a"])
-        XCTAssertEqual(station.pendingMembers, [coordinator.managerID])
-        XCTAssertEqual(station.slots, 0)
-        XCTAssertTrue(h.verifierHistoryBytes.isEmpty)
-        do { _ = try await check(switchAccount: true); XCTFail("accepted a response for the previous account") }
-        catch RemoteVerifierGateError.staleConnection {}
-    }
-
-    func testReviewedMacAnswersStationInboxAndRetriesOnlyUnconfirmedReports() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
         _ = try await coordinator.setup()
         let origin = coordinator.relayURL, member = coordinator.managerID
-        let log = try await coordinator.hostSenderMembership()
-        let review = try await coordinator.prepareProcessReview(member: member, current: { true })
-        try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
-        // Model restarting under a new SDK process. The independently saved slot
-        // still identifies this installation; the old expected process cannot sign.
-        let bytes = try XCTUnwrap(h.store.bytes)
-        var checkpoint = try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any])
-        var rosters = try XCTUnwrap(checkpoint["processRosters"] as? [String: [String: [String: Any]]])
-        rosters[origin]?[member]?["lines"] = ["truck AQEBAQEBAQEBAQEBAQEBAQ"]
-        checkpoint["processRosters"] = rosters
-        h.store.bytes = try PropertyListSerialization.data(fromPropertyList: checkpoint, format: .binary, options: 0)
-        let localReview = try h.coordinator(relayURL: origin).memberProcessReviews()
-        XCTAssertEqual(localReview.first(where: { $0.member == member })?.status, .localProcessChanged)
-        let restarted = try h.coordinator(relayURL: "https://elsewhere.example")
-        XCTAssertEqual(restarted.localVerifierOrigins, [origin])
-        XCTAssertFalse(restarted.delegatedControlsAvailable)
+        XCTAssertTrue(coordinator.answersDeviceChecks)
+        XCTAssertFalse(coordinator.delegatedControlsAvailable)
+        let other = try await addSecondManager(harness: h)
+        _ = try await coordinator.hostSenderMembership()
 
-        let wall = AstationRecoveryCoordinator.clock().wallMs
-        let challenge = try verifierReportChallenge(signer: "member:" + member, slot: "truck",
-            origin: origin, connection: 1, issuedAt: wall, expiresAt: wall + 30_000)
-        let challengeObject = try JSONSerialization.jsonObject(with: Data(challenge.utf8))
-        let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
-        var reads = 0, posts = 0
+        var log = try coordinator.custodyMembership(), challenge = "", reads = 0, posts = 0
+        func ask() async throws {
+            let stored = await h.relay.log
+            log = try XCTUnwrap(stored)
+            let wall = AstationRecoveryCoordinator.clock().wallMs
+            challenge = try verifierReportChallenge(signer: "member:" + member, slot: RemoteDeviceCheck.slot,
+                origin: origin, connection: 1, issuedAt: wall, expiresAt: wall + 30_000)
+        }
+        try await ask()
         RecoveryReportHTTPStub.lock.withLock {
             RecoveryReportHTTPStub.response = { request, bytes in
                 let input = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer verifier-test")
+                let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
+                let asked = try JSONSerialization.jsonObject(with: Data(challenge.utf8))
                 if request.url?.lastPathComponent == "verifier-requests" {
                     reads += 1
-                    XCTAssertEqual(input["signer"] as? String, "member:" + member)
-                    XCTAssertEqual(input["slot"] as? String, "truck")
                     XCTAssertEqual(input["expected"] as? NSDictionary, head as NSDictionary)
-                    return try JSONSerialization.data(withJSONObject: ["challenges": [challengeObject]])
+                    XCTAssertEqual(input["signer"] as? String, "member:" + member)
+                    XCTAssertEqual(input["slot"] as? String, "app")
+                    return try JSONSerialization.data(withJSONObject: ["challenges": [asked]])
                 }
                 posts += 1
                 var report = try XCTUnwrap(input["report"] as? [String: Any])
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: report), as: UTF8.self)
-                let checked = try verifyVerifierReport(log: log, reportJson: json, expectedChallengeJson: challenge, nowMs: wall)
+                let checked = try verifyVerifierReport(log: log, reportJson: json, expectedChallengeJson: challenge,
+                    nowMs: AstationRecoveryCoordinator.clock().wallMs)
                 XCTAssertTrue(checked.atHead)
                 XCTAssertEqual(checked.process, verifierReportProcess())
                 XCTAssertEqual(checked.inventory, verifierInventory())
                 // A real signed body paired with a corrupted signature is not a receipt.
                 if posts == 1 { report["sig"] = "AA" }
-                return try JSONSerialization.data(withJSONObject: ["challenge": challengeObject, "expected": head,
+                return try JSONSerialization.data(withJSONObject: ["challenge": asked, "expected": head,
                     "reports": [report]] as [String: Any])
             }
         }
@@ -1134,7 +762,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryReportHTTPStub.self]
         func poll() async throws {
-            try await restarted.answerVerifierChallenges(at: origin, current: { true }) { active in
+            try await coordinator.answerDeviceChecks(current: { true }) { active in
                 try RemoteRecoveryHTTP(relayURL: origin, configuration: config, accessToken: {
                     guard await active() else { throw AccountLoginError.changed }
                     return "verifier-test"
@@ -1147,99 +775,30 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await poll()
         XCTAssertEqual(reads, 3)
         XCTAssertEqual(posts, 2)
-        XCTAssertEqual(h.ownerRequests.count, prompts)
         XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
-        let other = try await addSecondManager(harness: h)
-        _ = try await restarted.hostSenderMembership()
-        XCTAssertEqual(restarted.localVerifierOrigins, [origin], "another member's change keeps this Mac's review")
-        try await append(["action": "set_roles", "device_id": member, "roles": ["manage", "view"]],
-            harness: h, signer: "manager-b", identity: other)
-        _ = try await restarted.hostSenderMembership()
-        XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
-        try await restarted.answerVerifierChallenges(at: origin, current: { true }) { _ in
-            XCTFail("stale roster started a request"); throw AccountLoginError.changed
-        }
-    }
 
-    func testMacWithoutManagerRoleAnswersUnderThePlatformSlot() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        let origin = coordinator.relayURL, member = coordinator.managerID
-        XCTAssertNil(coordinator.platformVerifierLine)
-        let other = try await addSecondManager(harness: h)
+        // A Mac that doesn't manage the account is one of its devices all the same.
         try await append(["action": "set_roles", "device_id": member, "roles": ["control", "view"]],
             harness: h, signer: "manager-b", identity: other)
-        // The manager-only load still refreshes the list before it refuses.
         do { _ = try await coordinator.hostSenderMembership(); XCTFail("a demoted Mac loaded manager controls") }
         catch RemoteRecoveryError.requiresReview {}
-        let stored = await h.relay.log
-        let log = try XCTUnwrap(stored)
-        XCTAssertEqual(coordinator.platformVerifierLine, "mac " + verifierReportProcess())
-        XCTAssertEqual(coordinator.localVerifierOrigins, [origin])
-
-        let wall = AstationRecoveryCoordinator.clock().wallMs
-        let challenge = try verifierReportChallenge(signer: "member:" + member, slot: "mac",
-            origin: origin, connection: 1, issuedAt: wall, expiresAt: wall + 30_000)
-        let challengeObject = try JSONSerialization.jsonObject(with: Data(challenge.utf8))
-        let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
-        var reads = 0, posts = 0
-        RecoveryReportHTTPStub.lock.withLock {
-            RecoveryReportHTTPStub.response = { request, bytes in
-                let input = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-                if request.url?.lastPathComponent == "verifier-requests" {
-                    reads += 1
-                    XCTAssertEqual(input["signer"] as? String, "member:" + member)
-                    XCTAssertEqual(input["slot"] as? String, "mac")
-                    XCTAssertEqual(input["expected"] as? NSDictionary, head as NSDictionary)
-                    return try JSONSerialization.data(withJSONObject: ["challenges": [challengeObject]])
-                }
-                posts += 1
-                let report = try XCTUnwrap(input["report"] as? [String: Any])
-                let json = String(decoding: try JSONSerialization.data(withJSONObject: report), as: UTF8.self)
-                let checked = try verifyVerifierReport(log: log, reportJson: json, expectedChallengeJson: challenge, nowMs: wall)
-                XCTAssertTrue(checked.atHead)
-                XCTAssertEqual(checked.process, verifierReportProcess())
-                return try JSONSerialization.data(withJSONObject: ["challenge": challengeObject, "expected": head,
-                    "reports": [report]] as [String: Any])
-            }
-        }
-        defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryReportHTTPStub.self]
-        let prompts = h.ownerRequests.count
-        try await coordinator.answerVerifierChallenges(at: origin, current: { true }) { active in
-            try RemoteRecoveryHTTP(relayURL: origin, configuration: config, accessToken: {
-                guard await active() else { throw AccountLoginError.changed }
-                return "verifier-test"
-            })
-        }
-        XCTAssertEqual(reads, 1)
-        XCTAssertEqual(posts, 1)
+        try await ask()
+        try await poll()
+        XCTAssertEqual(posts, 3)
         XCTAssertEqual(h.ownerRequests.count, prompts, "answering never asks the owner")
-        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 1)
 
-        // Restored to manager, it reviews itself again before it answers.
-        try await append(["action": "set_roles", "device_id": member, "roles": ["control", "manage", "view"]],
-            harness: h, signer: "manager-b", identity: other)
-        _ = try await coordinator.hostSenderMembership()
-        XCTAssertNil(coordinator.platformVerifierLine)
-        XCTAssertTrue(coordinator.localVerifierOrigins.isEmpty)
-        try await coordinator.answerVerifierChallenges(at: origin, current: { true }) { _ in
-            XCTFail("an unreviewed manager requested a token"); throw AccountLoginError.changed
-        }
+        // Once it is off the list it answers nothing.
+        try await append(["action": "remove", "device_id": member], harness: h, signer: "manager-b", identity: other)
+        do { _ = try await coordinator.hostSenderMembership(); XCTFail("a removed Mac loaded manager controls") } catch {}
+        XCTAssertFalse(coordinator.answersDeviceChecks)
+        try await poll()
+        XCTAssertEqual(posts, 3)
     }
 
-    func testLocalVerifierNeedsAReviewedSlotAndCurrentContextThroughTokenAcquisition() async throws {
+    func testAnsweringADeviceCheckStopsWhenTheAccountChangesWhileItGetsItsToken() async throws {
         let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        let coordinator = try h.coordinator()
         _ = try await coordinator.setup()
-        XCTAssertTrue(coordinator.localVerifierOrigins.isEmpty)
-        try await coordinator.answerVerifierChallenges(at: coordinator.relayURL, current: { true }) { _ in
-            XCTFail("unreviewed Mac requested a token"); throw AccountLoginError.changed
-        }
-        let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-        try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
         var signedIn = true
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryReportHTTPStub.self]
@@ -1248,7 +807,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
         do {
-            try await coordinator.answerVerifierChallenges(at: coordinator.relayURL, current: { signedIn }) { active in
+            try await coordinator.answerDeviceChecks(current: { signedIn }) { active in
                 try RemoteRecoveryHTTP(relayURL: coordinator.relayURL, configuration: config, accessToken: {
                     await MainActor.run { signedIn = false }
                     guard await active() else { throw AccountLoginError.changed }
@@ -1260,185 +819,52 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 0)
     }
 
-    func testProtectedProcessReviewAcknowledgesOnlyEvidenceShownBeforeConsent() async throws {
-        let h = RecoveryCoordinatorHarness()
-        var duringConfirmation: () -> Void = {}
-        let coordinator = try h.coordinator(confirmProcessRoster: { duringConfirmation(); return true })
+    /// The background round asks the other devices it has no answer from, and nothing is signed or asked of the owner.
+    func testTheBackgroundRoundAsksOnlyTheDevicesItHasNoAnswerFrom() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        try await coordinator.askSilentDevices(current: { true })
         _ = try await coordinator.setup()
-        let member = coordinator.managerID, origin = coordinator.relayURL
-        let log = try await coordinator.hostSenderMembership()
-        let line = "truck " + verifierReportProcess()
-        let first = try await coordinator.prepareProcessReview(member: member, current: { true })
-        try await coordinator.acceptProcessReview(first, lines: [line], current: { true })
+        let other = try await addSecondManager(harness: h)
+        _ = try await coordinator.hostSenderMembership()
+        let prompts = h.ownerRequests.count, signs = h.identityCryptography.signingCalls
 
-        // A deployed v1 journal retains a block without recording the process IDs.
-        func legacyJournal(slots: [String]) throws -> Data {
-            try JSONSerialization.data(withJSONObject: [
-                "v": 1, "account": log.accountId(), "genesis": log.genesisHash(), "origin": origin,
-                "rows": slots.map { ["member": member, "slot": $0, "conflicted": true] }
-            ])
-        }
-        h.verifierHistoryBytes[origin] = try legacyJournal(slots: ["truck"])
-        let changed = try await coordinator.prepareProcessReview(member: member, current: { true })
-        XCTAssertEqual(changed.incidents["truck"]?.legacy, true)
-        let newer = try legacyJournal(slots: ["truck", "other"])
-        duringConfirmation = { h.verifierHistoryBytes[origin] = newer }
-        do {
-            try await coordinator.acceptProcessReview(changed, lines: [line], current: { true })
-            XCTFail("A changed incident list requires another protected review")
-        } catch {
-            XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .incidentsChanged)
-        }
-        XCTAssertNil(try coordinator.reviewedProcessSlots(member: member, log: log).first?.reviewedIncident)
+        // The other device is asleep, so the next round asks it again.
+        try await coordinator.askSilentDevices(current: { true })
+        var challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges.count, 1)
+        let asked = try parseVerifierReportChallenge(challengeJson: XCTUnwrap(challenges.first))
+        XCTAssertEqual(asked.signer, "member:manager-b")
+        XCTAssertEqual(asked.slot, "app")
+        XCTAssertEqual(asked.origin, coordinator.relayURL)
+        XCTAssertNil(h.deviceAnswers)
+        defer { h.onDeviceWait = nil }
+        h.onDeviceWait = { try await h.answer(as: "manager-b", with: other) }
+        try await coordinator.askSilentDevices(current: { true })
+        XCTAssertNotNil(h.deviceAnswers)
+        // Its answer is kept, also by the next launch.
+        try await coordinator.askSilentDevices(current: { true })
+        try await h.coordinator().askSilentDevices(current: { true })
+        challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges.count, 2)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
 
-        duringConfirmation = {}
-        let reviewed = try await coordinator.prepareProcessReview(member: member, current: { true })
-        XCTAssertEqual(Set(reviewed.incidents.keys), ["truck", "other"])
-        try await coordinator.acceptProcessReview(reviewed, lines: [line], current: { true })
-        let restored = try h.coordinator()
-        let stored = try restored.reviewedProcessSlots(member: member, log: log)
-        XCTAssertEqual(stored.map(\.slot), ["truck"])
-        XCTAssertEqual(stored.first?.reviewedIncident, try XCTUnwrap(reviewed.incidents["truck"]?.marker))
-        XCTAssertEqual(h.verifierHistoryBytes[origin], newer)
+        // A Mac that doesn't manage the account signs no change, so it asks nobody.
+        h.deviceAnswers = nil
+        try await append(["action": "set_roles", "device_id": coordinator.managerID, "roles": ["control", "view"]],
+            harness: h, signer: "manager-b", identity: other)
+        do { _ = try await coordinator.hostSenderMembership(); XCTFail("a demoted Mac loaded manager controls") }
+        catch RemoteRecoveryError.requiresReview {}
+        do { try await coordinator.askSilentDevices(current: { true }) } catch RemoteRecoveryError.requiresReview {}
+        challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges.count, 2)
     }
 
-    func testProcessReviewRefusesInvalidRowsBeforeConfirmation() async throws {
-        let h = RecoveryCoordinatorHarness(), process = verifierReportProcess()
-        let coordinator = try h.coordinator(confirmProcessRoster: { XCTFail("confirmed an invalid candidate"); return true })
-        _ = try await coordinator.setup()
-        for lines in [[], ["a " + process, "a " + process], ["invalid/slot " + process], ["a malformed"], ["b " + process, "a " + process]] {
-            let review = try await coordinator.prepareProcessReview(member: "manager-a", current: { true })
-            do { try await coordinator.acceptProcessReview(review, lines: lines, current: { true }); XCTFail("accepted invalid candidate") } catch {}
-        }
-        let log = try await coordinator.hostSenderMembership()
-        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-a", log: log))
-    }
-
-    func testRecoveryProcessExportKeepsAnOfflineAndReplacedProcessAcrossRestartAndSavePanel() async throws {
-        _ = NSApplication.shared
-        let h = RecoveryCoordinatorHarness(), (_, plan) = try await preparedRecoverySource(h)
-        let writer = try h.coordinator(confirmProcessRoster: { true })
-        let local = verifierReportProcess(), other = "AQEBAQEBAQEBAQEBAQEBAQ", member = "manager-a"
-        for lines in [["desktop " + local, "offline " + other], ["desktop " + other]] {
-            let review = try await writer.prepareProcessReview(member: member, current: { true })
-            try await writer.acceptProcessReview(review, lines: lines, current: { true })
-        }
-        let origin = plan.context.stationOrigin
-        let log = try await writer.hostSenderMembership()
-        // The export must include a conflict retained by an older app, even for a removed slot.
-        h.verifierHistoryBytes[origin] = try JSONSerialization.data(withJSONObject: [
-            "v": 1, "account": log.accountId(), "genesis": log.genesisHash(), "origin": origin,
-            "rows": [["member": member, "slot": "offline", "conflicted": true]]
-        ])
-        let restarted = try h.coordinator(confirmProcessRoster: { true })
-        let panel = RecoveryCopySavePanel(), url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        panel.destination = url
-        defer { try? FileManager.default.removeItem(at: url) }
-        let controller = ControlRecoveryWindowController(stationOrigin: plan.context.stationOrigin, loadAccess: {
-            .init(coordinator: restarted, current: { true }, canSign: { true })
-        }, makeSavePanel: { panel })
-        showRecovery(controller)
-        defer { controller.close() }
-        let save = try recoveryButton("Save Reviewed Processes...", window: controller.window)
-        XCTAssertFalse(save.isEnabled)
-        try clickRecovery(recoveryButton("Load Station Review", window: controller.window))
-        try await waitForRecoveryUI { save.isEnabled }
-        try clickRecovery(save)
-        try XCTUnwrap(panel.reply)(.OK)
-        try await waitForRecoveryUI { FileManager.default.fileExists(atPath: url.path) }
-        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let object = try XCTUnwrap(file["roster"] as? [String: Any])
-        XCTAssertEqual(file["manager"] as? String, member)
-        let raw = try restarted.exportAuthorRoster(plan, current: { true })
-        let input = encodeFields(fields: [Data("astation-recovery-process-export-v1".utf8),
-            Data(member.utf8), Data(SHA256.hash(data: Data(raw.utf8)))])
-        let encoded = try XCTUnwrap(file["signature"] as? String)
-        let signature = try XCTUnwrap(Data(base64Encoded: encoded.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/") + "=="))
-        let key = try P256.Signing.PublicKey(x963Representation: XCTUnwrap(log.member(deviceId: member)).authKey.raw)
-        XCTAssertTrue(key.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signature), for: input))
-        let rows = try XCTUnwrap(object["slots"] as? [[String: Any]])
-        XCTAssertEqual(rows.compactMap { $0["slot"] as? String }, ["desktop", "desktop", "offline"])
-        XCTAssertEqual(rows.compactMap { $0["process"] as? String }, [other, local, other])
-        XCTAssertEqual(rows.compactMap { $0["selected"] as? Bool }, [true, false, false])
-        XCTAssertEqual(object["conflicted_slots"] as? [[String: String]], [["member": member, "slot": "offline"]])
-        XCTAssertEqual(object["evidence_hash"] as? String, plan.context.evidenceHash)
-        XCTAssertEqual(object["reconstruction_hash"] as? String, plan.reconstructionHash)
-        XCTAssertFalse(restarted.controlRecoveryAvailable)
-        XCTAssertThrowsError(try restarted.exportAuthorRoster(plan, current: { false }))
-        let foreign = try h.coordinator(relayURL: "https://another.example")
-        XCTAssertThrowsError(try foreign.exportAuthorRoster(plan, current: { true }))
-        let pinned = h.verifierHistoryBytes.removeValue(forKey: origin)
-        XCTAssertThrowsError(try restarted.exportAuthorRoster(plan, current: { true }))
-        XCTAssertNil(h.verifierHistoryBytes[origin])
-        h.verifierHistoryBytes[origin] = pinned
-        h.store.readFailure = true
-        XCTAssertThrowsError(try restarted.exportAuthorRoster(plan, current: { true }))
-    }
-
-    func testProcessExportRequiresConfirmationOfTheExactProtectedRoster() async throws {
-        let h = RecoveryCoordinatorHarness(), (_, plan) = try await preparedRecoverySource(h)
-        var current = true
-        var confirm = false
-        let coordinator = try h.coordinator(confirmProcessRoster: {
-            if confirm { current = false }
-            return confirm
-        })
-        let raw = try coordinator.exportAuthorRoster(plan, current: { current })
-        let before = h.identityCryptography.signingCalls
-        for approved in [false, true] {
-            confirm = approved
-            do {
-                _ = try await coordinator.signAuthorRoster(plan, reviewed: raw, current: { current })
-                XCTFail("signed after cancellation or a changed account")
-            } catch {}
-        }
-        XCTAssertEqual(h.identityCryptography.signingCalls, before)
-        current = true
-        do {
-            _ = try await coordinator.signAuthorRoster(plan, reviewed: raw + " ", current: { true })
-            XCTFail("signed a caller-supplied export")
-        } catch {}
-        XCTAssertEqual(h.identityCryptography.signingCalls, before)
-    }
-
-    func testProcessReviewCanRemainOpenUntilOwnerRequestsConfirmation() async throws {
-        for headChanged in [false, true] {
-            let h = RecoveryCoordinatorHarness()
-            var time: UInt64 = 1, confirmations = 0
-            let coordinator = try h.coordinator(confirmProcessRoster: { confirmations += 1; return true },
-                verifierTime: { time })
-            _ = try await coordinator.setup()
-            let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-            time += 720_000
-            if headChanged { _ = try await addSecondManager(harness: h) }
-            let process = verifierReportProcess()
-            if headChanged {
-                do {
-                    try await coordinator.acceptProcessReview(review, lines: ["truck " + process], current: { true })
-                    XCTFail("The device list changed while the editor was open")
-                } catch { XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .membershipChanged) }
-                XCTAssertEqual(confirmations, 0)
-            } else {
-                try await coordinator.acceptProcessReview(review, lines: ["truck " + process], current: { true })
-                XCTAssertEqual(confirmations, 1)
-                let restarted = try h.coordinator()
-                let log = try await restarted.hostSenderMembership()
-                let slots = try restarted.reviewedProcessSlots(member: coordinator.managerID, log: log)
-                XCTAssertEqual(slots.map(\.slot), ["truck"])
-                XCTAssertEqual(slots.map(\.process), [process])
-            }
-        }
-    }
-
-    /// A window follows the committed list without the lock, and a process review pins to the
-    /// list it fetches rather than an older one a window still shows.
-    func testCommittedHostSenderListFollowsWhatThisMacCommittedAndPinsProcessReviews() async throws {
-        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(confirmProcessRoster: { true })
+    func testTheCommittedHeadFollowsWhatThisMacCommitted() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         _ = try await coordinator.setup()
         let shown = try await coordinator.hostSenderMembership().head()
         XCTAssertEqual(coordinator.committedHead, shown)
-        XCTAssertEqual(try coordinator.committedHostSenderMembership().head(), shown)
         var heads: [LogHead] = []
         coordinator.onMembershipCommit = { heads.append($0) }
         defer { coordinator.onMembershipCommit = nil }
@@ -1446,171 +872,11 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.committedHead, shown, "Another manager's entry isn't committed here until it is fetched")
         XCTAssertTrue(heads.isEmpty)
 
-        let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-        XCTAssertEqual(review.head.seq, shown.seq + 1)
-        XCTAssertEqual(coordinator.committedHead, review.head)
-        XCTAssertEqual(heads, [review.head], "The window hears of the new list once the review's fetch commits it")
-        let followed = try coordinator.committedHostSenderMembership()
-        XCTAssertEqual(followed.head(), review.head)
-        XCTAssertNotNil(followed.member(deviceId: "manager-b"))
-        try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
-        XCTAssertEqual(try coordinator.reviewedProcessSlots(member: coordinator.managerID, log: followed).map(\.slot), ["truck"])
-    }
-
-    func testProcessReviewRefusesDeniedStaleOrSupersededConfirmation() async throws {
-        for fault in ["denied", "head", "selection", "expiry", "superseded"] {
-            let h = RecoveryCoordinatorHarness()
-            var active = true, time: UInt64 = 5, confirmations = 0
-            let coordinator = try h.coordinator(confirmProcessRoster: {
-                confirmations += 1
-                if fault == "head" {
-                    do { _ = try await self.addSecondManager(harness: h) } catch { XCTFail("membership fixture failed") }
-                }
-                if fault == "selection" { active = false }
-                if fault == "expiry" { time += 300_000 }
-                return fault != "denied"
-            }, verifierTime: { time })
-            _ = try await coordinator.setup()
-            let review = try await coordinator.prepareProcessReview(member: "manager-a", current: { active })
-            if fault == "superseded" { _ = try await coordinator.prepareProcessReview(member: "manager-a", current: { active }) }
-            do {
-                try await coordinator.acceptProcessReview(review, lines: ["mac " + verifierReportProcess()], current: { active })
-                XCTFail("accepted " + fault)
-            } catch {
-                switch fault {
-                case "denied": XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired)
-                case "head": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .membershipChanged)
-                case "selection": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .contextChanged)
-                case "expiry": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .expired)
-                case "superseded": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .replaced)
-                default: XCTFail("Unexpected fault")
-                }
-            }
-            XCTAssertEqual(confirmations, fault == "superseded" ? 0 : 1)
-            let log = try await coordinator.hostSenderMembership()
-            XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-a", log: log))
-        }
-    }
-
-    func testUncertainProcessListWriteRequiresReloadAndFreshEvidence() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmProcessRoster: { true })
-        _ = try await coordinator.setup()
-        let review = try await coordinator.prepareProcessReview(member: "manager-a", current: { true })
-        h.store.failOnProcessRoster = true
-        do {
-            try await coordinator.acceptProcessReview(review, lines: ["mac " + verifierReportProcess()], current: { true })
-            XCTFail("acknowledged uncertain write")
-        } catch {}
-        let restarted = try h.coordinator()
-        let log = try await restarted.hostSenderMembership()
-        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-a", log: log))
-        XCTAssertEqual(try restarted.reviewedProcessSlots(member: "manager-a", log: log).first?.process, verifierReportProcess())
-    }
-
-    func testVerifierRosterChangedDuringConfirmationRequiresANewExactReview() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in
-            await h.relay.setVerifierRoster(generation: 2, replicas: ["a"])
-            return true
-        })
-        _ = try await coordinator.setup()
-        let review = try await coordinator.prepareStationVerifierRoster(current: { true })
-        do { try await coordinator.acceptStationVerifierRoster(review, current: { true }); XCTFail("saved a different roster") }
-        catch { }
-        XCTAssertNil(try coordinator.acceptedStationVerifierRoster())
-    }
-
-    func testVerifierRosterRemovalIsExplicitAndRollbackNeverReplacesAcceptedState() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true })
-        _ = try await coordinator.setup()
-        let first = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(first, current: { true })
-        await h.relay.setVerifierRoster(generation: 2, replicas: ["a"])
-        let changed = try await coordinator.prepareStationVerifierRoster(current: { true })
-        XCTAssertEqual(changed.removed, ["b"])
-        XCTAssertEqual(try coordinator.acceptedStationVerifierRoster(), first.candidate)
-        try await coordinator.acceptStationVerifierRoster(changed, current: { true })
-        await h.relay.setVerifierRoster(generation: 1, replicas: ["a", "b"])
-        do { _ = try await coordinator.prepareStationVerifierRoster(current: { true }); XCTFail("accepted a rolled back manifest") }
-        catch { }
-        XCTAssertEqual(try coordinator.acceptedStationVerifierRoster(), changed.candidate)
-    }
-
-    func testVerifierRosterUncertainWriteFencesTheInstanceAndReloadsOnlyTheConfirmedList() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true })
-        _ = try await coordinator.setup()
-        let review = try await coordinator.prepareStationVerifierRoster(current: { true })
-        h.store.failOnVerifierRoster = true
-        do { try await coordinator.acceptStationVerifierRoster(review, current: { true }); XCTFail("uncertain write succeeded") }
-        catch { }
-        XCTAssertThrowsError(try coordinator.acceptedStationVerifierRoster())
-        let reloaded = try h.coordinator()
-        XCTAssertEqual(try reloaded.acceptedStationVerifierRoster(), review.candidate)
-    }
-
-    func testVerifierRosterManagerDemotionAndHeadMovementDuringConfirmationNeverSave() async throws {
-        for demote in [false, true] {
-            let h = RecoveryCoordinatorHarness()
-            var manager: AtemE2EIdentity?
-            let coordinator = try h.coordinator(confirmVerifierRoster: { _ in
-                do {
-                    try await self.append(["action": "set_roles", "device_id": "manager-a",
-                        "roles": demote ? ["view"] : ["control", "manage", "view"]],
-                        harness: h, signer: "manager-b", identity: manager)
-                } catch { XCTFail("membership update failed: \(error)") }
-                return true
-            })
-            _ = try await coordinator.setup()
-            manager = try await addSecondManager(harness: h)
-            let review = try await coordinator.prepareStationVerifierRoster(current: { true })
-            do { try await coordinator.acceptStationVerifierRoster(review, current: { true }); XCTFail("saved an obsolete membership review") }
-            catch { }
-            let stored = await h.relay.log
-            let log = try XCTUnwrap(stored)
-            XCTAssertGreaterThan(log.head().seq, review.head.seq)
-            XCTAssertNil(try coordinator.acceptedStationVerifierRoster())
-        }
-    }
-
-    func testVerifierRosterReplacedOrConsumedReviewNeverReusesOwnerConfirmation() async throws {
-        let h = RecoveryCoordinatorHarness()
-        var confirmations = 0
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in confirmations += 1; return true })
-        _ = try await coordinator.setup()
-        let obsolete = try await coordinator.prepareStationVerifierRoster(current: { true })
-        let current = try await coordinator.prepareStationVerifierRoster(current: { true })
-        do { try await coordinator.acceptStationVerifierRoster(obsolete, current: { true }); XCTFail("accepted a replaced review") }
-        catch { }
-        XCTAssertEqual(confirmations, 0)
-        try await coordinator.acceptStationVerifierRoster(current, current: { true })
-        XCTAssertEqual(confirmations, 1)
-        do { try await coordinator.acceptStationVerifierRoster(current, current: { true }); XCTFail("replayed a consumed review") }
-        catch { }
-        XCTAssertEqual(confirmations, 1)
-        XCTAssertEqual(try coordinator.acceptedStationVerifierRoster(), current.candidate)
-    }
-
-    func testVerifierRosterExpiresBeforeOrDuringOwnerConfirmation() async throws {
-        for duringConfirmation in [false, true] {
-            let h = RecoveryCoordinatorHarness()
-            var time: UInt64 = 100
-            var confirmations = 0
-            let coordinator = try h.coordinator(confirmVerifierRoster: { _ in
-                confirmations += 1
-                time += 300_000
-                return true
-            }, verifierTime: { time })
-            _ = try await coordinator.setup()
-            let review = try await coordinator.prepareStationVerifierRoster(current: { true })
-            if !duringConfirmation { time = review.validBefore }
-            do { try await coordinator.acceptStationVerifierRoster(review, current: { true }); XCTFail("accepted an expired review") }
-            catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
-            XCTAssertEqual(confirmations, duringConfirmation ? 1 : 0)
-            XCTAssertNil(try coordinator.acceptedStationVerifierRoster())
-        }
+        let log = try await coordinator.hostSenderMembership(), fetched = log.head()
+        XCTAssertEqual(fetched.seq, shown.seq + 1)
+        XCTAssertEqual(coordinator.committedHead, fetched)
+        XCTAssertEqual(heads, [fetched], "The window hears of the new list once a fetch commits it")
+        XCTAssertNotNil(log.member(deviceId: "manager-b"))
     }
 
     func testNativeEnrollmentQRCodePreservesTheCompleteTrustAnchorWhenDecoded() async throws {
@@ -2075,6 +1341,29 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(gone)
         let again = await h.relay.appends.count
         XCTAssertEqual(again, after, "nothing left to remove")
+    }
+
+    /// The credentials follow the removal under its own confirmation, and ask nothing about the key change after it.
+    func testRemovingAHostAsksOnceForWhatFollowsItToo() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await pairHost("host-a", harness: h, coordinator: coordinator)
+        var entries: [(action: String?, mayAsk: Bool, confirmedAt: UInt64?)] = []
+        coordinator.onListEntry = { _, after, confirmedAt in
+            let body = after.entries().last.flatMap { try? signedObjectInfo(json: $0).bodyJcs } ?? ""
+            let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            entries.append((fields?["action"] as? String, AtemCredentialService.signedHere(after, manager: coordinator.managerID), confirmedAt))
+        }
+        let prompts = h.ownerRequests.count, start = AstationRecoveryCoordinator.clock().monoMs
+        let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed)
+        h.keys.nextGenerated = [rotationKey(0x24)]
+        let rotated = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNotNil(rotated)
+        XCTAssertEqual(h.ownerRequests.count, prompts + 1)
+        XCTAssertEqual(entries.map(\.action), ["remove_host", "k_backup"])
+        XCTAssertEqual(entries.map(\.mayAsk), [true, false])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(entries.first?.confirmedAt), start)
+        XCTAssertNil(try XCTUnwrap(entries.last).confirmedAt)
     }
 
     func testACancelledHostRemovalClearsOnlyItsOwnDraftAndKeepsASignedOneAsEvidence() async throws {
@@ -2560,15 +1849,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
         let head = try XCTUnwrap(coordinator.committedHead)
-        let project = AstationRecoveryCoordinator.HostMessagingChange.project(.set(ProjectInfo(
+        let project = RemoteMessagingProjectChange.set(ProjectInfo(
             id: UUID().uuidString.lowercased(), name: "builders", address: "builders", hosts: ["host-a"],
-            messaging: false, reposHash: nil)))
-        let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { _, _ in
-            XCTFail("pending"); throw RemoteRecoveryError.requiresReview
-        }
+            messaging: false, reposHash: nil))
         do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-                review: { _ in XCTFail("pending"); return false }, current: { true })
+            _ = try await coordinator.signProject(project, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
+                current: { true }, confirm: { XCTFail("pending"); return nil })
             XCTFail("pending")
         } catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
         XCTAssertEqual(try checkpoint(h.store)["publication"] as? Data, draft)
@@ -2588,8 +1874,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
         do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-                review: { _ in XCTFail("pending"); return false }, current: { true })
+            _ = try await coordinator.signProject(project, adding: [], expected: head, reach: { _, _ in XCTFail("pending") },
+                current: { true }, confirm: { XCTFail("pending"); return nil })
             XCTFail("pending")
         } catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
     }
@@ -3085,12 +2371,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testHostPairingPublishesBothReviewedBodiesAndRetriesOnlyTheSignedKey() async throws {
         let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(authorizeNewMembership: { request, log in
-            XCTAssertEqual(request.purpose, .hostEncKey)
-            XCTAssertEqual(log.host(hostId: "host-a")?.hostTrustGen, 1)
-        })
+        let coordinator = try h.coordinator()
         let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
-        let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+        let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys, includeMessagingKey: true)
         XCTAssertTrue(approval.includesEncryptionKey)
         XCTAssertEqual(approval.review.keyID, try encKid(encKey: reveal.hostEncryptionKey.publicKey))
         let before = await h.relay.appends.count
@@ -3109,202 +2392,142 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             managerID: "manager-a", commit: commit, reveal: reveal)
     }
 
-    func testClosedOrChangedVerifierGateCompletesPairingWithOnlyTheHostEntry() async throws {
-        for installed in [false, true] {
-            let h = RecoveryCoordinatorHarness()
-            let gate: ((SignRequest, MembershipLog) throws -> Void)? = installed
-                ? { _, _ in throw RemoteVerifierGateError.unconfirmedVerifiers } : nil
-            let coordinator = try h.coordinator(authorizeNewMembership: gate)
-            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
-            let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
-            XCTAssertEqual(approval.includesEncryptionKey, installed)
-            let chain = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
-                current: { true })
-            XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(chain.last)).bodyJcs, approval.review.addHost.bodyJson)
-            let log = try coordinator.channelMembership(hostID: "host-a")
-            XCTAssertNil(log.hostEncKey(hostId: "host-a"))
-            XCTAssertEqual(try keys.remote().membershipEntries(log: log, managerID: "manager-a", commit: commit, reveal: reveal), chain)
-        }
-    }
-
-    func testMessagingKeysAndTwoHostProjectUseLiveReportsAndExactOwnerReview() async throws {
-        let origin = "https://configured.example"
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
+    /// Pairs `ids` on `h`'s list. The messaging key of each in `keyed` is signed with its pairing.
+    private func pairedHosts(_ ids: [String], keyed: Set<String>, _ h: RecoveryCoordinatorHarness,
+        _ coordinator: AstationRecoveryCoordinator) async throws -> [String: RemotePairingHostKey] {
         await h.relay.setMessagingEnrollment(true)
-        let mailbox = ApprovalReportMailbox(station: h.relay)
-        var hostChannels = [String: Set<UUID>]()
-        let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { request, log in
-            try await coordinator.hostMembershipVerifier(request: request, log: log, portal: nil, current: { true },
-                channels: { _, _ in hostChannels }, transport: { target, active in
-                    XCTAssertEqual(target, origin)
-                    XCTAssertTrue(active())
-                    return mailbox
-                }, waitForReport: {})
-        }
         var keys: [String: RemotePairingHostKey] = [:]
-        for id in ["truck", "genie"] {
-            // Truck's key is signed with its pairing; Genie's is enrolled afterwards.
+        for id in ids {
             let (commit, reveal, verifyKeys) = try await hostAttempt(coordinator, generation: 1, hostID: id)
             let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: verifyKeys,
-                includeMessagingKey: id == "truck")
+                includeMessagingKey: keyed.contains(id))
             let chain = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
                 current: { true })
             XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(chain.last)).bodyJcs,
-                id == "truck" ? approval.review.encryptionKey.bodyJson : approval.review.addHost.bodyJson)
+                keyed.contains(id) ? approval.review.encryptionKey.bodyJson : approval.review.addHost.bodyJson)
             keys[id] = reveal.hostEncryptionKey
-            hostChannels[id] = [UUID()]
         }
-        await h.relay.setVerifierConnection(1)
+        return keys
+    }
+
+    func testAProjectChangePassesTheDeviceCheckBeforeAndAfterItsConfirmation() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await pairedHosts(["genie", "truck"], keyed: ["genie", "truck"], h, coordinator)
         _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
         XCTAssertTrue(coordinator.hostMessagingEnrollmentAvailable)
         XCTAssertFalse(coordinator.sdkVerifierEnrollmentAvailable)
-        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-        func reviewProcesses() async throws {
-            let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-            try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
-        }
-        do {
-            let log = try coordinator.channelMembership(hostID: "genie")
-            let key = try XCTUnwrap(keys["genie"])
-            XCTAssertTrue(RemoteMessagingProjectChange.eligible("truck", in: log))
-            XCTAssertFalse(RemoteMessagingProjectChange.eligible("genie", in: log))
-            var reviewed: SignRequest?
-            try await coordinator.approveHostMessaging(.enrollKey(host: "genie", key: key), expected: log.head(),
-                collect: { _, _ in XCTFail("a host key waits for no device check"); throw RemoteRecoveryError.requiresReview },
-                review: { reviewed = $0; return true }, current: { true })
-            XCTAssertEqual(h.ownerRequests.last, reviewed)
-            XCTAssertEqual(reviewed?.purpose, .hostEncKey)
-            let latest = try coordinator.channelMembership(hostID: "genie")
-            XCTAssertEqual(latest.hostEncKey(hostId: "genie")?.current.encKid, try encKid(encKey: key.publicKey))
-            XCTAssertTrue(RemoteMessagingProjectChange.eligible("genie", in: latest))
-        }
-        let serviceKey = P256.Signing.PrivateKey().publicKey.x963Representation
-        try await append(["action": "add", "member": ["device_id": "service-test", "kind": "service", "roles": ["service"],
-            "auth_key": ["alg": "p256", "pub": recoveryTestBase64(serviceKey)],
-            "scope": ["hosts": ["truck"], "ops": ["view"]],
-            "expires_at": AstationRecoveryCoordinator.clock().wallMs + 600_000]], harness: h)
+        let phone = try await addNativeMember("phone-b", roles: ["control", "view"], harness: h)
+        _ = try await coordinator.hostSenderMembership()
         let builders = ProjectInfo(id: UUID().uuidString.lowercased(), name: "builders", address: "builders",
             hosts: ["genie", "truck"], messaging: true, reposHash: nil)
-        let project = AstationRecoveryCoordinator.HostMessagingChange.project(.set(builders))
-        let unreviewed = try await coordinator.hostSenderMembership()
-        do {
-            try await coordinator.approveHostMessaging(project, expected: unreviewed.head(), collect: collect,
-                review: { _ in XCTFail("review shown without a process review"); return false }, current: { true })
-            XCTFail("signed without a current process review")
-        } catch let error as AstationRecoveryCoordinator.ProcessReviewsRequired {
-            XCTAssertEqual(error, .init(revision: unreviewed.head().seq, members: [coordinator.managerID]))
+        let prior = await h.relay.appends.count, signs = h.identityCryptography.signingCalls
+        var asked = 0, reached: [Set<String>] = [], online: [String] = []
+        /// What stopped the change, or nil once it is signed.
+        func save(_ change: RemoteMessagingProjectChange, whenAsked: () async throws -> Void = {}) async throws -> Error? {
+            do {
+                _ = try await coordinator.signProject(change, adding: [], expected: XCTUnwrap(coordinator.committedHead), reach: { hosts, log in
+                    XCTAssertEqual(log.head(), coordinator.committedHead)
+                    reached.append(hosts)
+                    try h.welcome(online.filter(hosts.contains), to: coordinator)
+                }, current: { true }, confirm: {
+                    asked += 1
+                    do { try await whenAsked() } catch { XCTFail("\(error)") }
+                    return AstationRecoveryCoordinator.clock().monoMs
+                })
+                return nil
+            } catch { return error }
         }
-        try await reviewProcesses()
-        let head = try coordinator.channelMembership(hostID: "truck").head()
-        let prior = await h.relay.appends.count
-        do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-                review: { _ in XCTFail("must establish service custody before review"); return true }, current: { true })
-            XCTFail("a service without verified custody must hold signing")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
-        await mailbox.setManagedKey(PublicKeyData(alg: .p256, raw: serviceKey))
-        h.ownerConfirmation = { _ in
-            await h.relay.setMessagingEnrollment(false)
-            return true
+
+        // Every host is reached once, and nobody is asked while one of them says nothing.
+        online = ["truck"]
+        var stopped = try await save(.set(builders))
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .hostSilent("genie"))
+        XCTAssertEqual(reached, [["genie", "truck"]])
+        var challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges, [], "the phone isn't asked while a host stops the change")
+        try h.welcome(["genie"], to: coordinator, verifier: RecoveryCoordinatorHarness.olderVerifier)
+        stopped = try await save(.set(builders))
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .hostOld("genie"))
+        // Genie runs a current Atem now. The phone answers nothing.
+        online = ["genie"]
+        stopped = try await save(.set(builders))
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .deviceSilent("phone-b"))
+        challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges.count, 1)
+        // The phone answers, and the Station doesn't.
+        defer { h.onDeviceWait = nil }
+        h.onDeviceWait = { try await h.answer(as: "phone-b", with: phone) }
+        await h.relay.setVerifierConnection(nil)
+        stopped = try await save(.set(builders))
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .station)
+        XCTAssertEqual(asked, 0, "the owner isn't asked for a change that can't be signed")
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
+
+        // What changes while the owner is asked stops the signature.
+        await h.relay.setVerifierConnection(1)
+        reached = []
+        stopped = try await save(.set(builders)) {
+            try h.welcome(["genie"], to: coordinator, verifier: RecoveryCoordinatorHarness.olderVerifier)
         }
-        do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-                review: { _ in true }, current: { true })
-            XCTFail("A Station which withdrew enrollment during owner confirmation must hold the new signature")
-        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .hostOld("genie"))
+        try h.welcome(["genie"], to: coordinator)
+        stopped = try await save(.set(builders)) { await h.relay.setMessagingEnrollment(false) }
+        XCTAssertEqual(stopped as? RemoteRecoveryError, .requiresReview)
         _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
         XCTAssertFalse(coordinator.hostMessagingEnrollmentAvailable)
-        h.ownerConfirmation = nil
         await h.relay.setMessagingEnrollment(true)
-        do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect, review: { _ in
-                hostChannels["genie"] = [UUID()]
-                return true
-            }, current: { true })
-            XCTFail("a changed host connection must retire the review")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .staleConnection) }
-        let after = await h.relay.appends.count
-        XCTAssertEqual(after, prior)
-        h.ownerConfirmation = { _ in
-            await h.relay.setVerifierConnection(2)
-            return true
-        }
-        do {
-            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-                review: { _ in true }, current: { true })
-            XCTFail("a Station replica replacement must retire the review")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
-        h.ownerConfirmation = nil
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(reached, [], "every host is remembered")
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
+        var stored = await h.relay.appends.count
+        XCTAssertEqual(stored, prior)
+
+        // Every answer confirms: the change is signed once, also when the Station's reply is lost.
         await h.relay.dropAppendReply(number: prior + 1)
-        try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
-            review: { request in XCTAssertEqual(request.purpose, .project); return true }, current: { true })
-        let latest = try coordinator.channelMembership(hostID: "truck")
-        XCTAssertEqual(latest.projects(), [builders])
+        stopped = try await save(.set(builders))
+        XCTAssertNil(stopped)
+        XCTAssertEqual(asked, 3)
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs + 1)
+        XCTAssertEqual(try coordinator.channelMembership(hostID: "truck").projects(), [builders])
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.first, attempts.last)
 
-        // Saving the project again under its ID replaces it whole.
+        // Saving the project again under its ID replaces it whole, and a removal is checked the same way.
         var smaller = builders
         smaller.hosts = ["truck"]
         smaller.messaging = false
-        try await reviewProcesses()
-        try await coordinator.approveHostMessaging(.project(.set(smaller)), expected: latest.head(), collect: collect,
-            review: { $0.purpose == .project }, current: { true })
-        let restricted = try await coordinator.hostSenderMembership()
-        XCTAssertEqual(restricted.projects(), [smaller])
-        try await reviewProcesses()
-        let beforeRemove = await h.relay.appends.count
-        let remove = AstationRecoveryCoordinator.HostMessagingChange.project(.remove(projectID: builders.id))
-        do {
-            try await coordinator.approveHostMessaging(remove, expected: restricted.head(), collect: collect,
-                review: { _ in false }, current: { true })
-            XCTFail("Cancelling project removal must keep the grant")
-        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
-        let stillStored = await h.relay.appends.count
-        XCTAssertEqual(stillStored, beforeRemove)
-        await h.relay.dropAppendReply(number: beforeRemove + 1)
-        var removalReview: SignRequest?
-        try await coordinator.approveHostMessaging(remove, expected: restricted.head(), collect: collect,
-            review: { removalReview = $0; return true }, current: { true })
-        XCTAssertEqual(removalReview?.purpose, .project)
-        XCTAssertEqual(h.ownerRequests.last, removalReview)
-        let removed = try await coordinator.hostSenderMembership()
-        XCTAssertTrue(removed.projects().isEmpty)
-        XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(removed.entries().last)).bodyJcs, removalReview?.bodyJson)
-        XCTAssertThrowsError(try remove.action(log: removed, signedAt: AstationRecoveryCoordinator.clock().wallMs),
-            "A project that is no longer on the list can't be removed again")
-        let retries = Array(await h.relay.appends.dropFirst(beforeRemove))
+        stopped = try await save(.set(smaller))
+        XCTAssertNil(stopped)
+        XCTAssertEqual(try coordinator.custodyMembership().projects(), [smaller])
+        await h.relay.setVerifierConnection(nil)
+        stopped = try await save(.remove(projectID: builders.id))
+        XCTAssertEqual(stopped as? RemoteDeviceCheck.Blocker, .station)
+        XCTAssertEqual(try coordinator.custodyMembership().projects(), [smaller])
+        await h.relay.setVerifierConnection(1)
+        stored = await h.relay.appends.count
+        await h.relay.dropAppendReply(number: stored + 1)
+        stopped = try await save(.remove(projectID: builders.id))
+        XCTAssertNil(stopped)
+        XCTAssertEqual(try coordinator.custodyMembership().projects(), [])
+        let retries = Array(await h.relay.appends.dropFirst(stored))
         XCTAssertEqual(retries.count, 2)
         XCTAssertEqual(retries.first, retries.last)
+        XCTAssertEqual(asked, 5)
+        challenges = await h.relay.deviceChallenges
+        XCTAssertEqual(challenges.count, 2, "the phone's one answer lasts")
     }
 
-    func testAProjectSavedOnItsPageSignsTheMissingKeyThenTheProjectAndTheOwnerConfirmsThePagesReasonForEach() async throws {
+    func testAProjectSavedOnItsPageSignsTheMissingKeyAndTheProjectUnderOneConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        await h.relay.setMessagingEnrollment(true)
-        var keys: [String: RemotePairingHostKey] = [:]
-        for id in ["truck", "genie"] {
-            // Truck's key is signed with its pairing; Genie's isn't on the list.
-            let (commit, reveal, verifyKeys) = try await hostAttempt(coordinator, generation: 1, hostID: id)
-            let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: verifyKeys,
-                includeMessagingKey: id == "truck")
-            _ = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
-                current: { true })
-            keys[id] = reveal.hostEncryptionKey
-        }
-        // Stands in for the device check, which nothing collects on its own yet.
-        var checked: [SigningPurpose] = [], refusal: RemoteVerifierGateError?
-        let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { request, _ in
-            checked.append(request.purpose)
-            if let refusal { throw refusal }
-            return RemoteHostMembershipEvidence(check: { _, _ in }, refresh: { _ in { _, _ in } })
-        }
-        var asked: [String] = [], confirms = false, signedHere: [Bool] = []
-        var follows: [Task<Void, Never>] = [], followed: [UInt64] = []
-        coordinator.onListEntry = { _, after in
+        // Truck's key is signed with its pairing; Genie's isn't on the list.
+        let keys = try await pairedHosts(["truck", "genie"], keyed: ["truck"], h, coordinator)
+        try h.welcome(["truck"], to: coordinator)
+        var asked: [String] = [], confirms = false, reached: [Set<String>] = [], genieAnswers = false
+        var followed: [UInt64] = [], signedHere: [Bool] = [], answers: [UInt64?] = [], follows: [Task<Void, Never>] = []
+        coordinator.onListEntry = { _, after, confirmedAt in
             signedHere.append(AtemCredentialService.signedHere(after, manager: coordinator.managerID))
+            answers.append(confirmedAt)
             // The credentials follow each entry with a read of the list under the account lock.
             follows.append(Task { @MainActor in
                 if let log = try? await coordinator.credentialLog() { followed.append(log.head().seq) }
@@ -3315,11 +2538,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             readRepos: { _, _, _ in nil },
             saveRepos: { _, _, _ in throw RemoteProjectReposError.unavailable },
             hostKey: { host, _ in try XCTUnwrap(keys[host]) },
-            sign: { change, head, reason in
-                try await coordinator.signProjectEntry(change, at: head, collect: collect, current: { true }) {
-                    asked.append(reason)
-                    return confirms
-                }
+            sign: { change, keys, head, reason in
+                let owner = OwnerConfirmation()
+                return try await coordinator.signProject(change, adding: keys, expected: head, reach: { hosts, _ in
+                    reached.append(hosts)
+                    if genieAnswers { try h.welcome(["genie"], to: coordinator) }
+                }, current: { true }, confirm: { await owner.answer { asked.append(reason); return confirms } })
             },
             followed: { _ in
                 for follow in follows { await follow.value }
@@ -3331,49 +2555,49 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             messaging: true, existing: []) else { return XCTFail("the page refused the project") }
         let own = h.ownerRequests.count, stored = await h.relay.appends.count
 
-        // The owner declines the first confirmation: nothing is signed.
+        // Genie hasn't said it can read the project: the owner isn't asked, and Genie's key isn't signed alone.
+        do {
+            try await projects.saving.set(builders, reason)
+            XCTFail("signed a project its device check refused")
+        } catch {
+            XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .hostSilent("genie"))
+            XCTAssertEqual(error.localizedDescription,
+                "genie hasn’t confirmed it can read this change. Start Atem on it, or remove it from the account.")
+        }
+        XCTAssertEqual(reached, [["genie"]])
+        XCTAssertEqual(asked, [])
+        var appends = await h.relay.appends.count
+        XCTAssertEqual(appends, stored)
+
+        // The owner declines: nothing is signed.
+        genieAnswers = true
         do {
             try await projects.saving.set(builders, reason)
             XCTFail("saved without the owner")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertEqual(asked, [reason])
-        var appends = await h.relay.appends.count
+        appends = await h.relay.appends.count
         XCTAssertEqual(appends, stored)
 
-        // The device check refuses the project. Genie's key waits for no check, so it is signed; the owner isn't
-        // asked for the project, and the page is told why in the check's own words.
+        // One answer covers the key, the project and what the credentials do about them.
         confirms = true
-        refusal = .invalidRoster
         asked = []
-        do {
-            try await projects.saving.set(builders, reason)
-            XCTFail("signed a project its device check refused")
-        } catch {
-            XCTAssertEqual(error as? RemoteVerifierGateError, .invalidRoster)
-            XCTAssertEqual(error.localizedDescription,
-                "The complete account verifier inventory is not available, so this change can't be signed yet.")
-        }
-        XCTAssertEqual(asked, [reason])
-        XCTAssertEqual(checked, [.project])
-        appends = await h.relay.appends.count
-        XCTAssertEqual(appends, stored + 1)
-        XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
-        XCTAssertEqual(projects.projects, [])
-
-        // Once the check passes the project is signed after one more confirmation.
-        refusal = nil
-        asked = []
-        checked = []
         try await projects.saving.set(builders, reason)
         XCTAssertEqual(asked, [reason])
-        XCTAssertEqual(checked, [.project])
         let log = try coordinator.custodyMembership()
+        XCTAssertEqual(try log.entries().suffix(2).map { try signedObjectInfo(json: $0).bodyJcs }.map {
+            try (JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["action"] as? String
+        }, ["host_enc_key", "project_set"])
         XCTAssertEqual(log.projects(), [ProjectInfo(id: builders.id, name: "Builders", address: "Builders", hosts: ["genie", "truck"],
             messaging: true, reposHash: nil)])
+        XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
         XCTAssertEqual(projects.projects.map(\.name), ["Builders"])
         XCTAssertEqual(projects.projects.first?.revision, log.head().hash)
         XCTAssertEqual(h.ownerRequests.count, own, "the page's reason takes the place of the account's own prompt")
         XCTAssertEqual(signedHere, [true, true], "this Mac signed both entries, so the credentials may ask the owner about them")
+        XCTAssertEqual(answers.count, 2)
+        XCTAssertNotNil(answers[0])
+        XCTAssertEqual(answers[0], answers[1])
         for follow in follows { await follow.value }
         XCTAssertEqual(followed.last, log.head().seq, "the credentials read the list once the save let go of it")
 
@@ -3389,6 +2613,28 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(asked, [])
         XCTAssertEqual(try coordinator.custodyMembership().project(projectId: builders.id)?.messaging, true)
         XCTAssertEqual(signedHere, [true, true, true], "manager-a signed the other device's entry in this test")
+        XCTAssertNil(try XCTUnwrap(answers.last), "but its owner answered nothing here")
+    }
+
+    /// One answer covers what follows it, as long as each signature is made in time.
+    func testAnOwnersAnswerIsAskedForAgainOnceItIsTooOldToSignWith() async {
+        var now: UInt64 = 1_000, asked = 0, confirms = true
+        let owner = OwnerConfirmation(now: { now })
+        func answer() async -> UInt64? { await owner.answer { asked += 1; return confirms } }
+        var time = await answer()
+        XCTAssertEqual(time, 1_000)
+        now += 24_999
+        time = await answer()
+        XCTAssertEqual(time, 1_000)
+        XCTAssertEqual(asked, 1)
+        now += 1
+        time = await answer()
+        XCTAssertEqual(time, 26_000)
+        XCTAssertEqual(asked, 2)
+        now += 25_000
+        confirms = false
+        time = await answer()
+        XCTAssertNil(time, "a declined question gives no answer to reuse")
     }
 
     /// The credentials read the list once the change that holds the account lock is over, except for a manager
@@ -3443,9 +2689,10 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {
         let h = RecoveryCoordinatorHarness()
-        var manager: AstationRecoveryCoordinator? = try h.coordinator(authorizeNewMembership: { _, _ in })
+        var manager: AstationRecoveryCoordinator? = try h.coordinator()
         let (commit, reveal, keys) = try await hostAttempt(try XCTUnwrap(manager), generation: 1)
-        let approval = try await XCTUnwrap(manager).prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+        let approval = try await XCTUnwrap(manager).prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
+            includeMessagingKey: true)
         let before = await h.relay.appends.count
         await h.relay.dropAppendReply(number: before + 2)
         await h.relay.dropAppendReply(number: before + 3)
@@ -3454,10 +2701,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(chain.last)).bodyJcs, approval.review.addHost.bodyJson)
         XCTAssertNotNil(try checkpoint(h.store)["pendingPairingKey"])
         manager = nil
-        let resumed = try h.coordinator(authorizeNewMembership: { _, _ in XCTFail("A stored key must never be signed again") })
+        let signs = h.identityCryptography.signingCalls
+        let resumed = try h.coordinator()
         let recovered = try await resumed.hostSenderMembership()
         XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(recovered.entries().last)).bodyJcs, approval.review.encryptionKey.bodyJson)
         XCTAssertNil(try checkpoint(h.store)["pendingPairingKey"])
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs, "a stored key is never signed again")
         let count = await h.relay.appends.count
         XCTAssertEqual(count, before + 3)
     }
@@ -3645,8 +2894,13 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await coordinator.prepareService(hosted)
         try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
             portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
-        XCTAssertFalse(approve.isEnabled)
-        XCTAssertTrue(shows("can't be approved until Astation has checked"))
+        // The check of the hosts and devices runs when the owner approves, so nothing is reviewed first.
+        XCTAssertTrue(approve.isEnabled)
+        let unasked = h.ownerRequests.count
+        approve.performClick(nil)
+        for _ in 0..<200 where !load.isEnabled { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(shows("Agent launch and messaging are not enabled on this Station yet."))
+        XCTAssertEqual(h.ownerRequests.count, unasked)
         XCTAssertTrue(load.isEnabled)
         try coordinator.cancelUnsignedService(hosted)
         try await coordinator.prepareService(approval)
@@ -3781,53 +3035,68 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(try recovered.pendingServiceApproval())
     }
 
-    func testHostWorkApprovalCannotSignWithoutHostAuthorizationOrAfterHostDisconnectsDuringConfirmation() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in })
-        let transport = ServiceApprovalPortal()
-        _ = try await coordinator.setup()
-        let approval = try await service(coordinator, operations: ["launch", "view"])
-        try await coordinator.prepareService(approval)
-        let before = await h.relay.appends.count
-        let confirmations = h.ownerRequests.count
-        do {
-            try await coordinator.approveService(approval, portal: portal(transport), current: { true })
-            XCTFail("New operations require host authorization before signing")
-        } catch StationIntegrationError.hostUpgradeRequired { }
-        XCTAssertEqual(h.ownerRequests.count, confirmations)
-        var checks = 0
-        do {
-            try await coordinator.approveService(approval, portal: portal(transport), authorizeNewOperations: { log in
-                XCTAssertEqual(log.accountId(), "account-a")
-                checks += 1
-                if checks == 2 { throw StationIntegrationError.hostUpgradeRequired }
-            }, current: { true })
-            XCTFail("A host that disconnected during owner authentication cannot be enrolled")
-        } catch StationIntegrationError.hostUpgradeRequired { }
-        XCTAssertEqual(checks, 2)
-        XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
-        let appends = await h.relay.appends.count, posts = await transport.count()
-        XCTAssertEqual(appends, before)
-        XCTAssertEqual(posts, 0)
-        XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
-    }
-
-    func testNewServiceOperationsCannotUseHostFeaturesAsCompleteVerifierEvidence() async throws {
-        for operations in [["launch", "view"], ["message", "view"], ["message", "notify", "prompt", "view"]] {
-            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(), transport = ServiceApprovalPortal()
+    /// An integration that can launch, message or notify needs every host, every other device and the Station.
+    func testAnIntegrationsWorkApprovalPassesTheDeviceCheckBeforeAndAfterThePromptAndAtTheKey() async throws {
+        enum Scenario: CaseIterable {
+            case healthy, noHostCheck, otherStation, unlistedHost, silentHost, silentStation, olderDuringPrompt, declined, olderAtKey, scopeAtKey
+        }
+        let origin = "https://configured.example"
+        for (index, scenario) in Scenario.allCases.enumerated() {
+            let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
+            let coordinator = try h.coordinator(enrollmentTestStation: scenario == .otherStation ? nil : origin)
             _ = try await coordinator.setup()
+            // host-b is outside the integration's scope and reads the account's list all the same.
+            _ = try await pairedHosts(["host-a", "host-b"], keyed: [], h, coordinator)
+            let operations = [["launch", "view"], ["message", "view"], ["message", "notify", "prompt", "view"]][index % 3]
             let approval = try await service(coordinator, operations: operations)
             try await coordinator.prepareService(approval)
-            let appends = await h.relay.appends.count, confirmations = h.ownerRequests.count
+            await server.setScopes(operations.map { "agent." + $0 })
+            if scenario == .silentStation { await h.relay.setVerifierConnection(nil) }
+            var prompts = 0, checks = 0, reached: [Set<String>] = []
+            defer { h.ownerConfirmation = nil }
+            h.ownerConfirmation = { _ in
+                prompts += 1
+                if scenario == .olderDuringPrompt { try h.welcome(["host-b"], to: coordinator, verifier: RecoveryCoordinatorHarness.olderVerifier) }
+                return scenario != .declined
+            }
+            let signs = h.identityCryptography.signingCalls, before = await h.relay.appends.count
+            let checkHosts: (MembershipLog) throws -> Void = { log in
+                XCTAssertEqual(log.accountId(), "account-a")
+                checks += 1
+                if scenario == .unlistedHost || (scenario == .scopeAtKey && checks == 2) { throw StationIntegrationError.hostUpgradeRequired }
+                if scenario == .olderAtKey && checks == 2 { try h.welcome(["host-b"], to: coordinator, verifier: nil) }
+            }
             do {
-                try await coordinator.approveService(approval, portal: portal(transport),
-                    authorizeNewOperations: { _ in }, current: { true })
-                XCTFail("Host features cannot confirm every strict verifier")
-            } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
-            XCTAssertEqual(h.ownerRequests.count, confirmations)
-            let after = await h.relay.appends.count, posts = await transport.count()
-            XCTAssertEqual(after, appends)
-            XCTAssertEqual(posts, 0)
+                _ = try await coordinator.approveService(approval, portal: portal(server),
+                    checkHosts: scenario == .noHostCheck ? nil : checkHosts, reach: { hosts, log in
+                        XCTAssertEqual(log.head(), coordinator.committedHead)
+                        reached.append(hosts)
+                        try h.welcome(scenario == .silentHost ? ["host-a"] : hosts.sorted(), to: coordinator)
+                    }, current: { true })
+                XCTAssertEqual(scenario, .healthy)
+            } catch {
+                switch scenario {
+                case .healthy: XCTFail("every answer confirms: \(error)")
+                case .noHostCheck, .unlistedHost:
+                    guard case StationIntegrationError.hostUpgradeRequired = error else { return XCTFail("\(error)") }
+                case .otherStation:
+                    guard case StationIntegrationError.hostWorkNotEnabled = error else { return XCTFail("\(error)") }
+                case .silentHost: XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .hostSilent("host-b"))
+                case .silentStation: XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .station)
+                case .olderDuringPrompt: XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .hostOld("host-b"))
+                case .declined: XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired)
+                case .olderAtKey, .scopeAtKey: XCTAssertTrue(error is AtemError, "UniFFI wraps the refusal at the key: \(error)")
+                }
+            }
+            XCTAssertEqual(reached, [.noHostCheck, .otherStation, .unlistedHost].contains(scenario) ? [] : [["host-a", "host-b"]],
+                "the hosts are reached once, before the prompt")
+            XCTAssertEqual(prompts, [.healthy, .olderDuringPrompt, .declined, .olderAtKey, .scopeAtKey].contains(scenario) ? 1 : 0, "\(scenario)")
+            let signed = scenario == .healthy ? 1 : 0
+            XCTAssertEqual(h.identityCryptography.signingCalls, signs + signed, "\(scenario)")
+            let appends = await h.relay.appends.count, posts = await server.count()
+            XCTAssertEqual(appends, before + signed)
+            XCTAssertEqual(posts, signed)
+            XCTAssertEqual(try coordinator.pendingServiceApproval(), signed == 1 ? nil : approval)
         }
     }
 
@@ -3857,550 +3126,46 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
     }
 
-    func testServiceApprovalRequiresOutOfScopeHostAndRejectsReplacedChannelAtKey() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in }, confirmVerifierRoster: { _ in true })
-        _ = try await coordinator.setup()
-        for id in ["host-a", "host-b"] {
-            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: id)
-            let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-            _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        }
-        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-        let approval = try await service(coordinator, operations: ["launch", "view"])
-        try await coordinator.prepareService(approval)
-        let portal = try portal(ServiceApprovalPortal())
-        let original = UUID(), other = UUID()
-        let before = h.identityCryptography.signingCalls
-        let confirmations = h.ownerRequests.count
-        let incomplete = try coordinator.serviceHostVerifier(for: approval, current: { true }) { gate, required in
-            XCTAssertEqual(gate.enrolledHostIDs, ["host-a", "host-b"])
-            XCTAssertEqual(required.action, "add")
-            return ["host-a": [original]]
-        }
-        do {
-            _ = try await coordinator.approveService(approval, portal: portal, authorizeNewOperations: incomplete, current: { true })
-            XCTFail("An offline host outside this service's scope still verifies the account list")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedHosts(["host-b"])) }
-        XCTAssertEqual(h.ownerRequests.count, confirmations)
-        var checks = 0
-        let replaced = try coordinator.serviceHostVerifier(for: approval, current: { true }) { _, _ in
-            checks += 1
-            return ["host-a": [original], "host-b": [checks < 3 ? other : UUID()]]
-        }
-        do {
-            _ = try await coordinator.approveService(approval, portal: portal, authorizeNewOperations: replaced, current: { true })
-            XCTFail("Replacement at the private key must cancel this signature")
-        } catch { XCTAssertTrue(error is AtemError, "UniFFI wraps the refusal at the key provider") }
-        XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
-        XCTAssertEqual(checks, 3)
-        XCTAssertEqual(h.identityCryptography.signingCalls, before)
-        XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
-    }
-
-    func testEnrollmentNamesExpiredServiceBeforeCheckingHostsOrPrompting() async throws {
-        let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
-        let origin = "https://configured.example", oldID = "i-01234567890123456789012346"
-        let oldService = "svc-" + oldID
-        var wallFloor: UInt64 = 0
-        let coordinator = try h.coordinator(enrollmentTestStation: origin, confirmVerifierRoster: { _ in true }, now: {
-            var clock = AstationRecoveryCoordinator.clock()
-            clock.wallMs = max(wallFloor, clock.wallMs)
-            return clock
-        })
-        _ = try await coordinator.setup()
-        let oldKey = P256.Signing.PrivateKey().publicKey.x963Representation
-        let expiry = AstationRecoveryCoordinator.clock().wallMs + 60_000
-        try await append(["action": "add", "member": ["device_id": oldService, "kind": "service", "roles": ["service"],
-            "auth_key": ["alg": "p256", "pub": recoveryTestBase64(oldKey)],
-            "scope": ["hosts": ["host-a"], "ops": ["view"]], "expires_at": expiry]], harness: h)
-        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-        let approval = try await service(coordinator, operations: ["launch", "view"])
-        try await coordinator.prepareService(approval)
-        let log = try await coordinator.serviceMembership()
-        let oldMember = try XCTUnwrap(log.member(deviceId: oldService))
-        let portal = try portal(server)
-        let signs = h.identityCryptography.signingCalls, prompts = h.ownerRequests.count
-        wallFloor = expiry
-        do {
-            _ = try await coordinator.approveReviewedService(approval, portal: portal, participants: nil, validateScope: { _ in },
-                channels: { _, _ in XCTFail("Expiry is already known from the signed list"); return [:] },
-                transport: { _, _ in XCTFail("No verifier request is needed"); throw AccountLoginError.unavailable },
-                verifierCurrent: { true }, current: { true })
-            XCTFail("An expired service still on the signed list must block enrollment")
-        } catch {
-            XCTAssertEqual(error as? RemoteVerifierGateError, .expiredEnrolledService(oldService))
-            let record: [String: Any] = ["id": oldID, "name": "Previous test", "stationOrigin": origin, "state": "expired",
-                "scopes": ["agent.view"], "expiresAt": "2026-01-01T00:00:00Z", "role": "owner",
-                "r9Svc": try RemoteServiceKeyFingerprint.compute(oldMember.authKey)]
-            let old = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: record))
-            let message = IntegrationApprovalViewController.approvalFailureMessage(error, records: [old], log: log)
-            XCTAssertTrue(message.contains(old.name))
-            XCTAssertTrue(message.contains("Remove Revoked Access"))
-        }
-        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
-        XCTAssertEqual(h.ownerRequests.count, prompts)
-        XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
-    }
-
-    func testReviewedEnrollmentUsesEveryCarrierWithoutAnInjectedSigningOverride() async throws {
-        enum Scenario: CaseIterable { case healthy, wrongStation, differentApproval, missingReplica, lostProcess, lostHostAtKey }
-        let origin = "https://configured.example"
-        for scenario in Scenario.allCases {
-            let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
-            let key = P256.Signing.PrivateKey().publicKey
-            let mailbox = ApprovalReportMailbox(station: h.relay, serviceKey: PublicKeyData(alg: .p256, raw: key.x963Representation))
-            var confirmations = 0
-            h.serviceOwnerConfirmation = { _, _ in
-                confirmations += 1
-                if scenario == .lostProcess { await mailbox.discardReports() }
-                return true
-            }
-            let coordinator = try h.coordinator(enrollmentTestStation: scenario == .wrongStation ? nil : origin,
-                confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
-            _ = try await coordinator.setup()
-            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-a")
-            let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-            _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-            await h.relay.setVerifierConnection(scenario == .missingReplica ? nil : 1)
-            let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-            try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-            let member = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-            try await coordinator.acceptProcessReview(member, lines: ["truck " + verifierReportProcess()], current: { true })
-            let approval = try await service(coordinator, operations: ["launch", "view"], stationKey: key)
-            let shown = scenario == .differentApproval ? try await service(coordinator, operations: ["message", "view"], stationKey: key) : approval
-            let log = try await coordinator.serviceMembership()
-            let review = try coordinator.enrollmentParticipants(for: shown, log: log)
-            XCTAssertTrue(review.rows.contains("Enrolled hosts: host-a"))
-            XCTAssertTrue(review.rows.contains(coordinator.managerID + " / truck / " + verifierReportProcess()))
-            try await coordinator.prepareService(approval)
-            await server.setScopes(["agent.launch", "agent.view"])
-            let generation = UUID(), signs = h.identityCryptography.signingCalls, before = await h.relay.appends.count
-            var hostReads = 0
-            do {
-                _ = try await coordinator.approveReviewedService(approval, portal: portal(server), participants: review,
-                    validateScope: { _ in }, channels: { _, requirement in
-                        XCTAssertEqual(requirement.action, "add")
-                        hostReads += 1
-                        return scenario == .lostHostAtKey && hostReads == 3 ? [:] : ["host-a": [generation]]
-                    }, transport: { target, current in
-                        XCTAssertEqual(target, origin)
-                        XCTAssertTrue(current())
-                        return mailbox
-                    }, verifierCurrent: { true }, current: { true })
-                XCTAssertEqual(scenario, .healthy)
-            } catch {
-                switch scenario {
-                case .healthy: XCTFail("Complete reviewed reports must authorize the exact service: \(error)")
-                case .wrongStation: XCTAssertTrue(error is AstationDelegatedControlError)
-                case .differentApproval: XCTAssertEqual(error as? RemoteVerifierGateError, .staleMembership)
-                case .missingReplica: XCTAssertTrue(error is RemoteVerifierGateError)
-                case .lostProcess: XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse)
-                case .lostHostAtKey: XCTAssertTrue(error is AtemError)
-                }
-            }
-            let signed = scenario == .healthy ? 1 : 0
-            let appends = await h.relay.appends.count, approvals = await server.count()
-            XCTAssertEqual(confirmations, [.healthy, .lostProcess, .lostHostAtKey].contains(scenario) ? 1 : 0)
-            XCTAssertEqual(h.identityCryptography.signingCalls, signs + signed)
-            XCTAssertEqual(appends, before + signed)
-            XCTAssertEqual(approvals, signed)
-        }
-    }
-
-    func testServiceApprovalChecksProtectedKeyAndBothReplicaProcessesThroughSigning() async throws {
-        enum Scenario: CaseIterable { case healthy, missingKey, missingExistingService, replacedReplica, expiredAtKey, renewedPastReview }
-        for scenario in Scenario.allCases {
-            let h = RecoveryCoordinatorHarness(), portalServer = ServiceApprovalPortal()
-            var extraTime: UInt64 = 0
-            let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in },
-                confirmVerifierRoster: { _ in true },
-                verifierTime: { RemoteVerifierSigningGate.evidenceTimeMilliseconds() + extraTime })
-            _ = try await coordinator.setup()
-            let existingKey = P256.Signing.PrivateKey().publicKey.x963Representation
-            let existingID = "existing-service"
-            let existingAuth = ["alg": "p256", "pub": recoveryTestBase64(existingKey)]
-            try await append(["action": "add", "member": ["device_id": existingID, "kind": "service", "roles": ["service"],
-                "auth_key": existingAuth, "scope": ["hosts": ["host-a"], "ops": ["view"]],
-                "expires_at": AstationRecoveryCoordinator.clock().wallMs + 600_000]], harness: h)
-            let serverReview = try await coordinator.prepareStationVerifierRoster(current: { true })
-            try await coordinator.acceptStationVerifierRoster(serverReview, current: { true })
-            let key = P256.Signing.PrivateKey().publicKey
-            let approval = try await service(coordinator, operations: ["launch", "view"], stationKey: key)
-            let log = try await coordinator.serviceMembership()
-            try await coordinator.prepareService(approval)
-            await portalServer.setScopes(["agent.launch", "agent.view"])
-            let config = URLSessionConfiguration.ephemeral
-            config.protocolClasses = [RecoveryReportHTTPStub.self]
-            let reads = OSAllocatedUnfairLock(initialState: 0)
-            let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
-            let inventory = verifierInventory()
-            RecoveryReportHTTPStub.lock.withLock {
-                RecoveryReportHTTPStub.response = { request, bytes in
-                    XCTAssertEqual(request.url?.path, "/agora-build/v1/logs/" + log.genesisHash() + "/verifiers/services")
-                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-                    XCTAssertEqual(body["member_ids"] as? [String], [existingID, "service-test"])
-                    XCTAssertEqual(body["expected"] as? NSDictionary, head as NSDictionary)
-                    let call = reads.withLock { $0 += 1; return $0 }
-                    var member: [String: Any] = ["id": "service-test"]
-                    if scenario != .missingKey { member["auth_key"] = ["alg": "p256", "pub": recoveryTestBase64(key.x963Representation)] }
-                    var existing: [String: Any] = ["id": existingID]
-                    if scenario != .missingExistingService { existing["auth_key"] = existingAuth }
-                    let rows = serverReview.candidate.replicas.map { id -> [String: Any] in
-                        let replaced = scenario == .replacedReplica && call == 2 && id == serverReview.candidate.replicas.last
-                        let shortLease = scenario == .renewedPastReview && call == 1 && id == serverReview.candidate.replicas.last
-                        return ["id": id, "connection_generation": replaced ? 2 : 1, "authorization_ms_left": shortLease ? 2_000 : 30_000,
-                                "verifier": ["version": inventory.version, "actions": inventory.actions]]
-                    }
-                    return try JSONSerialization.data(withJSONObject: ["origin": approval.stationOrigin, "account_id": log.accountId(),
-                        "genesis_hash": log.genesisHash(), "roster_generation": serverReview.candidate.generation,
-                        "head": head, "replicas": rows, "services": [existing, member]])
-                }
-            }
-            defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
-            let reports = coordinator.serviceStationVerifier(for: approval, current: { true }) { _ in
-                try RemoteRecoveryHTTP(relayURL: approval.stationOrigin, configuration: config) { "test-token" }
-            }
-            let before = h.identityCryptography.signingCalls, prompts = h.ownerRequests.count
-            var checks = 0
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(portalServer), authorizeNewOperations: { _ in
-                    checks += 1
-                    if scenario == .expiredAtKey && checks == 3 { extraTime = 30_000 }
-                    if scenario == .renewedPastReview && checks == 3 { extraTime = 2_000 }
-                }, refreshServiceReports: reports, current: { true })
-                XCTAssertEqual(scenario, .healthy)
-            } catch {
-                switch scenario {
-                case .healthy: XCTFail("healthy Station reports refused: \(error)")
-                case .missingKey, .missingExistingService: XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers)
-                case .replacedReplica: XCTAssertEqual(error as? RemoteVerifierGateError, .staleConnection)
-                case .expiredAtKey, .renewedPastReview: XCTAssertTrue(error is AtemError)
-                }
-            }
-            let missing = scenario == .missingKey || scenario == .missingExistingService
-            XCTAssertEqual(reads.withLock { $0 }, missing ? 1 : 2)
-            XCTAssertEqual(h.ownerRequests.count, prompts + (missing ? 0 : 1))
-            XCTAssertEqual(h.identityCryptography.signingCalls, before + (scenario == .healthy ? 1 : 0))
-        }
-    }
-
-    func testServiceApprovalReadsEveryNativeSlotAndRechecksOriginalNonceAfterConfirmation() async throws {
-        enum Scenario: CaseIterable { case healthy, missingMember, missingReply, expiredAtKey }
-        for scenario in Scenario.allCases {
-            let h = RecoveryCoordinatorHarness(), mailbox = ApprovalReportMailbox(), portalServer = ServiceApprovalPortal()
-            var prompts = 0, extraTime: UInt64 = 0
-            h.serviceOwnerConfirmation = { _, _ in
-                prompts += 1
-                if scenario == .missingReply { await mailbox.discardReports() }
-                return true
-            }
-            let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in }, confirmVerifierRoster: { _ in true },
-                confirmProcessRoster: { true }, verifierTime: { RemoteVerifierSigningGate.evidenceTimeMilliseconds() + extraTime })
-            _ = try await coordinator.setup()
-            if scenario == .missingMember { _ = try await addSecondManager(harness: h) }
-            let serverReview = try await coordinator.prepareStationVerifierRoster(current: { true })
-            try await coordinator.acceptStationVerifierRoster(serverReview, current: { true })
-            let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
-            try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
-            let approval = try await service(coordinator, operations: ["launch", "view"])
-            try await coordinator.prepareService(approval)
-            await portalServer.setScopes(["agent.launch", "agent.view"])
-            let reports = coordinator.serviceMemberProcessVerifier(for: approval, current: { true }, transport: { _, _ in mailbox }, waitForReport: {})
-            let signs = h.identityCryptography.signingCalls
-            var checks = 0
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(portalServer), authorizeNewOperations: { _ in
-                    checks += 1
-                    if scenario == .expiredAtKey && checks == 3 { extraTime = 30_000 }
-                }, refreshServiceReports: reports, current: { true })
-                XCTAssertEqual(scenario, .healthy)
-            } catch {
-                switch scenario {
-                case .healthy: XCTFail("A current signed manager report should pass: \(error)")
-                case .missingMember:
-                    XCTAssertEqual((error as? AstationRecoveryCoordinator.ProcessReviewsRequired)?.members, ["manager-b"])
-                case .missingReply: XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse)
-                case .expiredAtKey: XCTAssertTrue(error is AtemError)
-                }
-            }
-            let reads = await mailbox.reads
-            XCTAssertEqual(prompts, scenario == .missingMember ? 0 : 1)
-            XCTAssertEqual(reads.count, scenario == .missingMember ? 0 : 2)
-            XCTAssertEqual(Set(reads).count, scenario == .missingMember ? 0 : 1)
-            XCTAssertEqual(h.identityCryptography.signingCalls, signs + (scenario == .healthy ? 1 : 0))
-        }
-    }
-
-    func testServiceApprovalRequiresEveryReviewedServiceProcess() async throws {
-        enum Scenario: CaseIterable { case healthy, late, offline, staleReview }
-        for scenario in Scenario.allCases {
-            let h = RecoveryCoordinatorHarness(), mailbox = ApprovalReportMailbox(), server = ServiceApprovalPortal()
-            let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in }, confirmVerifierRoster: { _ in true },
-                confirmProcessRoster: { true })
-            _ = try await coordinator.setup()
-            let key = Curve25519.Signing.PrivateKey(), id = "existing-service"
-            try await append(["action": "add", "member": ["device_id": id, "kind": "service", "roles": ["service"],
-                "auth_key": ["alg": "ed25519", "pub": recoveryTestBase64(key.publicKey.rawRepresentation)],
-                "scope": ["hosts": ["host-a"], "ops": ["view"]], "expires_at": AstationRecoveryCoordinator.clock().wallMs + 600_000]], harness: h)
-            let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
-            try await coordinator.acceptStationVerifierRoster(roster, current: { true })
-            for (member, slots) in [(id, ["observer", "worker"]), (coordinator.managerID, ["truck"])] {
-                if scenario == .staleReview && member == coordinator.managerID {
-                    // Adding a host leaves the service's review in place; narrowing the service voids it.
-                    let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-b")
-                    let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-                    _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-                    XCTAssertEqual(try coordinator.memberProcessReviews().first { $0.member == id }?.status, .reviewed(slots: 2))
-                    let stored = await h.relay.log
-                    let narrowing = try XCTUnwrap(stored).serviceNarrowingAction(deviceId: id,
-                        scope: ServiceScopeInfo(hosts: ["host-a"], projects: nil, sessions: nil, ops: ["view"]),
-                        expiresAt: AstationRecoveryCoordinator.clock().wallMs + 500_000, signedAt: AstationRecoveryCoordinator.clock().wallMs)
-                    try await append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(narrowing.utf8)) as? [String: Any]), harness: h)
-                    _ = try await coordinator.serviceMembership()
-                    XCTAssertEqual(try coordinator.memberProcessReviews().first { $0.member == id }?.status, .previousRevision)
-                }
-                let review = try await coordinator.prepareProcessReview(member: member, current: { true })
-                try await coordinator.acceptProcessReview(review, lines: slots.map { $0 + " " + verifierReportProcess() }, current: { true })
-            }
-            let approval = try await service(coordinator, operations: ["launch", "view"])
-            let log = try await coordinator.serviceMembership()
-            try await coordinator.prepareService(approval)
-            await server.setScopes(["agent.launch", "agent.view"])
-            var waits = 0
-            let reports = coordinator.serviceMemberProcessVerifier(for: approval, current: { true }, transport: { _, _ in mailbox }) {
-                waits += 1
-                let silent = scenario == .offline || (scenario == .late && waits == 1)
-                for slot in silent ? ["worker"] : ["observer", "worker"] {
-                    let requests = try await mailbox.verifierChallenges(genesisHash: log.genesisHash(), signer: "service:" + id,
-                        slot: slot, expected: log.head())
-                    let challenge = try XCTUnwrap(requests.first)
-                    let request = try VerifierReportRequest(log: log, challengeJson: challenge, signer: "service:" + id,
-                        slot: slot, origin: approval.stationOrigin, keyId: id, nowMs: AstationRecoveryCoordinator.clock().wallMs)
-                    let report = try request.finish(signature: key.signature(for: request.signRequest().input))
-                    _ = try await mailbox.publishVerifierReport(genesisHash: log.genesisHash(), challengeJSON: challenge,
-                        expected: log.head(), reportJSON: report)
-                }
-            }
-            let before = h.identityCryptography.signingCalls, confirmations = h.ownerRequests.count
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(server), authorizeNewOperations: { _ in },
-                    refreshServiceReports: reports, current: { true })
-                XCTAssertTrue([.healthy, .late].contains(scenario))
-            } catch {
-                switch scenario {
-                case .healthy, .late: XCTFail("Every reviewed process answered: \(error)")
-                case .offline: XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers)
-                case .staleReview: XCTAssertEqual((error as? AstationRecoveryCoordinator.ProcessReviewsRequired)?.members, [id])
-                }
-            }
-            let signed = [.healthy, .late].contains(scenario)
-            XCTAssertEqual(h.identityCryptography.signingCalls - before, signed ? 1 : 0)
-            XCTAssertEqual(h.ownerRequests.count - confirmations, signed ? 1 : 0)
-            let reads = await mailbox.reads
-            XCTAssertEqual(Set(reads).count, scenario == .staleReview ? 0 : 3)
-            // Three slots read once, then only the silent one again; a signed change rereads all three.
-            let expected: [Scenario: Int] = [.healthy: 3 + 3, .late: 3 + 1 + 3,
-                .offline: 3 + AstationRecoveryCoordinator.processReportReads - 1, .staleReview: 0]
-            XCTAssertEqual(reads.count, expected[scenario])
-        }
-    }
-
-    func testApprovalRequiresSignedProcessReportsAtEachReviewedStation() async throws {
-        let previousOrigin = "https://second.example"
-        for loseReply in [true, false] {
-            let h = RecoveryCoordinatorHarness(), previous = RecoveryMemoryRelay(stationOrigin: previousOrigin)
-            let initial = try h.coordinator()
-            _ = try await initial.setup()
-            await previous.replaceLog(try await initial.serviceMembership())
-            let previousMailbox = ApprovalReportMailbox(), selectedMailbox = ApprovalReportMailbox()
-            var confirmations = 0
-            h.serviceOwnerConfirmation = { _, _ in
-                confirmations += 1
-                if loseReply { await previousMailbox.discardReports() }
-                return true
-            }
-            for (origin, relay) in [(previousOrigin, previous), (initial.relayURL, h.relay)] {
-                let manager = try h.coordinator(relayURL: origin, transport: relay,
-                    confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
-                let servers = try await manager.prepareStationVerifierRoster(current: { true })
-                try await manager.acceptStationVerifierRoster(servers, current: { true })
-                let review = try await manager.prepareProcessReview(member: manager.managerID, current: { true })
-                try await manager.acceptProcessReview(review, lines: ["desktop " + verifierReportProcess()], current: { true })
-            }
-            let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in })
-            let approval = try await service(coordinator, operations: ["launch", "view"])
-            try await coordinator.prepareService(approval)
-            let server = ServiceApprovalPortal()
-            await server.setScopes(["agent.launch", "agent.view"])
-            let verify = coordinator.serviceMemberProcessVerifier(for: approval, current: { true }, transport: { origin, active in
-                XCTAssertTrue(active())
-                if origin == previousOrigin { return previousMailbox }
-                XCTAssertEqual(origin, approval.stationOrigin)
-                return selectedMailbox
-            }, waitForReport: {})
-            let before = h.identityCryptography.signingCalls
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(server), authorizeNewOperations: { _ in },
-                    refreshServiceReports: verify, current: { true })
-                XCTAssertFalse(loseReply)
-            } catch {
-                XCTAssertTrue(loseReply)
-                XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse)
-            }
-            XCTAssertEqual(confirmations, 1)
-            XCTAssertEqual(h.identityCryptography.signingCalls, before + (loseReply ? 0 : 1))
-            let selectedReads = await selectedMailbox.reads, previousReads = await previousMailbox.reads
-            for (origin, nonces) in [(approval.stationOrigin, selectedReads), (previousOrigin, previousReads)] {
-                XCTAssertEqual(nonces.count, 2)
-                XCTAssertEqual(Set(nonces).count, 1)
-                XCTAssertEqual(try parseVerifierReportChallenge(challengeJson: XCTUnwrap(nonces.first)).origin, origin)
-            }
-            XCTAssertNotEqual(selectedReads.first, previousReads.first)
-        }
-    }
-
-    func testServiceApprovalRechecksPreviouslyReviewedStationAfterChangingSelection() async throws {
-        enum Scenario: CaseIterable { case healthy, unreviewed, offline, replaced, expiredAtKey }
-        let origin = "https://second.example"
-        for scenario in Scenario.allCases {
-            let h = RecoveryCoordinatorHarness(), other = RecoveryMemoryRelay(stationOrigin: origin)
-            let initial = try h.coordinator()
-            _ = try await initial.setup()
-            await other.replaceLog(try await initial.serviceMembership())
-            let selected = try h.coordinator(relayURL: origin, transport: other, confirmVerifierRoster: { _ in true },
-                confirmProcessRoster: { true })
-            if scenario == .unreviewed {
-                let review = try await selected.prepareProcessReview(member: selected.managerID, current: { true })
-                try await selected.acceptProcessReview(review, lines: ["desktop " + verifierReportProcess()], current: { true })
-            } else {
-                let roster = try await selected.prepareStationVerifierRoster(current: { true })
-                try await selected.acceptStationVerifierRoster(roster, current: { true })
-            }
-            if scenario != .offline { await other.setVerifierConnection(1) }
-            var ticks: UInt64 = 0, confirmations = 0
-            h.serviceOwnerConfirmation = { _, _ in
-                confirmations += 1
-                if scenario == .replaced { await other.setVerifierConnection(2) }
-                return true
-            }
-            var origins: [String] = []
-            let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in },
-                verifierTime: { RemoteVerifierSigningGate.evidenceTimeMilliseconds() + ticks })
-            let approval = try await service(coordinator, operations: ["launch", "view"])
-            try await coordinator.prepareService(approval)
-            let check = coordinator.serviceAdditionalStationVerifier(for: approval, current: { true }) { target, current in
-                XCTAssertTrue(current())
-                origins.append(target)
-                return other
-            }
-            let server = ServiceApprovalPortal()
-            await server.setScopes(["agent.launch", "agent.view"])
-            let before = h.identityCryptography.signingCalls
-            var checks = 0
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(server), authorizeNewOperations: { _ in
-                    checks += 1
-                    if scenario == .expiredAtKey && checks == 3 { ticks = 30_000 }
-                }, refreshServiceReports: check, current: { true })
-                XCTAssertEqual(scenario, .healthy)
-            } catch {
-                switch scenario {
-                case .healthy: XCTFail("Current peer Station was refused: \(error)")
-                case .unreviewed: XCTAssertEqual(error as? RemoteVerifierGateError, .invalidRoster)
-                case .offline, .replaced: XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers)
-                case .expiredAtKey: XCTAssertTrue(error is AtemError)
-                }
-            }
-            if scenario == .unreviewed { XCTAssertEqual(origins, []) }
-            else { XCTAssertEqual(origins, Array(repeating: origin, count: scenario == .offline ? 1 : 2)) }
-            XCTAssertEqual(confirmations, scenario == .offline || scenario == .unreviewed ? 0 : 1)
-            XCTAssertEqual(h.identityCryptography.signingCalls, before + (scenario == .healthy ? 1 : 0))
-        }
-    }
-
-    func testServiceConfirmationExpiresWhileRecheckingParticipants() async throws {
+    func testServiceConfirmationExpiresWhileTheHostsAreCheckedAtTheKey() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in })
+        let coordinator = try h.coordinator(enrollmentTestStation: "https://configured.example")
         _ = try await coordinator.setup()
         let approval = try await service(coordinator, operations: ["launch", "view"])
         try await coordinator.prepareService(approval)
         let initialSigns = h.identityCryptography.signingCalls
         let tick = OSAllocatedUnfairLock(initialState: UInt64(10))
-        for expiryCheck in [2, 3] {
-            var checks = 0
-            do {
-                _ = try await coordinator.approveService(approval, portal: portal(transport), authorizeNewOperations: { _ in
-                    checks += 1
-                    if checks == expiryCheck { tick.withLock { $0 += 30_000 } }
-                }, confirmationClock: { tick.withLock { $0 } }, current: { true })
-                XCTFail("The post-confirmation checks consumed the approval window")
-            } catch {
-                if expiryCheck == 2 { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
-                else { XCTAssertTrue(error is AtemError, "The key refused an expired confirmation") }
-            }
-            XCTAssertEqual(checks, expiryCheck)
-        }
+        var checks = 0
+        do {
+            _ = try await coordinator.approveService(approval, portal: portal(transport), checkHosts: { _ in
+                checks += 1
+                if checks == 2 { tick.withLock { $0 += 30_000 } }
+            }, confirmationClock: { tick.withLock { $0 } }, current: { true })
+            XCTFail("The post-confirmation checks consumed the approval window")
+        } catch { XCTAssertTrue(error is AtemError, "The key refused an expired confirmation: \(error)") }
+        XCTAssertEqual(checks, 2)
         XCTAssertEqual(h.identityCryptography.signingCalls, initialSigns)
         XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
     }
 
-    func testNewServiceOperationsRecheckInventoryAfterConfirmationAndAtTheKeyBoundary() async throws {
-        for failAt in [2, 3] {
-            let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-            var checks = 0
-            let coordinator = try h.coordinator(authorizeNewMembership: { request, log in
-                XCTAssertEqual(request.purpose, .enroll)
-                XCTAssertEqual(log.accountId(), "account-a")
-                checks += 1
-                if checks == failAt { throw RemoteVerifierGateError.unconfirmedVerifiers }
-            })
-            _ = try await coordinator.setup()
-            let approval = try await service(coordinator, operations: ["launch", "view"])
-            try await coordinator.prepareService(approval)
-            let appends = await h.relay.appends.count, confirmations = h.ownerRequests.count
-            do {
-                try await coordinator.approveService(approval, portal: portal(transport),
-                    authorizeNewOperations: { _ in }, current: { true })
-                XCTFail("Expired inventory cannot authorize a service signature")
-            } catch {
-                if failAt == 2 { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
-                else { XCTAssertTrue(error is AtemError, "UniFFI wraps a rejected key-provider callback: \(error)") }
-            }
-            XCTAssertEqual(checks, failAt)
-            XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
-            let after = await h.relay.appends.count, posts = await transport.count()
-            XCTAssertEqual(after, appends)
-            XCTAssertEqual(posts, 0)
-            XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
-        }
-    }
-
-    func testAlreadySignedServiceOperationsRecoverWithoutNewInventoryOrOwnerConfirmation() async throws {
+    func testAlreadySignedServiceOperationsRecoverWithoutAnotherCheckOrOwnerConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        var checks = 0
-        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(authorizeNewMembership: { _, _ in checks += 1 })
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(enrollmentTestStation: "https://configured.example")
         _ = try await coordinator!.setup()
         let approval = try await service(coordinator!, operations: ["launch", "view"])
         await transport.setScopes(["agent.launch", "agent.view"])
         try await coordinator!.prepareService(approval)
         await h.relay.dropNextAppendReply()
         do {
-            try await coordinator!.approveService(approval, portal: portal(transport),
-                authorizeNewOperations: { _ in }, current: { true })
+            try await coordinator!.approveService(approval, portal: portal(transport), checkHosts: { _ in }, current: { true })
             XCTFail("The durable append reply should be lost")
         } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
-        XCTAssertEqual(checks, 3, "Check before/after owner confirmation and at the private key")
         let confirmations = h.ownerRequests.count
         let before = await h.relay.appends
         let signed = try XCTUnwrap(before.last).entryJson
         coordinator = nil
-        let recovered = try h.coordinator(authorizeNewMembership: { _, _ in
-            XCTFail("A saved signature is delivery recovery, never new signing")
-            throw RemoteVerifierGateError.unconfirmedVerifiers
-        })
+        // A saved signature is delivery recovery, never new signing: a silent Station doesn't stop it.
+        await h.relay.setVerifierConnection(nil)
+        let recovered = try h.coordinator()
         try await recovered.approveService(approval, portal: portal(transport), current: { true })
         XCTAssertEqual(h.ownerRequests.count, confirmations)
         let after = await h.relay.appends
@@ -4926,9 +3691,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.ownerRequests.count, confirmations)
         XCTAssertEqual(h.identityCryptography.signingCalls, signs)
         XCTAssertNil(try coordinator!.pendingServiceApproval())
-        let explanation = IntegrationApprovalViewController.approvalFailureMessage(
-            RemoteVerifierGateError.expiredEnrolledService(deviceID), records: records, log: live, renewing: id)
-        XCTAssertTrue(explanation.contains("fresh verifier evidence"))
     }
 
     func testServiceApprovalLostRelayReplyRetriesItsDurablySavedSignature() async throws {
@@ -5093,7 +3855,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             try AstationRecoveryCoordinator(accountID: "account-a", managerID: "replacement-a", identity: identity,
                 relayURL: "https://configured.example", store: store, transport: h.relay, dataKeys: keys,
                 allowNewDataKey: { false }, confirmOwner: { _ in false }, confirmReplacement: { _ in true },
-                saveKit: { _ in false }, now: { time })
+                saveKit: { _ in false }, deviceCheck: memoryDeviceCheck, now: { time })
         }
         var coordinator: AstationRecoveryCoordinator? = try replacement()
         _ = try await coordinator!.restoreAccount(kit: kit)
@@ -5282,7 +4044,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let other = try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: h.identity,
             relayURL: "https://configured.example", store: otherStore, transport: h.relay, dataKeys: otherKeys,
             allowNewDataKey: { true }, confirmOwner: { _ in XCTFail("a rotation by rule asks nobody"); return false },
-            confirmReplacement: { _ in true }, saveKit: { _ in true })
+            confirmReplacement: { _ in true }, saveKit: { _ in true }, deviceCheck: memoryDeviceCheck)
         let otherRotated = try await other.rotateKey(on: [], manual: false)
         XCTAssertEqual(otherRotated, theirs.kid)
         let afterOther = await h.relay.log
@@ -5346,7 +4108,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         return try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: h.identity,
             relayURL: "https://configured.example", store: store, transport: h.relay, dataKeys: otherKeys,
             allowNewDataKey: { true }, confirmOwner: { _ in XCTFail("a rotation by rule asks nobody"); return false },
-            confirmReplacement: { _ in true }, saveKit: { _ in true })
+            confirmReplacement: { _ in true }, saveKit: { _ in true }, deviceCheck: memoryDeviceCheck)
     }
 
     /// This Mac commits `mine` but its install fails; another manager then rotates by rule, keeping `on`'s kids.
@@ -5652,7 +4414,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             try AstationRecoveryCoordinator(accountID: "account-a", managerID: "replacement-a", identity: restoredIdentity,
                 relayURL: "https://configured.example", store: restoredStore, transport: h.relay, dataKeys: restoredKeys,
                 allowNewDataKey: { false }, confirmOwner: { _ in XCTFail("no new genesis or backup needed"); return false },
-                confirmReplacement: { _ in replacementApprovals += 1; return true }, saveKit: { _ in XCTFail("retain the imported kit"); return false })
+                confirmReplacement: { _ in replacementApprovals += 1; return true }, saveKit: { _ in XCTFail("retain the imported kit"); return false }, deviceCheck: memoryDeviceCheck)
         }
         var coordinator: AstationRecoveryCoordinator? = try replacement()
         let waiting = try await coordinator!.restoreAccount(kit: kit)
@@ -5939,7 +4701,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             try AstationRecoveryCoordinator(accountID: "account-a", managerID: "replacement-a", identity: identity,
                 relayURL: "https://configured.example", store: store, transport: h.relay, dataKeys: keys,
                 allowNewDataKey: { false }, confirmOwner: { _ in XCTFail("retain the original genesis"); return false },
-                confirmReplacement: { _ in approvals += 1; return true }, saveKit: { _ in false })
+                confirmReplacement: { _ in approvals += 1; return true }, saveKit: { _ in false }, deviceCheck: memoryDeviceCheck)
         }
         await h.relay.dropNextAppendReply()
         var coordinator: AstationRecoveryCoordinator? = try replacement()
@@ -6021,14 +4783,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryReportHTTPStub.self]
         let http = try RemoteRecoveryHTTP(relayURL: context.stationOrigin, configuration: config, accessToken: { "native-test" })
-        let rosterOwner = try h.coordinator(confirmProcessRoster: { true })
-        XCTAssertEqual(try rosterOwner.localSignerReportSlot(context), "astation-macos")
-        let review = try await rosterOwner.prepareProcessReview(member: "manager-a", current: { true })
-        try await rosterOwner.acceptProcessReview(review, lines: ["offline AQEBAQEBAQEBAQEBAQEBAQ",
-            "truck " + verifierReportProcess()], current: { true })
-        XCTAssertEqual(try rosterOwner.localSignerReportSlot(context), "truck")
+        XCTAssertEqual(try h.coordinator().localSignerReportSlot(context), "astation-macos")
         let wall = AstationRecoveryCoordinator.clock().wallMs
-        let challenge = try signerReportChallenge(signer: "member:manager-a", slot: "truck", origin: context.stationOrigin,
+        let challenge = try signerReportChallenge(signer: "member:manager-a", slot: "astation-macos", origin: context.stationOrigin,
             connection: 1, issuedAt: wall, expiresAt: wall + 30_000, recovery: context.signerReportRecovery)
         var deliveries: [Data] = []
         RecoveryReportHTTPStub.lock.withLock {
@@ -6040,7 +4797,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                         "entries": [], "more": false] as [String: Any])
                 case "signer-challenges":
                     let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-                    XCTAssertEqual(fields["slot"] as? String, "truck")
+                    XCTAssertEqual(fields["slot"] as? String, "astation-macos")
                     return Data(challenge.utf8)
                 case "signer-reports":
                     deliveries.append(data)
@@ -6053,7 +4810,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                         expectedChallengeJson: challenge, exportedRecordsJson: records,
                         exportedProcesses: XCTUnwrap(input["processes"] as? [String]), nowMs: wall)
                     XCTAssertTrue(checked.atHead)
-                    XCTAssertEqual(checked.slot, "truck")
+                    XCTAssertEqual(checked.slot, "astation-macos")
                     XCTAssertEqual(checked.process, verifierReportProcess())
                     XCTAssertEqual(checked.journal.records, 1)
                     if deliveries.count == 1 { throw URLError(.networkConnectionLost) }
@@ -6081,12 +4838,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         defer { h.protectedJournal = nil; h.ownerConfirmation = nil }
         let prompts = h.ownerRequests.count
-        do { try await coordinator.submitSignerReport(context, slot: "astation-macos", preview: preview, current: { true }); XCTFail() }
+        do { try await coordinator.submitSignerReport(context, slot: "truck", preview: preview, current: { true }); XCTFail() }
         catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
         XCTAssertEqual(h.ownerRequests.count, prompts)
         XCTAssertNoThrow(try coordinator.requireServiceStopChange(origin: context.stationOrigin))
         h.approve = false
-        do { try await coordinator.submitSignerReport(context, slot: "truck", preview: preview, current: { true }); XCTFail() }
+        do { try await coordinator.submitSignerReport(context, slot: "astation-macos", preview: preview, current: { true }); XCTFail() }
         catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
         XCTAssertEqual(h.ownerRequests.last?.purpose, .signerReport)
         XCTAssertThrowsError(try coordinator.requireServiceStopChange(origin: context.stationOrigin)) {
@@ -6094,7 +4851,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         XCTAssertTrue(deliveries.isEmpty)
         h.approve = true
-        do { try await coordinator.submitSignerReport(context, slot: "truck", preview: preview, current: { true }); XCTFail() }
+        do { try await coordinator.submitSignerReport(context, slot: "astation-macos", preview: preview, current: { true }); XCTFail() }
         catch { XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost) }
         let count = h.ownerRequests.count
         let reopened = try h.coordinator(transport: http)
@@ -7551,7 +6308,8 @@ extension AstationRecoveryCoordinatorTests {
         _ = try await coordinator.setup()
         let start = try XCTUnwrap(coordinator.committedHead).seq
         var events: [String] = []
-        coordinator.onListEntry = { before, after in
+        coordinator.onListEntry = { before, after, confirmedAt in
+            XCTAssertNil(confirmedAt, "the owner of this Mac answered nothing")
             events.append("\(before.head().seq) \(RemoteCredentialHostCheck.hosts(before)) > "
                 + "\(after.head().seq) \(RemoteCredentialHostCheck.hosts(after))")
         }
