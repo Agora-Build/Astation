@@ -390,6 +390,18 @@ class _ScopedItemsState extends State<ScopedItems> {
     }
   }
 
+  Future<void> _changeValue(ScopedItem item) async {
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ValueSheet(item: item, onSave: _save),
+    );
+    if (saved == true && mounted) {
+      showNote(context, ValueChange.saved, below: widget.title);
+    }
+  }
+
   /// An item's own sheet: where it is, and what can be done with it.
   Future<void> _open(ScopedItem item) async {
     final service = item.service;
@@ -427,6 +439,8 @@ class _ScopedItemsState extends State<ScopedItems> {
               const SizedBox(height: 6),
               if (service != null && !item.isDefault)
                 button(ScopedOp.makeDefault, 'Make default for $service'),
+              if (item.kind == ScopedKind.credential)
+                button(ScopedOp.changeValue, ValueChange.title),
               button(ScopedOp.move, 'Change scope'),
               button(ScopedOp.copy, 'Copy to'),
               button(ScopedOp.delete, 'Delete', destructive: true),
@@ -444,6 +458,8 @@ class _ScopedItemsState extends State<ScopedItems> {
           ScopedList.defaultReason(item),
           ScopedList.defaultSaved(item),
         );
+      case ScopedOp.changeValue:
+        await _changeValue(item);
       case ScopedOp.move:
         await _pick(
           ScopePick.move(
@@ -817,12 +833,59 @@ class _ScopeSheetState extends State<_ScopeSheet> with SheetSaving {
   }
 }
 
+/// Change value: the credential's name, and its new value.
+class _ValueSheet extends StatefulWidget {
+  const _ValueSheet({required this.item, required this.onSave});
+  final ScopedItem item;
+  final Future<String?> Function(ScopedChange change, String? reason) onSave;
+
+  @override
+  State<_ValueSheet> createState() => _ValueSheetState();
+}
+
+class _ValueSheetState extends State<_ValueSheet> with SheetSaving {
+  String value = '';
+
+  void _save() {
+    final edit = ValueChange.edit(widget.item, value);
+    final change = edit.change;
+    run(
+      () async => change == null
+          ? edit.refusal
+          : await widget.onSave(change, edit.reason),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => AccountSheet(
+    title: ValueChange.title,
+    text: ValueChange.text(widget.item),
+    problem: problem,
+    button: 'Save with $deviceCheck',
+    onSave: saving ? null : _save,
+    children: [
+      const SizedBox(height: 14),
+      _ValueField(
+        hint: ValueChange.hint,
+        autofocus: true,
+        onChanged: (text) => value = text,
+      ),
+    ],
+  );
+}
+
 /// A credential's value. It is drawn as dots until it has a line break, and
 /// in full from then on, with a sentence that says so. An obscured field
 /// takes one line and drops the line breaks of what is pasted into it, so
 /// this one draws the dots itself.
 class _ValueField extends StatefulWidget {
-  const _ValueField({required this.onChanged});
+  const _ValueField({
+    this.hint = 'Value',
+    this.autofocus = false,
+    required this.onChanged,
+  });
+  final String hint;
+  final bool autofocus;
   final ValueChanged<String> onChanged;
 
   @override
@@ -847,6 +910,7 @@ class _ValueFieldState extends State<_ValueField> {
         TextField(
           key: const ValueKey('scoped-value'),
           controller: _value,
+          autofocus: widget.autofocus,
           minLines: 1,
           maxLines: 6,
           keyboardType: lines
@@ -862,7 +926,7 @@ class _ValueFieldState extends State<_ValueField> {
           enableIMEPersonalizedLearning: false,
           smartDashesType: SmartDashesType.disabled,
           smartQuotesType: SmartQuotesType.disabled,
-          decoration: const InputDecoration(hintText: 'Value'),
+          decoration: InputDecoration(hintText: widget.hint),
           onChanged: (text) {
             widget.onChanged(text);
             if (_value.hasLines != lines) setState(() {});

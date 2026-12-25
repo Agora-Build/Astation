@@ -185,9 +185,9 @@ class AccountConnection {
   /// What agents do with it: "Get RTC and RTM tokens".
   final String does;
 
-  /// The items Atem can see. Null for all of it, and new ones later. A new
-  /// connection starts with none.
-  final Set<String>? only;
+  /// The items ticked for Atem to see. One the connection gains later isn't
+  /// among them, so it stays hidden. A new connection starts with none.
+  final Set<String> only;
   final List<ConnectionItem> items;
 
   /// The items Atem can refer to. References that differ only in ASCII case
@@ -202,10 +202,7 @@ class AccountConnection {
   }
 
   /// What Atem can see: what is ticked, of the items it can refer to.
-  Set<String> get _visible => switch (only) {
-    null => nameable,
-    final ids => nameable.intersection(ids),
-  };
+  Set<String> get _visible => nameable.intersection(only);
 
   bool sees(ConnectionItem item) => _visible.contains(item.id);
 
@@ -234,7 +231,7 @@ class AccountConnection {
     return names.isEmpty ? null : 'Hidden from Atem: ${names.join(', ')}';
   }
 
-  AccountConnection _with(Set<String>? only, List<ConnectionItem> items) =>
+  AccountConnection _with(Set<String> only, List<ConnectionItem> items) =>
       AccountConnection(
         id: id,
         source: source,
@@ -246,7 +243,7 @@ class AccountConnection {
 
   /// Choose what Atem sees: an item that becomes hidden loses its access and
   /// its defaults.
-  AccountConnection see(Set<String>? only) {
+  AccountConnection see(Set<String> only) {
     final ids = _with(only, items)._visible;
     return _with(only, [
       for (final item in items)
@@ -302,14 +299,13 @@ class AccountConnection {
 
   factory AccountConnection.fromJson(Map<String, Object?> json) {
     final id = json['id'], source = json['source'], service = json['service'];
-    final does = json['does'], all = json['all'], only = json['only'];
+    final does = json['does'], only = json['only'];
     final items = json['items'];
     if (id is! String ||
         id.isEmpty ||
         source is! String ||
         service is! String ||
         does is! String ||
-        all is! bool ||
         only is! List ||
         only.any((item) => item is! String) ||
         items is! List ||
@@ -321,7 +317,7 @@ class AccountConnection {
       source: source,
       service: service,
       does: does,
-      only: all ? null : only.cast<String>().toSet(),
+      only: only.cast<String>().toSet(),
       items: [
         for (final item in items.cast<Map>())
           ConnectionItem.fromJson(Map<String, Object?>.from(item)),
@@ -334,8 +330,7 @@ class AccountConnection {
     'source': source,
     'service': service,
     'does': does,
-    'all': only == null,
-    'only': [...?only]..sort(),
+    'only': [...only]..sort(),
     'items': [for (final item in items) item.toJson()],
   };
 
@@ -355,7 +350,7 @@ class AccountConnection {
     source,
     service,
     does,
-    only == null ? null : Object.hashAllUnordered(only!),
+    Object.hashAllUnordered(only),
     Object.hashAll(items),
   );
 
@@ -631,20 +626,21 @@ class ConnectionPick {
     _touched.add(connection.id);
   }
 
-  /// Ticking a whole connection ticks everything in it, and new ones later.
+  /// Ticking a whole connection ticks everything in it now.
   void tickAll(AccountConnection connection, bool on) {
     _ticked[connection.id] = on ? {...connection.nameable} : {};
     _touched.add(connection.id);
   }
 
-  /// What [apply] saves for the connection.
-  String say(AccountConnection connection) => switch (all(connection)) {
-    false => 'Hidden from Atem',
-    true when connection.only == null || _touched.contains(connection.id) =>
-      'All of it, and new ones later',
-    _ =>
-      '${_kept(connection).length} of ${connection.items.length}. New ones stay hidden',
-  };
+  /// How many of the connection's items are ticked.
+  String say(AccountConnection connection) {
+    final ticked = _kept(connection).length, has = connection.items.length;
+    return ticked == 0
+        ? 'Hidden from Atem'
+        : ticked == has
+        ? 'All $has. New ones stay hidden'
+        : '$ticked of $has. New ones stay hidden';
+  }
 
   /// "Used in truck-genie, Genie", else its description.
   static String detail(
@@ -696,7 +692,7 @@ class ConnectionPick {
   AccountConnection apply(AccountConnection connection) =>
       connection.nameable.isEmpty || !_touched.contains(connection.id)
       ? connection
-      : connection.see(all(connection) == true ? null : _kept(connection));
+      : connection.see(_kept(connection));
 }
 
 /// Change access: one list to tick, with every host, the projects, the hosts

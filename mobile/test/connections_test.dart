@@ -66,8 +66,10 @@ const _billing = ConnectionItem(
   description: 'Invoices for live customers',
 );
 
+const _every = {'a1', 'a2', 'a3', 'a4'};
+
 AccountConnection _agora({
-  Set<String>? only = const {'a1', 'a2', 'a3'},
+  Set<String> only = const {'a1', 'a2', 'a3'},
   List<ConnectionItem> items = const [_dev, _playground, _production, _billing],
 }) => AccountConnection(
   id: 'agora',
@@ -192,8 +194,8 @@ void main() {
       expect(connection.hiddenLine, 'Hidden from Atem: Billing');
       expect(connection.fullName(_dev), 'Agora: Astation dev');
 
-      expect(_agora(only: null).shown, hasLength(4));
-      expect(_agora(only: null).hiddenLine, isNull);
+      expect(_agora(only: _every).shown, hasLength(4));
+      expect(_agora(only: _every).hiddenLine, isNull);
       final none = _agora(only: const {});
       expect(none.shown, isEmpty);
       expect(
@@ -210,7 +212,7 @@ void main() {
       );
       const unnamed = ConnectionItem(id: 'a6', name: 'Bad\u0007name');
       final connection = _agora(
-        only: null,
+        only: const {'a1', 'a5', 'a6', 'a4'},
         items: const [_dev, twin, unnamed, _billing],
       );
       // References that differ only in ASCII case are one: the first keeps it.
@@ -219,11 +221,13 @@ void main() {
       expect(connection.sees(twin), isFalse);
 
       final pick = ConnectionPick([connection]);
-      expect(pick.say(connection), 'All of it, and new ones later');
+      // The connection's own tick is on, and its line counts what Atem sees.
+      expect(pick.all(connection), isTrue);
+      expect(pick.say(connection), '2 of 4. New ones stay hidden');
       // A tick on one Atem can't refer to doesn't count.
       pick.tick(connection, twin, true);
       expect(pick.ticked(connection, twin), isFalse);
-      expect(pick.apply(connection).only, isNull);
+      expect(pick.apply(connection).only, {'a1', 'a4'});
       pick.tick(connection, _billing, false);
       expect(pick.apply(connection).only, {'a1'});
 
@@ -385,7 +389,7 @@ void main() {
     test('lists each description within Atem’s bounds', () {
       final names = _names([
         _agora(
-          only: null,
+          only: _every,
           items: [
             _dev.copyWith(description: 'Test\u0000 calls\nfor\u200B Astation '),
             _playground.copyWith(description: '語' * 200),
@@ -426,14 +430,14 @@ void main() {
         id: 'agora-2',
         source: 'Agora Console',
         service: 'agora',
-        only: null,
+        only: {'b1'},
         items: [other],
       );
       const router = AccountConnection(
         id: 'openrouter',
         source: 'OpenRouter',
         service: 'OpenRouter',
-        only: null,
+        only: {'o1'},
         items: [key],
       );
       final all = [_agora(), second, router];
@@ -468,10 +472,18 @@ void main() {
     });
 
     test('reads back what it writes, and refuses anything else', () {
-      for (final connection in [_agora(), _agora(only: null)]) {
+      for (final connection in [_agora(), _agora(only: const {})]) {
         expect(AccountConnection.fromJson(connection.toJson()), connection);
       }
       final json = _agora().toJson();
+      // What Atem sees is the ticked items by ID, and nothing else.
+      expect({...json}..remove('items'), {
+        'id': 'agora',
+        'source': 'Agora Console',
+        'service': 'Agora',
+        'does': 'Get RTC and RTM tokens',
+        'only': ['a1', 'a2', 'a3'],
+      });
       Map<String, Object?> item(Map<String, Object?> change) => {
         ...json,
         'items': [
@@ -480,7 +492,7 @@ void main() {
       };
       for (final bad in [
         {...json, 'id': ''},
-        {...json, 'all': null},
+        {...json, 'only': null},
         {
           ...json,
           'only': [1],
@@ -603,20 +615,18 @@ void main() {
     );
 
     test('a pick sheet nobody touched saves nothing', () {
-      // Every item ticked one by one isn't "all of it, and new ones later".
-      final connection = _agora(only: const {'a1', 'a2', 'a3', 'a4'});
+      final connection = _agora(only: _every);
       final pick = ConnectionPick([connection]);
       expect(pick.all(connection), isTrue);
-      expect(pick.say(connection), '4 of 4. New ones stay hidden');
+      expect(pick.say(connection), 'All 4. New ones stay hidden');
       expect(pick.apply(connection), connection);
 
-      // Once its ticks change, ticking everything is the whole connection,
-      // as its row then says.
+      // Ticked again one by one, it is the same four.
       pick
         ..tick(connection, _billing, false)
         ..tick(connection, _billing, true);
-      expect(pick.say(connection), 'All of it, and new ones later');
-      expect(pick.apply(connection).only, isNull);
+      expect(pick.say(connection), 'All 4. New ones stay hidden');
+      expect(pick.apply(connection), connection);
 
       final other = ConnectionPick([connection])
         ..tick(connection, _billing, false)
@@ -639,13 +649,13 @@ void main() {
       expect(ConnectionPick.reason, 'Change what Atem can see');
     });
 
-    test('ticking everything is the whole connection, and new ones later', () {
+    test('ticking a whole connection ticks what it has now', () {
       final connection = _agora();
       final pick = ConnectionPick([connection])
         ..tick(connection, _billing, true);
       expect(pick.all(connection), isTrue);
-      expect(pick.say(connection), 'All of it, and new ones later');
-      expect(pick.apply(connection).only, isNull);
+      expect(pick.say(connection), 'All 4. New ones stay hidden');
+      expect(pick.apply(connection).only, _every);
 
       pick.tickAll(connection, false);
       expect(pick.all(connection), isFalse);
@@ -654,7 +664,30 @@ void main() {
       expect(pick.apply(connection).items[0].places, isEmpty);
 
       pick.tickAll(connection, true);
-      expect(pick.apply(connection).only, isNull);
+      expect(pick.say(connection), 'All 4. New ones stay hidden');
+      // The save names each one, so it can't cover one that comes later.
+      expect(pick.apply(connection).toJson()['only'], ['a1', 'a2', 'a3', 'a4']);
+      expect(pick.apply(connection).toJson().containsKey('all'), isFalse);
+    });
+
+    test('an item a wholly ticked connection gains later stays hidden', () {
+      final before = _agora(items: const [_dev, _playground, _production]);
+      final pick = ConnectionPick([before])..tickAll(before, true);
+      expect(pick.say(before), 'All 3. New ones stay hidden');
+      final saved = pick.apply(before).toJson();
+
+      // Agora Console now has Billing too.
+      final connection = AccountConnection.fromJson({
+        ...saved,
+        'items': [...saved['items']! as List, _billing.toJson()],
+      });
+      expect(connection.sees(_billing), isFalse);
+      expect(connection.hiddenLine, 'Hidden from Atem: Billing');
+      expect(_names([connection]).entries, hasLength(3));
+      final next = ConnectionPick([connection]);
+      expect(next.ticked(connection, _billing), isFalse);
+      expect(next.all(connection), isNull);
+      expect(next.say(connection), '3 of 4. New ones stay hidden');
     });
 
     test('the pick sheet says what unticking takes away', () {
@@ -1011,18 +1044,59 @@ void main() {
     expect(_key('connection-agora-a4'), findsOneWidget);
     expect(find.text('Hidden from Atem: Playground'), findsOneWidget);
 
-    // The connection's own tick takes all of it, and new ones later.
+    // The connection's own tick takes everything it has now.
     await _tap(tester, _key('choose-seen'));
     await _tap(tester, _key('see-agora'));
     expect(_tickBox(tester, _key('see-agora')).value, isTrue);
     expect(
-      _in(_key('see-agora'), 'All of it, and new ones later'),
+      _in(_key('see-agora'), 'All 4. New ones stay hidden'),
       findsOneWidget,
     );
     await _tap(tester, _saveButton);
-    expect(gateway.connections.single.only, isNull);
+    expect(gateway.connections.single.only, _every);
     await tester.pumpAndSettle();
     expect(find.textContaining('Hidden from Atem'), findsNothing);
+
+    await gateway.dispose();
+  });
+
+  testWidgets('an item a wholly ticked connection gained isn’t ticked', (
+    tester,
+  ) async {
+    const staging = ConnectionItem(
+      id: 'a5',
+      name: 'Staging',
+      ref: 'Agora:Staging',
+    );
+    final gateway = _gateway(
+      connections: [
+        _agora(
+          only: _every,
+          items: const [_dev, _playground, _production, _billing, staging],
+        ),
+      ],
+    );
+    await _open(tester, gateway);
+    expect(find.text('Hidden from Atem: Staging'), findsOneWidget);
+    expect(_key('connection-agora-a5'), findsNothing);
+    await _tap(tester, _key('choose-seen'));
+    expect(_tickBox(tester, _key('see-agora-a5')).value, isFalse);
+    expect(_tickBox(tester, _key('see-agora')).value, isNull);
+    expect(
+      _in(_key('see-agora'), '4 of 5. New ones stay hidden'),
+      findsOneWidget,
+    );
+
+    // Ticking the connection takes the new one with the rest.
+    await _tap(tester, _key('see-agora'));
+    expect(
+      _in(_key('see-agora'), 'All 5. New ones stay hidden'),
+      findsOneWidget,
+    );
+    await _save(tester);
+    expect(gateway.connections.single.only, {..._every, 'a5'});
+    await tester.pumpAndSettle();
+    expect(_key('connection-agora-a5'), findsOneWidget);
     await gateway.dispose();
   });
 
@@ -1220,13 +1294,13 @@ void main() {
   });
 
   testWidgets('a pick sheet nobody touched asks for no check', (tester) async {
-    final connection = _agora(only: const {'a1', 'a2', 'a3', 'a4'});
+    final connection = _agora(only: _every);
     final gateway = _gateway(connections: [connection]);
     await _open(tester, gateway);
     await _tap(tester, _key('choose-seen'));
     expect(_tickBox(tester, _key('see-agora')).value, isTrue);
     expect(
-      _in(_key('see-agora'), '4 of 4. New ones stay hidden'),
+      _in(_key('see-agora'), 'All 4. New ones stay hidden'),
       findsOneWidget,
     );
     await _save(tester);
@@ -1276,7 +1350,7 @@ void main() {
       id: 'agora-2',
       source: 'Agora Console',
       service: 'Agora',
-      only: null,
+      only: {'b1'},
       items: [ConnectionItem(id: 'b1', name: 'Second', ref: 'Agora:Second')],
     );
     // A key added by hand for the same service, in another case.
