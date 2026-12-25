@@ -35,7 +35,7 @@ final class PhoneHostPairing {
 
     /// The whole ceremony, the owner having compared the safety code: the phone's keys, and the `deviceVerified`
     /// it sends the host.
-    func pair(verified: @escaping (String, RemoteCredentialCertificate) -> Void) async throws -> (keys: RemotePairingKeys, sent: Data) {
+    func pair(verified: @escaping (String, RemoteCredentialCertificate, HostClock) -> Void) async throws -> (keys: RemotePairingKeys, sent: Data) {
         let list = list
         let authority = RemotePhoneHostAuthority(identity: identity, account: list.log.accountId(), genesis: list.log.genesisHash(),
             append: { _, request in
@@ -70,7 +70,7 @@ final class RemoteHostCertificateTests: XCTestCase {
         let list = try HandoffFixture(member: identity.publicIdentity)
         let pairing = try PhoneHostPairing(identity: identity, list: list)
         var verified: [String: RemoteCredentialCertificate] = [:]
-        let (keys, sent) = try await pairing.pair { verified[$0] = $1 }
+        let (keys, sent) = try await pairing.pair { host, certificate, _ in verified[host] = certificate }
         XCTAssertEqual(Array(verified.keys), ["host-a"])
         let certificate = try XCTUnwrap(verified["host-a"])
 

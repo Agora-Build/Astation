@@ -381,12 +381,14 @@ struct RemotePhoneDecisionPublisher {
     typealias DeviceCheck = (VerifierRequirement, MembershipLog) async throws -> (MembershipLog) throws -> Void
 
     /// `reusing`: the owner's confirmation of the action this entry completes, read when the owner would be asked
-    /// and asked again once it no longer `covers`.
+    /// and asked again once it no longer `covers`. `credentials` learns the confirmation it was signed under, and the
+    /// entries now on the list: this one, and an earlier one whose answer was lost.
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         deviceCheck: DeviceCheck? = nil,
         validatePolicy: () async throws -> Void = {},
         reusing confirmation: @autoclosure () -> HostClock? = nil,
+        credentials: RemotePhoneCredentialFollow? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
@@ -406,6 +408,7 @@ struct RemotePhoneDecisionPublisher {
                 request = pending
             } else {
                 let satisfied = try reconcile(pending, decision: saved.decision, in: log)
+                if satisfied { credentials?.landed(pending, saved.decision) }
                 if satisfied && same { return }
             }
         }
@@ -430,6 +433,7 @@ struct RemotePhoneDecisionPublisher {
                 guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
                 confirmed = now()
             }
+            credentials?.confirmed(at: confirmed)
             log = try await verified()
             var authorize: ((MembershipLog) throws -> Void)?
             if let need, let deviceCheck { authorize = try await deviceCheck(need, log) }
@@ -456,6 +460,16 @@ struct RemotePhoneDecisionPublisher {
         guard try await finishSigned(append, decision: decision, in: log, verified: verified, check: check) else {
             throw RemoteRecoveryError.requiresReview
         }
+        credentials?.landed(append, decision)
+    }
+
+    /// This phone's own saved entry when it is on `log` after all, its answer lost. Its slot is freed.
+    func landedEarlier(in log: MembershipLog) throws -> (entry: AppendRequest, decision: RemotePhoneMemberDecision)? {
+        guard let data = try read(), !data.isEmpty else { return nil }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard saved.request.expected != log.head(), try reconcile(saved.request, decision: saved.decision, in: log)
+        else { return nil }
+        return (saved.request, saved.decision)
     }
 
     private func finishSigned(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog,

@@ -156,6 +156,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
     private var bridgesTaken = 0
     private var storeFails = false
     private var messages: [RemoteAstationMessage] = []
+    private var resealed: [String] = []
 
     private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
     private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
@@ -198,6 +199,10 @@ final class RemotePhoneCustodyTests: XCTestCase {
                 observers[host] = observe
                 return channel
             },
+            resealRepos: { [unowned self] scope, log, kid in
+                XCTAssertEqual(scope.genesis, log.genesisHash())
+                resealed.append(kid)
+            },
             hostName: { [unowned self] in names[$0] },
             bridge: { [unowned self] _ in bridged },
             bridgeTaken: { [unowned self] _ in bridgesTaken += 1; bridged = nil },
@@ -216,6 +221,15 @@ final class RemotePhoneCustodyTests: XCTestCase {
             after: { _, _ in },
             pause: { _ in try? await Task.sleep(nanoseconds: 2_000_000) },
             wall: { wall.now }))
+    }
+
+    /// The account-key controller stores the projects' repos again through this phone, before a new key's `on`.
+    func testTheKeyControllerStoresTheReposAgainThroughThePhone() async throws {
+        let custody = subject(), env = custody.keyEnvironment(), reseal = try XCTUnwrap(env.resealRepos)
+        let scope = try XCTUnwrap(env.scope()), log = try env.log()
+        try await reseal(scope, log, "0a0b0c0d")
+        withExtendedLifetime(custody) {}
+        XCTAssertEqual(resealed, ["0a0b0c0d"])
     }
 
     private func settle(until done: () -> Bool) async throws {

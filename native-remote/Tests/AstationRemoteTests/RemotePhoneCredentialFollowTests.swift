@@ -1,0 +1,353 @@
+import AtemClient
+import CryptoKit
+import Foundation
+import XCTest
+@testable import AstationRemote
+
+private let projectID = "8b4c0d1e-4e8a-4a75-9a3a-5d0a5c1e2f3b"
+private let repo = "github.com/agora-build/astation"
+
+/// A manager phone that keeps the account's credentials, on a list with two hosts and a project of both. The Station
+/// keeps the list, the project's repos document and the credentials.
+@MainActor
+private final class FollowFixture {
+    let phones: RotatingPhoneFixture
+    let credentials: CredMemoryStation
+    let check = CredOwnerCheck()
+    /// The sealed repos documents by digest.
+    let documents = ReposDocuments()
+    let reposHash: String
+    /// The hosts the app was told were paired without their credentials.
+    var pairedWithout: [String] = []
+    var clock: HostClock
+    /// The owner's confirmations of the list changes.
+    var confirmations = 0
+
+    init() throws {
+        let f = try RotatingPhoneFixture()
+        phones = f
+        clock = f.list.now
+        for host in ["host-b", "host-c"] {
+            try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
+                "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
+        }
+        let built = try projectReposBuild(projectId: projectID, repos: [repo])
+        reposHash = built.reposHash
+        documents.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
+        let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: ["host-b", "host-c"], messaging: false,
+            reposHash: built.reposHash)
+        try f.list.append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(projectSetAction(project: project,
+            signedAt: f.list.now.wallMs).utf8)) as? [String: Any]))
+        f.station.entries = f.list.log.entries()
+        credentials = CredMemoryStation(log: f.list.log)
+        documents.install()
+    }
+
+    func close() {
+        documents.remove()
+        phones.close()
+    }
+
+    func phone() async throws -> RemotePhoneEnrollment {
+        let phone = RemotePhoneEnrollment(issuer: "https://auth.dev.agora.build", owner: "account-a", station: phones.origin,
+            transport: phones.http, identity: phones.identity, read: { [self] in phones.checkpoint },
+            write: { [self] in phones.checkpoint = $0 }, now: { [self] in clock })
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        phone.useCredentials(current: { true }, confirm: { [check] in check.ask($0) },
+            pairedWithout: { [weak self] in self?.pairedWithout.append($0) })
+        _ = try phone.credentials(station: credentials, repos: documents.client())
+        return phone
+    }
+
+    /// The phone hands new credential keys to manager-a in the background: that has ended.
+    func settle() async throws { try await phones.settle() }
+
+    /// A credential in every scope the hosts and the project hold a key of; the directory's keys then, by scope.
+    @discardableResult
+    func fill(_ phone: RemotePhoneEnrollment) async throws -> [String: String] {
+        let custodian = try phone.credentials()
+        try await custodian.save("GLOBAL_TOKEN", "test-value")
+        try await custodian.save("PROJECT_TOKEN", "test-value", in: .project(projectID))
+        try await custodian.save("REPO_TOKEN", "test-value", in: .repo(repo))
+        XCTAssertEqual(keys.count, 3)
+        try await settle()
+        return keys
+    }
+
+    var keys: [String: String] {
+        Dictionary(uniqueKeysWithValues: (credentials.directoryStatement?.entries ?? []).map { ($0.scopeHmac, $0.kid) })
+    }
+
+    func remove(_ host: String, from phone: RemotePhoneEnrollment) async throws -> RemotePhoneCredentialFollow {
+        let follow = RemotePhoneCredentialFollow(current: { true }), log = try phones.station.log()
+        try await phone.removeHost(genesis: log.genesisHash(), head: log.head().hash, host: host, generation: 1,
+            current: { true }, credentials: follow, confirm: { self.confirmations += 1; return true })
+        return follow
+    }
+}
+
+private final class ReposDocuments: @unchecked Sendable {
+    private let host = "credential-follow-repos.station.invalid"
+    private let lock = NSLock()
+    private var copies: [String: Data] = [:]
+
+    func copy(_ hash: String) -> String? { lock.withLock { copies[hash] }.map { String(decoding: $0, as: UTF8.self) } }
+    func keep(_ text: String?, as hash: String) { lock.withLock { copies[hash] = text.map { Data($0.utf8) } } }
+
+    func install() {
+        RecoveryHTTPStub.install(host: host) { [self] request in
+            let hash = request.url!.lastPathComponent
+            if request.httpMethod == "PUT" {
+                keep(String(decoding: bodyData(request), as: UTF8.self), as: hash)
+                return (204, Data())
+            }
+            return copy(hash).map { (200, Data($0.utf8)) } ?? (404, Data())
+        }
+    }
+
+    func remove() { RecoveryHTTPStub.remove(host: host) }
+
+    func client() throws -> RemoteProjectReposHTTP {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        return try RemoteProjectReposHTTP(relayURL: "https://" + host, configuration: config, accessToken: { "test-account-token" })
+    }
+}
+
+@MainActor
+final class RemotePhoneCredentialFollowTests: XCTestCase {
+    /// The removal's one confirmation covers the new key of every scope the host held: global, its project and the
+    /// project's repo.
+    func testARemovedHostsKeysChangeUnderTheRemovalsConfirmation() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), before = try await f.fill(phone), asked = f.check.shown.count
+
+        let follow = try await f.remove("host-b", from: phone)
+        XCTAssertNil(try phone.localMembership().host(hostId: "host-b"))
+        XCTAssertEqual(f.confirmations, 1)
+        XCTAssertEqual(f.check.shown.count, asked, "no second prompt")
+        XCTAssertFalse(follow.missed)
+        XCTAssertNoThrow(try follow.check("The device list was changed."))
+        XCTAssertEqual(Set(f.keys.keys), Set(before.keys))
+        for (scope, kid) in before { XCTAssertNotEqual(f.keys[scope], kid) }
+        XCTAssertEqual(f.credentials.directoryStatement?.signer, f.phones.phoneID)
+
+        // The answer was the removal's: a save of the Credentials page asks for its own.
+        try await phone.credentials().save("ANOTHER_TOKEN", "test-value")
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        try await f.settle()
+    }
+
+    /// Once the removal's confirmation is over, the owner is asked once more with what changes. Declined, the removal
+    /// stands, the keys don't change, and the page says so.
+    func testALapsedConfirmationAsksOnceMoreWithTheChange() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), before = try await f.fill(phone)
+        var asked = f.check.shown.count
+        func lapse() { f.clock = HostClock(wallMs: f.clock.wallMs + 26_000, monoMs: f.clock.monoMs + 26_000, bootId: f.clock.bootId) }
+
+        f.phones.station.beforeAppend = { DispatchQueue.main.sync { MainActor.assumeIsolated { lapse() } } }
+        f.check.allow = false
+        let declined = try await f.remove("host-b", from: phone)
+        XCTAssertNil(try phone.localMembership().host(hostId: "host-b"))
+        XCTAssertEqual(f.confirmations, 1)
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        XCTAssertTrue(declined.missed)
+        XCTAssertEqual(f.keys, before)
+        XCTAssertThrowsError(try declined.check("The device list was changed.")) {
+            XCTAssertEqual($0.localizedDescription, "The device list was changed. The credentials weren’t changed.")
+        }
+
+        asked = f.check.shown.count
+        f.phones.station.beforeAppend = { DispatchQueue.main.sync { MainActor.assumeIsolated { lapse() } } }
+        f.check.allow = true
+        let followed = try await f.remove("host-c", from: phone)
+        XCTAssertFalse(followed.missed)
+        XCTAssertEqual(f.confirmations, 2)
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        XCTAssertNotEqual(f.keys, before)
+        try await f.settle()
+    }
+
+    /// A project's document the Station lost never counts as no repos: no key changes, and the removal stands.
+    func testAReposDocumentThatCannotBeReadChangesNoKey() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let before = try await f.fill(f.phone())
+        f.documents.keep(nil, as: f.reposHash)
+
+        // Nothing opened before is left after a relaunch.
+        let phone = try await f.phone()
+        let follow = try await f.remove("host-b", from: phone)
+        XCTAssertNil(try phone.localMembership().host(hostId: "host-b"))
+        XCTAssertTrue(follow.missed)
+        XCTAssertEqual(f.keys, before)
+        try await f.settle()
+    }
+
+    /// The removal landed but its answer was lost. Retried, the host is gone and nothing is signed again; its keys
+    /// still change, once the owner confirms them.
+    func testTheCredentialsFollowARemovalWhoseAnswerWasLost() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), before = try await f.fill(phone), asked = f.check.shown.count
+        f.phones.station.loseAppendReply = true
+        do {
+            _ = try await f.remove("host-b", from: phone)
+            XCTFail("the answer was lost")
+        } catch {}
+        XCTAssertEqual(f.keys, before)
+
+        let follow = RemotePhoneCredentialFollow(current: { true })
+        let removed = try await phone.revokeHost("host-b", generation: 1, current: { true }, credentials: follow, confirm: {
+            XCTFail("the entry is signed")
+            return false
+        })
+        XCTAssertTrue(removed)
+        XCTAssertFalse(follow.missed)
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        for (scope, kid) in before { XCTAssertNotEqual(f.keys[scope], kid) }
+
+        // It is followed once.
+        _ = try await phone.revokeHost("host-b", generation: 1, current: { true },
+            credentials: RemotePhoneCredentialFollow(current: { true }), confirm: { false })
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        try await f.settle()
+    }
+
+    /// The account key changes while the credentials wait: they take their turn after it.
+    func testTheCredentialsWaitForAnotherChangeOfTheList() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        let started = expectation(description: "the rotation began")
+        let rotation = Task {
+            started.fulfill()
+            return try await phone.rotateKey(on: [], current: { true })
+        }
+        await fulfillment(of: [started])
+        try await phone.credentials().save("ANOTHER_TOKEN", "test-value")
+        let kid = try await rotation.value
+        XCTAssertNotNil(kid)
+        try await f.settle()
+    }
+
+    /// A paired host gets its keys under the pairing's confirmation, once the Station has its certificate.
+    func testAPairedHostGetsItsKeysUnderThePairingsConfirmation() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        let asked = f.check.shown.count, host = try PhoneHostPairing(identity: f.phones.identity, list: f.phones.list)
+        var paired: (certificate: RemoteCredentialCertificate, confirmed: HostClock)?
+        _ = try await host.pair { paired = ($1, $2) }
+        let (certificate, confirmed) = try XCTUnwrap(paired)
+        XCTAssertEqual(confirmed, f.clock)
+        f.phones.station.entries = f.phones.list.log.entries()
+        _ = try await phone.currentMembership(current: { true })
+        let genesis = f.phones.list.log.genesisHash()
+        func granted() -> [CredGrantType] { f.credentials.locked { f.credentials.grants.map(\.grant.grantType) } }
+
+        // The Station takes no certificate: no key is sent, and the app hears of it.
+        f.credentials.refusesUploads = true
+        await phone.hostVerified("host-a", certificate, confirmed: confirmed, account: "account-a", genesis: genesis).value
+        XCTAssertEqual(granted(), [])
+        XCTAssertEqual(f.pairedWithout, ["host-a"])
+
+        f.credentials.refusesUploads = false
+        await phone.hostVerified("host-a", certificate, confirmed: confirmed, account: "account-a", genesis: genesis).value
+        XCTAssertEqual(f.pairedWithout, ["host-a"])
+        XCTAssertEqual(f.credentials.certificates["host-a"], certificate)
+        XCTAssertEqual(f.check.shown.count, asked, "no second prompt")
+        XCTAssertEqual(granted().count, 2, "the index key and Global's: it is in no project")
+        try await f.settle()
+    }
+
+    /// Paired long before the Station could be reached, the owner is asked with the grants; declined, none goes.
+    func testAPairingsLapsedConfirmationAsksBeforeKeysAreSent() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        let asked = f.check.shown.count, host = try PhoneHostPairing(identity: f.phones.identity, list: f.phones.list)
+        var certificate: RemoteCredentialCertificate?
+        _ = try await host.pair { certificate = $1; _ = ($0, $2) }
+        f.phones.station.entries = f.phones.list.log.entries()
+        _ = try await phone.currentMembership(current: { true })
+        let earlier = HostClock(wallMs: f.clock.wallMs, monoMs: f.clock.monoMs + 25_000, bootId: f.clock.bootId)
+        (f.clock, f.check.allow) = (earlier, false)
+        await phone.hostVerified("host-a", try XCTUnwrap(certificate), confirmed: f.phones.list.now, account: "account-a",
+            genesis: f.phones.list.log.genesisHash()).value
+        XCTAssertEqual(f.check.shown.count, asked + 1)
+        XCTAssertEqual(f.check.shown.last?.hasPrefix("Grant access to Atem credentials."), true)
+        XCTAssertEqual(f.pairedWithout, ["host-a"])
+        XCTAssertTrue(f.credentials.locked { f.credentials.grants.isEmpty })
+        try await f.settle()
+    }
+
+    /// Before the `on` of a new account key, the project's document is stored again under it; one that can't be, or
+    /// another list's scope, throws, so no `on` is signed.
+    func testTheReposAreStoredAgainUnderANewAccountKey() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), old = f.phones.key
+        let rotated = try await phone.rotateKey(on: [], current: { true })
+        let kid = try XCTUnwrap(rotated), log = try phone.localMembership()
+        let key = AccountKey(kid: kid, k: try XCTUnwrap(phone.custodyAccountKeys(f.phones.scope)[kid]))
+        let sealed = try XCTUnwrap(f.documents.copy(f.reposHash))
+        XCTAssertEqual(try fieldKid(text: sealed), old.kid)
+
+        try await phone.resealRepos(f.phones.scope, in: log, under: kid, station: f.documents.client())
+        let again = try XCTUnwrap(f.documents.copy(f.reposHash))
+        XCTAssertEqual(try fieldKid(text: again), kid)
+        XCTAssertEqual(try projectReposOpen(kid: kid, accountKey: key.k, projectId: projectID, text: again),
+            try projectReposOpen(kid: old.kid, accountKey: old.k, projectId: projectID, text: sealed))
+
+        let another = RemotePhoneCustody.Scope(account: "account-a", genesis: String(repeating: "0", count: 64),
+            device: f.phones.phoneID, station: f.phones.origin)
+        do {
+            try await phone.resealRepos(another, in: log, under: kid, station: f.documents.client())
+            XCTFail("another list")
+        } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        f.documents.keep(nil, as: f.reposHash)
+        do {
+            try await phone.resealRepos(f.phones.scope, in: log, under: kid, station: f.documents.client())
+            XCTFail("the document is missing")
+        } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
+        try await f.settle()
+    }
+
+    /// The answer an entry was signed under holds for 25 seconds, in the same boot, while the page is open; then the
+    /// owner's next one does.
+    func testTheEntrysAnswerCoversTheCredentialsForItsTime() async {
+        func at(_ mono: UInt64, _ boot: String = "boot") -> HostClock { HostClock(wallMs: 1_000, monoMs: mono, bootId: boot) }
+        var open = true, shown: [String] = []
+        let follow = RemotePhoneCredentialFollow(current: { open })
+        func confirm(_ now: HostClock, _ allow: Bool = true) async -> Bool {
+            await follow.confirm("New keys.", now: { now }, ask: { shown.append($0); return allow })
+        }
+        var allowed = await confirm(at(0), false)
+        XCTAssertFalse(allowed, "no answer yet")
+        XCTAssertEqual(shown, ["New keys."])
+        follow.confirmed(at: at(0))
+        allowed = await confirm(at(24_999), false)
+        XCTAssertTrue(allowed)
+        XCTAssertEqual(shown.count, 1)
+        allowed = await confirm(at(25_000), false)
+        XCTAssertFalse(allowed)
+        allowed = await confirm(at(1, "another boot"), false)
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(shown.count, 3)
+        allowed = await confirm(at(30_000))
+        XCTAssertTrue(allowed)
+        allowed = await confirm(at(54_999), false)
+        XCTAssertTrue(allowed, "the new answer covers what comes next")
+        open = false
+        allowed = await confirm(at(54_999))
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(shown.count, 4)
+    }
+}
