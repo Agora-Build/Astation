@@ -788,7 +788,8 @@ final class AstationRecoveryCoordinator {
                 let key = host?["host_key"] as? [String: Any]
                 guard host?["host_id"] as? String == commit.context.hostID,
                       (host?["host_trust_gen"] as? NSNumber)?.uint64Value == commit.hostTrustGeneration,
-                      key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString() else {
+                      key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString(),
+                      reveal.machineMatches(host) else {
                     throw RemoteRecoveryError.requiresReview
                 }
                 return request
@@ -798,7 +799,8 @@ final class AstationRecoveryCoordinator {
         let publisher = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in try self.persist { $0.publication = bytes } })
         publication = publisher
         let body = try publisher.prepareHost(commit: commit,
-            hostChannelKey: PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPublicKey), signer: managerID, signedAt: now().wallMs)
+            hostChannelKey: PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPublicKey), machine: reveal.machine,
+            signer: managerID, signedAt: now().wallMs)
         try persist { $0.hostBody = body }
         return try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
     }

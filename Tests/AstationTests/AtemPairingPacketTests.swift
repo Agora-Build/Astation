@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Menubar
 
@@ -38,6 +39,28 @@ final class AtemPairingPacketTests: XCTestCase {
         }
         let encoded = try JSONEncoder().encode(AstationMessage.invalidVerifyReveal)
         guard case .verifyAbort = try AstationMessage.decodePacket(encoded) else { return XCTFail("Expected verifyAbort") }
+    }
+
+    func testAMachineProofReachesTheCeremonyUnchanged() throws {
+        let channel = Curve25519.Signing.PrivateKey()
+        let hostKey = try testPairingHostKey(channel: channel, account: "account-a",
+            genesis: String(repeating: "bb", count: 32), host: "host-a", generation: 1)
+        let proof: [String: Any] = ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]
+        func packet(_ machine: Any) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": [
+                "device_pub": Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+                "device_sign_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+                "unlock_auth_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+                "host_channel_pub": channel.publicKey.rawRepresentation.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: ""),
+                "host_enc_key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(hostKey)),
+                "machine": machine, "nonce": Data(repeating: 9, count: 32).base64EncodedString()]])
+        }
+        guard case .verifyReveal(let reveal) = try AstationMessage.decodePacket(packet(proof)) else { return XCTFail("refused") }
+        XCTAssertTrue(try reveal.remote().machineMatches(["machine": proof]))
+        guard case .invalidVerifyReveal = try AstationMessage.decodePacket(packet(["kind": "serial"])) else {
+            return XCTFail("accepted a proof of no known form")
+        }
     }
 
     func testDuplicateFieldsCannotReachThePlatformDecoder() {

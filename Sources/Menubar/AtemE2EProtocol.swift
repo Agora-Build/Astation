@@ -67,6 +67,7 @@ struct AtemVerifyReveal: Codable, Equatable {
     let nonce: Data
     var hostChannelPub: Data? = nil
     var hostEncryptionKey: RemotePairingHostKey?
+    var machine: RemotePairingMachine?
 
     init(devicePub: Data, deviceSignPub: Data, unlockAuthPub: Data, nonce: Data, hostChannelPub: Data? = nil) {
         self.devicePub = devicePub
@@ -87,6 +88,7 @@ struct AtemVerifyReveal: Codable, Equatable {
             .replacingOccurrences(of: "_", with: "/") + "=") else { throw AtemIdentityError.invalidState }
         hostChannelPub = key
         hostEncryptionKey = try values.decode(RemotePairingHostKey.self, forKey: .hostEncryptionKey)
+        machine = try values.decodeIfPresent(RemotePairingMachine.self, forKey: .machine)
         _ = try remote()
     }
 
@@ -97,6 +99,7 @@ struct AtemVerifyReveal: Codable, Equatable {
         try values.encode(unlockAuthPub, forKey: .unlockAuthPub)
         try values.encode(nonce, forKey: .nonce)
         try values.encodeIfPresent(hostEncryptionKey, forKey: .hostEncryptionKey)
+        try values.encodeIfPresent(machine, forKey: .machine)
         if let hostChannelPub {
             try values.encode(hostChannelPub.base64EncodedString().replacingOccurrences(of: "+", with: "-")
                 .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: ""), forKey: .hostChannelPub)
@@ -116,6 +119,7 @@ struct AtemVerifyReveal: Codable, Equatable {
         case nonce
         case hostChannelPub = "host_channel_pub"
         case hostEncryptionKey = "host_enc_key"
+        case machine
     }
 
     func commitment() throws -> Data {

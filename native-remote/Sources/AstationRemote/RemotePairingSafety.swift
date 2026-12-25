@@ -73,13 +73,38 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
     }
 }
 
-/// Required r9 reveal fields. The older ceremony fields are base64; the channel key is base64url.
+/// The machine proof a host may reveal when it pairs (Atem's projects.md, section 1). Only its form is checked here.
+public struct RemotePairingMachine: Codable, Equatable, Sendable {
+    public let kind: String
+    public let key: RemotePairingHostKey.Key?
+    public let value: String?
+
+    init(fields: [String: Any]) throws {
+        self = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: fields))
+        switch (kind, key, value) {
+        case ("secure_enclave", let key?, nil), ("tpm2", let key?, nil):
+            guard Set(fields.keys) == ["kind", "key"], (fields["key"] as? [String: Any])?.count == 2, key.alg == "p256",
+                  let bytes = RemoteRecoveryKit.decodeBase64URL(key.pub, count: 65) else { throw RemoteChannelError.invalidInput }
+            try checkPublicKey(key: PublicKeyData(alg: .p256, raw: bytes))
+        case ("fingerprint", nil, let value?):
+            guard Set(fields.keys) == ["kind", "value"], RemoteRecoveryKit.validHash(value) else {
+                throw RemoteChannelError.invalidInput
+            }
+        default: throw RemoteChannelError.invalidInput
+        }
+    }
+}
+
+/// Required r9 reveal fields, and the machine proof a host may add. The older ceremony fields are base64; the
+/// channel key is base64url.
 public struct RemotePairingReveal: Equatable, Sendable {
     public let devicePublicKey: Data
     public let deviceSigningPublicKey: Data
     public let unlockAuthPublicKey: Data
     public let hostChannelPublicKey: Data
     public let hostEncryptionKey: RemotePairingHostKey
+    /// Outside the commitment and the safety code; a manager copies it unchanged into the host's `add_host`.
+    public let machine: RemotePairingMachine?
     public let nonce: Data
 
     public init(originalJSON: Data) throws {
@@ -90,7 +115,7 @@ public struct RemotePairingReveal: Equatable, Sendable {
         let canonical = try canonicalJson(json: raw)
         guard let object = try JSONSerialization.jsonObject(with: Data(canonical.utf8)) as? [String: Any],
               object["type"] as? String == "verifyReveal", let fields = object["data"] as? [String: Any],
-              Set(fields.keys) == ["device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce", "host_enc_key"],
+              Set(fields.keys).subtracting(["machine"]) == ["device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce", "host_enc_key"],
               let encryptionKey = fields["host_enc_key"] as? [String: Any],
               let host = fields["host_channel_pub"] as? String,
               let hostKey = RemoteRecoveryKit.decodeBase64URL(host, count: 32) else { throw RemoteChannelError.invalidInput }
@@ -99,6 +124,10 @@ public struct RemotePairingReveal: Equatable, Sendable {
         unlockAuthPublicKey = try Self.base64(fields["unlock_auth_pub"])
         hostChannelPublicKey = hostKey
         hostEncryptionKey = try RemotePairingHostKey(fields: encryptionKey)
+        machine = try fields["machine"].map {
+            guard let proof = $0 as? [String: Any] else { throw RemoteChannelError.invalidInput }
+            return try RemotePairingMachine(fields: proof)
+        }
         nonce = try Self.base64(fields["nonce"])
         try checkPublicKey(key: PublicKeyData(alg: .x25519, raw: devicePublicKey))
         _ = try Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(
@@ -117,6 +146,13 @@ public struct RemotePairingReveal: Equatable, Sendable {
                 hostTrustGen: binding.generation, encKey: binding.publicKey, encSigB64u: binding.signature) else {
             throw RemoteChannelError.invalidInput
         }
+    }
+
+    /// Whether an `add_host`'s `host` carries exactly the machine proof revealed, or none when there was none.
+    public func machineMatches(_ host: [String: Any]?) -> Bool {
+        guard let listed = host?["machine"] else { return machine == nil }
+        guard let fields = listed as? [String: Any], let proof = try? RemotePairingMachine(fields: fields) else { return false }
+        return proof == machine
     }
 
     public func commitment() throws -> Data {
@@ -225,7 +261,9 @@ public struct RemotePairingKeys: Equatable, Sendable {
         }
         let entryHost = body["host"] as? [String: Any]
         guard body["action"] as? String == "add_host", body["signer"] as? String == managerID,
-              entryHost?["host_id"] as? String == commit.context.hostID else { throw RemoteChannelError.invalidInput }
+              entryHost?["host_id"] as? String == commit.context.hostID, reveal.machineMatches(entryHost) else {
+            throw RemoteChannelError.invalidInput
+        }
         return log.entries()
     }
 }
