@@ -205,11 +205,12 @@ Backed by Postgres (`DATABASE_URL`). Callers and scopes are described under
 [Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) below.
 
 - `POST /api/vault {summary, scope, host, project, repo}` → `{vault_id}` - Create a vault in a scope
-- `GET /api/vault` → `[{vault_id, summary, scope, host, project, repo}]` - List the vaults the caller is sent
+- `GET /api/vault` → `[{vault_id, summary, scope, host, project, repo, entries, last_writer, last_written_at}]` - List the vaults the caller is sent, oldest first. `entries` counts its entries, and the last two are `null` while it has none
 - `GET /api/vault/:id [?since=<seq>&history=true]` → `[VaultEntry]` - Read (current view or history)
 - `POST /api/vault/:id {text, entry_id?}` → `{entry_no, version, seq}` - Append (no `entry_id`) or override (with `entry_id`)
 - `POST /api/vault/:id/summary {text}` → `{}` - Update summary
 - `POST /api/vault/:id/scope {scope, host, project, repo}` → `{}` - Move the vault to another scope. It keeps its id, entries and history
+- `DELETE /api/vault/:id` → `{}` - Delete the vault with its entries and history. Only a manager's app
 - `POST /api/vault/:id/encryption {summary?, repo?, entries}` → `{}` - Seal listed rows again under a new account key. `repo` is the new hash of a vault whose scope is `repo`
 
 A vault of another account is `403`. One the caller isn't sent is `404`, on every call.
@@ -247,10 +248,10 @@ with the shared core's `enc` and `jcs`, as the custody read:
 
 | Field | Value |
 |---|---|
-| `body_sha256` | Lowercase hex of the SHA-256 of the body as sent; of the empty string for a `GET` |
+| `body_sha256` | Lowercase hex of the SHA-256 of the body as sent; of the empty string for a `GET` or a `DELETE` |
 | `device_id` | `?id=` |
 | `genesis_hash` | `?genesis=` |
-| `method` | Upper case: `GET`, `POST` or `PUT` |
+| `method` | Upper case: `GET`, `POST`, `PUT` or `DELETE` |
 | `path` | The request's path with its query string, exactly as sent: `/api/memory?id=…&genesis=…&since=0` |
 | `time` | The header's number |
 

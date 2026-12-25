@@ -490,7 +490,9 @@ fn router(state: AppState) -> Router {
         )
         .route(
             "/api/vault/:id",
-            get(vault_routes::read_vault_handler).post(vault_routes::write_vault_handler),
+            get(vault_routes::read_vault_handler)
+                .post(vault_routes::write_vault_handler)
+                .delete(vault_routes::delete_vault_handler),
         )
         .route(
             "/api/vault/:id/summary",

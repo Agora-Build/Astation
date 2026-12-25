@@ -600,8 +600,8 @@ pub(crate) mod signing {
             };
             let (id, genesis) = (field("id"), field("genesis"));
             let method = request.method_ref().cloned().unwrap_or_default();
-            // A GET's body isn't read, so it is signed as empty.
-            let signed: &[u8] = if method == Method::GET { b"" } else { &body };
+            // The body of a GET or a DELETE isn't read, so it is signed as empty.
+            let signed: &[u8] = if [Method::GET, Method::DELETE].contains(&method) { b"" } else { &body };
             let path = uri.path_and_query().unwrap().as_str();
             for (name, value) in headers(&secret(&id), &id, &genesis, method.as_str(), path, signed, now()) {
                 request = request.header(name, value);
