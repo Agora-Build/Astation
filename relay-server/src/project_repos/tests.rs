@@ -43,8 +43,8 @@ fn listed() -> AppState {
             account: "mac-1".into(),
             hosts: ["host-1".to_string()].into(),
             managers: ["mac-1".to_string()].into(),
-            members: Default::default(),
             keys: [("mac-1".to_string(), signing::key("mac-1"))].into(),
+            ..Default::default()
         },
     );
     state
@@ -204,8 +204,8 @@ async fn a_copy_is_kept_per_account() {
             account: "mac-9".into(),
             hosts: ["host-9".to_string()].into(),
             managers: ["mac-9".to_string()].into(),
-            members: Default::default(),
             keys: [("mac-9".to_string(), signing::key("mac-9"))].into(),
+            ..Default::default()
         },
     );
     assert_eq!(call(&state, "PUT", &uri("mac-1"), Some("Bearer alice"), &sealed(0)).await.0, StatusCode::NO_CONTENT);

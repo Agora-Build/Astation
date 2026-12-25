@@ -53,6 +53,11 @@ impl Scope {
     }
 
     #[cfg(test)]
+    pub(crate) fn project(id: &str) -> Self {
+        Self { scope: "project".into(), project: id.into(), ..Default::default() }
+    }
+
+    #[cfg(test)]
     pub(crate) fn repo(hash: &str) -> Self {
         Self { scope: "repo".into(), repo: hash.into(), ..Default::default() }
     }
@@ -78,16 +83,23 @@ impl Scope {
 pub enum Reach {
     /// A manager: every row.
     Manager,
-    /// A current host: `global` and `repo` rows, and its own `host` rows.
-    Host(String),
+    /// A current host: `global` and `repo` rows, its own `host` rows, and the
+    /// `project` rows of the live projects whose `hosts` hold it.
+    Host { id: String, projects: Vec<String> },
 }
 
 impl Reach {
+    #[cfg(test)]
+    pub(crate) fn of_host(id: &str, projects: &[&str]) -> Self {
+        Reach::Host { id: id.into(), projects: projects.iter().map(|project| project.to_string()).collect() }
+    }
+
     pub fn sent(&self, scope: &Scope) -> bool {
         match (self, scope.scope.as_str()) {
             (Reach::Manager, _) => true,
-            (Reach::Host(_), "global" | "repo") => true,
-            (Reach::Host(id), "host") => scope.host == *id,
+            (Reach::Host { .. }, "global" | "repo") => true,
+            (Reach::Host { id, .. }, "host") => scope.host == *id,
+            (Reach::Host { projects, .. }, "project") => projects.contains(&scope.project),
             _ => false,
         }
     }
@@ -96,15 +108,27 @@ impl Reach {
     pub(crate) fn host(&self) -> Option<&str> {
         match self {
             Reach::Manager => None,
-            Reach::Host(id) => Some(id),
+            Reach::Host { id, .. } => Some(id),
+        }
+    }
+
+    /// That host's projects, for the same query.
+    pub(crate) fn projects(&self) -> &[String] {
+        match self {
+            Reach::Manager => &[],
+            Reach::Host { projects, .. } => projects,
         }
     }
 }
 
 /// A WHERE clause's test that a row is sent to the host bound as `$host`
-/// (NULL for a manager). Kept beside [`Reach::sent`]: the two are one rule.
-pub(crate) fn sent_sql(host: &str) -> String {
-    format!("({host}::text IS NULL OR scope IN ('global', 'repo') OR (scope = 'host' AND host = {host}))")
+/// (NULL for a manager), whose projects are bound as `$projects`. Kept beside
+/// [`Reach::sent`]: the two are one rule.
+pub(crate) fn sent_sql(host: &str, projects: &str) -> String {
+    format!(
+        "({host}::text IS NULL OR scope IN ('global', 'repo') OR (scope = 'host' AND host = {host}) \
+         OR (scope = 'project' AND project = ANY({projects}::text[])))"
+    )
 }
 
 /// A device list at the Station's head, as these routes read it.
@@ -120,6 +144,8 @@ pub(crate) struct Directory {
     pub members: BTreeSet<String>,
     /// The `auth_key` of each native member in effect.
     pub keys: BTreeMap<String, PublicKey>,
+    /// Each live project's hosts, by the project's id.
+    pub projects: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Directory {
@@ -145,33 +171,45 @@ impl Directory {
             managers,
             members,
             keys,
+            projects: log.projects().map(|project| (project.id.clone(), project.hosts.iter().cloned().collect())).collect(),
         }
     }
 
-    /// Whether a scope's host is live in this list. A project's hosts aren't
-    /// read yet (the pinned core doesn't verify the new project entry), so any
-    /// project passes here and only a manager is sent, and so writes, its rows.
+    /// Whether a scope's host or project is live in this list.
     fn live(&self, scope: &Scope) -> bool {
-        scope.scope != "host" || self.hosts.contains(&scope.host)
+        match scope.scope.as_str() {
+            "host" => self.hosts.contains(&scope.host),
+            "project" => self.projects.contains_key(&scope.project),
+            _ => true,
+        }
+    }
+
+    /// What the host `id` is sent.
+    fn host_reach(&self, id: &str) -> Reach {
+        let projects =
+            self.projects.iter().filter(|(_, hosts)| hosts.contains(id)).map(|(project, _)| project.clone()).collect();
+        Reach::Host { id: id.to_owned(), projects }
     }
 }
 
-/// Erases every row in the scope of a host that a stored change removed from the
-/// list, history included (scopes.md, "When things change"). No deletion rows
-/// are left: each host acts on the device list.
+/// Erases every row in the scope of a host or a project that a stored change
+/// removed from the list, history included (scopes.md, "When things change").
+/// No deletion rows are left: each host acts on the device list.
 pub(crate) async fn erase(conn: &mut sqlx::PgConnection, before: &Directory, after: &Directory) -> Result<(), sqlx::Error> {
     let hosts: Vec<&str> = before.hosts.difference(&after.hosts).map(String::as_str).collect();
-    if hosts.is_empty() {
+    let projects: Vec<&str> =
+        before.projects.keys().filter(|id| !after.projects.contains_key(*id)).map(String::as_str).collect();
+    if hosts.is_empty() && projects.is_empty() {
         return Ok(());
     }
-    let gone = "scope = 'host' AND host = ANY($2)";
+    let gone = "((scope = 'host' AND host = ANY($2)) OR (scope = 'project' AND project = ANY($3)))";
     for sql in [
         format!("DELETE FROM memories WHERE account_id = $1 AND {gone}"),
         format!("DELETE FROM skill_versions WHERE account_id = $1 AND {gone}"),
         format!("DELETE FROM vault_entries WHERE vault_id IN (SELECT vault_id FROM vaults WHERE work_session_id = $1 AND {gone})"),
         format!("DELETE FROM vaults WHERE work_session_id = $1 AND {gone}"),
     ] {
-        sqlx::query(&sql).bind(&after.account).bind(&hosts).execute(&mut *conn).await?;
+        sqlx::query(&sql).bind(&after.account).bind(&hosts).bind(&projects).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -207,7 +245,7 @@ pub struct Judged {
 pub(crate) enum Stale {
     /// The list no longer names the caller what it was judged: 403.
     Caller,
-    /// A new row's host or project is no longer live: `out of scope`.
+    /// A new row's host or project is no longer live, or the host left the project: `out of scope`.
     Scope,
 }
 
@@ -216,9 +254,10 @@ pub(crate) const NOT_CURRENT: &str = "the device list no longer names this calle
 
 impl Judged {
     /// Takes the device list's lock for the rest of `conn`'s transaction (the
-    /// lock an append holds while it erases a removed host's rows), then judges
+    /// lock an append holds while it erases a removed host's or project's rows), then judges
     /// again at the head: the caller is what it was, and a new row's `scope` is
-    /// live. Call it first in a write: the list's lock comes before an account's.
+    /// live and still sent to it. Call it first in a write: the list's lock comes
+    /// before an account's.
     pub(crate) async fn hold(&self, conn: &mut sqlx::PgConnection, scope: Option<&Scope>) -> Result<Result<(), Stale>, sqlx::Error> {
         let Some(directory) = RecoveryStore::locked_directory(conn, &self.genesis).await? else {
             return Ok(Err(Stale::Caller));
@@ -228,9 +267,10 @@ impl Judged {
             Role::Manager => &directory.managers,
             Role::Member => &directory.members,
         };
+        let sent = |scope: &Scope| self.role != Role::Host || directory.host_reach(&self.id).sent(scope);
         Ok(if directory.account != self.account || !named.contains(&self.id) {
             Err(Stale::Caller)
-        } else if scope.is_some_and(|scope| !directory.live(scope)) {
+        } else if scope.is_some_and(|scope| !(directory.live(scope) && sent(scope))) {
             Err(Stale::Scope)
         } else {
             Ok(())
@@ -483,7 +523,7 @@ pub(crate) async fn rows_caller(
 ) -> Result<RowsCaller, ErrResp> {
     let caller = caller(state, who, parts, Some(body), id, genesis).await?;
     let reach = match caller.role {
-        Role::Host => Reach::Host(caller.id.clone()),
+        Role::Host => caller.directory.host_reach(&caller.id),
         Role::Manager => Reach::Manager,
         Role::Member => return Err(forbidden("only a host or a manager's app reads and writes these rows")),
     };
@@ -577,7 +617,8 @@ mod postgres_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atem_client::membership::{Entry, HostNow};
+    use crate::remote_api::push_ingress::tests::Fixture;
+    use atem_client::membership::{Action, Entry, HostNow, Project};
     use atem_client::Hash32;
 
     /// Atem's vectors' list: managers mgr-1 and mgr-ed, viewer-1 without `manage`,
@@ -613,8 +654,54 @@ mod tests {
                 managers: set(&["mgr-1", "mgr-ed"]),
                 members: set(&["viewer-1"]),
                 keys,
+                projects: BTreeMap::new(),
             }
         );
+    }
+
+    pub(super) const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const P2: &str = "22222222-2222-4222-8222-222222222222";
+
+    /// A `project_set` of the project `id`, addressed `address`, holding `hosts`.
+    pub(super) fn project_set(id: &str, address: &str, hosts: &[&str]) -> Action {
+        Action::ProjectSet {
+            project: Project {
+                id: id.into(),
+                name: address.into(),
+                address: address.into(),
+                hosts: hosts.iter().map(|host| host.to_string()).collect(),
+                messaging: true,
+                repos_hash: None,
+            },
+        }
+    }
+
+    /// A directory's projects are the list's live ones, each with its hosts: a
+    /// removed project isn't one, and a removed host is in none. The fixture's
+    /// list has the manager `phone` and the host `host-a`.
+    #[test]
+    fn a_directory_holds_the_lists_live_projects_and_their_hosts() {
+        let mut f = Fixture::new(1_700_000_000_000);
+        let hosts = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        assert!(Directory::of(&f.log).projects.is_empty());
+        f.append("manager", "phone", project_set(P1, "alpha", &["host-a"]));
+        f.append("manager", "phone", project_set(P2, "beta", &[]));
+        let directory = Directory::of(&f.log);
+        assert_eq!(directory.projects, [(P1.to_string(), hosts(&["host-a"])), (P2.to_string(), hosts(&[]))].into());
+
+        // A host is sent its projects' rows, and a new row's project must be live.
+        let reach = directory.host_reach("host-a");
+        assert_eq!(reach, Reach::of_host("host-a", &[P1]));
+        assert!(reach.sent(&Scope::project(P1)) && !reach.sent(&Scope::project(P2)));
+        assert!(Reach::Manager.sent(&Scope::project(P2)));
+        assert!(directory.live(&Scope::project(P2)));
+        assert!(!directory.live(&Scope::project("33333333-3333-4333-8333-333333333333")));
+
+        f.append("manager", "phone", Action::ProjectRemove { project_id: P2.into() });
+        f.append("manager", "phone", Action::RemoveHost { host_id: "host-a".into() });
+        let directory = Directory::of(&f.log);
+        assert_eq!(directory.projects, [(P1.to_string(), hosts(&[]))].into());
+        assert!(!directory.live(&Scope::project(P2)));
     }
 
     /// The apps' vector: native-remote, the Mac and Android assert the same bytes.
@@ -640,22 +727,21 @@ mod tests {
         assert_eq!(atem_client::encoding::hex(&message), text("message"));
     }
 
-    /// Storing a `remove_host` erases the rows in that host's scope, history
-    /// included, and nothing else.
+    /// Storing a `project_remove` or a `remove_host` erases the rows in that
+    /// project's or host's scope, history included, and nothing else.
     #[tokio::test]
     #[ignore = "requires isolated Postgres"]
-    async fn postgres_storing_remove_host_erases_that_hosts_rows() {
+    async fn postgres_storing_a_removal_erases_that_projects_or_hosts_rows() {
         use crate::knowledge_store::{KnowledgeStore, MemoryRow, PgKnowledgeStore, SkillRow};
-        use crate::remote_api::push_ingress::tests::Fixture;
         use crate::remote_api::recovery::RecoveryStore;
         use crate::vault_store::{PgVaultStore, VaultStore};
-        use atem_client::membership::{sign_entry, Action, Head};
-        use atem_client::KeyId;
 
         let database = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
         let pool = database.pool.clone();
-        let f = Fixture::new(1_700_000_000_000);
+        let mut f = Fixture::new(1_700_000_000_000);
         let genesis = f.log.genesis_hash().to_hex();
+        f.append("manager", "phone", project_set(P1, "alpha", &["host-a"]));
+        f.append("manager", "phone", project_set(P2, "beta", &["host-a"]));
         sqlx::query("INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, 'alice', $2)")
             .bind(&genesis)
             .bind(serde_json::json!({"account": "account-test", "membership": f.log.to_stored(), "blobs": {}}))
@@ -694,8 +780,16 @@ mod tests {
             purged: false,
             seq: 0,
         };
-        // The removed host's scope, another host's, global and repo, and the same host id in another account.
-        let scopes = [Scope::host("host-a"), Scope::host("host-z"), Scope::global(), Scope::repo("repo-a")];
+        // The removed project's and host's scopes, another project's and host's, global and repo,
+        // and the same ids in another account.
+        let scopes = [
+            Scope::project(P1),
+            Scope::project(P2),
+            Scope::host("host-a"),
+            Scope::host("host-z"),
+            Scope::global(),
+            Scope::repo("repo-a"),
+        ];
         for account in ["account-test", "account-other"] {
             for (n, scope) in scopes.iter().enumerate() {
                 let id = format!("{account}-{n}");
@@ -714,36 +808,47 @@ mod tests {
             async move {
                 let mut counts = Vec::new();
                 for sql in [
-                    "SELECT count(*) FROM memories WHERE account_id = $1 AND scope = $2 AND host = $3",
-                    "SELECT count(*) FROM skill_versions WHERE account_id = $1 AND scope = $2 AND host = $3",
-                    "SELECT count(*) FROM vaults WHERE work_session_id = $1 AND scope = $2 AND host = $3",
-                    "SELECT count(*) FROM vault_entries JOIN vaults USING (vault_id) WHERE work_session_id = $1 AND scope = $2 AND host = $3",
+                    "SELECT count(*) FROM memories WHERE account_id = $1 AND scope = $2 AND host = $3 AND project = $4",
+                    "SELECT count(*) FROM skill_versions WHERE account_id = $1 AND scope = $2 AND host = $3 AND project = $4",
+                    "SELECT count(*) FROM vaults WHERE work_session_id = $1 AND scope = $2 AND host = $3 AND project = $4",
+                    "SELECT count(*) FROM vault_entries JOIN vaults USING (vault_id) \
+                     WHERE work_session_id = $1 AND scope = $2 AND host = $3 AND project = $4",
                 ] {
-                    for (account, scope, host) in [
-                        ("account-test", "host", "host-a"),
-                        ("account-test", "host", "host-z"),
-                        ("account-test", "global", ""),
-                        ("account-test", "repo", ""),
-                        ("account-other", "host", "host-a"),
+                    for (account, scope, host, project) in [
+                        ("account-test", "project", "", P1),
+                        ("account-test", "host", "host-a", ""),
+                        ("account-test", "project", "", P2),
+                        ("account-test", "host", "host-z", ""),
+                        ("account-test", "global", "", ""),
+                        ("account-test", "repo", "", ""),
+                        ("account-other", "project", "", P1),
+                        ("account-other", "host", "host-a", ""),
                     ] {
-                        let n: i64 = sqlx::query_scalar(sql).bind(account).bind(scope).bind(host).fetch_one(&pool).await.unwrap();
+                        let n: i64 =
+                            sqlx::query_scalar(sql).bind(account).bind(scope).bind(host).bind(project).fetch_one(&pool).await.unwrap();
                         counts.push(n);
                     }
                 }
                 counts
             }
         };
-        assert_eq!(counts().await, [[2; 5], [2; 5], [1; 5], [2; 5]].concat());
+        // Per table, each scope's rows: the removed project's, the removed host's, then the six that stay.
+        let rows = |project: i64, host: i64| {
+            [2, 2, 1, 2].iter().flat_map(|n| [project * n, host * n, *n, *n, *n, *n, *n, *n]).collect::<Vec<i64>>()
+        };
+        assert_eq!(counts().await, rows(1, 1));
 
         let recovery = RecoveryStore::postgres(pool.clone());
-        let last = f.log.entries().last().unwrap();
-        let head = Head { seq: last.seq, hash: last.hash() };
-        let action = Action::RemoveHost { host_id: "host-a".into() };
-        let removal = sign_entry(&f.keys, &KeyId::new("manager"), f.log.draft("phone", f.created, &action)).unwrap();
-        assert_eq!(recovery.append_test_entry(&genesis, "alice", removal, head).await, StatusCode::OK);
-
-        let kept = |n: i64| [0, n, n, n, n];
-        assert_eq!(counts().await, [kept(2), kept(2), kept(1), kept(2)].concat());
+        for (action, kept) in [
+            (Action::ProjectRemove { project_id: P1.into() }, rows(0, 1)),
+            // The host leaves the other project, which stays live with its rows.
+            (Action::RemoveHost { host_id: "host-a".into() }, rows(0, 0)),
+        ] {
+            let head = f.log.head();
+            let entry = f.append("manager", "phone", action);
+            assert_eq!(recovery.append_test_entry(&genesis, "alice", entry, head).await, StatusCode::OK);
+            assert_eq!(counts().await, kept);
+        }
         database.cleanup().await;
     }
 }
