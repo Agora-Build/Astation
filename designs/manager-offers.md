@@ -119,6 +119,6 @@ closes whatever else is open.
 ## Not built yet
 
 - Push notices for an offer. The target sees one only while the app is in front.
-- A manager phone finishes its accepted offer only from the offer screen.
-  **Review Manager Requests** doesn't do it, as the Mac's manager window does.
+- A manager phone finishes its accepted offer only from the offer screen. The
+  Mac's manager window does it too.
 - Physical runs on Truck with Wraith and an Android phone.

@@ -385,7 +385,7 @@ enum ManagerRequestNotification {
     static func isManagerRequest(_ userInfo: [AnyHashable: Any]) -> Bool { userInfo["kind"] as? String == kind }
 }
 
-/// Local notifications, or without permission to alert a floating banner. Both only open Review Manager Requests.
+/// Local notifications, or without permission to alert a floating banner. Both only open the manager window.
 @MainActor
 final class ManagerRequestNotices: ManagerRequestNotifying {
     private let open: () -> Void

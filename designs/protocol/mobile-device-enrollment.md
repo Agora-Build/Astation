@@ -342,8 +342,8 @@ reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
 **Settings → Devices and Security → Devices** and click **Review…** on the
-request's line. On a manager phone, open
-**Account → Devices and Security → Review Manager Requests**. Select the requesting device, enter its
+request's line. On a manager phone, the request is a card at the top of **Chats** and of
+**Account → Devices and Security → Devices**. Tap **Review**, enter the requesting device's
 code and approve. Confirm with biometrics or the device passcode.
 Either device can read the signed decision again after a lost reply. Physical
 acceptance is tracked in
@@ -432,7 +432,7 @@ them everywhere.
   seconds, each on its own schedule and backoff, so a slow inbox read never
   lets presence lapse. It shows an OS notification once for each listed
   request, or an in-app banner without notification permission. Clicking it
-  opens Review Manager Requests. The window reports seen for the request it
+  opens the manager window. The window reports seen for the request it
   displays while it is key and the app is active.
 - A **phone manager** polls every 10 seconds while the app is in front. While
   `now >= mobile`, it shows an in-app card for the request. Before that, it
@@ -509,8 +509,10 @@ A manager phone seals the same object with the keys it holds: its own first
 key or the keys of its own rotations, its Recovery Kit's, or a promoted phone's
 handed-off keys. It sends a handoff only when it holds every kid of the newest
 `k_backup`. The phone hands off right after its approval's role entry, under
-that approval's confirmation, after each rotation it commits, and again each
-time **Review Manager Requests** opens:
+that approval's confirmation, and after each rotation it commits. It also does
+it by itself once after the app starts, after each device-list change it reads
+and after its own credential keys changed, with nobody asked. A round that fails
+runs again at the next read:
 
 - A manager without a handoff at the Station gets one.
 - Another manager's handoff is never replaced, since a Mac's may carry custody

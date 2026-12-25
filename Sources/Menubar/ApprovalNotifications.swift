@@ -38,7 +38,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var controlBannerGeneration = UUID()
     private var controlBannerOrigin: String?
     private var controlActivityWindow: ControlActivityWindowController?
-    /// Opens Review Manager Requests; a manager request notice can do nothing else.
+    /// Opens the manager window; a manager request notice can do nothing else.
     var openManagerRequests: (() -> Void)?
     /// Opens a paused task on its agent's page.
     var openTask: ((ActivityEntry) -> Void)?

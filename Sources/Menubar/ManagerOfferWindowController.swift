@@ -83,7 +83,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { stop() }
 
-    /// Closing keeps the offer and its signed role; reopening this window or Review Manager Requests finishes it.
+    /// Closing keeps the offer and its signed role; reopening this window or the manager window finishes it.
     private func stop() {
         generation = UUID()
         task?.cancel(); task = nil
