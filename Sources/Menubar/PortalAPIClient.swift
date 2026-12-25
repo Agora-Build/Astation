@@ -3,6 +3,15 @@ import AstationRemote
 
 enum PortalAPIError: LocalizedError, Equatable {
     case signInRequired, connectAgora, permission, unavailable, invalidResponse
+    init(_ error: PortalAgoraError) {
+        switch error {
+        case .signInRequired: self = .signInRequired
+        case .connectAgora: self = .connectAgora
+        case .permission: self = .permission
+        case .unavailable: self = .unavailable
+        case .invalidResponse: self = .invalidResponse
+        }
+    }
     var errorDescription: String? {
         switch self {
         case .signInRequired: return "Sign in to Agora.Build in Settings > Account."
@@ -22,42 +31,21 @@ struct PortalAgoraConnection: Decodable, Equatable, Sendable {
     var reconnect: Bool? = nil
 }
 
-/// Uses the Portal's documented bearer API. Upstream Agora tokens stay on the Portal.
+/// Uses the Portal's documented bearer API through the client shared with the iPhone.
 struct PortalAPIClient: Sendable {
     let http: AccountOIDCHTTP
     init(http: AccountOIDCHTTP = AccountURLSessionHTTP()) { self.http = http }
 
-    private func request<T: Decodable>(_ path: String, settings: AccountServiceSettings, token: String,
-                                       body: [String: String]? = nil) async throws -> T {
-        var request = URLRequest(url: URL(string: settings.portalURL + path)!)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body {
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
-        }
-        let (data, code) = try await http.send(request)
-        switch code {
-        case 200: break
-        case 401:
-            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let reconnect = object["reconnect"] as? NSNumber,
-               CFGetTypeID(reconnect) == CFBooleanGetTypeID(), reconnect.boolValue {
-                throw PortalAPIError.connectAgora
-            }
-            throw PortalAPIError.signInRequired
-        case 403: throw PortalAPIError.permission
-        default: throw PortalAPIError.unavailable
-        }
-        do { return try JSONDecoder().decode(T.self, from: data) }
-        catch { throw PortalAPIError.invalidResponse }
+    private func portal<Value>(settings: AccountServiceSettings, token: String,
+                               _ call: (PortalAgoraHTTP) async throws -> Value) async throws -> Value {
+        do { return try await call(PortalAgoraHTTP(origin: settings.portalURL, http: http) { token }) }
+        catch let error as PortalAgoraError { throw PortalAPIError(error) }
     }
 
     func connection(settings: AccountServiceSettings, token: String) async throws -> PortalAgoraConnection {
-        struct Envelope: Decodable { let agora: PortalAgoraConnection }
-        let result: Envelope = try await request("/api/v1/connections", settings: settings, token: token)
-        return result.agora
+        let result = try await portal(settings: settings, token: token) { try await $0.connection() }
+        return PortalAgoraConnection(ready: result.ready, connect: result.connect, connected: result.connected,
+            name: result.name, reconnect: result.reconnect)
     }
 
     func connection(settings: AccountServiceSettings, auth: AstationAccountAuth) async throws -> PortalAgoraConnection {
@@ -75,13 +63,8 @@ struct PortalAPIClient: Sendable {
     }
 
     func projects(settings: AccountServiceSettings, token: String) async throws -> [Project] {
-        struct Envelope: Decodable { let projects: [Project] }
-        let result: Envelope = try await request("/api/v1/connections/agora/projects", settings: settings, token: token)
-        guard Set(result.projects.map(\.appId)).count == result.projects.count,
-              Set(result.projects.map(\.projectId)).count == result.projects.count,
-              result.projects.allSatisfy({ !$0.appId.isEmpty && !$0.projectId.isEmpty })
-        else { throw PortalAPIError.invalidResponse }
-        return result.projects
+        try await portal(settings: settings, token: token) { try await $0.projects() }
+            .map { Project(projectId: $0.projectId, appId: $0.appId, name: $0.name, status: $0.status) }
     }
 
     func projects(settings: AccountServiceSettings, auth: AstationAccountAuth) async throws -> [Project] {
@@ -89,12 +72,11 @@ struct PortalAPIClient: Sendable {
     }
 
     func certificate(project: Project, settings: AccountServiceSettings, token: String) async throws -> AgoraProject {
-        struct Certificate: Decodable { let projectId: String; let appId: String; let certificate: String? }
-        let result: Certificate = try await request("/api/v1/connections/agora/certificate", settings: settings,
-            token: token, body: ["projectId": project.projectId])
-        guard result.projectId == project.projectId, result.appId == project.appId else { throw PortalAPIError.invalidResponse }
+        let certificate = try await portal(settings: settings, token: token) {
+            try await $0.certificate(projectId: project.projectId, appId: project.appId)
+        }
         return AgoraProject(id: project.appId, name: project.name, vendorKey: project.appId,
-            signKey: result.certificate ?? "", status: project.status, created: 0)
+            signKey: certificate ?? "", status: project.status, created: 0)
     }
 
     func certificate(project: Project, settings: AccountServiceSettings, auth: AstationAccountAuth) async throws -> AgoraProject {
