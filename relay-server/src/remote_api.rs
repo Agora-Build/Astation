@@ -94,8 +94,7 @@ async fn capabilities(State(state): State<AppState>) -> Response {
             "admission_authority": "host_signed_membership",
             "recovery_storage_durable": state.recovery.is_durable(),
             "recovery_head_probe": state.recovery.is_durable(),
-            "host_messaging_enrollment": cfg!(feature = "host-senders")
-                && state.recovery.delegated_enabled() && state.recovery.verifier_replicas().is_some(),
+            "host_messaging_enrollment": state.recovery.delegated_enabled() && state.recovery.verifier_replicas().is_some(),
             "required_session_revision": 9,
             "supported_session_revisions": [9],
             "transports": ["websocket"],

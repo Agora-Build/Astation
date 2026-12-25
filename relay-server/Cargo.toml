@@ -8,8 +8,6 @@ edition = "2021"
 hosted-agent-api = []
 # Separate rollout gate while Auth/Portal finalize host-work token consent.
 host-work-api = ["hosted-agent-api"]
-# Station support for the isolated cross-host messaging run.
-host-senders = []
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

@@ -64,7 +64,6 @@ impl RoutedHostChannels {
             {
                 return false;
             }
-            #[cfg(feature = "host-senders")]
             hub.retire_mailbox_announcement(binding);
             if !self.announced.swap(true, Ordering::Relaxed) {
                 let Ok(notice) = ServiceSuspended::new(text) else { return false };

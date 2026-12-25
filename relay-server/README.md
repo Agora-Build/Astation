@@ -371,6 +371,15 @@ Under `/api/remote/v1`, beside `task-hints` and with its caller rules:
 as the client and opens it to `{message_id, from_session?, text}`. As for a
 task hint, Station sends no provider push: the app reads the route while it runs.
 
+### Fresh start (Atem v0.20.0)
+Migration 0068 ends every earlier device list with all that hung on one or was
+sealed under its account key ([the design](../designs/projects/README.md),
+section 8). Nothing is converted: every device and host pairs once more.
+Sign-in registrations, relay identity keys, push addresses, the Station's own
+keys and Portal's policy stay. An app asking for an earlier list gets
+`404 recovery_record_not_found`; a host of one gets `host_route_refused` with
+`unknown_host` on its relay link and `401` on its session calls.
+
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
