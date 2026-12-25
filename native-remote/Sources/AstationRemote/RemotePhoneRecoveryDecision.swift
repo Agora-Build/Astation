@@ -374,12 +374,17 @@ struct RemotePhoneDecisionPublisher {
         now.bootId == confirmation.bootId && now.monoMs >= confirmation.monoMs && now.monoMs - confirmation.monoMs < 25_000
     }
 
-    /// `reusing`: the owner's confirmation of the action this entry completes, asked again once it no longer `covers`.
+    /// The device check (designs/projects §5.2) of an entry the core holds for it, made before the owner is asked
+    /// and again before the signature, which what it gives must allow.
+    typealias DeviceCheck = (VerifierRequirement, MembershipLog) async throws -> (MembershipLog) throws -> Void
+
+    /// `reusing`: the owner's confirmation of the action this entry completes, read when the owner would be asked
+    /// and asked again once it no longer `covers`.
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
-        collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
+        deviceCheck: DeviceCheck? = nil,
         validatePolicy: () async throws -> Void = {},
-        reusing confirmation: HostClock? = nil,
+        reusing confirmation: @autoclosure () -> HostClock? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
@@ -410,23 +415,22 @@ struct RemotePhoneDecisionPublisher {
         else {
             let stamp = now().wallMs
             let body = try decision.body(in: log, manager: deviceID, signedAt: stamp, now: now())
-            let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: deviceID)
-            let before: RemoteHostMembershipEvidence?
-            if try membershipRequiredVersion(bodyJson: body) != nil {
-                guard let collect else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-                before = try await collect(request, log)
-                try before?.check(request, log)
-            } else { before = nil }
+            let need = try membershipRequiredVersion(bodyJson: body)
+            if let need {
+                guard let deviceCheck else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                _ = try await deviceCheck(need, log)
+            }
             try check()
             try await validatePolicy()
             let confirmed: HostClock
-            if let confirmation, Self.covers(confirmation, now: now()) { confirmed = confirmation }
+            if let earlier = confirmation(), Self.covers(earlier, now: now()) { confirmed = earlier }
             else {
                 guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
                 confirmed = now()
             }
             log = try await verified()
-            let authorize = try await before?.refresh(log)
+            var authorize: ((MembershipLog) throws -> Void)?
+            if let need, let deviceCheck { authorize = try await deviceCheck(need, log) }
             try await validatePolicy()
             if case .removeService = decision { log = try await verified() }
             else if case .service = decision { log = try await verified() }

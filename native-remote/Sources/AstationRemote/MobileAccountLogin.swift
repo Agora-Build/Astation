@@ -4,14 +4,9 @@ import Foundation
 import Security
 import UIKit
 
-private struct VerifierStationSignIn: LocalizedError {
-    let origin: String
-    var errorDescription: String? { "Open Account → Station → Review Station servers and sign in to " + origin + "." }
-}
-
 private struct MobileAccountStorage: AccountSessionStorage {
     let slot: String
-    var service = "build.agora.astation.mobile.oidc.v1"
+    private let service = "build.agora.astation.mobile.oidc.v1"
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
@@ -47,12 +42,6 @@ private struct MobileAccountStorage: AccountSessionStorage {
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw AccountLoginError.storage }
         } else if status != errSecSuccess { throw AccountLoginError.storage }
     }
-
-    static func clear(service: String) throws {
-        let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrSynchronizable as String: false] as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw AccountLoginError.storage }
-    }
 }
 
 /// iOS presentation and storage around the same OAuth verifier/provider used on Mac.
@@ -63,8 +52,6 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     private let portalConfiguration: AccountOIDCConfiguration
     private let portalClient: AccountOIDCClient
     private let provider: AccountTokenProvider
-    private let verifierStorageService: String
-    private var verifierAccounts: [String: RemotePhoneVerifierAccount] = [:]
     private var browser: ASWebAuthenticationSession?
     private var completeBrowser: ((Result<URL, Error>) -> Void)?
     private var generation = UUID()
@@ -97,7 +84,6 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         portalClient = AccountOIDCClient(configuration: portalConfiguration)
         let environment = development ? "development" : "production"
         let slot = station == Self.builtInStation(development: development) ? environment : environment + "|" + station
-        verifierStorageService = "build.agora.astation.mobile.verifiers.v1|" + slot
         provider = try AccountTokenProvider(phonePortal: portalConfiguration, station: configuration, client: portalClient,
             storage: MobileAccountStorage(slot: slot))
     }
@@ -153,14 +139,12 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                 signedIn = grants.station
                 owner = grants.station.subject
                 guard generation == epoch, integrationOwner == nil || owner == integrationOwner else { throw AccountLoginError.changed }
-                if confirmed != owner { try await clearVerifierAccess() }
                 try await provider.finishLogin(grants, attempt: login)
             } else {
                 let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
                 signedIn = session
                 owner = session.subject
                 guard generation == epoch else { throw AccountLoginError.changed }
-                if confirmed != owner { try await clearVerifierAccess() }
                 try await provider.finishLogin(session, attempt: login)
             }
             guard generation == epoch else { throw AccountLoginError.changed }
@@ -203,50 +187,6 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         browser?.cancel()
         completeBrowser?(.failure(AccountLoginError.cancelled))
         try await provider.signOut()
-        try await clearVerifierAccess()
-    }
-
-    private func clearVerifierAccess() async throws {
-        let accounts = verifierAccounts
-        verifierAccounts.removeAll()
-        for account in accounts.values { try await account.provider.signOut() }
-        try MobileAccountStorage.clear(service: verifierStorageService)
-    }
-
-    private func verifierAccount(for target: AccountOIDCConfiguration) throws -> RemotePhoneVerifierAccount {
-        if let existing = verifierAccounts[target.resource] {
-            guard existing.client.configuration == target else { throw AccountLoginError.configuration }
-            return existing
-        }
-        guard verifierAccounts.count < 64 else { throw AccountLoginError.configuration }
-        let account = try RemotePhoneVerifierAccount(selected: configuration, client: AccountOIDCClient(configuration: target),
-            storage: MobileAccountStorage(slot: target.resource, service: verifierStorageService))
-        verifierAccounts[target.resource] = account
-        return account
-    }
-
-    /// Consent applies only to the reviewed Station. Keep the selected Station and Portal grant active.
-    public func authorizeVerifierStation(_ origin: String, owner: String, review: () async throws -> Void) async throws {
-        guard subject == owner, authorizationMode == nil else { throw AccountLoginError.changed }
-        let epoch = generation
-        authorizationMode = .consent
-        defer { if generation == epoch { authorizationMode = nil } }
-        let target = try AccountOIDCConfiguration(issuer: configuration.issuer, clientID: configuration.clientID,
-            resource: origin, requiredScope: "astation.remote")
-        let account = try verifierAccount(for: target)
-        try await account.authorize(owner: owner, review: {
-            try await review()
-            guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-        }) {
-            let attempt = try AccountLoginAttempt()
-            guard let redirect = target.mobileRedirectURI else { throw AccountLoginError.configuration }
-            let url = try await account.client.authorizationURL(attempt: attempt, redirectURI: redirect, mode: .consent)
-            guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-            let callback = try await authenticate(url: url, onOpen: {})
-            let code = try attempt.mobileCallbackCode(url: callback, configuration: target)
-            guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-            return try await account.client.exchange(code: code, attempt: attempt, redirectURI: redirect)
-        }
     }
 
     /// Keep the Station token inside the native transport and bind every request
@@ -260,16 +200,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         }
         let portal = try integrationPortal(for: owner)
         let device = try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
-            station: configuration.resource, transport: http, existingOnly: existingOnly, stationTransport: { [weak self] origin in
-                guard let self, self.generation == epoch, self.subject == owner else { throw AccountLoginError.changed }
-                let target = try AccountOIDCConfiguration(issuer: self.configuration.issuer, clientID: self.configuration.clientID,
-                    resource: origin, requiredScope: "astation.remote")
-                return try RemoteRecoveryHTTP(relayURL: origin) { [weak self] in
-                    guard let self else { throw AccountLoginError.changed }
-                    do { return try await self.authorizedResourceToken(target, owner: owner, epoch: epoch) }
-                    catch AccountLoginError.signInRequired { throw VerifierStationSignIn(origin: origin) }
-                }
-            }, custodyPortal: portal)
+            station: configuration.resource, transport: http, existingOnly: existingOnly, custodyPortal: portal)
         device.useCredentials(current: { [weak self] in self?.generation == epoch && self?.subject == owner },
             confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false })
         return device
@@ -326,11 +257,10 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     private func authorizedResourceToken(_ target: AccountOIDCConfiguration, owner: String, epoch: UUID) async throws -> String {
         guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-        let source = target == portalConfiguration ? provider : try verifierAccount(for: target).provider
-        guard try await source.current(for: target)?.session.subject == owner else { throw AccountLoginError.signInRequired }
-        let token = try await source.validToken(for: target)
+        guard try await provider.current(for: target)?.session.subject == owner else { throw AccountLoginError.signInRequired }
+        let token = try await provider.validToken(for: target)
         guard generation == epoch, subject == owner,
-              let session = try await source.current(for: target)?.session, session.subject == owner,
+              let session = try await provider.current(for: target)?.session, session.subject == owner,
               session.configuration == target, session.accessToken == token else { throw AccountLoginError.changed }
         return token
     }

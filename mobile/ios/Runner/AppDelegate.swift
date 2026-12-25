@@ -65,12 +65,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var verifierCheck: RemotePhoneVerifierCheck?
   private var verifierGeneration = UUID()
   private var integrationReview: (PortalIntegrationRecord, RemoteServiceApproval)?
-  private var stationServerReview: RemotePhoneStationServers?
-  private var stationReviewGeneration = UUID()
-  private var processReview: RemotePhoneProcessReview?
-  private var processReviewGeneration = UUID()
-  private var processInspection: (id: Int, task: Task<Void, Never>)?
-  private var hostInspection: Task<Void, Never>?
   private var hostSendingAction: (id: Int, task: Task<Void, Never>)?
   private var homeOwner: String?
   private var pairingVisible = false
@@ -423,14 +417,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     integrationReview = nil
     hostSendingAction?.task.cancel()
     hostSendingAction = nil
-    processInspection?.task.cancel()
-    processInspection = nil
-    hostInspection?.cancel()
-    hostInspection = nil
-    stationServerReview = nil
-    stationReviewGeneration = UUID()
-    processReview = nil
-    processReviewGeneration = UUID()
     verifierGeneration = UUID()
     verifierCheck = nil
     if agents != nil {
@@ -729,21 +715,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return top
   }
 
-  private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
-    guard current(), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-      .first(where: { $0.activationState == .foregroundActive }),
-      let presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
-      presenter.presentedViewController == nil else { return false }
-    let alert = UIAlertController(title: "Review participating verifiers", message: rows.joined(separator: "\n\n"), preferredStyle: .alert)
-    let (answers, response) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in response.yield(false); response.finish() })
-    alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in response.yield(true); response.finish() })
-    presenter.present(alert, animated: true)
-    defer { response.finish(); if alert.presentingViewController != nil { alert.dismiss(animated: false) } }
-    for await accepted in answers { return accepted && current() && !Task.isCancelled }
-    return false
-  }
-
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     if call.method == "takeOpenTarget" { reply(openTarget); openTarget = nil; return }
     let args = call.arguments as? [String: Any] ?? [:]
@@ -885,7 +856,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           try await device.approveIntegration(id, operation: operation, genesis: genesis,
             reviewed: resume ? nil : self.integrationReview, enrollmentStation: enrollmentStation, current: current,
             confirmConnections: { await self.confirmManagerAction("Connect to your paired Atem hosts to check this integration.", current: current) },
-            reviewParticipants: { await self.reviewServiceParticipants($0, current: current) },
             confirm: { await self.confirmManagerAction($0, current: current) })
           self.integrationReview = nil
           return nil
@@ -1060,35 +1030,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
       }
-    case "inspectHostVerifiers":
-      guard enrollmentAvailable, enrollment == nil, hostInspection == nil, let login = accountLogin,
-            let owner = login.subject, owner == args["account"] as? String, let epoch = args["context"] as? String,
-            contextID == epoch, UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the paired host check.", details: nil)); return
-      }
-      let generation = homeGeneration
-      hostInspection = Task { @MainActor in
-        defer { if homeGeneration == generation { hostInspection = nil } }
-        let current = {
-          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.enrollment == nil &&
-            self.accountLogin === login && login.subject == owner && UIApplication.shared.isProtectedDataAvailable &&
-            UIApplication.shared.applicationState != .background
-        }
-        do {
-          guard current() else { throw AccountLoginError.changed }
-          let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-          let rows = try await device.inspectHostVerifiers(current: current) {
-            await self.confirmManagerAction("Connect to your paired Atem hosts to check compatibility.", current: current)
-          }
-          guard current() else { throw AccountLoginError.changed }
-          reply(rows.map { row in
-            ["host": row.host, "version": row.inventory.map { Int($0.version) } as Any? ?? NSNull(),
-             "actions": row.inventory?.actions ?? []] as [String: Any]
-          })
-        } catch {
-          reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
-        }
-      }
     case "cancelHostSendingChange":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, hostSendingAction?.id == id {
         hostSendingAction?.task.cancel()
@@ -1096,123 +1037,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(nil)
     case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
       reply(FlutterError(code: "gone", message: "This page is no longer available.", details: nil))
-    case "cancelMemberProcessCheck":
-      if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
-        processInspection?.task.cancel()
-      }
-      reply(nil)
-    case "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses":
-      let checkID = args["id"] as? Int
-      let checking = call.method == "checkMemberProcesses"
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
-            !checking || (checkID != nil && processInspection == nil),
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the device process review.", details: nil)); return
-      }
-      let reviewed = processReview
-      processReview = nil
-      let generation = UUID()
-      processReviewGeneration = generation
-      let task = accountOperation(reply: reply) { selected in
-        defer { if checking, self.processInspection?.id == checkID { self.processInspection = nil } }
-        let current = {
-          !Task.isCancelled && self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
-            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
-            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        switch call.method {
-        case "processMembers":
-          let rows = try await device.processMembers(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          return rows.map { ["member": $0.member, "status": $0.status] }
-        case "checkMemberProcesses":
-          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
-          let rows = try await device.checkMemberProcesses(member, current: current)
-          guard current() else { throw AccountLoginError.changed }
-          return rows.map { ["slot": $0.slot, "process": $0.process, "answered": $0.answered] as [String: Any] }
-        case "reviewMemberProcesses":
-          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
-          let review = try await device.reviewMemberProcesses(member, current: current)
-          guard current() else { throw AccountLoginError.changed }
-          self.processReview = review
-          let incidents = review.incidents.sorted { $0.key < $1.key }.map { slot, incident in
-            var details = [slot]
-            if incident.legacy { details.append("An earlier report recorded a conflict without process IDs.") }
-            for challenge in incident.challenges {
-              details.append("Challenge " + challenge.nonce + "\nExpected " + challenge.expectedProcess +
-                "\nReported " + challenge.observedProcesses.joined(separator: ", "))
-            }
-            return details.joined(separator: "\n")
-          }
-          return ["id": review.id, "member": review.member, "station": review.station, "revision": Int(review.head.seq),
-                  "previous": review.previous?.lines ?? [], "localProcess": review.localProcess as Any? ?? NSNull(),
-                  "incidents": incidents] as [String: Any]
-        default:
-          guard let reviewed, args["id"] as? String == reviewed.id, let lines = args["lines"] as? [String]
-          else { throw RemoteRecoveryError.requiresReview }
-          try await device.acceptMemberProcesses(reviewed, lines: lines, current: current) {
-            await self.confirmManagerAction("Approve the reviewed processes for " + reviewed.member + "?", current: current)
-          }
-          return nil
-        }
-      }
-      if checking, let checkID, let task { processInspection = (checkID, task) }
-    case "reviewStationServers", "acceptStationServers", "authorizeVerifierStation":
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the Station server review.", details: nil)); return
-      }
-      let starting = call.method == "reviewStationServers"
-      let authorizing = call.method == "authorizeVerifierStation"
-      let reviewed = stationServerReview
-      guard starting || (reviewed != nil && args["id"] as? String == reviewed?.id) else {
-        reply(FlutterError(code: "context_changed", message: "Review the current Station servers again.", details: nil)); return
-      }
-      stationServerReview = nil
-      let generation = UUID()
-      stationReviewGeneration = generation
-      accountOperation(reply: reply) { selected in
-        let current = {
-          self.stationReviewGeneration == generation && self.accountLogin === login && selected === login &&
-            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
-            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        if starting {
-          let review = try await device.reviewStationServers(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let others = try device.otherVerifierStations(in: device.localMembership())
-          self.stationServerReview = review
-          return ["id": review.id, "station": review.candidate.origin, "revision": Int(review.candidate.generation),
-                  "servers": review.candidate.replicas, "previous": review.previous?.replicas as Any? ?? NSNull(),
-                  "otherStations": others, "accepted": review.previous == review.candidate] as [String: Any]
-        }
-        guard let reviewed else { throw RemoteRecoveryError.requiresReview }
-        if authorizing {
-          guard let origin = args["station"] as? String, try device.otherVerifierStations(in: device.localMembership()).contains(origin)
-          else { throw RemoteRecoveryError.requiresReview }
-          // The system browser may background Astation and retire the original UI review.
-          // Recheck the account, signed head, manager and retained origin on return.
-          let sameAccount = {
-            !Task.isCancelled && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
-              self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-          }
-          try await login.authorizeVerifierStation(origin, owner: owner) {
-            guard sameAccount() else { throw AccountLoginError.changed }
-            try await device.checkVerifierStation(origin, review: reviewed, current: sameAccount)
-          }
-          return nil
-        }
-        try await device.acceptStationServers(reviewed, current: current) {
-          await self.confirmManagerAction("Approve the reviewed servers for " + reviewed.candidate.origin + "?", current: current)
-        }
-        return nil
-      }
     case "endVerifierCheck":
       if let run = verifierCheck, args["id"] as? String == run.id {
         verifierCheck = nil
@@ -1759,16 +1583,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             // Signing moves the list's head, also when the save then stops: the other pages read it again.
             defer { if self.accountLogin === login { self.publish() } }
             try await device.setAccountProject(args["project"], revision: revision, current: current,
-              confirmConnections: {
-                await self.confirmManagerAction("Connect to your paired Atem hosts to check this change.", current: current)
-              }, confirm: { await self.confirmManagerAction(reason, current: current) })
+              confirm: { await self.confirmManagerAction(reason, current: current) })
           } else {
             answer = try await device.accountProjects(current: current)
           }
           guard current() else { throw AccountLoginError.changed }
           reply(answer)
         } catch {
-          let failure = RemotePhoneProjectPage.failure(error)
+          let failure = RemotePhoneProjectPage.failure(self?.named(error) ?? error)
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
@@ -2026,6 +1848,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  /// A device check's refusal (designs/projects §5.2), with the names this phone shows in place of the ids.
+  private func named(_ error: Error) -> Error {
+    guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
+    let hosts = HostNameCache()
+    return blocker.named { hosts.name(for: $0).map(HostDisplayName.isolated) ?? self.deviceNames[$0] }
+  }
+
   @discardableResult
   private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false, accountSelection: Bool = false,
                                 operation: @escaping (MobileAccountLogin) async throws -> Any?) -> Task<Void, Never>? {
@@ -2042,6 +1871,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if accountSelection, accountLogin === login, error as? AccountLoginError == .cancelled {
           notice = nil; publish(); reply(nil); return
         }
+        let error = named(error)
         if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
         let code = error as? AccountLoginError == .integrationAccessUnavailable ? "integration_access_unavailable" : "account_error"
         reply(FlutterError(code: code, message: error.localizedDescription, details: nil))

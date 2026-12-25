@@ -46,7 +46,6 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
     case receipts(session: String, requests: [String])
-    case hostSendersStatus
     case newHostMessagingKey(requestID: String)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
@@ -86,6 +85,7 @@ public final class RemoteAgentChannel {
     private let core: RemoteChannelCore
     private let verifierEvidence: RemoteHostVerifierEvidence?
     private var verifierWelcome: (info: WelcomeInfo, receivedAt: UInt64)?
+    private let welcomed: ((WelcomeInfo) -> Void)?
     private let clock: () -> UInt64
     private let sign: (SignRequest) async throws -> Data
     private let send: (RemoteChannelRoute, Data) throws -> Void
@@ -100,6 +100,7 @@ public final class RemoteAgentChannel {
         route: RemoteChannelRoute, hostID: String, identity: ClientIdentity, log: MembershipLog,
         needBefore: UInt64? = nil,
         verifierGate: RemoteVerifierSigningGate? = nil,
+        deviceCheck: RemoteDeviceCheck? = nil,
         clock: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
@@ -109,12 +110,14 @@ public final class RemoteAgentChannel {
         let core = try SharedRemoteChannelCore(hostID: hostID, identity: identity, log: log, needBefore: needBefore)
         self.init(route: route, core: core, clock: clock,
             verifierEvidence: verifierGate.map { RemoteHostVerifierEvidence(gate: $0, hostID: hostID) },
+            welcomed: deviceCheck.map { check in { check.remember($0, in: log) } },
             sign: sign, send: send, close: close, observe: observe)
     }
 
     init(
         route: RemoteChannelRoute, core: RemoteChannelCore, clock: @escaping () -> UInt64,
         automaticTimer: Bool = true, verifierEvidence: RemoteHostVerifierEvidence? = nil,
+        welcomed: ((WelcomeInfo) -> Void)? = nil,
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
         close: @escaping (RemoteChannelRoute) -> Void, observe: @escaping (Event) -> Void
@@ -122,6 +125,7 @@ public final class RemoteAgentChannel {
         self.route = route
         self.core = core
         self.verifierEvidence = verifierEvidence
+        self.welcomed = welcomed
         self.clock = clock
         self.automaticTimer = automaticTimer
         self.sign = sign
@@ -184,6 +188,7 @@ public final class RemoteAgentChannel {
                 deadline = try addingDeadline(welcome.authorizationMsLeft)
                 verifierWelcome = (welcome, receivedAt)
                 verifierEvidence?.welcome(welcome, receivedAt: receivedAt)
+                welcomed?(welcome)
                 transition(.ready)
                 if phase == .ready { observe(.ready(welcome)) }
             case .ready:
@@ -208,6 +213,7 @@ public final class RemoteAgentChannel {
         } catch { finish(error) }
     }
 
+    /// The host's welcome while it stands: still open, for `member` at `log`'s head and inside its authorization.
     func authenticatedWelcome(hostID: String, member: String, log: MembershipLog) -> WelcomeInfo? {
         let now = clock()
         guard phase == .ready, let (welcome, receivedAt) = verifierWelcome, log.frozen() == nil,
@@ -216,14 +222,6 @@ public final class RemoteAgentChannel {
                 head: log.head(), trust: log.host(hostId: hostID)?.hostTrustGen, receivedAt: receivedAt, current: now),
               now < deadline else { return nil }
         return welcome
-    }
-
-    func hostVerifierInventory(hostID: String, member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
-        guard let welcome = authenticatedWelcome(hostID: hostID, member: member, log: log),
-              requiredControlFeatures.isEmpty || (welcome.permissions.contains("control") && requiredControlFeatures.isSubset(of: welcome.features)),
-              let inventory = welcome.verifier,
-              (try? RemoteVerifierSigningGate.validateInventory(inventory)) != nil else { return nil }
-        return inventory
     }
 
     public func hasLiveVerifierReport(hostID: String, in gate: RemoteVerifierSigningGate,
@@ -358,7 +356,6 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
-        case .hostSendersStatus: return try connection.hostSendersStatus(nowMs: now)
         case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)

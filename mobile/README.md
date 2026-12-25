@@ -99,11 +99,12 @@ confirmation**. Refresh Integrations to check whether Portal still lists it.
 
 For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
 HTTPS Station origin when launching the iPhone dev app or building the Android
-debug app. Review the listed hosts, servers, service keys and device processes
-before confirming. Each previously reviewed Station must be reachable and
-authorized on the phone. Ordinary view and prompt grants use the standard
-device confirmation. Live grouped consent and approval on physical phones still
-need verification.
+debug app. For a grant that lets an integration start agents or send messages,
+the phone connects to the hosts you chose and checks that every host and every
+other device on the account, and the Station, can read the change. It then asks
+you to confirm, or names the device that hasn't answered. Ordinary view and prompt
+grants use the standard device confirmation. Approval of a delegated grant on
+physical phones still needs verification.
 
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
