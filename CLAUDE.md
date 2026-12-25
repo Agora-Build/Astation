@@ -117,12 +117,10 @@ it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote -
 
 **AstationMessage** (`AstationMessage.swift`): Codable enum with manual encode/decode:
 - Uses `type`/`data`/`timestamp` top-level keys
-- Each case has its own nested CodingKeys enum (e.g., `TokenRequestKeys`)
+- Each case has its own nested CodingKeys enum (e.g., `StatusUpdateKeys`)
 - Pattern: add case to enum + `MessageType` + encode switch + decode switch + CodingKeys
 
 Message types:
-- `projectListRequest/Response` - project management
-- `tokenRequest/Response` - Agora token generation
 - `authRequest/Response` - authentication grant flow
 - `videoToggle` - media state
 - `heartbeat/pong` - keep-alive

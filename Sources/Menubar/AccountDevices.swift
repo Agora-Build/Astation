@@ -55,7 +55,8 @@ struct AccountDeviceRow: Equatable, Identifiable {
     let thisMac: Bool
     /// nil for a device that isn't on the device list, or while this Mac can't read the list.
     let role: Role?
-    /// "This Mac", "Online" or "Last seen …"; empty for a device Station doesn't register.
+    let online: Bool
+    /// "Online" or "Last seen …"; empty for a device Station doesn't register.
     let presence: String
     let note: String?
     let actions: [Action]
@@ -87,8 +88,8 @@ struct AccountDeviceRow: Equatable, Identifiable {
             }
             return AccountDeviceRow(id: id,
                 name: (own ? macName : nil) ?? station.map(\.label).flatMap { $0.isEmpty ? nil : $0 } ?? id, thisMac: own,
-                role: role,
-                presence: own ? "This Mac" : station.map { $0.online ? "Online" : "Last seen \(lastSeen($0.lastSeenAt))" } ?? "",
+                role: role, online: station?.online == true,
+                presence: station.map { $0.online ? "Online" : "Last seen \(lastSeen($0.lastSeenAt))" } ?? "",
                 note: pending.removal == id ? "Removing this device didn't finish."
                     : pending.access == id ? "Changing this device's access didn't finish."
                     : pending.offer == id ? "Waiting to be accepted on the device." : nil,

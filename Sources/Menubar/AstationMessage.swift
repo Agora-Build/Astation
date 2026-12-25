@@ -22,12 +22,6 @@ enum AstationMessage: Codable {
         return try decoder.decode(Self.self, from: data)
     }
 
-    case projectListRequest
-    case projectListResponse(projects: [AgoraProject], timestamp: Date)
-    
-    case tokenRequest(channel: String, uid: String, projectId: String?)
-    case tokenResponse(token: String, channel: String, uid: String, expiresIn: String, timestamp: Date)
-    
     case userCommand(command: String, context: [String: String])
     case commandResponse(output: String, success: Bool, timestamp: Date)
     
@@ -118,10 +112,6 @@ enum AstationMessage: Codable {
     }
     
     private enum MessageType: String, Codable {
-        case projectListRequest
-        case projectListResponse
-        case tokenRequest
-        case tokenResponse
         case userCommand
         case commandResponse
         case statusUpdate
@@ -157,31 +147,6 @@ enum AstationMessage: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         
         switch self {
-        case .projectListRequest:
-            try container.encode(MessageType.projectListRequest, forKey: .type)
-            
-        case .projectListResponse(let projects, let timestamp):
-            try container.encode(MessageType.projectListResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: ProjectListKeys.self, forKey: .data)
-            try dataContainer.encode(projects, forKey: .projects)
-            
-        case .tokenRequest(let channel, let uid, let projectId):
-            try container.encode(MessageType.tokenRequest, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: TokenRequestKeys.self, forKey: .data)
-            try dataContainer.encode(channel, forKey: .channel)
-            try dataContainer.encode(uid, forKey: .uid)
-            try dataContainer.encodeIfPresent(projectId, forKey: .projectId)
-            
-        case .tokenResponse(let token, let channel, let uid, let expiresIn, let timestamp):
-            try container.encode(MessageType.tokenResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: TokenResponseKeys.self, forKey: .data)
-            try dataContainer.encode(token, forKey: .token)
-            try dataContainer.encode(channel, forKey: .channel)
-            try dataContainer.encode(uid, forKey: .uid)
-            try dataContainer.encode(expiresIn, forKey: .expiresIn)
-            
         case .userCommand(let command, let context):
             try container.encode(MessageType.userCommand, forKey: .type)
             var dataContainer = container.nestedContainer(keyedBy: UserCommandKeys.self, forKey: .data)
@@ -392,31 +357,6 @@ enum AstationMessage: Codable {
         let type = try container.decode(MessageType.self, forKey: .type)
         
         switch type {
-        case .projectListRequest:
-            self = .projectListRequest
-            
-        case .projectListResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: ProjectListKeys.self, forKey: .data)
-            let projects = try dataContainer.decode([AgoraProject].self, forKey: .projects)
-            self = .projectListResponse(projects: projects, timestamp: timestamp)
-            
-        case .tokenRequest:
-            let dataContainer = try container.nestedContainer(keyedBy: TokenRequestKeys.self, forKey: .data)
-            let channel = try dataContainer.decode(String.self, forKey: .channel)
-            let uid = try dataContainer.decode(String.self, forKey: .uid)
-            let projectId = try dataContainer.decodeIfPresent(String.self, forKey: .projectId)
-            self = .tokenRequest(channel: channel, uid: uid, projectId: projectId)
-            
-        case .tokenResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: TokenResponseKeys.self, forKey: .data)
-            let token = try dataContainer.decode(String.self, forKey: .token)
-            let channel = try dataContainer.decode(String.self, forKey: .channel)
-            let uid = try dataContainer.decode(String.self, forKey: .uid)
-            let expiresIn = try dataContainer.decode(String.self, forKey: .expiresIn)
-            self = .tokenResponse(token: token, channel: channel, uid: uid, expiresIn: expiresIn, timestamp: timestamp)
-            
         case .userCommand:
             let dataContainer = try container.nestedContainer(keyedBy: UserCommandKeys.self, forKey: .data)
             let command = try dataContainer.decode(String.self, forKey: .command)
@@ -610,18 +550,6 @@ enum AstationMessage: Codable {
 }
 
 // MARK: - Nested CodingKeys for different message types
-
-private enum ProjectListKeys: String, CodingKey {
-    case projects
-}
-
-private enum TokenRequestKeys: String, CodingKey {
-    case channel, uid, projectId
-}
-
-private enum TokenResponseKeys: String, CodingKey {
-    case token, channel, uid, expiresIn
-}
 
 private enum UserCommandKeys: String, CodingKey {
     case command, context

@@ -29,6 +29,13 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(project(hosts: ["Truck-1a2b"], messaging: false).summary, "1 host · Messaging off")
         XCTAssertEqual(project().detail, "2 hosts · 1 repo")
         XCTAssertEqual(project(hosts: [], repos: []).detail, "0 hosts · 0 repos")
+        let utc = TimeZone(identifier: "UTC")!
+        let style = Date.FormatStyle(locale: Locale(identifier: "en_US"), timeZone: utc)
+        let created = Date(timeIntervalSince1970: 1_797_768_000), now = created.addingTimeInterval(86_400)
+        XCTAssertEqual(ProjectPage.detail(project(), created: created, now: now, style: style), "Created Dec 20 · 2 hosts · 1 repo")
+        XCTAssertEqual(ProjectPage.detail(project(), created: created, now: now.addingTimeInterval(86_400 * 30), style: style),
+            "Created Dec 20, 2026 · 2 hosts · 1 repo")
+        XCTAssertEqual(ProjectPage.detail(project(), created: nil), "2 hosts · 1 repo")
     }
 
     func testTheAddressIsTheNamesAsciiLettersAndDigitsJoinedByHyphens() {

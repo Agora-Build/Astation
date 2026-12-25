@@ -18,8 +18,9 @@ final class AccountDevicesTests: XCTestCase {
                       .init(id: "phone", roles: ["view", "control", "manage"]), .init(id: "reader", roles: ["view"])])
         XCTAssertEqual(rows.map(\.name), ["Truck", "iPad", "reader", "Wraith"], "this Mac first, then by name")
         XCTAssertEqual(rows.map(\.role?.label), ["Manager", "Can control agents", "View only", "Manager"])
-        XCTAssertEqual(rows.map(\.presence), ["This Mac", "Last seen 2 ago", "", "Online"],
+        XCTAssertEqual(rows.map(\.presence), ["Online", "Last seen 2 ago", "", "Online"],
             "a device Station doesn't register shows no presence")
+        XCTAssertEqual(rows.map(\.online), [true, false, false, true])
         XCTAssertEqual(rows.map(\.thisMac), [true, false, false, false])
     }
 
@@ -104,6 +105,20 @@ final class AccountDevicesTests: XCTestCase {
             "iPad: Can control agents")
         XCTAssertTrue(SettingsWindowController.accessResult(name: "iPad", roles: ["view"], changed: false)
             .contains("didn't take effect"))
+    }
+
+    @MainActor func testRemovingADeviceSaysWhatFollowsAndAsksTouchIDOnlyForAListedOne() {
+        let listed = SettingsWindowController.removalAlert(name: "iPad", listed: true)
+        XCTAssertEqual(listed.messageText, "Remove iPad?")
+        XCTAssertEqual(listed.informativeText, """
+            Use this when it’s lost, sold or no longer yours. You don’t need the device.
+
+            • It can no longer reach your agents or approve changes
+            • Your account key changes by itself
+            • To use it again, add it again
+            """)
+        XCTAssertEqual(listed.buttons.map(\.title), ["Remove with Touch ID", "Cancel"])
+        XCTAssertEqual(SettingsWindowController.removalAlert(name: "Mini", listed: false).buttons.map(\.title), ["Remove Device", "Cancel"])
     }
 
     func testWithoutADeviceListStationsDevicesShowWithoutRoles() {

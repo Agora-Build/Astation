@@ -41,7 +41,7 @@ Agora.Build sign-in establishes the account session. Account security setup is
 a separate, explicit operation: it creates this Mac's signed device-list trust
 anchor and saves the Recovery Kit. Settings > Devices and Security > Recovery
 shows **Set Up Account Security** until setup and kit acknowledgment are
-complete, then **Show Recovery Kit**. Integration requests can be listed before
+complete, then **Saved** and **Show…**. Integration requests can be listed before
 setup; reviewing or
 approving their access remains disabled until a verified manager log is ready.
 Merely listing requests must never generate a root or export a recovery secret.

@@ -42,6 +42,8 @@ final class AccountProjects: ObservableObject {
     }
 
     @Published private(set) var projects: [AccountProject] = []
+    /// When each project was first saved, by its ID.
+    @Published private(set) var created: [String: Date] = [:]
     /// Hosts whose messaging key is on the device list.
     @Published private(set) var hostKeys: Set<String> = []
     /// Why the projects can't be read, in place of the ones shown.
@@ -95,9 +97,23 @@ final class AccountProjects: ObservableObject {
         // A newer read started while the documents were fetched: its list is the one to show.
         guard turn == shows else { return }
         projects = shown.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
+        created = Self.created(in: log)
         hostKeys = Set(RemoteCredentialHostCheck.hosts(log).filter { RemoteMessagingProjectChange.eligible($0, in: log) })
         revision = log.head().hash
         unread = nil
+    }
+
+    /// The time on the first `project_set` of each project. A later one, such as a rename, keeps the project's ID.
+    private static func created(in log: MembershipLog) -> [String: Date] {
+        var created: [String: Date] = [:]
+        for entry in log.entries() {
+            guard let json = try? signedObjectInfo(json: entry).bodyJcs,
+                  let body = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  body["action"] as? String == "project_set", let signedAt = (body["signed_at"] as? NSNumber)?.doubleValue,
+                  let id = (body["project"] as? [String: Any])?["id"] as? String, created[id] == nil else { continue }
+            created[id] = Date(timeIntervalSince1970: signedAt / 1_000)
+        }
+        return created
     }
 
     func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String] {

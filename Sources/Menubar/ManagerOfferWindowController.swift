@@ -8,14 +8,15 @@ import LocalAuthentication
 final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
     private let hub: AstationHubManager
     private let heading = NSTextField(labelWithString: "")
-    private let devices = NSPopUpButton()
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let offer = NSButton(title: "Offer...", target: nil, action: nil)
+    private let offer = NSButton(title: "Continue with Touch ID", target: nil, action: nil)
+    private let dismiss = NSButton(title: "Cancel", target: nil, action: nil)
     private let withdraw = NSButton(title: "Withdraw Offer", target: nil, action: nil)
     private let refresh = NSButton(title: "Refresh", target: nil, action: nil)
-    private var candidates: [String] = []
-    /// The device whose row opened this window; chosen once the candidates load.
-    var preferred: String?
+    /// The device whose row opened this window.
+    var device = ""
+    /// `device` is on the list and isn't a manager.
+    private var offerable = false
     private var waiting: (target: String, expires: UInt64)?
     private var accountIsCurrent: (() -> Bool)?
     private var task: Task<Void, Never>?
@@ -26,20 +27,22 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
 
     init(hub: AstationHubManager) {
         self.hub = hub
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 230),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 170),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Make Manager"
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
         heading.font = .systemFont(ofSize: 18, weight: .semibold)
-        devices.setAccessibilityLabel("Device")
         status.textColor = .secondaryLabelColor
-        for (button, selector) in [(offer, #selector(makeOffer)), (withdraw, #selector(withdrawOffer)), (refresh, #selector(load))] {
-            button.target = self; button.action = selector; button.bezelStyle = .rounded
+        for (button, selector) in [(offer, #selector(makeOffer)), (withdraw, #selector(withdrawOffer)), (refresh, #selector(load)),
+                                   (dismiss, #selector(NSWindow.performClose(_:)))] {
+            button.target = button === dismiss ? window : self; button.action = selector; button.bezelStyle = .rounded
         }
-        let buttons = NSStackView(views: [offer, withdraw, refresh])
-        let stack = NSStackView(views: [heading, devices, status, buttons])
+        offer.bezelColor = .controlAccentColor
+        let buttons = NSStackView()
+        buttons.setViews([refresh, withdraw, dismiss, offer], in: .trailing)
+        let stack = NSStackView(views: [heading, status, buttons])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         guard let content = window.contentView else { return }
         content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
@@ -47,7 +50,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-            devices.widthAnchor.constraint(equalTo: stack.widthAnchor), status.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            status.widthAnchor.constraint(equalTo: stack.widthAnchor), buttons.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         let events: [(NotificationCenter, Notification.Name)] = [
             (.default, .accountLoginChanged),
@@ -87,6 +90,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
         poll?.invalidate(); poll = nil
         authentication?.invalidate(); authentication = nil
         accountIsCurrent = nil
+        offerable = false
         updateButtons()
     }
 
@@ -102,13 +106,13 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateButtons() {
         let idle = task == nil
-        devices.isHidden = waiting != nil || candidates.isEmpty
-        devices.isEnabled = idle
-        offer.isHidden = waiting != nil || candidates.isEmpty
-        offer.isEnabled = idle && devices.indexOfSelectedItem >= 0 && accountIsCurrent != nil
+        offer.isHidden = waiting != nil || !offerable
+        offer.isEnabled = idle && accountIsCurrent != nil
         withdraw.isHidden = waiting == nil
         withdraw.isEnabled = idle && accountIsCurrent != nil
+        refresh.isHidden = !offer.isHidden
         refresh.isEnabled = idle
+        dismiss.title = offer.isHidden ? "Close" : "Cancel"
     }
 
     /// Binds this window to the signed-in account, then runs `body` with the coordinator.
@@ -148,48 +152,48 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func load() {
+        offerable = false
         show("Checking trusted devices...", "")
         perform { [weak self] coordinator, live in
             let status = try await coordinator.managerOfferStatus(current: live)
             guard let self, live() else { return }
+            var offerable = false
             if case .none = status {
-                candidates = try await coordinator.managerOfferCandidates(current: live)
+                offerable = try await coordinator.managerOfferCandidates(current: live).contains(device)
                 guard live() else { return }
-                render(.none)
-            } else { render(status) }
+            }
+            render(status, offerable: offerable)
         }
     }
 
-    private func render(_ result: ManagerOfferStatus) {
+    func render(_ result: ManagerOfferStatus, offerable: Bool = false) {
         waiting = nil
+        self.offerable = offerable
+        func name(_ device: String) -> String { hub.accountDeviceName(device) }
         switch result {
         case .none:
-            devices.removeAllItems()
-            for device in candidates { devices.addItem(withTitle: device) }
-            if let index = preferred.flatMap(candidates.firstIndex(of:)) { devices.selectItem(at: index) }
-            if candidates.isEmpty {
-                show("No devices to offer", "Every other trusted device already manages this account. To add a new one, "
-                    + "click Add Phone or Tablet… first.")
+            if offerable {
+                show("Make \(name(device)) a manager?", "It will be able to pair hosts, add or remove devices, change projects "
+                    + "and unlock credentials. You confirm here, then accept on \(name(device)).")
             } else {
-                show("Make Manager", "Choose a device on this account. It becomes a manager once you confirm here "
-                    + "and it accepts on the device.")
+                show("Can’t make \(name(device)) a manager", "It’s a manager already, or it’s no longer on your device list.")
             }
         case .waiting(let target, let expires):
             waiting = (target, expires)
             let end = Date(timeIntervalSince1970: Double(expires) / 1_000).formatted(date: .omitted, time: .standard)
-            show("Waiting for \(target)", "On that device, open Account > Manager Access and accept. The offer expires at \(end). "
+            show("Waiting for \(name(target))", "On that device, open Account > Devices and Security and accept. The offer expires at \(end). "
                 + "Keep this window open until it's done.")
             schedulePoll()
         case .added(let target):
-            show("Manager added", "\(target) can now manage this account. On that device, open Account to finish setup.")
+            show("Manager added", "\(name(target)) can now manage this account. On that device, open Account to finish setup.")
         case .declined(let target):
-            show("Offer declined", "\(target) declined the offer.")
+            show("Offer declined", "\(name(target)) declined the offer.")
         case .withdrawn:
             show("Offer withdrawn", "The device can't accept it anymore.")
         case .expired(let target):
-            show("Offer expired", "Make a new offer if you still want \(target) to manage this account.")
+            show("Offer expired", "Make a new offer if you still want \(name(target)) to manage this account.")
         case .changed(let target):
-            show("Device list changed", "The device list changed before \(target) became a manager. Make a new offer.")
+            show("Device list changed", "The device list changed before \(name(target)) became a manager. Make a new offer.")
         }
     }
 
@@ -212,11 +216,9 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func makeOffer() {
-        let index = devices.indexOfSelectedItem
-        guard waiting == nil, candidates.indices.contains(index) else { return }
-        let target = candidates[index]
+        guard waiting == nil, offerable else { return }
+        let target = device, title = hub.accountDeviceName(target)
         let name = Self.offerName()
-        show("Offering manager access...", "Confirm to offer manager access to \(target).")
         perform { [weak self] coordinator, live in
             let status = try await coordinator.offerManagerAccess(to: target, name: name, current: live) {
                 guard let self, live() else { throw AccountLoginError.changed }
@@ -224,7 +226,7 @@ final class ManagerOfferWindowController: NSWindowController, NSWindowDelegate {
                 self.authentication = auth
                 defer { self.authentication = nil; auth.invalidate() }
                 guard try await auth.evaluatePolicy(.deviceOwnerAuthentication,
-                    localizedReason: "offer manager access to \(target)") else {
+                    localizedReason: "make \(title) a manager") else {
                     throw RemoteRecoveryError.confirmationRequired
                 }
                 guard live() else { throw AccountLoginError.changed }

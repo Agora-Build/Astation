@@ -4,7 +4,10 @@ import SwiftUI
 /// Settings › Projects on the hub's hosts. `projects`, `hostKeys` and `saving` come from the signed device list.
 struct ProjectsPage: View {
     @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var inbox: ApprovalInbox
     let projects: [AccountProject]
+    /// When each project was first saved, by its ID.
+    var created: [String: Date] = [:]
     /// Hosts whose messaging key is on the device list.
     let hostKeys: Set<String>
     /// Why the projects can't be read.
@@ -17,19 +20,25 @@ struct ProjectsPage: View {
     var showConnections: () -> Void = {}
     @State private var revoking: HostRevokePrompt.Host?
 
-    private var hosts: [ProjectHost] {
-        let rows = AtemClientListModel.hostRows(
+    private var rows: [AtemClientListModel.HostRow] {
+        AtemClientListModel.hostRows(
             online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName, pairedOn: hubManager.pairedOnLabel(host:),
+            agents: { id in
+                ((hubManager.agentsByClientId[id] ?? []).filter(\.isRunning).count, inbox.waitingAgents(sourceID: id).count)
+            },
             status: hubManager.hostStatus(clientID:))
-        return ProjectHost.hosts(rows, name: { host in
-            hubManager.supportedAtemClients.first { $0.atemId == host }?.displayName ?? hubManager.stationHostName(host)
-        }, keys: hostKeys)
     }
 
     var body: some View {
-        ProjectsView(projects: projects, hosts: hosts, unread: unread, saving: saving, connections: connections, items: items,
+        let rows = rows
+        let hosts = ProjectHost.hosts(rows, name: { host in
+            hubManager.supportedAtemClients.first { $0.atemId == host }?.displayName ?? hubManager.stationHostName(host)
+        }, keys: hostKeys)
+        ProjectsView(projects: projects, created: created, hosts: hosts,
+            agents: Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first }),
+            unread: unread, saving: saving, connections: connections, items: items,
             activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
                 changes: hubManager.activityChanges.eraseToAnyPublisher()),
             showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
@@ -79,11 +88,25 @@ struct HostRevokePrompt: ViewModifier {
     }
 }
 
+extension ProjectPage {
+    /// "Created Dec 20 · 2 hosts · 1 repo", with the year once it isn't this one.
+    static func detail(_ project: AccountProject, created: Date?, now: Date = Date(), style: Date.FormatStyle = .init()) -> String {
+        guard let created else { return project.detail }
+        let day = style.month(.abbreviated).day()
+        let date = created.formatted(style.calendar.isDate(created, equalTo: now, toGranularity: .year) ? day : day.year())
+        return "Created \(date) · \(project.detail)"
+    }
+}
+
 /// The account's projects, and one project's hosts, messaging and repos, with what its agents can use.
 struct ProjectsView: View {
     let projects: [AccountProject]
+    /// When each project was first saved, by its ID.
+    var created: [String: Date] = [:]
     /// Every paired host.
     let hosts: [ProjectHost]
+    /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
+    var agents: [String: String] = [:]
     var unread: String?
     /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
     var repoSeen: [String: [String]] = [:]
@@ -284,7 +307,7 @@ struct ProjectsView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(project.name).font(.title2.weight(.semibold)).lineLimit(1)
-                Text(project.detail).foregroundStyle(.secondary)
+                Text(ProjectPage.detail(project, created: created[project.id])).foregroundStyle(.secondary)
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
@@ -332,7 +355,8 @@ struct ProjectsView: View {
                 .disabled(busy || (!ticked && !host.canJoin))
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(host.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text([host.detail, agents[host.id]].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             StatusLabel(status: host.status)
@@ -818,7 +842,10 @@ struct ProjectRenameSheet: View {
     var body: some View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         ProjectSheet(title: "Rename \(project.name)", text: ProjectPage.renameText, refusal: refusal) {
-            TextField("Name", text: $name)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Name").font(.caption).foregroundStyle(.secondary)
+                TextField("Name", text: $name)
+            }
         } actions: {
             Button("Save with Touch ID") {
                 switch ProjectPage.rename(project, to: name, existing: existing) {
