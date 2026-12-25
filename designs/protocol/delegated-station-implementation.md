@@ -719,20 +719,13 @@ record/signature; a settled Portal leg never retries. The UI displays the final
 reason without claiming the interruption reached the hosts. Real joint
 convergence/24-hour-boundary checks remain required before activation.
 
-## Unknown Outcomes
+## Tasks That Need a Decision
 
-The Mac reads and resolves no unknown outcomes. A task that needs a decision is
-a paused task: its agent's page, its host's page and its project's Activity
-offer Try Again or Resume, Mark Done and Cancel (`work_resume`, `work_done`,
-`work_cancel`), from the entries hosts give in `activity_list` and
-`activity_changed`.
-
-The shared SDK's alert scan and resolution remain for the iPhone's Unknown
-outcomes page. A scan uses at most 64 rows per page and 256 rows total, ordered
-by the host's sequence. Only a complete scan replaces the prior list. The SDK
-validates a resolution's entire request, digest and correlated response, and
-ties the review to its connection and authority generation. A lost response is
-recovered by queries, never an automatic resolution replay.
+The apps read and resolve no unknown outcomes. A task that needs a decision is
+a paused task. The Mac offers Try Again or Resume, Mark Done and Cancel
+(`work_resume`, `work_done`, `work_cancel`) on its agent's page, its host's page
+and its project's Activity, the phones on its project's Activity, from the
+entries hosts give in `activity_list` and `activity_changed`.
 
 ## Reporting recovery
 
@@ -948,9 +941,7 @@ Tests exercise strict shared fixtures through actual Rust and Swift bindings,
 real sockets without a Mac, isolated Postgres and Redis, two replicas/restart,
 generation changes behind a queued response, ACK commit failure, service-key
 binding, lifecycle concurrency and expiry, historical coverage, HTTP retries,
-failed stop/marker commits and explicit one-shot resumption. Outcome tests of the
-shared SDK cover all four pages, failure/timeout recovery, stale confirmation and
-late scan/query races, and explicit receipt confirmation.
+failed stop/marker commits and explicit one-shot resumption.
 
 Recovery-fence validation: default relay 604 passed/145 ignored; combined
 `host-work-api,delegated-host-work` 611 passed/166 ignored; all isolated Postgres

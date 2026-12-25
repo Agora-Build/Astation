@@ -102,16 +102,11 @@ public struct RemoteLaunchRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct RemoteWorkProgress: Codable, Equatable, Identifiable, Sendable {
-    public struct Resolution: Codable, Equatable, Sendable {
-        public let by: String
-        public let at: UInt64
-    }
     public let task_id: String
     public let receipt_id: String
     public let state: String
     public let detail: String
     public let result: RemoteWorkResult?
-    public let resolved: Resolution?
     public var id: String { task_id }
 }
 
@@ -138,26 +133,6 @@ public struct RemoteReplyLookup: Equatable, Sendable {
     }
     public let taskID: String
     public let state: State
-}
-
-public struct RemoteOutcomeAlert: Decodable, Equatable, Identifiable, Sendable {
-    public let alert_id: String
-    public let seq: UInt64
-    public let kind: String
-    public let host_id: String
-    public let session_id: String
-    public let task_id: String
-    public let sender: String
-    public let reason: String
-    public let created_at: UInt64
-    public var id: String { alert_id }
-}
-
-public struct RemoteOutcomeReview: Equatable, Identifiable, Sendable {
-    public let alert: RemoteOutcomeAlert
-    public let id: UUID
-    fileprivate let generation: UUID
-    fileprivate let authority: UUID
 }
 
 public struct RemoteMessageProgress: Decodable, Equatable, Identifiable, Sendable {
@@ -195,11 +170,6 @@ public final class RemoteHostWork {
     public private(set) var needsReconnect = false
     public private(set) var trackingStatus: String?
     public private(set) var replyLookup: RemoteReplyLookup?
-    public private(set) var alerts: [RemoteOutcomeAlert] = []
-    public private(set) var loadingAlerts = false
-    public private(set) var alertsLoaded = false
-    public private(set) var alertStatus: String?
-    public private(set) var resolutionStatus: String?
     public private(set) var signInStatus: String?
     /// Why Atem refused to cancel a task, by task ID: `busy` once its agent started it.
     public private(set) var cancelRefusals: [String: String] = [:]
@@ -207,7 +177,6 @@ public final class RemoteHostWork {
     public private(set) var interruptResults: [String: String] = [:]
     /// The latest `task_status` hint per task ID, shown until the host answers `work_query` for it.
     public private(set) var taskHints: [String: RemoteTaskHint] = [:]
-    public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
     public var onTaskRefused: ((String, String) -> Void)?
@@ -227,11 +196,6 @@ public final class RemoteHostWork {
     private var attachment: String?
     private var features: Set<String> = []
     private var hasControl = false
-    private let resolutionAuthority: (RemoteWorkHost) -> UUID?
-    private var alertScan: [RemoteOutcomeAlert] = []
-    private var settledTasks: Set<String> = []
-    private var lastAlertQuery: UInt64 = 0
-    private var outcomeGeneration = UUID()
     private var pending: [String: Pending] = [:]
     private var waitingForWorkspace: (id: String, fields: [String: Any], due: UInt64, retriesLeft: Int)?
     private var lastQuery: UInt64 = 0
@@ -243,24 +207,11 @@ public final class RemoteHostWork {
     private let clock: () -> UInt64
     private let makeID: () -> String
 
-    public convenience init(load: () throws -> [RemoteLaunchRecord], save: @escaping ([RemoteLaunchRecord]) throws -> Void,
-                clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
-                makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
-                resolutionEnabled: Bool = false,
-                send: @escaping (String) -> Bool) {
-        let authority = resolutionEnabled ? UUID() : nil
-        self.init(load: load, save: save, clock: clock, makeID: makeID, resolutionAuthority: { _ in authority }, send: send)
-    }
-
-    /// Return the current authority generation for this host, or nil to allow listing only.
-    /// A review captures the generation and must still match when the owner confirms.
     public init(load: () throws -> [RemoteLaunchRecord], save: @escaping ([RemoteLaunchRecord]) throws -> Void,
                 clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
                 makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
-                resolutionAuthority: @escaping (RemoteWorkHost) -> UUID?,
                 send: @escaping (String) -> Bool) {
         self.save = save; self.send = send; self.clock = clock; self.makeID = makeID
-        self.resolutionAuthority = resolutionAuthority
         do {
             let records = try load()
             guard records.count <= 4096, Set(records.map(\.requestID)).count == records.count,
@@ -288,9 +239,6 @@ public final class RemoteHostWork {
         pending = [:]; profiles = []; work = []; messages = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
         agentOptions = []; agentOptionsFailed = false; readingOptions = false; unreportable = []; signInStatus = nil
         trackingStatus = nil; replyLookup = nil; selectedTask = nil; cancelRefusals = [:]; interruptResults = [:]
-        alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
-        outcomeGeneration = UUID()
-        resolutionStatus = nil
         if storageFailed { status = "Launch recovery data is unreadable. New launches are disabled." }
         else if available { status = "Choose a launch profile approved on this host." }
         else if host != nil { status = "Remote launch is unavailable. Enable hosting and approve a profile on Atem." }
@@ -299,7 +247,6 @@ public final class RemoteHostWork {
         onChange?()
         if available { refreshProfiles() }
         if host != nil { refresh() }
-        refreshAlerts()
     }
 
     public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed().map(presentedLaunch) }
@@ -353,24 +300,6 @@ public final class RemoteHostWork {
                   fields: folder.map { ["root": $0.root, "path": $0.path] } ?? [:], onRead: completion) else {
             completion(.failure(.unavailable)); return
         }
-    }
-    public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
-    private var currentResolutionAuthority: UUID? {
-        guard canReviewOutcomes, features.contains("host.delegated"), let host else { return nil }
-        return resolutionAuthority(host)
-    }
-    public var canResolveOutcomes: Bool { currentResolutionAuthority != nil }
-    public func isCheckingOutcome(_ taskID: String) -> Bool {
-        pending.values.contains { $0.identity == taskID && $0.op != "alert_list" && $0.op != "reply_query" }
-    }
-    public func canResolve(_ review: RemoteOutcomeReview) -> Bool {
-        currentResolutionAuthority == review.authority && alertsLoaded && review.generation == outcomeGeneration && alerts.contains(review.alert)
-            && !isCheckingOutcome(review.alert.task_id)
-    }
-    public func reviewOutcome(_ alert: RemoteOutcomeAlert) -> RemoteOutcomeReview? {
-        guard let authority = currentResolutionAuthority, alertsLoaded, alerts.contains(alert),
-              !isCheckingOutcome(alert.task_id) else { return nil }
-        return RemoteOutcomeReview(alert: alert, id: UUID(), generation: outcomeGeneration, authority: authority)
     }
     private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
@@ -531,48 +460,6 @@ public final class RemoteHostWork {
         lastQuery = clock()
     }
 
-    /// Only a completed scan can remove old cards. A failed later page is not
-    /// evidence that an outcome was resolved on the host.
-    public func refreshAlerts() {
-        guard canReviewOutcomes, !loadingAlerts else { return }
-        alertScan = []; loadingAlerts = true; alertsLoaded = false; alertStatus = nil; lastAlertQuery = clock()
-        if !request("alert_list") { loadingAlerts = false; alertStatus = "Could not check outcomes. Retry the host connection." }
-        onChange?()
-    }
-
-    /// The caller must show an explicit review. The SDK validates the complete
-    /// resolution and correlates the host's exact result; no operation is replayed.
-    @discardableResult
-    public func resolve(_ review: RemoteOutcomeReview, failed detail: String) -> Bool {
-        resolve(review, resolution: ["kind": "failed", "detail": detail])
-    }
-
-    @discardableResult
-    public func resolve(_ review: RemoteOutcomeReview, done snapshotJSON: String) -> Bool {
-        guard snapshotJSON.utf8.count <= 1_048_576,
-              let canonical = try? canonicalJson(json: snapshotJSON),
-              let snapshot = try? JSONSerialization.jsonObject(with: Data(canonical.utf8)) as? [String: Any] else {
-            setResolutionStatus("Paste a published memory or vault result snapshot.")
-            onChange?()
-            return false
-        }
-        return resolve(review, resolution: ["kind": "done", "result": snapshot])
-    }
-
-    private func resolve(_ review: RemoteOutcomeReview, resolution: [String: Any]) -> Bool {
-        guard canResolve(review) else { return false }
-        let sent = request("work_resolve", identity: review.alert.task_id,
-            fields: ["task_id": review.alert.task_id, "resolution": resolution])
-        setResolutionStatus(sent ? "Checking the host's resolution receipt."
-            : "Resolution was not confirmed. Check the result snapshot and connection, then refresh outcomes.")
-        onChange?(); return sent
-    }
-
-    private func setResolutionStatus(_ message: String) {
-        resolutionStatus = message
-        alertStatus = message
-    }
-
     public func tick() {
         guard !storageFailed else { return }
         let time = clock()
@@ -581,7 +468,6 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: id)
             if exchange.op == "host_profiles" { readingProfiles = false }
             if exchange.op == "host_agent_options" { readingOptions = false; agentOptionsFailed = true }
-            if exchange.op == "alert_list" { loadingAlerts = false; alertScan = [] }
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Reconnect to read the reply again."))
             }
@@ -596,10 +482,6 @@ public final class RemoteHostWork {
             }
             if expired.values.contains(where: { $0.op == "work_enqueue" }) {
                 trackingStatus = "Task delivery is unconfirmed. Reconnect to check the original task ID."
-            }
-            if expired.values.contains(where: { ["alert_list", "work_resolve"].contains($0.op) }) {
-                alertStatus = "Outcome response delayed. Reconnect to check host state. A resolution is never replayed."
-                if expired.values.contains(where: { $0.op == "work_resolve" }) { resolutionStatus = alertStatus }
             }
             onChange?()
         }
@@ -616,7 +498,6 @@ public final class RemoteHostWork {
         }
         let signingIn = currentLaunches.contains { $0.awaitingResult && $0.report?.settled == false }
         if time >= lastQuery && time - lastQuery >= (signingIn ? 2_000 : 5_000) { refresh() }
-        if time >= lastAlertQuery && time - lastAlertQuery >= 30_000 { refreshAlerts() }
     }
 
     /// Called only with an event already authenticated and correlated by atem-client.
@@ -663,15 +544,6 @@ public final class RemoteHostWork {
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
                 onChange?(); return true
-            }
-            if exchange.op == "alert_list" {
-                loadingAlerts = false; alertScan = []
-                alertStatus = "Atem could not list outcomes: \(code). Refresh to start a new scan."
-            }
-            if exchange.op == "work_resolve" {
-                setResolutionStatus("Resolution was not confirmed: \(code). Refresh outcomes before deciding again.")
-                alertsLoaded = false; outcomeGeneration = UUID()
-                lastAlertQuery = 0
             }
             if ["message_query", "work_query", "work_enqueue"].contains(exchange.op) {
                 if exchange.op != "message_query", selectedTask == exchange.identity { selectedTask = nil }
@@ -766,41 +638,12 @@ public final class RemoteHostWork {
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
                 interruptResults[progress.task_id] = progress.detail == "not running" ? "not running" : "stopping"
-            case "work" where ["work_query", "work_resolve", "work_enqueue", "work_cancel"].contains(exchange.op):
+            case "work" where ["work_query", "work_enqueue", "work_cancel"].contains(exchange.op):
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
                 if let index = work.firstIndex(where: { $0.task_id == progress.task_id }) { work[index] = progress }
                 else { work.append(progress) }
-                if ["awaiting_result", "completed", "failed", "cancelled", "expired"].contains(progress.state) {
-                    settledTasks.insert(progress.task_id)
-                    alerts.removeAll { $0.task_id == progress.task_id }
-                }
-                if exchange.op == "work_resolve" { setResolutionStatus("Atem recorded the outcome: \(progress.state).") }
                 trackingStatus = nil
-            case "alerts" where exchange.op == "alert_list":
-                let page = try Self.decode([RemoteOutcomeAlert].self, result["alerts"] as Any)
-                guard let more = result["more"] as? Bool, page.count <= 64, !more || !page.isEmpty,
-                      alertScan.count + page.count <= 256,
-                      !more || alertScan.count + page.count < 256 else { return false }
-                var previous = alertScan.last?.seq ?? 0
-                var ids = Set(alertScan.map(\.id)), tasks = Set(alertScan.map(\.task_id))
-                for alert in page {
-                    guard alert.host_id == host?.atem_device_id, alert.seq > previous,
-                          ids.insert(alert.id).inserted, tasks.insert(alert.task_id).inserted else { return false }
-                    previous = alert.seq
-                }
-                alertScan += page
-                pending.removeValue(forKey: re)
-                if more, let after = page.last?.id {
-                    if !request("alert_list", identity: after, fields: ["after": after]) {
-                        loadingAlerts = false; alertScan = []
-                        alertStatus = "Outcome scan was interrupted. Refresh to check again."
-                    }
-                } else {
-                    alerts = alertScan.filter { !settledTasks.contains($0.task_id) }
-                    alertScan = []; loadingAlerts = false; alertsLoaded = true
-                    alertStatus = nil
-                }
             case "message" where exchange.op == "message_query":
                 let message = try Self.decode(RemoteMessageProgress.self, result["message"] as Any)
                 guard message.message_id == exchange.identity else { return false }
@@ -963,7 +806,7 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        let checkResult = onRead != nil || ["host_launch", "host_launch_query", "work_resolve", "alert_list",
+        let checkResult = onRead != nil || ["host_launch", "host_launch_query",
             "host_agent_options", "host_launch_report", "host_launch_sign_in"].contains(op)
         if (checkResult || ["reply_query", "work_enqueue", "work_cancel", "work_interrupt"].contains(op)),
            !hostWorkRequestValid(messageJson: json) { return false }

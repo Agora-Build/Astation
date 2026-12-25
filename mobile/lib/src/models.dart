@@ -628,13 +628,7 @@ class AgentTask {
   final String? stopResult;
   final TaskReply? reply;
 
-  static const finished = {
-    'completed',
-    'failed',
-    'cancelled',
-    'expired',
-    'outcome_unknown',
-  };
+  static const finished = {'completed', 'failed', 'cancelled', 'expired'};
   bool get isFinished => finished.contains(state);
 
   /// Its agent hasn't started it, so Atem can withdraw it.
@@ -662,7 +656,6 @@ class AgentTask {
     'failed' => 'Failed',
     'cancelled' => 'Deleted',
     'expired' => 'Expired',
-    'outcome_unknown' => 'Outcome unknown',
     _ => state,
   };
 

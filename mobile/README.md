@@ -346,15 +346,10 @@ message and send it. To check delivery after a disconnect, reconnect to the
 same host and choose the original ID in **Recent tasks**. You can also enter
 the original task ID to read its status and saved reply.
 
-If an agent stops before reporting a task's result, open the iPhone's task
-screen, choose the host, and open **Unknown outcomes**. Select a task to see its
-session, sender and the reason Atem needs a decision. On a designated dev
-host, check what happened and choose **Mark failed** with an explanation or
-**Mark done** with the published memory or vault result snapshot. Confirm once.
-If the receipt is missing, reconnect to the same host and check the list again.
-As on the Mac, resolution uses the built-in dev Station and the exact
-`ASTATION_OUTCOME_TEST_HOST`, set in the iPhone dev app's launch environment. A control connection to
-another host advertising `host.alerts` can still read its outcomes.
+A task that needs a decision is paused. On a phone that manages the account,
+connect to the task's host in **Agents**, open its project under **Account →
+Projects** and choose **Activity**: the task offers **Try again** when it failed,
+else **Resume** or **Mark done**, and **Cancel**.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the

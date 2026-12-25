@@ -4,14 +4,12 @@ import Foundation
 public struct RemotePushNotice: Equatable, Sendable {
     public enum Target: Equatable, Sendable {
         case approval(ApprovalRef)
-        case alert(AlertRef)
         case task(TaskHintRef)
     }
     public enum State: Equatable, Sendable {
         /// A nil content uses generic OS text when the protected key is unavailable.
         case approval(HintContent?)
         case resolved(reason: String)
-        case outcomeUnknown(HintContent?)
         /// A sender's own task changed state; `work_query` stays the authority.
         case taskStatus(HintContent?)
     }
@@ -78,10 +76,9 @@ public final class RemotePushHints {
             return RemotePushNotice(target: .approval(try hint.approval()), state: .approval(try? open?(hint)))
         case .resolved(let reason, _):
             return RemotePushNotice(target: .approval(try hint.approval()), state: .resolved(reason: reason))
-        case .outcomeUnknown:
-            return RemotePushNotice(target: .alert(try hint.alert()), state: .outcomeUnknown(try? open?(hint)))
         case .taskStatus:
             return RemotePushNotice(target: .task(try hint.task()), state: .taskStatus(try? open?(hint)))
+        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
     }
 
@@ -90,9 +87,9 @@ public final class RemotePushHints {
     public func target(hintJSON: String, log: MembershipLog, now: UInt64) throws -> RemotePushNotice.Target {
         let hint = try verified(hintJSON, log: log, now: now)
         switch hint.state() {
-        case .outcomeUnknown: return .alert(try hint.alert())
         case .taskStatus: return .task(try hint.task())
         case .open, .resolved: return .approval(try hint.approval())
+        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
     }
 
@@ -103,11 +100,13 @@ public final class RemotePushHints {
         let hint = try verifyPushHint(hintJson: json, log: log, nowMs: now, verifier: .client)
         try hint.checkSealed()
         switch hint.state() {
-        case .open(let device, let kid, _), .outcomeUnknown(let device, let kid, _), .taskStatus(let device, let kid, _):
+        case .open(let device, let kid, _), .taskStatus(let device, let kid, _):
             guard device == saved.device, let key = member.encKey, try encKid(encKey: key) == kid else {
                 throw RemoteChannelError.invalidInput
             }
         case .resolved: break
+        // The core still reads this kind, but Atem v0.20.0 has no unknown outcomes.
+        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
         return hint
     }

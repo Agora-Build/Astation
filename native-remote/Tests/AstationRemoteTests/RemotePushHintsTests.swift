@@ -5,16 +5,6 @@ import XCTest
 @testable import AstationRemote
 
 final class RemotePushHintsTests: XCTestCase {
-    private func alertFixture() throws -> (MembershipLog, String, UInt64) {
-        let (log, hints, now) = try hostFixture { log, kid, now in
-            [["type": "atem-push-hint", "v": 1, "kind": "outcome_unknown", "account_id": log.accountId(),
-              "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1,
-              "alert_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "created_at": now, "expires_at": now + 60_000,
-              "recipient": ["device_id": "owner", "enc_kid": kid]]]
-        }
-        return (log, hints[0], now)
-    }
-
     /// Signed hints by host-a to the native member `owner`; each body gets its `sealed_hash`.
     private func hostFixture(_ bodies: (MembershipLog, String, UInt64) throws -> [[String: Any]]) throws
         -> (MembershipLog, [String], UInt64) {
@@ -150,21 +140,21 @@ final class RemotePushHintsTests: XCTestCase {
     }
 
     @MainActor
-    func testUnknownOutcomeIsAnAlertTargetAndApprovalClassificationDoesNotConsumeIt() throws {
-        let (log, json, now) = try alertFixture()
-        var saved: Data?
-        var hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner", persist: { saved = $0 })
-        guard case .alert(let target) = try hints.target(hintJSON: json, log: log, now: now) else { return XCTFail("not an alert") }
-        XCTAssertNil(saved, "Checking the target before routing must not consume dedup state")
-        XCTAssertEqual(target.hostId, "host-a")
-        let notice = try XCTUnwrap(hints.receive(hintJSON: json, log: log, now: now))
-        XCTAssertEqual(notice.state, .outcomeUnknown(nil))
-        XCTAssertEqual(notice.target, .alert(target))
-        hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner", checkpoint: saved,
-            persist: { _ in XCTFail("duplicate write") })
-        XCTAssertNil(try hints.receive(hintJSON: json, log: log, now: now + 1))
-        XCTAssertEqual(try hints.target(hintJSON: json, log: log, now: now + 1), .alert(target), "Taps reverify despite delivery dedup")
-        XCTAssertThrowsError(try hints.target(hintJSON: json, log: log, now: now + 400_000))
+    func testAnUnknownOutcomeHintSelectsNothingAndIsNotSaved() throws {
+        let (log, raw, now) = try hostFixture { log, kid, now in
+            [["type": "atem-push-hint", "v": 1, "kind": "outcome_unknown", "account_id": log.accountId(),
+              "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1,
+              "alert_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "created_at": now, "expires_at": now + 60_000,
+              "recipient": ["device_id": "owner", "enc_kid": kid]]]
+        }
+        let hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner",
+            persist: { _ in XCTFail("saved") })
+        XCTAssertThrowsError(try hints.target(hintJSON: raw[0], log: log, now: now)) {
+            XCTAssertEqual($0 as? RemoteChannelError, .invalidInput)
+        }
+        XCTAssertThrowsError(try hints.receive(hintJSON: raw[0], log: log, now: now)) {
+            XCTAssertEqual($0 as? RemoteChannelError, .invalidInput)
+        }
     }
 
     /// A task's later hint wins whatever order they come in (Atem #297 reading 2).
@@ -240,18 +230,6 @@ final class RemotePushHintsTests: XCTestCase {
         XCTAssertEqual(sent.map { $0["op"] as? String }, ["work_query"])
         XCTAssertEqual(sent.first?["task_id"] as? String, taskID)
         XCTAssertEqual(work.taskState(taskID)?.state, "failed")
-    }
-
-    @MainActor
-    func testUnknownOutcomeTamperingOrWrongRecipientCannotCreateANotice() throws {
-        let (log, raw, now) = try alertFixture()
-        let hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner",
-            persist: { _ in XCTFail("unverified write") })
-        XCTAssertThrowsError(try hints.receive(hintJSON: raw.replacingOccurrences(of: "host-a", with: "host-b"), log: log, now: now))
-        XCTAssertThrowsError(try hints.receive(hintJSON: raw.replacingOccurrences(of: "outcome_unknown", with: "open"), log: log, now: now))
-        XCTAssertThrowsError(try hints.receive(hintJSON: raw.replacingOccurrences(of: "\"ct\":", with: "\"unexpected\":"), log: log, now: now))
-        let other = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "other", persist: { _ in })
-        XCTAssertThrowsError(try other.receive(hintJSON: raw, log: log, now: now))
     }
 }
 

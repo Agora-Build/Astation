@@ -113,7 +113,7 @@ final class PhoneAgentWorkspace {
   private var routesAsked: Set<AtemSessionTarget> = []
   static let taskFeatures = ["host.work", "host.delegated", "host.task_hints", "host.routes", "host.reply"]
   /// A task in one of these needs nothing more from its agent.
-  static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired", "outcome_unknown"]
+  static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired"]
   /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
   static let removableTaskStates = finishedTaskStates.union(["awaiting_result"])
   private var route: RemoteTerminalConnection?
