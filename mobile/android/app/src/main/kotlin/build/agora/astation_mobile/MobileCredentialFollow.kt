@@ -1,0 +1,50 @@
+package build.agora.astation_mobile
+
+import kotlinx.coroutines.CancellationException
+import uniffi.atem_client_ffi.CredListView
+import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.ProjectInfo
+
+/**
+ * How the credentials follow the device-list entries one change on this phone signs: [MobileHomeManager.withCredentials]'
+ * parts of the app, the owner's answer both share, and whether a credentials change was [missed]. The entry stands
+ * either way, so nothing here fails it.
+ */
+internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChanged: () -> Unit, val activated: () -> Unit,
+    private val ask: suspend (String) -> Boolean) {
+    /** The page that made the change says so ([UNCHANGED]). */
+    var missed = false
+        private set
+    private var confirmed: HostClock? = null
+
+    /** The owner's answer the entry was signed under. */
+    fun confirmed(at: HostClock) { confirmed = at }
+
+    /** That answer again while [MobileOwnerConfirmation.covers] holds; after that the owner is asked with [summary]. */
+    suspend fun confirm(summary: String, now: () -> HostClock): Boolean {
+        if (confirmed?.let { MobileOwnerConfirmation.covers(it, now()) } == true) return true
+        return ask(summary).also { if (it) confirmed = now() }
+    }
+
+    /** Makes [change]; a failure leaves it [missed]. */
+    suspend fun attempt(change: suspend () -> Unit) {
+        try { change() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { missed = true }
+    }
+
+    companion object {
+        const val UNCHANGED = "The credentials weren’t changed."
+
+        /** The entries that change which hosts hold which keys. */
+        private val actions = setOf("add_host", "remove_host", "project_set")
+
+        fun follows(action: Any?) = action in actions
+
+        /** Who holds which key: [hosts], and [projects] with the repos [readRepos] opens. An unread document is never "no repos". */
+        suspend fun view(hosts: List<String>, projects: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =
+            CredListView(hosts, projects.map { project ->
+                val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
+                CredLiveProject(project.id, project.hosts, repos.orEmpty())
+            })
+    }
+}

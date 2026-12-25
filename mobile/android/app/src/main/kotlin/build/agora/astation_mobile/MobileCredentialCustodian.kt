@@ -229,11 +229,11 @@ internal class MobileCredentialOverview(val status: Status, val directoryCounter
  * the hosts the device list gives them to. Every format, seal, version, counter and check is the core's; this keeps
  * the keystore and talks to the Station.
  *
- * [listView] is the device list's part that decides who holds which key: its current hosts and its live projects (by
- * default the current hosts and no project). [handedKeys] gives the key sets other managers handed to this phone, asked
- * when a key of the Station's directory isn't here. [keysChanged] runs after this phone's key set changed and was saved
- * (a commit that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand the set on; it
- * runs inside an operation, so it only starts that work.
+ * [listView] is the device list's part that decides who holds which key: its current hosts and its live projects with
+ * their repos (by default the current hosts and no project); it throws when it can't tell. [handedKeys] gives the key
+ * sets other managers handed to this phone, asked when a key of the Station's directory isn't here. [keysChanged] runs
+ * after this phone's key set changed and was saved (a commit that made, replaced or deleted a key landed, or handed
+ * keys were taken), so the app can hand the set on; it runs inside an operation, so it only starts that work.
  */
 internal class MobileCredentialCustodian(
     val account: String, val genesis: String, val signer: String, private val keyId: String,
@@ -241,7 +241,7 @@ internal class MobileCredentialCustodian(
     private val membership: suspend () -> MembershipLog, private val signing: MobileCredentialSigning,
     private val clock: () -> HostClock,
     private val core: MobileCredentialCore = MobileCredentialCore(),
-    private val listView: (MembershipLog) -> CredListView = { CredListView(core.hosts(it), emptyList()) },
+    private val listView: suspend (MembershipLog) -> CredListView = { CredListView(core.hosts(it), emptyList()) },
     private val random: (Int) -> ByteArray = ::secureRandom,
     private val handedKeys: (suspend (MembershipLog) -> List<MobileCredentialKeySet>)? = null,
     private val keysChanged: (() -> Unit)? = null,
@@ -251,8 +251,11 @@ internal class MobileCredentialCustodian(
 
     // Reading
 
-    /** The list of names, the scopes with their rows and versions, and each host's grants. */
-    suspend fun overview(): MobileCredentialOverview = turn.withLock {
+    /**
+     * The list of names, the scopes with their rows and versions, and each host's grants. Without [holders] no host
+     * says which keys the list calls for: that asks [listView].
+     */
+    suspend fun overview(holders: Boolean = true): MobileCredentialOverview = turn.withLock {
         val loaded = load()
         val hosts = hostStates(loaded.log)
         var names = CredNamesList(emptyList(), emptyList())
@@ -291,7 +294,7 @@ internal class MobileCredentialCustodian(
         // Global first, then hosts, projects and repos by id.
         scopes.sortBy { (if (it.scope.kind == CredScopeKind.GLOBAL) "" else MobileCredentialScope.kindName(it.scope)) + "/" + it.scope.id.orEmpty() }
         val keystore = loaded.keystore
-        val called = calledFor(loaded.log, keystore.scopes.values.mapNotNull { it.scope })
+        val called = if (holders) calledFor(loaded.log, keystore.scopes.values.mapNotNull { it.scope }) else emptyMap()
         val overviewHosts = hosts.keys.sorted().map { id ->
             val state = hosts.getValue(id)
             val index = keystore.index
@@ -507,11 +510,24 @@ internal class MobileCredentialCustodian(
      * What one device-list entry calls for, by the core: [before] is the list before that entry, [after] the list
      * after it. A scope that lost a holder gets a new key and a removed project's or host's scope is deleted, in one
      * commit; then every grant due is sent. `indexKey` in the answer asks for a new index key, which this core
-     * doesn't build yet.
+     * doesn't build yet. Nothing is called for while the account has no credentials; ones whose keys this phone
+     * doesn't hold can't follow, so it throws.
      */
-    suspend fun listChanged(before: CredListView, after: CredListView): CredKeyChanges = turn.withLock {
+    suspend fun listChanged(before: CredListView, after: CredListView): CredKeyChanges = listChanged { before to after }
+
+    /** The same for the lists themselves, read through [listView] once there are credentials. */
+    suspend fun listChanged(before: MembershipLog, after: MembershipLog): CredKeyChanges =
+        listChanged { listView(before) to listView(after) }
+
+    private suspend fun listChanged(views: suspend () -> Pair<CredListView, CredListView>): CredKeyChanges = turn.withLock {
         val loaded = load()
-        if (loaded.base !is Base.Mine) return@withLock CredKeyChanges(false, emptyList(), emptyList())
+        when (val base = loaded.base) {
+            Base.Empty -> return@withLock CredKeyChanges(false, emptyList(), emptyList())
+            is Base.Mine -> {}
+            is Base.Waiting -> throw requireNotNull(base.waiting)
+            is Base.Foreign -> throw MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED, signer = base.signer)
+        }
+        val (before, after) = views()
         val calls = ask { changeCallsFor(before, after, loaded.keystore.scopes.values.mapNotNull { it.scope }) }
         val changes = mutableListOf<MobileCredentialChange>()
         calls.newKeys.mapTo(changes) { MobileCredentialChange.NewKey(it) }
@@ -693,7 +709,7 @@ internal class MobileCredentialCustodian(
     }
 
     /** The scopes among [scopes] whose key the device list gives each current host, by the core. */
-    private fun calledFor(log: MembershipLog, scopes: List<CredScope>): Map<String, List<CredScope>> {
+    private suspend fun calledFor(log: MembershipLog, scopes: List<CredScope>): Map<String, List<CredScope>> {
         val view = listView(log)
         val called = LinkedHashMap<String, List<CredScope>>()
         for (keys in ask { keysCalledFor(view, scopes) }) called.putIfAbsent(keys.hostId, keys.scopes)

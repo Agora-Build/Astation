@@ -12,6 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.ProjectInfo
 import uniffi.atem_client_ffi.ProjectReposData
 
 /**
@@ -274,6 +275,31 @@ class MobileProjectReposTest {
             assertEquals(MobileManagerCoding.text(signature), put.headers["astation-device-signature"])
             assertNull(station.calls.first().headers["astation-device-signature"])
             assertEquals(listOf(built.reposHash to project), core.accepted)
+        }
+    }
+
+    /** The `on` waits for every live project's document, so one that isn't stored ends it. */
+    @Test fun everyLiveProjectsDocumentIsSealedAgainOrTheResealFails() {
+        val second = core.build(other, repos)
+        val stored = mapOf(target(built.reposHash) to sealed, target(second.reposHash) to core.seal(key.kid, key.k, second.document).toByteArray())
+        val projects = listOf(ProjectInfo(project, "Astation", "astation-dev", listOf("dev-1"), true, built.reposHash),
+            ProjectInfo("9d2f6b1c-0a3e-4c5d-8b7a-6f1e2d3c4b5a", "No repos", "no-repos", emptyList(), false, null),
+            ProjectInfo(other, "Atem", "atem", emptyList(), false, second.reposHash))
+        fun all(station: Station) = runBlocking {
+            client(station).resealAll(projects, listOf(key, spare), spare, genesis, device, { time }, ::sign)
+        }
+        Station { if (it.method == "GET") 200 to stored.getValue(it.target) else 204 to ByteArray(0) }.use { station ->
+            all(station)
+            assertEquals(listOf("GET", "PUT", "GET", "PUT"), station.methods)
+            assertEquals(listOf(built, second).map { core.seal(spare.kid, spare.k, it.document) },
+                station.calls.filter { it.method == "PUT" }.map { String(it.body) })
+        }
+        Station { if (it.method == "GET") 200 to stored.getValue(it.target) else 503 to ByteArray(0) }.use { station ->
+            assertEquals("unavailable", failure { all(station) }.reason)
+        }
+        Station { if (it.method == "PUT") 204 to ByteArray(0) else stored[it.target]?.takeIf { _ -> it.target == target(built.reposHash) }
+            ?.let { copy -> 200 to copy } ?: (404 to ByteArray(0)) }.use { station ->
+            assertEquals("the Station holds no copy", 404, failure { all(station) }.status)
         }
     }
 
