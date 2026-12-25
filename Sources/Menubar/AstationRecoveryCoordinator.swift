@@ -950,8 +950,10 @@ final class AstationRecoveryCoordinator {
         }
     }
 
+    /// `confirm` asks the owner in place of this account's own prompt, for a page that names the change itself.
     func approveHostMessaging(_ change: HostMessagingChange, expected: LogHead, collect: CollectMembershipCheck,
-        review: (SignRequest) -> Bool, current: @escaping () -> Bool) async throws {
+        review: (SignRequest) -> Bool, current: @escaping () -> Bool,
+        confirm: ((SignRequest) async -> Bool)? = nil) async throws {
         try begin(); defer { busy = false }
         try requireNoPendingRemoval()
         guard current(), let kit = try currentKit(),
@@ -968,7 +970,7 @@ final class AstationRecoveryCoordinator {
         // Only a change the core holds for the device check collects its answers; a host key isn't one.
         let before = try membershipRequiredVersion(bodyJson: body) == nil ? nil : try await collect(request, log)
         try before?.check(request, log)
-        guard current(), review(request), current(), await confirmOwner(request), current(), !Task.isCancelled else {
+        guard current(), review(request), current(), await (confirm ?? confirmOwner)(request), current(), !Task.isCancelled else {
             throw RemoteRecoveryError.confirmationRequired
         }
         let confirmedAt = Self.clock().monoMs

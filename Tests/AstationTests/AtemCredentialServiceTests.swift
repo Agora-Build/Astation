@@ -84,6 +84,37 @@ final class AtemCredentialServiceTests: XCTestCase {
         }
     }
 
+    @MainActor func testTheCredentialsReadTheListsProjectsWithTheirHostsAndNoRepos() throws {
+        let list = try ProjectListFixture()
+        XCTAssertEqual(AtemCredentialService.listView(list.log), CredListView(hosts: ["dev-1", "genie", "truck"], projects: []))
+
+        let id = UUID().uuidString.lowercased(), repo = "github.com/agora-build/astation"
+        try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: id, name: "Web", address: "Web", hosts: ["dev-1", "truck"],
+            messaging: false, reposHash: try projectReposBuild(projectId: id, repos: [repo]).reposHash))
+            .action(in: list.log, signedAt: list.now.wallMs))
+        let view = AtemCredentialService.listView(list.log)
+        XCTAssertEqual(view, CredListView(hosts: ["dev-1", "genie", "truck"],
+            projects: [CredLiveProject(projectId: id, hosts: ["dev-1", "truck"], repos: [])]))
+
+        // The project's key goes to its hosts. A repo's goes to none while no view carries the project's repos.
+        let called = try credKeysCalledFor(view: view, scopes: [.global, .project(id), .repo(repo)])
+        let scopes = Dictionary(called.map { ($0.hostId, Set($0.scopes)) }, uniquingKeysWith: { first, _ in first })
+        XCTAssertEqual(scopes["dev-1"], [.global, .project(id)])
+        XCTAssertEqual(scopes["truck"], [.global, .project(id)])
+        XCTAssertEqual(scopes["genie"], [.global])
+
+        // A host that left the list is in no project's view.
+        try list.append(["action": "remove_host", "host_id": "truck"])
+        XCTAssertEqual(AtemCredentialService.listView(list.log), CredListView(hosts: ["dev-1", "genie"],
+            projects: [CredLiveProject(projectId: id, hosts: ["dev-1"], repos: [])]))
+    }
+
+    @MainActor func testOnlyAnEntryThisMacsManagerSignedMayAskTheOwner() throws {
+        let list = try ProjectListFixture()
+        XCTAssertTrue(AtemCredentialService.signedHere(list.log, manager: "mgr-1"))
+        XCTAssertFalse(AtemCredentialService.signedHere(list.log, manager: "mgr-ed"), "the entry was signed on another device")
+    }
+
     func testOneConfirmationNamingTheChangeComesBeforeAnySignature() async throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

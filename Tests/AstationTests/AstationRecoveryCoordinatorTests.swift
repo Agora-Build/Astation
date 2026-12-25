@@ -3266,6 +3266,113 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(retries.first, retries.last)
     }
 
+    func testAProjectSavedOnItsPageSignsTheMissingKeyThenTheProjectAndTheOwnerConfirmsThePagesReasonForEach() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        await h.relay.setMessagingEnrollment(true)
+        var keys: [String: RemotePairingHostKey] = [:]
+        for id in ["truck", "genie"] {
+            // Truck's key is signed with its pairing; Genie's isn't on the list.
+            let (commit, reveal, verifyKeys) = try await hostAttempt(coordinator, generation: 1, hostID: id)
+            let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: verifyKeys,
+                includeMessagingKey: id == "truck")
+            _ = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
+                current: { true })
+            keys[id] = reveal.hostEncryptionKey
+        }
+        // Stands in for the device check, which nothing collects on its own yet.
+        var checked: [SigningPurpose] = [], refusal: RemoteVerifierGateError?
+        let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { request, _ in
+            checked.append(request.purpose)
+            if let refusal { throw refusal }
+            return RemoteHostMembershipEvidence(check: { _, _ in }, refresh: { _ in { _, _ in } })
+        }
+        var asked: [String] = [], confirms = false, signedHere: [Bool] = []
+        var follows: [Task<Void, Never>] = [], followed: [UInt64] = []
+        coordinator.onListEntry = { _, after in
+            signedHere.append(AtemCredentialService.signedHere(after, manager: coordinator.managerID))
+            // The credentials follow each entry with a read of the list under the account lock.
+            follows.append(Task { @MainActor in
+                if let log = try? await coordinator.credentialLog() { followed.append(log.head().seq) }
+            })
+        }
+        let projects = AccountProjects(access: .init(
+            list: { try coordinator.custodyMembership() },
+            readRepos: { _, _, _ in nil },
+            saveRepos: { _, _, _ in throw RemoteProjectReposError.unavailable },
+            hostKey: { host, _ in try XCTUnwrap(keys[host]) },
+            sign: { change, head, reason in
+                try await coordinator.signProjectEntry(change, at: head, collect: collect, current: { true }) {
+                    asked.append(reason)
+                    return confirms
+                }
+            },
+            settled: {}))
+        await projects.refresh()
+        XCTAssertEqual(projects.hostKeys, ["truck"])
+        guard case .save(let builders, let reason) = ProjectPage.create(name: "Builders", hosts: ["truck", "genie"], repos: [],
+            messaging: true, existing: []) else { return XCTFail("the page refused the project") }
+        let own = h.ownerRequests.count, stored = await h.relay.appends.count
+
+        // The owner declines the first confirmation: nothing is signed.
+        do {
+            try await projects.saving.set(builders, reason)
+            XCTFail("saved without the owner")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(asked, [reason])
+        var appends = await h.relay.appends.count
+        XCTAssertEqual(appends, stored)
+
+        // The device check refuses the project. Genie's key waits for no check, so it is signed; the owner isn't
+        // asked for the project, and the page is told why in the check's own words.
+        confirms = true
+        refusal = .invalidRoster
+        asked = []
+        do {
+            try await projects.saving.set(builders, reason)
+            XCTFail("signed a project its device check refused")
+        } catch {
+            XCTAssertEqual(error as? RemoteVerifierGateError, .invalidRoster)
+            XCTAssertEqual(error.localizedDescription,
+                "The complete account verifier inventory is not available, so this change can't be signed yet.")
+        }
+        XCTAssertEqual(asked, [reason])
+        XCTAssertEqual(checked, [.project])
+        appends = await h.relay.appends.count
+        XCTAssertEqual(appends, stored + 1)
+        XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
+        XCTAssertEqual(projects.projects, [])
+
+        // Once the check passes the project is signed after one more confirmation.
+        refusal = nil
+        asked = []
+        checked = []
+        try await projects.saving.set(builders, reason)
+        XCTAssertEqual(asked, [reason])
+        XCTAssertEqual(checked, [.project])
+        let log = try coordinator.custodyMembership()
+        XCTAssertEqual(log.projects(), [ProjectInfo(id: builders.id, name: "Builders", address: "Builders", hosts: ["genie", "truck"],
+            messaging: true, reposHash: nil)])
+        XCTAssertEqual(projects.projects.map(\.name), ["Builders"])
+        XCTAssertEqual(projects.projects.first?.revision, log.head().hash)
+        XCTAssertEqual(h.ownerRequests.count, own, "the page's reason takes the place of the account's own prompt")
+        XCTAssertEqual(signedHere, [true, true], "this Mac signed both entries, so the credentials may ask the owner about them")
+        for follow in follows { await follow.value }
+        XCTAssertEqual(followed.last, log.head().seq, "the credentials read the list once the save let go of it")
+
+        // Another device changes the list before the next save: the page reads it again, and nothing is asked.
+        _ = try await addNativeMember("phone-b", roles: ["control", "view"], harness: h)
+        var off = try XCTUnwrap(projects.projects.first)
+        off.messaging = false
+        asked = []
+        do {
+            try await projects.saving.set(off, "turn off messaging in Builders")
+            XCTFail("saved over a list the page hadn't read")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+        XCTAssertEqual(asked, [])
+        XCTAssertEqual(try coordinator.custodyMembership().project(projectId: builders.id)?.messaging, true)
+        XCTAssertEqual(signedHere, [true, true, true], "manager-a signed the other device's entry in this test")
+    }
+
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {
         let h = RecoveryCoordinatorHarness()
         var manager: AstationRecoveryCoordinator? = try h.coordinator(authorizeNewMembership: { _, _ in })

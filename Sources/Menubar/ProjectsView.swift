@@ -7,6 +7,8 @@ struct ProjectsPage: View {
     let projects: [AccountProject]
     /// Hosts whose messaging key is on the device list.
     let hostKeys: Set<String>
+    /// Why the projects can't be read.
+    var unread: String?
     let saving: ProjectSaving
     /// What the Connections page lists, for the Credentials tab.
     var connections: [AccountConnection] = []
@@ -27,7 +29,7 @@ struct ProjectsPage: View {
     }
 
     var body: some View {
-        ProjectsView(projects: projects, hosts: hosts, saving: saving, connections: connections, items: items,
+        ProjectsView(projects: projects, hosts: hosts, unread: unread, saving: saving, connections: connections, items: items,
             showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
     }
@@ -80,6 +82,7 @@ struct ProjectsView: View {
     let projects: [AccountProject]
     /// Every paired host.
     let hosts: [ProjectHost]
+    var unread: String?
     /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
     var repoSeen: [String: [String]] = [:]
     let saving: ProjectSaving
@@ -181,7 +184,7 @@ struct ProjectsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if projects.isEmpty {
-                        Text(ProjectPage.noProjects).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        Text(unread ?? ProjectPage.noProjects).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
                     }
                     ForEach(projects) { item in
                         Button { selected = item.id; closeRepoField() } label: {

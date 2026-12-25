@@ -8,8 +8,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private let webSocketServer: AstationWebSocketServer
     private let androidDeviceManager: AndroidDeviceManager
     private var statusMenu: NSMenu!
-    private lazy var settingsWindowController = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
-                                                                         recordingManager: recordingManager, dictationManager: dictationManager)
+    private lazy var settingsWindowController: SettingsWindowController = {
+        let settings = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
+                                                recordingManager: recordingManager, dictationManager: dictationManager)
+        settings.showAgents = { [weak self] in self?.agentsWindowController.showAndFocus() }
+        return settings
+    }()
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)

@@ -1048,22 +1048,25 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(certified.station.uploaded, [:])
     }
 
-    func testConnectionsAndCredentialsAreSettingsPanesThatShowEachOther() throws {
+    func testProjectsConnectionsAndCredentialsAreSettingsPanesOnTheSameProjects() async throws {
         _ = NSApplication.shared
-        let (connections, credentials) = SettingsWindowController.credentialTabItems(
-            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages())
-        XCTAssertEqual([connections, credentials].map { $0.identifier as? String }, ["connections", "credentials"])
-        XCTAssertEqual([connections, credentials].map(\.label), ["Connections", "Credentials"])
+        let list = try ProjectListFixture(), store = AccountProjects(access: list.access)
+        var agents = 0
+        let (projects, connections, credentials) = SettingsWindowController.credentialTabItems(
+            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store, showAgents: { agents += 1 })
+        XCTAssertEqual([projects, connections, credentials].map { $0.identifier as? String }, ["projects", "connections", "credentials"])
+        XCTAssertEqual([projects, connections, credentials].map(\.label), ["Projects", "Connections", "Credentials"])
+        XCTAssertEqual(SettingsWindowController.sidebarSymbol("projects"), "folder")
         XCTAssertEqual(SettingsWindowController.sidebarSymbol("connections"), "powerplug")
         XCTAssertEqual(SettingsWindowController.sidebarSymbol("credentials"), "key")
-        for pane in ["general", "account", "connections", "integrations", "credentials", "shortcuts", "recording", "transcription",
-            "dictation", "security", "about"] {
+        for pane in ["general", "account", "projects", "connections", "integrations", "credentials", "shortcuts", "recording",
+            "transcription", "dictation", "security", "about"] {
             XCTAssertNotNil(NSImage(systemSymbolName: SettingsWindowController.sidebarSymbol(pane), accessibilityDescription: nil), pane)
         }
 
-        // Integrations sits between them in the sidebar.
+        // Integrations sits between Connections and Credentials in the sidebar.
         let tabs = NSTabView(), integrations = NSTabViewItem(identifier: "integrations")
-        for item in [connections, integrations, credentials] { tabs.addTabViewItem(item) }
+        for item in [projects, connections, integrations, credentials] { tabs.addTabViewItem(item) }
         tabs.selectTabViewItem(integrations)
         let credentialsPane = try XCTUnwrap(credentials.viewController as? NSHostingController<CredentialsPane>)
         credentialsPane.rootView.showConnections()
@@ -1071,5 +1074,20 @@ final class CredentialPagesTests: XCTestCase {
         let connectionsPane = try XCTUnwrap(connections.viewController as? NSHostingController<ConnectionsPane>)
         connectionsPane.rootView.showCredentials()
         XCTAssertTrue(tabs.selectedTabViewItem === credentials)
+        let projectsPane = try XCTUnwrap(projects.viewController as? NSHostingController<ProjectsPane>)
+        projectsPane.rootView.showConnections()
+        XCTAssertTrue(tabs.selectedTabViewItem === connections)
+        projectsPane.rootView.showAgents("truck")
+        XCTAssertEqual(agents, 1)
+
+        // The three pages show the one store's projects, and Projects saves through it.
+        guard case .save(let web, let reason) = ProjectPage.create(name: "Web", hosts: ["truck"], repos: [], messaging: false,
+            existing: []) else { return XCTFail("the page refused the project") }
+        await store.refresh()
+        try await projectsPane.rootView.projects.saving.set(web, reason)
+        XCTAssertEqual(store.projects.map(\.name), ["Web"])
+        XCTAssertTrue(projectsPane.rootView.projects === store)
+        XCTAssertTrue(connectionsPane.rootView.projects === store)
+        XCTAssertTrue(credentialsPane.rootView.projects === store)
     }
 }

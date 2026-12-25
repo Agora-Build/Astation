@@ -182,6 +182,7 @@ final class AtemCredentialService {
                 catch RemoteRecoveryError.enrollmentPending { throw AtemCredentialServiceError.notManager }
                 catch RemoteRecoveryError.notCommitted { throw AtemCredentialServiceError.noDeviceList }
             },
+            listView: { Self.listView($0) },
             signing: AtemCredentialSigner(identity: identity, keyID: managerID, publicKey: publicKey, authenticate: authenticate),
             handedKeys: { @MainActor [weak self] log in
                 guard let self, let current = try? self.context(), current.0 == context else {
@@ -207,18 +208,40 @@ final class AtemCredentialService {
         return await custodian.handing()?.keys
     }
 
+    /// Who holds which key, by the device list: its hosts, and its projects with their hosts. A project's repos
+    /// are in its sealed document, which a list alone doesn't give, so a repo's credentials reach no host yet.
+    nonisolated static func listView(_ log: MembershipLog) -> CredListView {
+        CredListView(hosts: RemoteCredentialHostCheck.hosts(log),
+            projects: log.projects().map { CredLiveProject(projectId: $0.id, hosts: $0.hosts, repos: []) })
+    }
+
+    /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac.
+    nonisolated static func signedHere(_ log: MembershipLog, manager: String) -> Bool {
+        guard let entry = log.entries().last, let body = try? signedObjectInfo(json: entry).bodyJcs,
+              let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return false }
+        return fields["signer"] as? String == manager
+    }
+
     /// Gives the credentials client one device-list entry this Mac applied, in the order they were applied: a
-    /// host that left gets no further key, and a grant that is due is sent. It may ask the owner to confirm.
+    /// host that left gets no further key, and a grant that is due is sent. For an entry the owner confirmed on
+    /// this Mac it may ask them again. One signed on another device is applied with nobody asked: what needs the
+    /// owner is left out.
     func listEntryApplied(before: MembershipLog, after: MembershipLog) {
         guard let (context, custodian) = try? client(), context.account == after.accountId(),
               context.genesis == after.genesisHash() else { return }
+        let quiet = !Self.signedHere(after, manager: managerID)
         let earlier = listWork
         listWork = Task { @MainActor in
             await earlier?.value
-            do { try await custodian.listChanged(before: before, after: after) }
-            catch { Log.warn("[Credentials] A device-list change wasn't applied to the credentials: \(error.localizedDescription)") }
+            do { try await custodian.listChanged(before: before, after: after, routineOnly: quiet) }
+            catch where quiet {
+                Log.info("[Credentials] A device-list change signed on another device wasn't applied to the credentials here: \(error.localizedDescription)")
+            } catch { Log.warn("[Credentials] A device-list change wasn't applied to the credentials: \(error.localizedDescription)") }
         }
     }
+
+    /// Waits for the credentials changes of the entries applied so far.
+    func listSettled() async { await listWork?.value }
 
     /// Gives the Station the certificates this Mac keeps that it lacks, as the Credentials and Connections pages ask
     /// when they appear. A page says itself why the credentials can't be read.
