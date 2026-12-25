@@ -113,7 +113,7 @@ void main() {
     for (final (tab, shown) in [
       (SecurityTab.encryption, 'A manager shows the account key.'),
       (SecurityTab.recovery, lostManagersHelp),
-      (SecurityTab.thisPhone, 'Review Station servers'),
+      (SecurityTab.thisPhone, 'Verified · Control access'),
       (SecurityTab.devices, 'Add a device'),
     ]) {
       await tester.tap(

@@ -28,11 +28,6 @@ enum OpenTarget {
   account('account', WorkspaceTab.account),
   trustedDevices('trusted-devices', WorkspaceTab.account, SecurityTab.devices),
   pairedHosts('paired-hosts', WorkspaceTab.account),
-  deviceCompatibility(
-    'device-compatibility',
-    WorkspaceTab.account,
-    SecurityTab.thisPhone,
-  ),
   managerSetup('manager-setup', WorkspaceTab.account, SecurityTab.devices),
   custody('custody', WorkspaceTab.chats);
 
@@ -107,6 +102,13 @@ class WorkspaceController extends ChangeNotifier {
   Timer? _expiry;
   int _hostLists = 0;
   (String, bool)? _presenceWatch;
+  // The context and account whose device checks are answered now, and the
+  // native run answering them once it opens.
+  (String, String)? _deviceChecks;
+  String? _deviceCheckRun;
+  Timer? _deviceCheckTimer;
+  // Bumped whenever the answering stops, so its late replies are dropped.
+  int _deviceCheckAttempt = 0;
 
   List<AgentSummary> get recentAgents => [...?snapshot?.agents]
     ..sort((a, b) {
@@ -317,6 +319,7 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !saved.contains(target)),
     );
+    _answerDeviceChecks();
     notifyListeners();
   }
 
@@ -409,6 +412,7 @@ class WorkspaceController extends ChangeNotifier {
     selectedHost = null;
     securityTab = null;
     snapshot = null;
+    _answerDeviceChecks();
     notifyListeners();
     await operation();
     _accept(await gateway.readState());
@@ -1911,6 +1915,7 @@ class WorkspaceController extends ChangeNotifier {
     _reconnectWaits = false;
     if (!value) _generation++;
     _watchHostPresence();
+    _answerDeviceChecks();
     notifyListeners();
     try {
       await gateway.setForeground(value);
@@ -2021,6 +2026,61 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  /// Other devices ask whether this phone can read a change. It answers
+  /// from anywhere in the app while it is in front and enrolled, and shows
+  /// nothing: a failed call is tried again at the next tick.
+  void _answerDeviceChecks() {
+    final state = snapshot;
+    final account = state?.account?.id;
+    final checks =
+        !_disposed &&
+            foreground &&
+            state != null &&
+            account != null &&
+            state.enrolled
+        ? (state.context, account)
+        : null;
+    if (checks == _deviceChecks) return;
+    _deviceChecks = checks;
+    _deviceCheckAttempt++;
+    _deviceCheckTimer?.cancel();
+    if (_deviceCheckRun case final id?) {
+      _deviceCheckRun = null;
+      unawaited(gateway.endVerifierCheck(id).catchError((Object _) {}));
+    }
+    if (checks != null) {
+      unawaited(_deviceCheckTick(checks, _deviceCheckAttempt));
+    }
+  }
+
+  Future<void> _deviceCheckTick((String, String) checks, int mine) async {
+    final (context, account) = checks;
+    try {
+      var id = _deviceCheckRun;
+      if (id == null) {
+        id = (await gateway.beginVerifierCheck(context, account)).id;
+        if (mine != _deviceCheckAttempt) {
+          unawaited(gateway.endVerifierCheck(id).catchError((Object _) {}));
+          return;
+        }
+        _deviceCheckRun = id;
+      }
+      await gateway.pollVerifierCheck(context, account, id);
+    } catch (failure) {
+      // The native run ended with its device list; the next tick opens one.
+      if (mine == _deviceCheckAttempt &&
+          failure is GatewayFailure &&
+          failure.code == 'context_changed') {
+        _deviceCheckRun = null;
+      }
+    }
+    if (mine != _deviceCheckAttempt) return;
+    _deviceCheckTimer = Timer(
+      const Duration(seconds: 4),
+      () => unawaited(_deviceCheckTick(checks, mine)),
+    );
+  }
+
   Future<T?> _result<T>(Future<T> Function() operation) async {
     final generation = _generation;
     T? result;
@@ -2058,6 +2118,7 @@ class WorkspaceController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    _answerDeviceChecks();
     _expiry?.cancel();
     _settleRetry?.cancel();
     _openTargetExpiry?.cancel();
