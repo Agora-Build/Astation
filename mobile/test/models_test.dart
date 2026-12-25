@@ -138,15 +138,13 @@ void main() {
     }
   });
 
-  test('a chat carries its task routes and tasks in Atem\'s states', () {
+  test('a chat carries its tasks in Atem\'s states', () {
     final chat = Conversation.fromJson({
       'target': target(),
       'messages': [],
       'loading': false,
       'canLoadEarlier': false,
-      'taskRoutes': [
-        {'id': 'phone', 'revision': 2, 'label': 'Phone tasks'},
-      ],
+      'canSendTask': true,
       'tasks': [
         {
           'id': 'task-a',
@@ -164,7 +162,7 @@ void main() {
         {'id': 'task-c', 'state': 'cancelled', 'cancelRefusal': 'busy'},
       ],
     });
-    expect(chat.taskRoutes.single.revision, 2);
+    expect(chat.canSendTask, isTrue);
     expect(chat.taskNotice, isNull);
     final [paused, done, deleted] = chat.tasks;
     expect(paused.label, 'Paused');
@@ -183,11 +181,11 @@ void main() {
       'messages': [],
       'loading': false,
       'canLoadEarlier': false,
-      'taskNotice': 'No task route on the host covers this agent.',
+      'taskNotice': 'Tasks need control access on this phone.',
     });
-    expect(plain.taskRoutes, isEmpty);
+    expect(plain.canSendTask, isFalse);
     expect(plain.tasks, isEmpty);
-    expect(plain.taskNotice, contains('No task route'));
+    expect(plain.taskNotice, contains('control access'));
     expect(const AgentTask(id: 'x', state: 'submitted').label, 'Running');
     expect(const AgentTask(id: 'x', state: 'blocked').label, 'Waiting');
     expect(
@@ -1014,7 +1012,7 @@ void main() {
     test('drops only the bar Atem added before a tag-like line', () {
       const head =
           '[atem 7QK2-M9XD-4TPA] Atem task 3f2a6c1e-8b7d-4c2a-9e1f-0a1b2c3d4e5f '
-          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local, route r\n'
+          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local\n'
           '[atem 7QK2-M9XD-4TPA] begin prompt (1 bytes)\n';
       const tail = '\n[atem 7QK2-M9XD-4TPA] end prompt';
       final cases = (vector['escape'] as List).cast<Map<String, Object?>>();
@@ -1047,7 +1045,7 @@ void main() {
       expect(
         FramedTask.parse(
           '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
-          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time',
         ),
         isNull,
@@ -1055,7 +1053,7 @@ void main() {
       expect(
         FramedTask.parse(
           'Look: [atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
-          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n'
           '[atem ABAB-RYEP-CREZ] end prompt',
         ),

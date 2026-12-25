@@ -26,7 +26,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final gateway = PreviewGateway(signedIn: true)
-      ..taskRoutes = const [TaskRoute(id: 'p', revision: 1, label: 'P')]
+      ..canSendTask = true
       ..tasks = const [AgentTask(id: 'q', state: 'queued', prompt: 'x')];
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();

@@ -559,29 +559,6 @@ class ChatRequestStatus {
       );
 }
 
-/// An owner-approved route on the host that carries tasks to an agent.
-@immutable
-class TaskRoute {
-  const TaskRoute({
-    required this.id,
-    required this.revision,
-    required this.label,
-  });
-  final String id;
-  final int revision;
-  final String label;
-  factory TaskRoute.fromJson(Map<String, Object?> json) => TaskRoute(
-    id: _string(json, 'id', maximum: 256),
-    revision: _integer(json, 'revision'),
-    label: _string(json, 'label', maximum: 256),
-  );
-  @override
-  bool operator ==(Object other) =>
-      other is TaskRoute && other.id == id && other.revision == revision;
-  @override
-  int get hashCode => Object.hash(id, revision);
-}
-
 /// What reading a task's result found.
 @immutable
 class TaskReply {
@@ -698,7 +675,7 @@ class Conversation {
     this.requestControlAttachment,
     this.interruptReview,
     this.notice,
-    this.taskRoutes = const [],
+    this.canSendTask = false,
     this.taskNotice,
     this.tasks = const [],
   });
@@ -713,8 +690,8 @@ class Conversation {
   final String? interruptReview;
   final String? notice;
 
-  /// Routes that carry a task to this agent; empty when [taskNotice] says why.
-  final List<TaskRoute> taskRoutes;
+  /// Whether the host takes a task for this agent; [taskNotice] says why not.
+  final bool canSendTask;
   final String? taskNotice;
 
   /// Newest first.
@@ -735,11 +712,7 @@ class Conversation {
     requestControlAttachment: json['requestControlAttachment'] as String?,
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
-    taskRoutes: _list(
-      json['taskRoutes'] ?? [],
-      TaskRoute.fromJson,
-      maximum: 16,
-    ),
+    canSendTask: json.containsKey('canSendTask') && _bool(json, 'canSendTask'),
     taskNotice: json['taskNotice'] as String?,
     tasks: _list(json['tasks'] ?? [], AgentTask.fromJson, maximum: 32),
   );

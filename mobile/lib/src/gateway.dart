@@ -127,13 +127,12 @@ abstract class AstationGateway {
   Future<void> renameDevice(String context, String name);
   Future<void> pairHost(String context);
 
-  /// Sends [text] as a task to [target] through [route]; answers its ID.
+  /// Sends [text] as a task to [target]; answers its ID.
   Future<String> sendTask(
     String context,
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   });
   Future<void> cancelTask(String context, AgentTarget target, String taskId);
   Future<void> stopTask(String context, AgentTarget target, String taskId);
@@ -1080,15 +1079,12 @@ class NativeGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   }) async {
     final reply = await _invoke<Map<Object?, Object?>>('sendTask', {
       'context': context,
       'target': target.toJson(),
       'text': text,
       'deadline': deadline.inMilliseconds,
-      'routeId': route.id,
-      'routeRevision': route.revision,
     });
     final id = reply?['taskId'];
     if (id is! String || id.isEmpty) {

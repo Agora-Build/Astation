@@ -341,9 +341,7 @@ scopes it to the signed-in account, device list, Station and host pairing.
 
 On the iPhone, tap **Open tasks** on the device-enrollment screen, choose the
 verified host, and tap **Send a task** to select a running agent. Android has no
-task screen. Hosts advertising
-`host.routes` supply the approved routes for that session and process. Enter a
-message and send it. To check delivery after a disconnect, reconnect to the
+task screen. Enter a message and send it. To check delivery after a disconnect, reconnect to the
 same host and choose the original ID in **Recent tasks**. You can also enter
 the original task ID to read its status and saved reply.
 
@@ -369,7 +367,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`6b20a853ff72f68abf408fc467e2dcdde62d0944`** on both platforms.
+- Atem SDK **`45fcd2a51fdc57853295150a63e4b6ce831c7757`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

@@ -9,7 +9,7 @@ import Foundation
 /// its `re`.
 @MainActor
 public final class RemoteHostItems {
-    public typealias Answer<Value> = (Result<Value, RemoteHostRouteError>) -> Void
+    public typealias Answer<Value> = (Result<Value, RemoteHostReadError>) -> Void
 
     /// `activity_changed`: an entry that changed or was added, sent once an `activity_list` was answered here.
     public var onChanged: ((ActivityEntry) -> Void)?
@@ -18,7 +18,7 @@ public final class RemoteHostItems {
         case page(Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
 
-        func fail(_ error: RemoteHostRouteError) {
+        func fail(_ error: RemoteHostReadError) {
             switch self {
             case .page(let answer): answer(.failure(error))
             case .item(_, let answer): answer(.failure(error))
@@ -120,7 +120,7 @@ public final class RemoteHostItems {
 extension RemoteHostItems {
     /// A read or a decision that didn't go through, for the Flutter bridge. A refusal keeps the host's code:
     /// `stale_target` starts a read again from 0.
-    public nonisolated static func failure(_ error: RemoteHostRouteError) -> (code: String, message: String) {
+    public nonisolated static func failure(_ error: RemoteHostReadError) -> (code: String, message: String) {
         switch error {
         case .unavailable: return ("request_unavailable", "The request wasn’t sent. Try again.")
         case .disconnected, .timedOut: return ("request_unavailable", "The host didn’t answer. Try again.")

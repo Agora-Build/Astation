@@ -1552,10 +1552,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           } else if call.method == "setModel", let model = args["model"] as? String {
             reply(try await agents.setModel(target, model: model))
           } else if call.method == "sendTask", let text = args["text"] as? String,
-                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]),
-                    let route = args["routeId"] as? String,
-                    let revision = PhoneAgentWorkspace.counter(args["routeRevision"]) {
-            reply(try agents.sendTask(target, text: text, deadline: deadline, routeID: route, revision: revision))
+                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]) {
+            reply(try agents.sendTask(target, text: text, deadline: deadline))
           } else if let task = args["taskId"] as? String,
                     ["cancelTask", "stopTask", "removeTask", "readTaskResult"].contains(call.method) {
             switch call.method {
@@ -1580,7 +1578,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
       }
-      let failed = { (error: RemoteHostRouteError) in
+      let failed = { (error: RemoteHostReadError) in
         let failure = RemoteHostItems.failure(error)
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }

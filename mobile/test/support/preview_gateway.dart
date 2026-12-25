@@ -693,10 +693,10 @@ class PreviewGateway implements AstationGateway {
   AgentActivity claudeActivity = AgentActivity.waiting;
 
   /// What the Codex chat offers for tasks, and the tasks it lists.
-  List<TaskRoute> taskRoutes = const [];
+  bool canSendTask = false;
   String? taskNotice;
   List<AgentTask> tasks = [];
-  final sentTasks = <(String, Duration, TaskRoute)>[];
+  final sentTasks = <(String, Duration)>[];
   final cancelledTasks = <String>[];
   final stoppedTasks = <String>[];
   final removedTasks = <String>[];
@@ -906,7 +906,7 @@ class PreviewGateway implements AstationGateway {
             if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
                 target: codex,
-                taskRoutes: taskRoutes,
+                canSendTask: canSendTask,
                 taskNotice: taskNotice,
                 tasks: tasks,
                 messages: [
@@ -1196,9 +1196,8 @@ class PreviewGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   }) async {
-    sentTasks.add((text, deadline, route));
+    sentTasks.add((text, deadline));
     final id = 'task-${sentTasks.length}';
     tasks = [
       AgentTask(id: id, state: 'sent', prompt: text, deadline: deadline),

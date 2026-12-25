@@ -179,7 +179,7 @@ enum ActivityReadError: Error {
 enum ActivityFailure: LocalizedError, Equatable {
     case notSent, noAnswer, refused(String)
 
-    init(_ error: RemoteHostRouteError) {
+    init(_ error: RemoteHostReadError) {
         switch error {
         case .unavailable: self = .notSent
         case .disconnected, .timedOut: self = .noAnswer
