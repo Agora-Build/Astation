@@ -40,10 +40,14 @@ class MobileHostLocksTest {
         /** Runs before a store is judged: what another device did meanwhile. */
         val meanwhile = ArrayDeque<() -> Unit>()
         var failure: Exception? = null
+        var readFailure: Exception? = null
 
         val flags get() = core.parse(held!!.statement).let { Triple(it.counter.toInt(), it.locked, it.auto) }
 
-        override suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned? = held
+        override suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned? {
+            readFailure?.let { throw it }
+            return held
+        }
 
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
             meanwhile.removeFirstOrNull()?.invoke()
@@ -72,6 +76,7 @@ class MobileHostLocksTest {
         val sent = mutableListOf<JSONObject>()
         val reports = ArrayDeque<Exception?>()
         var reported = 0
+        var stored = 0
 
         override suspend fun log() = MembershipLog(NoHandle)
         override suspend fun sign(request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray {
@@ -88,6 +93,7 @@ class MobileHostLocksTest {
             reported += 1
             reports.removeFirstOrNull()?.let { throw it }
         }
+        override fun stored() { stored += 1 }
         override fun wall() = 1_800_000_050_000
     }
 
@@ -256,6 +262,25 @@ class MobileHostLocksTest {
         refused<MobileCustodyStationFailure> { locks.lock(host) }
         assertTrue(app.sent.isEmpty())
         assertEquals(0uL, custodian.lockCounter(host))
+        assertEquals("the pages have nothing to read again", 0, app.stored)
+    }
+
+    @Test fun aPageHasTheLastStatementWhileTheStationCantBeRead() = run {
+        assertNull(locks.seen(host))
+        station.held = core.signed(1, locked = false, auto = false)
+        locks.newest(host)
+        station.readFailure = IOException("offline")
+        refused<IOException> { locks.newest(host) }
+        assertEquals(false, locks.seen(host)?.auto)
+
+        station.readFailure = null
+        locks.lock(host)
+        assertEquals(1, app.stored)
+        assertEquals(2uL to true, locks.seen(host)?.let { it.counter to it.locked })
+        // One that doesn't check never replaces it.
+        station.held = core.signed(3, locked = false, auto = true, host = "dev-2")
+        refused<IOException> { locks.newest(host) }
+        assertEquals(2uL, locks.seen(host)?.counter)
     }
 
     // Conflicts

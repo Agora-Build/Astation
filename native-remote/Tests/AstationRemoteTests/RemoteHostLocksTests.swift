@@ -29,7 +29,8 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     }
 
     func storeHostLock(_ lock: RemoteCredentialSigned, genesis: String, host: String) async throws -> RemoteHostLockStore {
-        stores += 1
+        // Counted once it's stored or refused: tests wait for it, then read the lock.
+        defer { stores += 1 }
         if let run = beforeStore { beforeStore = nil; try run() }
         do {
             let checked = try verifyHostLock(log: log, statement: lock.statement, signature: lock.signature,

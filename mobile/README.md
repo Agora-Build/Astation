@@ -235,14 +235,23 @@ to once a minute while the Station fails; there is no push yet, so a phone in
 the background doesn't answer. A host linked to the phone sends its request on
 that link. For any other host, the phone opens its own channel to fetch the
 request after one confirmation that covers its unlock channels for five
-minutes; declining leaves the unlock to the other custodians. Requests appear
-at the top of **Chats**, one at a time, with the host, request time, when the
-key was made, this phone's last release and the boot ID. **Approve** asks for
-Face ID, the passcode or the Android device credential for that exact grant;
-a copy older than 7 days then needs **Release Old Key**. **Deny** refuses.
-**Deny and Revoke** also removes the host from the account after its own
-confirmation, and a removal that doesn't finish offers **Retry** and **Cancel
-Removal**. Leaving the app closes open requests unanswered.
+minutes; declining leaves the unlock to the other custodians. A host that waits
+has a card under **Locked hosts** at the top of **Chats**. **Review** shows what
+changed; approving asks for Face ID, the passcode or the Android device
+credential for that exact grant, and a copy older than 7 days then needs
+**Release Old Key**. **Deny** keeps the host locked. Leaving the app closes open
+requests unanswered. A host's removal that didn't finish shows there too, with
+**Retry** and **Cancel Removal**.
+
+On a manager, **Account → Paired hosts** shows **Locked** or **Unlocked** after
+each host's status, as the host last reported it, and the host's menu has **Lock
+host**, **Unlock host**, **End now**, **Unlock automatically** and **Remove
+host**. Locking a host, ending an unlock and turning automatic unlock off ask for
+no device check; the others do. **Unlock host** answers a request that is open:
+without one it says "Atem doesn’t support this yet." The app locks a host the
+Station sees a second copy of, and keeps a lock made with `atem cred lock`, only
+while it is in front.
+
 While the app is open, a verified host can ask it for the selected Station,
 including a custom Station. The phone checks its saved pairing and signed
 device list, sends the endpoint on that connection, and verifies the host's
@@ -449,7 +458,7 @@ never opens over another screen or sheet. An unknown target is ignored.
 | `trusted-devices` | **Account → Devices and Security**, on **Devices** |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
 | `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager**, or to the card that says the phone is waiting for the account keys |
-| `custody` | **Chats**, scrolled to the unlock requests |
+| `custody` | **Chats**, scrolled to **Locked hosts** |
 
 On Android the device list loads after sign-in, so a section waits for it, for
 up to 20 seconds. If the section is still missing once the list has loaded, the

@@ -629,22 +629,29 @@ class WorkspaceController extends ChangeNotifier {
         host(machine.id)?.trustGeneration == machine.trustGeneration;
   }
 
-  Future<void> removeHost(
+  /// Null once removed, else why not. The host can be gone from the list all
+  /// the same, when the change its removal calls for didn't finish.
+  Future<String?> removeHost(
     WorkspaceSnapshot reviewed,
     HostSummary machine,
   ) async {
-    if (busy || !canReviewPairedHost(reviewed, machine)) return;
+    if (busy || !canReviewPairedHost(reviewed, machine)) return notNow;
+    String? problem;
     await _perform(() async {
-      await gateway.removeHost(
-        reviewed.context,
-        reviewed.account!.id,
-        reviewed.deviceListGenesis!,
-        reviewed.deviceListHead!,
-        machine.id,
-        machine.trustGeneration!,
-      );
-      _accept(await gateway.readState());
-    });
+      try {
+        await gateway.removeHost(
+          reviewed.context,
+          reviewed.account!.id,
+          reviewed.deviceListGenesis!,
+          reviewed.deviceListHead!,
+          machine.id,
+          machine.trustGeneration!,
+        );
+      } finally {
+        _accept(await gateway.readState());
+      }
+    }, onFailure: (message) => problem = message);
+    return problem;
   }
 
   /// Whether [device] can be offered manager access from [reviewed] now: the
@@ -909,43 +916,6 @@ class WorkspaceController extends ChangeNotifier {
       _accept(await gateway.readState());
     });
   }
-
-  bool _atFront(WorkspaceSnapshot state, UnlockRequest request) {
-    final front = state.unlockRequests.firstOrNull;
-    return front != null &&
-        front.id == request.id &&
-        front.stage == request.stage &&
-        !front.authenticating;
-  }
-
-  Future<void> approveUnlock(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request,
-  ) => _custody(
-    reviewed,
-    (state) => request.stage == UnlockStage.review && _atFront(state, request),
-    (context) => gateway.approveUnlock(context, request.id),
-  );
-
-  Future<void> releaseOldKey(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request,
-  ) => _custody(
-    reviewed,
-    (state) =>
-        request.stage == UnlockStage.releaseOldKey && _atFront(state, request),
-    (context) => gateway.releaseOldKey(context, request.id),
-  );
-
-  Future<void> denyUnlock(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request, {
-    bool revoke = false,
-  }) => _custody(
-    reviewed,
-    (state) => state.unlockRequests.any((row) => row.id == request.id),
-    (context) => gateway.denyUnlock(context, request.id, revoke: revoke),
-  );
 
   bool _removalShown(WorkspaceSnapshot state, HostRemovalOffer removal) =>
       state.hostRemovals.any(

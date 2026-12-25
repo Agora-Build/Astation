@@ -230,11 +230,12 @@ class HostLock {
   /// The unlock that waits for the owner.
   final HostUnlockRequest? request;
 
-  /// Null while nothing says. A host that asks to be unlocked is locked.
+  /// Null while nothing says. A host that asks to be unlocked is locked,
+  /// whatever it last reported.
   bool? get isLocked {
+    if (request != null) return true;
     final state = this.state;
-    if (state != null) return state.state != HostLockMode.unlocked;
-    return request == null ? null : true;
+    return state == null ? null : state.state != HostLockMode.unlocked;
   }
 
   /// The same lock once its request has an answer.
@@ -271,6 +272,10 @@ abstract final class HostLockPage {
       'Its keys are cleared from memory. Agents there can’t use credentials, '
       'and memory doesn’t sync, until you unlock it here, on a Mac, or with '
       'atem cred unlock. Astation won’t unlock it by itself.';
+  static const removeText =
+      'It leaves every project, its own memory and vaults are deleted, and '
+      'your account key changes. If it’s online, it locks at once. To use it '
+      'again, pair it again.';
   static const denied = 'Denied. It stays locked.';
   static const unsent = 'The lock wasn’t changed. Try again.';
   static const stale = 'Open the page again.';

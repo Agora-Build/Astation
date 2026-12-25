@@ -175,6 +175,81 @@ class HostLocks extends ChangeNotifier {
   }
 }
 
+/// The paired hosts' locks, while a page shows them on a manager.
+class HostLocksScope extends StatefulWidget {
+  const HostLocksScope({
+    super.key,
+    required this.controller,
+    required this.builder,
+  });
+  final WorkspaceController controller;
+
+  /// Null locks on a device that doesn't manage the account.
+  final Widget Function(BuildContext context, HostLocks? locks) builder;
+
+  @override
+  State<HostLocksScope> createState() => _HostLocksScopeState();
+}
+
+class _HostLocksScopeState extends State<HostLocksScope> {
+  HostLocks? _locks;
+
+  /// What the locks were last read on.
+  (int, String)? _read;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_left);
+    _follow();
+  }
+
+  /// No frame is built while the app is away, so the controller says it left.
+  void _left() {
+    if (!widget.controller.foreground) _read = null;
+  }
+
+  @override
+  void didUpdateWidget(HostLocksScope old) {
+    super.didUpdateWidget(old);
+    _follow();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_left);
+    _locks?.dispose();
+    super.dispose();
+  }
+
+  /// Reads the locks when they first show, when the phone says one may have
+  /// changed, and when the app is back. While it is away they stay, for the
+  /// sheets that use them.
+  void _follow() {
+    final controller = widget.controller, state = controller.snapshot;
+    if (!controller.foreground) return;
+    if (_locks case final locks?
+        when !managesAccount(controller, locks.reviewed)) {
+      locks.dispose();
+      _locks = _read = null;
+    }
+    if (state?.account == null || !managesAccount(controller, state!)) return;
+    final locks = _locks ??= HostLocks(controller, state)..addListener(_show);
+    final now = (
+      state.lockRevision,
+      [for (final host in state.hosts) host.id].join(' '),
+    );
+    if (now == _read) return;
+    _read = now;
+    unawaited(locks.read());
+  }
+
+  void _show() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _locks);
+}
+
 /// Null once [change] went, else why not.
 Future<String?> _try(Future<void> Function() change) async {
   try {
@@ -214,7 +289,7 @@ class LockedHostCards extends StatelessWidget {
   });
   final HostLocks locks;
 
-  /// Opens Remove host.
+  /// Opens [showRemoveHost].
   final ValueChanged<HostSummary> onRemove;
 
   /// The page's title, which notes show under.
@@ -443,12 +518,16 @@ class PairedHostRow extends StatelessWidget {
     required this.host,
     required this.onRemove,
     this.onTap,
+    this.enabled = true,
     this.noteBelow,
   });
   final HostLocks locks;
   final HostSummary host;
 
-  /// Opens Remove host.
+  /// Whether its options open.
+  final bool enabled;
+
+  /// Opens [showRemoveHost].
   final ValueChanged<HostSummary> onRemove;
   final VoidCallback? onTap;
 
@@ -459,7 +538,9 @@ class PairedHostRow extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: locks,
     builder: (context, _) => ListTile(
-      title: Text(host.displayName),
+      // Under the title of Paired hosts, in its size.
+      contentPadding: const EdgeInsetsDirectional.only(start: 40),
+      title: Text(locks.name(host), style: const TextStyle(fontSize: 13)),
       subtitle: Row(
         key: ValueKey('paired-host-status-${host.id}'),
         children: [
@@ -468,6 +549,7 @@ class PairedHostRow extends StatelessWidget {
           Flexible(
             child: Text(
               HostLockPage.status(locks.of(host), host.status),
+              style: const TextStyle(fontSize: 11),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -477,8 +559,8 @@ class PairedHostRow extends StatelessWidget {
       onTap: onTap,
       trailing: IconButton(
         key: ValueKey('host-options-${host.id}'),
-        tooltip: 'Options for ${host.displayName}',
-        onPressed: () => _options(context),
+        tooltip: 'Options for ${locks.name(host)}',
+        onPressed: enabled ? () => _options(context) : null,
         icon: const Icon(Icons.more_vert),
       ),
     ),
@@ -629,6 +711,49 @@ class _HostSheet extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// Asks before [host] is removed, then notes under [below] how it went.
+/// [reviewed] is the state the page shows the host on.
+Future<void> showRemoveHost(
+  BuildContext context,
+  WorkspaceController controller,
+  WorkspaceSnapshot reviewed,
+  HostSummary host, {
+  GlobalKey? below,
+}) async {
+  // The page can be gone by the time a request's sheet closes.
+  if (!context.mounted) return;
+  final name = hostTitle(host, reviewed.hosts);
+  String? failure;
+  final done = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => ConfirmSheet(
+      title: 'Remove $name?',
+      text: HostLockPage.removeText,
+      button: 'Remove with $deviceCheck',
+      destructive: true,
+      onSave: () async {
+        if (controller.busy) return WorkspaceController.notNow;
+        failure = controller.canReviewPairedHost(reviewed, host)
+            ? await controller.removeHost(reviewed, host)
+            : changedElsewhere;
+        // It stays on the sheet while the host is there to try again on.
+        return failure == changedElsewhere || controller.host(host.id) == null
+            ? null
+            : failure;
+      },
+    ),
+  );
+  if (done != true || !context.mounted) return;
+  showNote(
+    context,
+    failure ?? '$name removed.',
+    problem: failure != null,
+    below: below,
   );
 }
 

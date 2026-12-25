@@ -604,16 +604,30 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: material)
     }
 
-    static let custodyReadPrefix: Data = {
-        let label = Data(custodyReadLabel().utf8)
+    static let custodyCallPrefixes: [Data] = [custodyReadLabel(), hostUnlockedLabel()].map {
+        let label = Data($0.utf8)
         return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
-    }()
+    }
 
-    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    /// The routine signature of a custody read or of an unlock's report (`astation-custody-read-v1` and
+    /// `astation-host-unlocked-v1` inputs only).
     func signCustodyRead(_ input: Data) throws -> Data {
-        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw RemoteChannelError.invalidInput }
+        guard input.count <= 4096, Self.custodyCallPrefixes.contains(where: input.starts(with:)) else { throw RemoteChannelError.invalidInput }
         try checkStorage()
         return try crypto.sign(input, material: material)
+    }
+
+    /// A host lock statement the shared core built. `hostLock`, which gives access back, only when the caller has just
+    /// confirmed this change with the owner; `hostLockRoutine` asks nobody.
+    func signHostLock(_ request: SignRequest, keyID: String, confirmed: Bool) throws -> Data {
+        let fresh = request.purpose == .hostLock && request.freshConfirmation && confirmed
+        let routine = request.purpose == .hostLockRoutine && !request.freshConfirmation
+        guard fresh || routine, request.keyId == keyID, request.label == "atem-host-lock-v1", request.bodyJson == nil else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(fresh ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material))
     }
 
     /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).

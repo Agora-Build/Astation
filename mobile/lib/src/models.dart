@@ -1651,62 +1651,11 @@ class IntegrationAccessReview {
   final DateTime expires;
 }
 
-/// Where the owner is in one unlock: Approve (Face ID, Touch ID or the device
-/// credential) first, then Release Old Key when the copy is older than a week.
-enum UnlockStage { review, releaseOldKey }
-
 /// A host's checked name in a bidi isolate, beside its atem_id.
 String custodyHostLabel(String host, String? name) =>
     name == null ? host : '\u2068$name\u2069 ($host)';
 
-/// A locked host asking this phone, one of its custodians, for its storage key.
-@immutable
-class UnlockRequest {
-  const UnlockRequest({
-    required this.id,
-    required this.host,
-    this.hostName,
-    required this.bootId,
-    required this.requested,
-    required this.keyMade,
-    this.lastRelease,
-    this.staleKey,
-    this.stage = UnlockStage.review,
-    this.authenticating = false,
-  });
-  final String id;
-  final String host;
-  final String? hostName;
-  final String bootId;
-  final DateTime requested;
-  final DateTime keyMade;
-  final DateTime? lastRelease;
-
-  /// Set when the copy is older than a week: Approve then asks Release Old Key.
-  final String? staleKey;
-  final UnlockStage stage;
-  final bool authenticating;
-  String get hostLabel => custodyHostLabel(host, hostName);
-
-  factory UnlockRequest.fromJson(Map<String, Object?> json) => UnlockRequest(
-    id: _string(json, 'id', maximum: 64),
-    host: _string(json, 'host', maximum: 128),
-    hostName: json['hostName'] == null
-        ? null
-        : _string(json, 'hostName', maximum: 256),
-    bootId: _string(json, 'bootId', empty: true, maximum: 200),
-    requested: _date(json['requested']),
-    keyMade: _date(json['keyMade']),
-    lastRelease: _optionalDate(json['lastRelease']),
-    staleKey: json['staleKey'] == null
-        ? null
-        : _string(json, 'staleKey', maximum: 1000),
-    stage: _enum(json, 'stage', UnlockStage.values),
-    authenticating: json['authenticating'] == true,
-  );
-}
-
-/// A Deny and Revoke whose host removal didn't finish.
+/// A host removal that didn't finish.
 @immutable
 class HostRemovalOffer {
   const HostRemovalOffer({
@@ -1916,7 +1865,7 @@ class WorkspaceSnapshot {
     this.profiles = const [],
     this.conversations = const [],
     this.rules = const [],
-    this.unlockRequests = const [],
+    this.lockRevision = 0,
     this.hostRemovals = const [],
     this.custodyNotices = const [],
     this.notice,
@@ -1978,8 +1927,8 @@ class WorkspaceSnapshot {
   final List<Conversation> conversations;
   final List<SessionRule> rules;
 
-  /// Unlocks waiting for the owner, in order: only the first is answered.
-  final List<UnlockRequest> unlockRequests;
+  /// Moves when a host's lock, or an unlock that waits, may read differently.
+  final int lockRevision;
   final List<HostRemovalOffer> hostRemovals;
   final List<CustodyNotice> custodyNotices;
   final String? notice;
@@ -2085,13 +2034,9 @@ class WorkspaceSnapshot {
         maximum: 8,
       ),
       rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
-      unlockRequests: custody
-          ? _list(
-              json['unlockRequests'] ?? const [],
-              UnlockRequest.fromJson,
-              maximum: 64,
-            )
-          : const [],
+      lockRevision: json['lockRevision'] == null
+          ? 0
+          : _integer(json, 'lockRevision'),
       hostRemovals: custody
           ? _list(
               json['hostRemovals'] ?? const [],
@@ -2171,13 +2116,11 @@ class WorkspaceSnapshot {
         'The workspace security context changed. Reconnect.',
       );
     }
-    if (result.unlockRequests.map((row) => row.id).toSet().length !=
-            result.unlockRequests.length ||
-        result.hostRemovals.map((row) => row.host).toSet().length !=
+    if (result.hostRemovals.map((row) => row.host).toSet().length !=
             result.hostRemovals.length ||
         result.custodyNotices.map((row) => row.id).toSet().length !=
             result.custodyNotices.length) {
-      throw const FormatException('Invalid unlock custody state.');
+      throw const FormatException('Invalid custody state.');
     }
     if (result.trustedDevices.map((row) => row.device).toSet().length !=
             result.trustedDevices.length ||

@@ -113,6 +113,12 @@ public final class RemoteRelayClient {
         }
     }
 
+    /// `host_lock`, to a host whose welcome lists `host.creds`.
+    public func sendHostLock(_ lock: RemoteCredentialSigned) -> Bool {
+        guard connected, let channel, channel.phase == .ready, channel.advertises("host.creds") == true else { return false }
+        return (try? channel.perform(.message(RemoteHostLocks.message(id: UUID().uuidString.lowercased(), lock: lock)))) != nil
+    }
+
     /// The host's welcome while it stands for `member` at `log`'s head.
     func welcome(for member: String, in log: MembershipLog) -> WelcomeInfo? {
         guard connected else { return nil }

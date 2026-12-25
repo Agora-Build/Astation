@@ -2141,7 +2141,7 @@ public final class RemotePhoneEnrollment {
 
     public func custodyKeys() -> RemotePhoneCustodyKeys { RemotePhoneCustodyKeyProvider(identity: identity) }
 
-    public func custodyStation() throws -> RemoteCustodyStation { try transport.custodyStation() }
+    public func custodyStation() throws -> RemoteHostLockStation { try transport.custodyStation() }
 
     /// Answers an unlock on the home link it came on; false once that link is gone.
     public func sendCustodyAnswer(link: String, unlockID: String, body: UnlockAnswerBody) -> Bool {
@@ -2266,6 +2266,7 @@ public final class RemotePhoneEnrollment {
     func hostVerified(_ host: String, _ certificate: RemoteCredentialCertificate, account: String, genesis: String)
         -> Task<Void, Never> {
         try? RemotePhoneHostCertificates(account: account, genesis: genesis, device: deviceID).keep(certificate, host: host)
+        custody?.paired(host, account: account, genesis: genesis)
         return Task {
             guard let custodian = try? self.credentials(), custodian.account == account, custodian.genesis == genesis else {
                 return

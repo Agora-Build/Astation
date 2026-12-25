@@ -28,10 +28,6 @@ class MobileCustodyLogicTest {
         assertEquals("\ud83d\ude42".repeat(3), MobileCustody.display("\ud83d\ude42".repeat(5), limit = 3))
     }
 
-    @Test fun datesAreUtcWithMilliseconds() {
-        assertEquals("2026-11-08T10:20:50.000Z", MobileCustody.iso(1_794_133_250_000))
-    }
-
     @Test fun removalFailuresReadAsTheOwnersNextStep() {
         assertEquals("The removal wasn't confirmed.", MobileCustody.removalReason(MobileDeviceIdentityFailure("confirmation_required")))
         assertEquals("Another account change is in progress.", MobileCustody.removalReason(MobileDeviceIdentityFailure("busy")))
