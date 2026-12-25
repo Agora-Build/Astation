@@ -432,14 +432,12 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('the iPhone names Face ID, and no check it doesn’t run', (
-    tester,
-  ) async {
+  testWidgets('the iPhone names Face ID', (tester) async {
     final gateway = _Gateway();
     await launch(tester, gateway, 'account');
     await openSecurity(tester, SecurityTab.thisPhone);
     expect(find.text('Face ID'), findsOneWidget);
-    expect(find.text('Device checks'), findsNothing);
+    expect(find.text('Device checks'), findsOneWidget);
     await gateway.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 

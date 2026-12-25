@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'account_widgets.dart';
@@ -650,14 +649,12 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
             wrap: true,
             trailing: const AccountPill('Always'),
           ),
-          // The iPhone doesn't run the check by itself yet.
-          if (defaultTargetPlatform == TargetPlatform.android)
-            const AccountRow(
-              title: 'Device checks',
-              sub: 'Run by themselves when a change is saved',
-              wrap: true,
-              trailing: AccountPill('On'),
-            ),
+          const AccountRow(
+            title: 'Device checks',
+            sub: 'Run by themselves when a change is saved',
+            wrap: true,
+            trailing: AccountPill('On'),
+          ),
         ] else
           AccountRow(
             title: 'Access',
