@@ -62,6 +62,7 @@ import uniffi.atem_client_ffi.credReference
 import uniffi.atem_client_ffi.credScopeHmac
 import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
+import uniffi.atem_client_ffi.displayNameCheck
 import uniffi.atem_client_ffi.projectKeyOfRemote
 
 /** Signs a write's statements. The shared core says which confirmation a write asks. */
@@ -113,6 +114,8 @@ internal open class MobileCredentialCore {
     /** What a host's `credentials` launch mode takes for `ANTHROPIC_BASE_URL`, and for an Anthropic key. */
     open fun baseUrlValid(value: String): Boolean = credBaseUrlValid(value)
     open fun keyValid(value: String): Boolean = credKeyValid(value)
+    /** [input] in the core's canonical display form. Null when it can't be a display name. */
+    open fun displayName(input: String): String? = displayNameCheck(input).displayName
 
     // The device list.
     open fun frozen(log: MembershipLog): Boolean = log.frozen() != null
@@ -372,11 +375,13 @@ internal class MobileCredentialCustodian(
     /**
      * The changes as one commit, built by the core from the verified state. The core says which confirmation it
      * asks: a routine one is signed with no prompt, a fresh one asks the owner. A conflict whose directory moved
-     * re-reads, checks against the floor and builds again.
+     * re-reads, checks against the floor and builds again. [routineOnly] is for a change made with nobody there to
+     * confirm it: a commit that asks the owner throws instead, with nothing signed or written.
      */
-    suspend fun apply(changes: List<MobileCredentialChange>) = turn.withLock { write(changes) }
+    suspend fun apply(changes: List<MobileCredentialChange>, routineOnly: Boolean = false) =
+        turn.withLock { write(changes, routineOnly) }
 
-    private suspend fun write(changes: List<MobileCredentialChange>) {
+    private suspend fun write(changes: List<MobileCredentialChange>, routineOnly: Boolean = false) {
         for (attempt in 0 until MAX_COMMIT_ATTEMPTS) {
             val loaded = load()
             val draft = build(changes, loaded, retry = attempt > 0)
@@ -386,6 +391,8 @@ internal class MobileCredentialCustodian(
                 // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
                 CredConfirmation.ROUTINE -> signing.signRoutine(requests)
                 CredConfirmation.FRESH -> {
+                    if (routineOnly) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+                        "This change needs the owner's confirmation. Nothing was changed.")
                     grants = draft.grants
                     signing.sign(requests + grants.map { it.request.signRequest() }, draft.summary)
                 }
