@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'gateway.dart';
+import 'message_status.dart';
 import 'models.dart';
 
 enum WorkspaceTab { chats, agents, account }
@@ -1229,15 +1230,12 @@ class WorkspaceController extends ChangeNotifier {
     return id;
   }
 
-  /// Sends a task's words again as a new task, with its deadline.
-  Future<String?> sendTaskAgain(AgentTarget target, AgentTask task) async {
-    final prompt = _task(target, task)?.prompt;
-    if (prompt == null || !canSendTask(target)) return null;
-    final deadline = taskDeadlines.contains(task.deadline)
-        ? task.deadline!
-        : taskDeadline(target);
-    return _sendTask(target, prompt, deadline);
-  }
+  /// Sends a finished task's [words] as a new task, with the deadline chosen
+  /// now.
+  Future<String?> sendTaskAgain(AgentTarget target, String words) async =>
+      canSendTask(target)
+      ? _sendTask(target, words, taskDeadline(target))
+      : null;
 
   Future<String?> _sendTask(
     AgentTarget target,
@@ -1252,66 +1250,44 @@ class WorkspaceController extends ChangeNotifier {
     return _generation == generation ? id : null;
   }
 
-  AgentTask? _task(AgentTarget target, AgentTask task) =>
+  ActivityEntry? _task(AgentTarget target, String id) =>
       conversation(target)?.tasks
-          .where((item) => item.id == task.id)
-          .firstOrNull;
+          .where((task) => task.id == id)
+          .firstOrNull
+          ?.entry;
 
-  /// Withdraws a task its agent hasn't started.
-  Future<void> cancelTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
+  /// One decision on an agent's task, or its Stop, which is a cancel. Its
+  /// host answers with the task's status.
+  Future<void> decideTask(
+    AgentTarget target,
+    String id,
+    MessageAction action,
+  ) async {
     if (selected != target ||
         !canReview(target) ||
-        current == null ||
-        !current.notStarted ||
-        current.cancelling) {
+        _task(target, id)?.actions.contains(action) != true) {
       return;
     }
     await _perform(
-      () => gateway.cancelTask(snapshot!.context, target, task.id),
+      () => gateway.sendWorkRequest(
+        snapshot!.context,
+        target.account,
+        target.host,
+        id,
+        action.request,
+      ),
     );
   }
 
-  /// Stops a task's running turn once.
-  Future<void> stopTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
-    if (selected != target ||
-        !canReview(target) ||
-        current == null ||
-        !current.isRunning ||
-        current.stopping) {
-      return;
-    }
-    await _perform(() => gateway.stopTask(snapshot!.context, target, task.id));
-  }
-
-  /// Forgets a task whose turn ended.
-  Future<void> removeTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
+  /// This phone stops showing a finished task.
+  Future<void> removeTask(AgentTarget target, String id) async {
     if (selected != target ||
         !foreground ||
         busy ||
-        current == null ||
-        !current.isRemovable) {
+        _task(target, id)?.isFinal != true) {
       return;
     }
-    await _perform(
-      () => gateway.removeTask(snapshot!.context, target, task.id),
-    );
-  }
-
-  Future<void> readTaskResult(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
-    if (selected != target ||
-        !canReview(target) ||
-        current == null ||
-        !current.hasResult ||
-        current.reply?.state == 'reading') {
-      return;
-    }
-    await _perform(
-      () => gateway.readTaskResult(snapshot!.context, target, task.id),
-    );
+    await _perform(() => gateway.removeTask(snapshot!.context, target, id));
   }
 
   Future<bool?> requestControl(AgentTarget target, String attachment) async {

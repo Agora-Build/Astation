@@ -1,7 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:astation_mobile/src/app.dart';
-import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,7 +27,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final gateway = PreviewGateway(signedIn: true)
       ..canSendTask = true
-      ..tasks = const [AgentTask(id: 'q', state: 'queued', prompt: 'x')];
+      ..tasks = [
+        PreviewGateway.task('q', MessageStatus.delivered, prompt: 'x'),
+      ];
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Astation mobile').last);

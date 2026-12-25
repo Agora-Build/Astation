@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'message_status.dart';
+
 enum ServerEnvironment {
   development(
     'Development',
@@ -559,107 +561,33 @@ class ChatRequestStatus {
       );
 }
 
-/// What reading a task's result found.
-@immutable
-class TaskReply {
-  const TaskReply(this.state, [this.text]);
-  final String state;
-  final String? text;
-  factory TaskReply.fromJson(Map<String, Object?> json) => TaskReply(
-    _string(json, 'state', maximum: 32),
-    json['text'] is String ? json['text'] as String : null,
-  );
-}
-
-/// A task this phone sent to an agent, in Atem's own states.
+/// An agent's task: its entry in the host's activity list, which holds no
+/// text, with what this phone knows of it.
 @immutable
 class AgentTask {
-  const AgentTask({
-    required this.id,
-    required this.state,
-    this.detail,
-    this.prompt,
-    this.sentAt,
-    this.deadline,
-    this.cancelling = false,
-    this.cancelRefusal,
-    this.stopping = false,
-    this.stopResult,
-    this.reply,
-  });
-  final String id;
+  const AgentTask(this.entry, {this.prompt, this.mine = false});
+  final ActivityEntry entry;
 
-  /// Atem's state, or `sent` before the host's first receipt.
-  final String state;
-  final String? detail;
-
-  /// Known only in the run that sent it: saved history keeps no task text.
+  /// Only the words this phone sent in this run: no task text is saved.
   final String? prompt;
-  final DateTime? sentAt;
-  final Duration? deadline;
-  final bool cancelling;
-  final String? cancelRefusal;
-  final bool stopping;
 
-  /// What the last Stop got: `stopping`, `not running`, or Atem's refusal.
-  final String? stopResult;
-  final TaskReply? reply;
+  /// This phone sent it.
+  final bool mine;
 
-  static const finished = {'completed', 'failed', 'cancelled', 'expired'};
-  bool get isFinished => finished.contains(state);
+  String get id => entry.id;
 
-  /// Its agent hasn't started it, so Atem can withdraw it.
-  bool get notStarted => const {'sent', 'queued', 'blocked'}.contains(state);
-
-  /// Its agent's turn is under way, so Atem can stop it.
-  bool get isRunning =>
-      const {'submitting', 'submitted', 'running'}.contains(state);
-
-  /// Its turn ended: deleting it only stops following it.
-  bool get isRemovable => isFinished || state == 'awaiting_result';
-  bool get hasResult => state == 'completed' || state == 'failed';
-  bool get wasStopped => detail == 'turn interrupted';
-
-  String get label => switch (state) {
-    'sent' => 'Sent',
-    'queued' => 'Queued',
-    'blocked' when detail == 'paused' => 'Paused',
-    'blocked' => 'Waiting',
-    'submitting' => 'Starting',
-    'submitted' || 'running' => 'Running',
-    'awaiting_result' when wasStopped => 'Stopped',
-    'awaiting_result' => 'Waiting for result',
-    'completed' => 'Done',
-    'failed' => 'Failed',
-    'cancelled' => 'Deleted',
-    'expired' => 'Expired',
-    _ => state,
-  };
-
-  factory AgentTask.fromJson(Map<String, Object?> json) {
-    final deadline = json['deadline'];
-    return AgentTask(
-      id: _string(json, 'id', maximum: 64),
-      state: _string(json, 'state', maximum: 64),
-      detail: json['detail'] is String ? json['detail'] as String : null,
-      prompt: json['prompt'] is String ? json['prompt'] as String : null,
-      sentAt: _optionalDate(json['sentAt']),
-      deadline: deadline is int && deadline > 0
-          ? Duration(milliseconds: deadline)
-          : null,
-      cancelling: json['cancelling'] == true,
-      cancelRefusal: json['cancelRefusal'] is String
-          ? json['cancelRefusal'] as String
-          : null,
-      stopping: json['stopping'] == true,
-      stopResult: json['stopResult'] is String
-          ? json['stopResult'] as String
-          : null,
-      reply: json['reply'] == null
-          ? null
-          : TaskReply.fromJson(_object(json['reply'])),
-    );
+  /// "from Genie". [hosts] is every paired host's name by its ID.
+  String sender(Map<String, String> hosts) {
+    final host = entry.fromHost;
+    if (mine) return 'from this phone';
+    return 'from ${host == null ? 'Astation' : hosts[host] ?? host}';
   }
+
+  factory AgentTask.fromJson(Map<String, Object?> json) => AgentTask(
+    ActivityEntry.fromJson(json),
+    prompt: json['prompt'] as String?,
+    mine: json['mine'] == true,
+  );
 }
 
 @immutable
@@ -696,6 +624,14 @@ class Conversation {
 
   /// Newest first.
   final List<AgentTask> tasks;
+
+  /// The words of each task the chat shows, by its ID.
+  Map<String, String> get framedTasks => {
+    for (final message in messages)
+      if (message.role == MessageRole.user)
+        if (FramedTask.parse(message.markdown) case final framed?)
+          framed.taskId: framed.prompt,
+  };
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
