@@ -505,10 +505,13 @@ class AstationHubManager: ObservableObject {
     /// The device check's sentence with the host's or device's name, and any other error as it is.
     @MainActor func named(_ error: Error) -> Error {
         guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
-        return blocker.named { id in
-            HostDisplayName.read(supportedAtemClients.first { $0.atemId == id }?.displayName ?? stationHostName(id))
-                ?? accountDeviceName(id)
-        }
+        return blocker.named { name(of: $0) }
+    }
+
+    /// A host's or a device's name, else its ID.
+    @MainActor func name(of id: String) -> String {
+        HostDisplayName.read(supportedAtemClients.first { $0.atemId == id }?.displayName ?? stationHostName(id))
+            ?? accountDeviceName(id)
     }
 
     @MainActor private func pollLocalVerifier() {

@@ -2529,7 +2529,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try h.welcome(["truck"], to: coordinator)
         var asked: [String] = [], confirms = false, reached: [Set<String>] = [], genieAnswers = false
         var followed: [UInt64] = [], signedHere: [Bool] = [], answers: [UInt64?] = [], follows: [Task<Void, Never>] = []
-        coordinator.onListEntry = { _, after, confirmedAt in
+        var moved: [String] = [], left: [[String]] = []
+        coordinator.onListEntry = { before, after, confirmedAt in
+            left.append([before, after].map { $0.projects().map(\.name).sorted().joined(separator: ",") })
             signedHere.append(AtemCredentialService.signedHere(after, manager: coordinator.managerID))
             answers.append(confirmedAt)
             // The credentials follow each entry with a read of the list under the account lock.
@@ -2542,6 +2544,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             readRepos: { _, _, _ in nil },
             saveRepos: { _, _, _ in throw RemoteProjectReposError.unavailable },
             hostKey: { host, _ in try XCTUnwrap(keys[host]) },
+            confirm: { reason, owner in await owner.answer { asked.append(reason); return confirms } != nil },
+            moveToGlobal: { moved.append($0) },
             sign: { change, keys, head, reason, owner in
                 try await coordinator.signProject(change, adding: keys, expected: head, reach: { hosts, _ in
                     reached.append(hosts)
@@ -2604,6 +2608,19 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         for follow in follows { await follow.value }
         XCTAssertEqual(followed.last, log.head().seq, "the credentials read the list once the save let go of it")
 
+        // Deleting a project asks once too, and the credentials follow the entry that takes it off the list.
+        guard case .save(let site, let siteReason) = ProjectPage.create(name: "Site", hosts: ["truck"], repos: [], messaging: false,
+            existing: projects.projects) else { return XCTFail("the page refused the project") }
+        try await projects.saving.set(site, siteReason)
+        (asked, signedHere, answers) = ([], [], [])
+        try await projects.saving.remove(try XCTUnwrap(projects.projects.last), .moveToGlobal, "delete Site")
+        XCTAssertEqual(asked, ["delete Site"])
+        XCTAssertEqual(moved, [site.id])
+        XCTAssertEqual(try coordinator.custodyMembership().projects().map(\.name), ["Builders"])
+        XCTAssertEqual(left.last, ["Builders,Site", "Builders"])
+        XCTAssertEqual(signedHere, [true])
+        XCTAssertNotNil(try XCTUnwrap(answers.last), "under the answer the deletion was signed with")
+
         // Another device changes the list before the next save: the page reads it again, and nothing is asked.
         _ = try await addNativeMember("phone-b", roles: ["control", "view"], harness: h)
         var off = try XCTUnwrap(projects.projects.first)
@@ -2615,7 +2632,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
         XCTAssertEqual(asked, [])
         XCTAssertEqual(try coordinator.custodyMembership().project(projectId: builders.id)?.messaging, true)
-        XCTAssertEqual(signedHere, [true, true, true], "manager-a signed the other device's entry in this test")
+        XCTAssertEqual(signedHere, [true, true], "manager-a signed the other device's entry in this test")
         XCTAssertNil(try XCTUnwrap(answers.last), "but its owner answered nothing here")
     }
 

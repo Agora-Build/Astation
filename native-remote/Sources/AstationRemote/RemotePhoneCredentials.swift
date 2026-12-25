@@ -65,10 +65,10 @@ struct RemotePhoneCredentialSigner: RemoteCredentialSigning {
     }
 }
 
-/// The phone's Credentials page, answered from the shared store in the page's own JSON.
+/// The phone's Credentials, Memory and Vaults pages, answered from the shared stores in the pages' own JSON.
 public enum RemotePhoneCredentialPage {
-    /// `scopedItems`: `{items: [...]}` of the page's `kind`. Facts and vaults read empty.
-    public static func items(_ kind: Any?, in store: RemoteCredentialStore, now: Date = Date(),
+    /// `scopedItems`: `{items: [...]}` of the page's `kind`.
+    public static func items(_ kind: Any?, in store: some RemoteScopedStore, now: Date = Date(),
         calendar: Calendar = .current, locale: Locale = .current) async throws -> [String: Any] {
         guard let name = kind as? String, let kind = RemoteScopedItem.Kind(rawValue: name) else {
             throw RemoteChannelError.invalidInput
@@ -77,8 +77,8 @@ public enum RemotePhoneCredentialPage {
         return ["items": try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))]
     }
 
-    /// `saveScopedItem`: the page's `change`, as one commit. A fact's or a vault's is refused.
-    public static func save(_ change: Any?, in store: RemoteCredentialStore) async throws {
+    /// `saveScopedItem`: the page's `change`.
+    public static func save(_ change: Any?, in store: some RemoteScopedStore) async throws {
         guard let change, JSONSerialization.isValidJSONObject(change),
               let decoded = try? JSONDecoder().decode(RemoteScopedChange.self,
                   from: JSONSerialization.data(withJSONObject: change)) else { throw RemoteChannelError.invalidInput }
@@ -90,7 +90,6 @@ public enum RemotePhoneCredentialPage {
         switch error {
         case AccountLoginError.changed: return ("context_changed", "Open the page again.")
         case RemoteCredentialStoreError.stale: return ("stale", "This changed on another device. Check it and try again.")
-        case RemoteCredentialStoreError.notYet: return ("account_error", "Memory and vaults can’t be saved from this phone yet.")
         // The owner declined the device check.
         case is CancellationError: return ("account_error", RemoteCredentialError.cancelled.localizedDescription)
         default: return ("account_error", error.localizedDescription)

@@ -614,7 +614,7 @@ struct ProjectsView: View {
                     failure = StaleRevision.text
                 } catch { failure = error.localizedDescription }
             } catch {
-                saved = error as? AccountProjectsError == .credentialsNotUpdated
+                saved = [.credentialsNotUpdated, .deletedCredentialsNotUpdated].contains(error as? AccountProjectsError)
                 failure = error.localizedDescription
             }
         }

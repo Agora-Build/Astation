@@ -363,22 +363,19 @@ final class RemoteCredentialStoreTests: XCTestCase {
         XCTAssertNil(refusal("NPM_TOKEN", "two words", holds: "ANTHROPIC_API_KEY"), "any other value is saved as typed")
     }
 
-    func testFactsAndVaultsHaveNothingYet() async throws {
+    func testFactsAndVaultsArentCredentials() async throws {
         let account = try await Account(), store = account.store
-        try await store.save(add(item("NPM_TOKEN", global), "npm-1"))
         for kind in [RemoteScopedItem.Kind.fact, .vault] {
-            let read = try await store.items(kind) { _ in "" }
-            XCTAssertEqual(read, [])
-            let item = RemoteScopedItem(kind: kind, name: "Run tests before committing", scope: place(global))
-            for change in [add(item, nil), move(item, to: host), copy(item, to: host), delete(item)] {
-                do {
-                    try await store.save(change)
-                    XCTFail("saved a \(kind)")
-                } catch RemoteCredentialStoreError.notYet {}
-            }
+            do {
+                _ = try await store.items(kind) { _ in "" }
+                XCTFail("read a \(kind)")
+            } catch RemoteChannelError.invalidInput {}
+            do {
+                try await store.save(add(RemoteScopedItem(kind: kind, name: "Run tests before committing", scope: place(global)), nil))
+                XCTFail("saved a \(kind)")
+            } catch RemoteChannelError.invalidInput {}
         }
-        XCTAssertEqual(account.commits, 1)
-        XCTAssertEqual(account.asked, 1)
+        XCTAssertEqual(account.commits, 0)
     }
 
     func testCredentialsAnotherSetupWroteCantBeRead() async throws {

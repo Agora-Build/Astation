@@ -1,9 +1,10 @@
 import AstationRemote
+import AtemClient
 import Foundation
 
-// The Credentials and Connections pages' stores, kept in Atem's credentials: the Mac's models over the store that
-// the Mac and the phones share. The shared client's signer shows its own summary of a commit at Touch ID, so the
-// pages' `reason` isn't shown.
+// The Credentials and Connections pages' stores, kept in Atem's credentials, and the memory and vaults pages', kept in
+// Atem's rows: the Mac's models over the stores that the Mac and the phones share. The shared client's signer shows its
+// own summary of a commit at Touch ID, so the pages' `reason` isn't shown.
 
 extension RemoteConnectionPlace {
     init(_ place: ConnectionPlace) { self.init(scope: place.scope, id: place.id) }
@@ -96,19 +97,38 @@ extension RemoteConnectionNames {
 }
 
 extension ScopedItemStore {
-    static let notYet = "Memory and vaults can’t be saved from this Mac yet."
-
-    /// The account's named values, kept in Atem's credentials. Facts and vaults wait for Atem's rows: there are
-    /// none to read yet, and a change to one is refused.
+    /// The account's named values.
     static func credentials(_ custodian: RemoteCredentialCustodian) -> ScopedItemStore {
-        let store = RemoteCredentialStore(custodian)
-        return ScopedItemStore(read: { kind in
+        ScopedItemStore(RemoteCredentialStore(custodian))
+    }
+
+    init(_ store: some RemoteScopedStore) {
+        self.init(read: { kind in
             try await store.items(RemoteScopedItem.Kind(kind), when: { HostLockTimes().when($0) }).compactMap { ScopedItem($0) }
         }, save: { change, _ in
-            do { try await store.save(RemoteScopedChange(change)) } catch RemoteCredentialStoreError.notYet {
-                throw AtemCredentialServiceError.unavailable(notYet)
-            }
+            do { try await store.save(RemoteScopedChange(change)) } catch RemoteCredentialStoreError.stale { throw StaleRevision() }
         })
+    }
+}
+
+extension RemoteRowsStore {
+    /// The memory and vaults of the account signed in to, as its device list is now.
+    @MainActor init(hub: AstationHubManager) throws {
+        guard !hub.needsAccountSignIn else { throw AtemCredentialServiceError.signedOut }
+        let coordinator = try hub.recoveryCoordinator(), relay = coordinator.relayURL
+        let identity = hub.atemE2EIdentity, auth = hub.accountAuth
+        let list: MembershipLog
+        do { list = try coordinator.custodyMembership() }
+        catch RemoteRecoveryError.notCommitted { throw AtemCredentialServiceError.noDeviceList }
+        let signing = try identity.remotePublicKeys(create: false).signing
+        self.init(try RemoteRowsHTTP(relayURL: relay, device: coordinator.managerID, genesis: list.genesisHash(),
+            sign: { try identity.signRowsRequest($0, expectedPublicKey: signing) },
+            accessToken: { try await auth.accessToken(relayURL: relay) }),
+            keys: try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: coordinator.accountID).map { AccountKey(kid: $0.kid, k: $0.key) },
+            kid: keyCurrentKid(log: list), name: { [weak hub] id in
+                // Its ID stands in for a name it doesn't have.
+                hub.map { $0.name(of: id) }.flatMap { $0 == id ? nil : $0 }
+            }, log: { Log.info("[Memory] \($0)") })
     }
 }
 

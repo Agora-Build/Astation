@@ -25,6 +25,9 @@ final class ProjectListFixture {
     var refusal: Error?, projectRefusal: Error?
     /// Whether the credentials follow the entries after the list that ends at this seq.
     var credentialsFollow: (UInt64) -> Bool = { _ in true }
+    /// Whether the owner confirms, and why the project's memory can't move.
+    var confirms = true
+    var moveRefusal: Error?
     /// What a save did, in order.
     var events: [String] = []
     /// The reasons the owner was asked under.
@@ -106,6 +109,14 @@ final class ProjectListFixture {
                 events.append("ask \(host) for its key at \(head.seq)")
                 guard linked.contains(host) else { throw AccountProjectsError.hostNotConnected(host) }
                 return try key(host)
+            },
+            confirm: { [unowned self] reason, owner in
+                events.append("confirm \(reason)")
+                return await owner.answer { self.asked.append(reason); return self.confirms } != nil
+            },
+            moveToGlobal: { [unowned self] project in
+                events.append("move the memory of \(log.project(projectId: project)?.name ?? project)")
+                if let moveRefusal { throw moveRefusal }
             },
             sign: { [unowned self] change, keys, head, reason, owner in
                 guard head == log.head() else { throw StaleRevision() }
@@ -473,21 +484,64 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(list.log.project(projectId: web.id)?.hosts, ["genie", "truck"])
     }
 
-    func testDeleteSaysItIsNotAvailableYet() async throws {
+    func testADeletedProjectsMemoryMovesAfterTheOwnerConfirmsAndBeforeItsRemovalIsSigned() async throws {
         let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
         await projects.refresh()
-        let (web, reason) = try created("Web", hosts: ["truck"])
-        try await projects.saving.set(web, reason)
-        list.events = []
-        do {
-            try await projects.saving.remove(try XCTUnwrap(projects.projects.first), .moveToGlobal, "delete Web")
-            XCTFail("deleted a project")
-        } catch {
-            XCTAssertEqual(error as? AccountProjectsError, .cannotDelete)
-            XCTAssertEqual(error.localizedDescription, "Deleting a project isn’t available yet.")
+        for name in ["Web", "api"] {
+            let (project, reason) = try created(name, hosts: ["truck"])
+            try await projects.saving.set(project, reason)
         }
+        func delete(_ memory: ProjectMemory) async -> Error? {
+            list.events = []
+            list.asked = []
+            do {
+                let project = try XCTUnwrap(projects.projects.last)
+                try await projects.saving.remove(project, memory, "delete \(project.name)")
+                return nil
+            } catch { return error }
+        }
+
+        // Nothing changes before the owner's answer.
+        list.confirms = false
+        var error = await delete(.moveToGlobal)
+        XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+        XCTAssertEqual(list.events, ["confirm delete Web"])
+
+        // Memory that can't move keeps the project.
+        list.confirms = true
+        list.moveRefusal = RemoteRowsError.notMoved("The Station refused the vault request (409).")
+        error = await delete(.moveToGlobal)
+        XCTAssertEqual(error?.localizedDescription,
+            "The project wasn’t deleted because its memory couldn’t be moved. The Station refused the vault request (409).")
+        XCTAssertEqual(list.events, ["confirm delete Web", "move the memory of Web"])
+        XCTAssertEqual(projects.projects.map(\.name), ["api", "Web"])
+
+        list.moveRefusal = nil
+        let web = try XCTUnwrap(projects.projects.last), seq = list.log.head().seq
+        error = await delete(.moveToGlobal)
+        XCTAssertNil(error)
+        XCTAssertEqual(list.events, ["confirm delete Web", "move the memory of Web", "sign the project at \(seq): delete Web", "credentials follow"])
+        XCTAssertEqual(list.asked, ["delete Web"], "one answer covers it all")
+        XCTAssertEqual(try list.lastAction()["action"] as? String, "project_remove")
+        XCTAssertEqual(try list.lastAction()["project_id"] as? String, web.id)
+        XCTAssertEqual(projects.projects.map(\.name), ["api"])
+
+        // Another device changed the list since the page read it.
+        let api = try XCTUnwrap(projects.projects.last)
+        try list.append(projectSetAction(project: ProjectInfo(id: api.id, name: "API", address: "api", hosts: ["truck"], messaging: false,
+            reposHash: nil), signedAt: list.now.wallMs))
+        error = await delete(.delete)
+        XCTAssertTrue(error is StaleRevision, "\(String(describing: error))")
         XCTAssertEqual(list.events, [])
-        XCTAssertEqual(projects.projects.map(\.name), ["Web"])
+
+        // Delete them: the Station does it, and credentials that didn't follow leave the project deleted.
+        await projects.refresh()
+        list.credentialsFollow = { _ in false }
+        error = await delete(.delete)
+        XCTAssertEqual(error as? AccountProjectsError, .deletedCredentialsNotUpdated)
+        XCTAssertEqual(list.events.first, "confirm delete API")
+        XCTAssertFalse(list.events.contains { $0.hasPrefix("move") })
+        XCTAssertEqual(projects.projects, [])
     }
 
     func testProjectsThatCannotBeReadAreNotShown() async throws {

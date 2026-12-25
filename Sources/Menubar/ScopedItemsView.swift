@@ -255,7 +255,10 @@ struct ScopedItemsView: View {
                     await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
                 }
                 await read()
-            } catch is CancellationError {} catch {
+            } catch is CancellationError {} catch is StaleRevision {
+                await read()
+                failure = StaleRevision.text
+            } catch {
                 failure = error.localizedDescription
             }
         }

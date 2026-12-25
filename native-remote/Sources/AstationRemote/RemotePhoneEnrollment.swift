@@ -2,6 +2,7 @@ import AtemClient
 import CryptoKit
 import Foundation
 import Security
+import os
 
 /// The applicant retains its signed request across disconnects and commits the verified
 /// device and account keys together before reporting enrollment.
@@ -1729,14 +1730,61 @@ public final class RemotePhoneEnrollment {
                         device: device, time: now().wallMs, sign: sign)
                 })
         }, set: { [self] project, head in
-            let check = deviceCheck(current: current, confirmConnections: ask)
-            // A lost append is replayed from its signed journal: only a new entry meets the device check.
-            try await publishDecision(.project(.set(project)), genesis: genesis, head: head, current: current,
-                deviceCheck: { [self] need, log in
-                    guard try await transport.offersHostMessagingEnrollment() else { throw StationIntegrationError.hostWorkNotEnabled }
-                    return try await check(need, log)
-                }, reusing: confirmed, credentials: credentials, confirm: { _ in await ask() })
+            try await publishProject(.set(project), genesis: genesis, head: head, current: current, reusing: confirmed,
+                credentials: credentials, ask: ask)
         })
+    }
+
+    private func publishProject(_ change: RemoteMessagingProjectChange, genesis: String, head: String,
+        current: @escaping () -> Bool, reusing confirmed: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow,
+        ask: @escaping () async -> Bool) async throws {
+        let check = deviceCheck(current: current, confirmConnections: ask)
+        // A lost append is replayed from its signed journal: only a new entry meets the device check.
+        try await publishDecision(.project(change), genesis: genesis, head: head, current: current,
+            deviceCheck: { [self] need, log in
+                guard try await transport.offersHostMessagingEnrollment() else { throw StationIntegrationError.hostWorkNotEnabled }
+                return try await check(need, log)
+            }, reusing: confirmed(), credentials: credentials, confirm: { _ in await ask() })
+    }
+
+    /// Account › Projects' Delete Project, based on its read at `revision`: once the owner confirms, everything in the
+    /// project moves to Global when they chose that, and then the project's removal is signed. The Station erases what
+    /// is still in the project when it stores the entry.
+    public func removeAccountProject(_ project: String, revision: String, moveToGlobal: Bool, current: @escaping () -> Bool,
+        credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
+        try await removeAccountProject(project, revision: revision, moveToGlobal: moveToGlobal,
+            rows: { [self] in try rows(in: $0, name: { _ in nil }) }, current: current, credentials: credentials, confirm: confirm)
+    }
+
+    func removeAccountProject(_ project: String, revision: String, moveToGlobal: Bool, rows: (MembershipLog) throws -> RemoteRowsStore,
+        current: @escaping () -> Bool, credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.head().hash == revision else { throw RemotePhoneProjectPage.Stale() }
+        var confirmed: HostClock?
+        let ask: () async -> Bool = { [self] in
+            if let confirmed, RemotePhoneDecisionPublisher.covers(confirmed, now: now()) { return true }
+            guard await confirm() else { return false }
+            confirmed = now()
+            return true
+        }
+        guard await ask() else { throw RemoteRecoveryError.confirmationRequired }
+        if moveToGlobal { try await rows(log).moveToGlobal(project: project) }
+        try await publishProject(.remove(projectID: project), genesis: log.genesisHash(), head: revision, current: current,
+            reusing: confirmed, credentials: credentials, ask: ask)
+    }
+
+    /// The account's memory and vaults, for one read or save of their pages. `name` is a host's or a device's, by its id.
+    public func rows(current: () -> Bool, name: @escaping @MainActor (String) -> String?) async throws -> RemoteRowsStore {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        return try rows(in: log, name: name)
+    }
+
+    private func rows(in log: MembershipLog, name: @escaping @MainActor (String) -> String?) throws -> RemoteRowsStore {
+        RemoteRowsStore(try transport.rows(device: deviceID, genesis: log.genesisHash(), time: { [now] in now().wallMs },
+            sign: rowsSigner()), keys: heldKeys(in: log), kid: keyCurrentKid(log: log), name: name,
+            log: { Logger(subsystem: "build.agora.astation.ios", category: "memory").notice("\($0, privacy: .public)") })
     }
 
     private func binding(log: MembershipLog) throws -> RemotePhoneStationOwnership {
