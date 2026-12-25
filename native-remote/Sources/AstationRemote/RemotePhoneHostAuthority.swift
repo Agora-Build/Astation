@@ -51,6 +51,8 @@ final class RemotePhoneHostAuthority {
     /// K rotation v2's items for a new host at the committed list after its `add_host`.
     private let keyItems: (MembershipLog, KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire])
     private let canSignMembership: (MembershipLog) throws -> Void
+    /// A host verified: its certificate and ceremony values, for the credentials Station.
+    private let verified: (_ host: String, RemoteCredentialCertificate) -> Void
     private var publishing = false
 
     init(identity: RemoteAppleDeviceIdentity, account: String, genesis: String,
@@ -59,7 +61,8 @@ final class RemotePhoneHostAuthority {
         keyItems: @escaping (MembershipLog, KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire]) = { _, _ in (nil, []) },
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
         localMembership: @escaping () throws -> MembershipLog,
-        refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
+        refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog,
+        verified: @escaping (String, RemoteCredentialCertificate) -> Void = { _, _ in }) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
@@ -71,6 +74,7 @@ final class RemotePhoneHostAuthority {
         self.refresh = refresh
         self.keyItems = keyItems
         self.canSignMembership = canSignMembership
+        self.verified = verified
     }
 
     private func load() throws -> Saved {
@@ -287,7 +291,7 @@ final class RemotePhoneHostAuthority {
         guard state.epoch < UInt64.max else { throw RemoteRecoveryError.invalidCheckpoint }
         let epoch = state.epoch + 1
         let items = try keyItems(committed, KeyHost(deviceId: review.commit.context.hostID, devicePub: review.reveal.devicePublicKey))
-        let wire = try identity.pairingCertificate(commit: review.commit, keys: review.keys, reveal: review.reveal,
+        let paired = try identity.pairingCertificate(commit: review.commit, keys: review.keys, reveal: review.reveal,
             entries: entries, epoch: epoch, state: items.state, grants: items.grants)
         try check()
         try update {
@@ -297,7 +301,8 @@ final class RemotePhoneHostAuthority {
                 unlockKey: review.reveal.unlockAuthPublicKey, channelKey: review.reveal.hostChannelPublicKey)
             if review.publication != nil { $0.publication = nil }
         }
-        return wire
+        verified(review.commit.context.hostID, paired.certificate)
+        return paired.wire
     }
 
     private func verifiedPin(in membership: MembershipLog, host: String) throws -> Pin {

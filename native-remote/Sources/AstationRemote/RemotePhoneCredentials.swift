@@ -3,20 +3,44 @@ import CryptoKit
 import Foundation
 
 /// The credential keystore's item in the phone's protected Keychain, kept as the phone's other stores are: this
-/// device only, never synced. One item for an account, its device list and this device's id.
+/// device only, never synced. One item for an account, its device list and this device's id. `item` names another
+/// kept the same way.
 struct RemotePhoneCredentialKeychain: RemoteCredentialKeystoreStorage, @unchecked Sendable {
     // A Keychain item's name. The one client of a keystore uses it one operation at a time.
     private let backend: RecoveryCheckpointBackend
 
-    @MainActor init(account: String, genesis: String, device: String) throws {
+    @MainActor init(account: String, genesis: String, device: String, item: String = "atem-credentials-v2") throws {
         let scope = try JSONEncoder().encode([account, genesis, device])
-        backend = RemoteRecoveryStore.backend("atem-credentials-v2:"
+        backend = RemoteRecoveryStore.backend(item + ":"
             + SHA256.hash(data: scope).map { String(format: "%02x", $0) }.joined())
     }
 
     func read() throws -> Data? { try backend.read() }
 
     func write(_ data: Data) throws { try backend.write(data, creating: backend.read() == nil) }
+}
+
+/// Each host's `atem-device-verified-v1` and ceremony values, kept from the pairing this phone confirmed so the
+/// Station can be given them (then, or again after it lost them).
+struct RemotePhoneHostCertificates {
+    private let item: RemotePhoneCredentialKeychain
+
+    @MainActor init(account: String, genesis: String, device: String) throws {
+        item = try RemotePhoneCredentialKeychain(account: account, genesis: genesis, device: device,
+            item: "atem-host-certificates-v1")
+    }
+
+    func keep(_ certificate: RemoteCredentialCertificate, host: String) throws {
+        var kept = try kept()
+        kept[host] = certificate
+        try item.write(JSONEncoder().encode(kept))
+    }
+
+    /// host → certificate. An item that can't be read throws, and is left as it is.
+    func kept() throws -> [String: RemoteCredentialCertificate] {
+        guard let data = try item.read() else { return [:] }
+        return try JSONDecoder().decode([String: RemoteCredentialCertificate].self, from: data)
+    }
 }
 
 /// Signs a write's statements with the phone's device-list key: after one device check that shows the change, or

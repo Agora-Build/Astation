@@ -2323,10 +2323,11 @@ public final class RemotePhoneEnrollment {
 
     private func authority(for pinned: MembershipLog) throws -> RemotePhoneHostAuthority {
         if let hostAuthority { return hostAuthority }
-        let scope = hashFields(fields: ["astation-phone-host-authority-v1", issuer, owner, station, pinned.accountId(),
-            pinned.genesisHash(), deviceID].map { Data($0.utf8) })
+        let account = pinned.accountId(), genesis = pinned.genesisHash()
+        let scope = hashFields(fields: ["astation-phone-host-authority-v1", issuer, owner, station, account,
+            genesis, deviceID].map { Data($0.utf8) })
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
-        let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
+        let authority = RemotePhoneHostAuthority(identity: identity, account: account, genesis: genesis,
             append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
             keyItems: { [weak self] log, host in
                 guard let self else { throw AccountLoginError.changed }
@@ -2344,6 +2345,8 @@ public final class RemotePhoneEnrollment {
             }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
+            }, verified: { [weak self] host, certificate in
+                self?.hostVerified(host, certificate, account: account, genesis: genesis)
             })
         hostAuthority = authority
         return authority
@@ -2603,6 +2606,28 @@ public final class RemotePhoneEnrollment {
             if (try? await activateManager(current: current) { _ in false }) == .ready { custody?.receiveBridge() }
             return try await work(store)
         }
+    }
+
+    /// Keeps a newly paired host's certificate and gives it to the Station. Neither undoes the pairing: one the
+    /// Station didn't take is offered when the Credentials page reads.
+    @discardableResult
+    func hostVerified(_ host: String, _ certificate: RemoteCredentialCertificate, account: String, genesis: String)
+        -> Task<Void, Never> {
+        try? RemotePhoneHostCertificates(account: account, genesis: genesis, device: deviceID).keep(certificate, host: host)
+        return Task {
+            guard let custodian = try? self.credentials(), custodian.account == account, custodian.genesis == genesis else {
+                return
+            }
+            try? await custodian.uploadCertificate(device: host, certificate: certificate)
+        }
+    }
+
+    /// Gives the Station the certificate of each host this phone paired that it lacks: for the Credentials page,
+    /// before it reads. The page says itself why the credentials can't be read.
+    public func offerHostCertificates() async {
+        guard let custodian = try? credentials(), let kept = try? RemotePhoneHostCertificates(account: custodian.account,
+            genesis: custodian.genesis, device: deviceID).kept() else { return }
+        try? await custodian.offer(kept)
     }
 
     public func localMembership() throws -> MembershipLog {

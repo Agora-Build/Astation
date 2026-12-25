@@ -206,21 +206,13 @@ final class AtemCredentialService {
         return await custodian.handing()?.keys
     }
 
-    /// Gives the Station the certificates this Mac keeps, as the Credentials and Connections pages ask when they
-    /// appear. A page says itself why the credentials can't be read.
+    /// Gives the Station the certificates this Mac keeps that it lacks, as the Credentials and Connections pages ask
+    /// when they appear. A page says itself why the credentials can't be read.
     func offerCertificates() async {
         guard let (context, custodian) = try? client(),
               let held = try? AtemHostCeremonyStore(account: context.account).certificates(genesis: context.genesis) else { return }
-        try? await Self.offer(held, to: custodian)
-    }
-
-    /// Uploads the certificate of each host verified by this Mac that the Station lacks (or holds an older one of).
-    static func offer(_ held: [String: RemoteCredentialCertificate], to custodian: RemoteCredentialCustodian) async throws {
-        guard !held.isEmpty else { return }
-        for host in try await custodian.overview().hosts where host.state.devicePub == nil {
-            guard host.state != .removed, let certificate = held[host.id] else { continue }
-            do { try await custodian.uploadCertificate(device: host.id, certificate: certificate) }
-            catch { Log.warn("[Credentials] The Station refused a host certificate: \(error.localizedDescription)") }
+        try? await custodian.offer(held) { _, error in
+            Log.warn("[Credentials] The Station refused a host certificate: \(error.localizedDescription)")
         }
     }
 
