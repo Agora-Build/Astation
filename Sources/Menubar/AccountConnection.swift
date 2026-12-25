@@ -155,17 +155,6 @@ struct AccountConnection: Equatable, Identifiable {
         return connection
     }
 
-    /// The connection without what was saved for a place that is gone: a deleted project, an unpaired host, or a
-    /// repo no project holds any more.
-    func live(projects: [AccountProject], hosts: [ProjectHost]) -> AccountConnection {
-        var connection = self
-        for index in connection.items.indices {
-            connection.items[index].places.removeAll { !$0.isLive(projects: projects, hosts: hosts) }
-            connection.items[index].defaultIn.removeAll { id in !projects.contains { $0.id == id } }
-        }
-        return connection
-    }
-
     /// Agora Console's connection: every Agora project is an item, carrying what was saved for it. A project that
     /// is new since then starts unticked, with no description, access or default.
     static func agora(projects: [AgoraProject], account: String?, saved: AccountConnection?) -> AccountConnection {
@@ -180,7 +169,8 @@ struct AccountConnection: Equatable, Identifiable {
 }
 
 /// What hosts read of the connections, in the shape of Atem's list of names: an entry for each item Atem can see,
-/// and the defaults. An item Atem can't see has no entry, and a place or a project that is gone isn't named.
+/// and the defaults. An item Atem can't see has no entry. A place or a project that this Mac doesn't list stays named:
+/// the change that takes it off the account takes it out.
 struct ConnectionNames: Equatable {
     struct Entry: Equatable {
         let ref: String
@@ -199,9 +189,9 @@ struct ConnectionNames: Equatable {
     let entries: [Entry]
     let defaults: [Default]
 
-    init(_ connections: [AccountConnection], projects: [AccountProject], hosts: [ProjectHost]) {
+    init(_ connections: [AccountConnection]) {
         var entries: [Entry] = [], defaults: [Default] = []
-        for connection in connections.map({ $0.live(projects: projects, hosts: hosts) }) {
+        for connection in connections {
             for item in connection.shown {
                 guard let ref = connection.ref(item) else { continue }
                 // A description may come from the service as it is, so it is cleaned here too.
@@ -376,11 +366,13 @@ struct ConnectionAccess: Equatable {
     let title: String
     let reason: String
     let groups: [Group]
+    /// Where it can be used that the list doesn't offer: a project, a host or a repo this Mac doesn't know of.
+    private let unlisted: [ConnectionPlace]
 
     init(_ item: AccountConnection.Item, of connection: AccountConnection, projects: [AccountProject], hosts: [ProjectHost]) {
         title = "Access for \(connection.fullName(item))"
         reason = "change where agents can use \(connection.service)"
-        groups = [
+        let groups = [
             Group(title: "Global", rows: [Row(place: .global, title: "Every host", detail: "All agents on your account")]),
             Group(title: "Projects", rows: projects.map {
                 Row(place: .project($0.id), title: $0.name, detail: ConnectionPage.who(project: $0, hosts: hosts))
@@ -391,6 +383,8 @@ struct ConnectionAccess: Equatable {
                     detail: ConnectionPage.who(repo: $0, projects: projects, hosts: hosts))
             }),
         ].filter { !$0.rows.isEmpty }
+        self.groups = groups
+        unlisted = item.places.filter { place in !groups.contains { $0.rows.contains { $0.place == place } } }
     }
 
     /// The places ticked that the list still offers.
@@ -398,8 +392,8 @@ struct ConnectionAccess: Equatable {
         Set(item.places).intersection(groups.flatMap(\.rows).map(\.place))
     }
 
-    static func note(_ ticked: Set<ConnectionPlace>) -> String {
-        ticked.isEmpty ? nowhere : ticked.contains(.global) ? everywhere : ""
+    func note(_ ticked: Set<ConnectionPlace>) -> String {
+        places(ticked).isEmpty ? Self.nowhere : ticked.contains(.global) ? Self.everywhere : ""
     }
 
     /// Why the ticks can't be saved. nil when they can.
@@ -407,9 +401,10 @@ struct ConnectionAccess: Equatable {
         places(ticked).count > Self.maxPlaces ? Self.tooMany : nil
     }
 
-    /// What to save, in the list's order. Every host covers the rest, so it is saved alone.
+    /// What to save, in the list's order, then what the list doesn't offer. Every host covers the rest, so it is saved
+    /// alone.
     func places(_ ticked: Set<ConnectionPlace>) -> [ConnectionPlace] {
-        ticked.contains(.global) ? [.global] : groups.flatMap(\.rows).map(\.place).filter(ticked.contains)
+        ticked.contains(.global) ? [.global] : groups.flatMap(\.rows).map(\.place).filter(ticked.contains) + unlisted
     }
 }
 

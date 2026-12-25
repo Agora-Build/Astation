@@ -230,19 +230,18 @@ struct AccountConnectionsView: View {
         }
     }
 
-    /// The sheet closes, and a change waits for the owner's Touch ID. Every change is one save of the whole list,
-    /// and what was saved for a place that is gone goes with it. One the store refuses as stale is read again.
+    /// The sheet closes, and a change waits for the owner's Touch ID. Every change is one save of the whole list. One
+    /// the store refuses as stale is read again.
     private func save(_ reason: String, in id: String? = nil, _ change: (inout AccountConnection) -> Void) {
         var next = connections
         for index in next.indices where id == nil || next[index].id == id { change(&next[index]) }
         sheet = nil
         guard next != connections else { return }
-        next = next.map { $0.live(projects: projects, hosts: hosts) }
         busy = true
-        Task { @MainActor in
+        Task { @MainActor [next] in
             defer { busy = false }
             do {
-                try await saving.save(next, ConnectionNames(next, projects: projects, hosts: hosts), reason)
+                try await saving.save(next, ConnectionNames(next), reason)
             } catch is CancellationError {} catch is StaleRevision {
                 do {
                     try await saving.refresh()
@@ -416,7 +415,7 @@ struct ConnectionAccessSheet: View {
 
     var body: some View {
         let refusal = access.refusal(ticked)
-        ConnectionSheet(title: access.title, text: ConnectionAccess.text, note: refusal ?? ConnectionAccess.note(ticked)) {
+        ConnectionSheet(title: access.title, text: ConnectionAccess.text, note: refusal ?? access.note(ticked)) {
             SheetList {
                 ForEach(access.groups) { group in
                     VStack(alignment: .leading, spacing: 4) {

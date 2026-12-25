@@ -557,8 +557,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
         _ change: (inout AccountConnection) -> Void) async throws {
         var next = connection ?? shown
         change(&next)
-        next = next.live(projects: projects, hosts: hosts)
-        try await saving.save([next], ConnectionNames([next], projects: projects, hosts: hosts), reason)
+        try await saving.save([next], ConnectionNames([next]), reason)
     }
 
     private func key(_ project: AgoraProject) -> CredContent {
@@ -861,7 +860,7 @@ final class CertificateSyncTests: XCTestCase {
         next.see([dev.id])
         next.update(dev.id) { $0.places = [.global] }
         try await ConnectionSaving.agora(account.custodian, projects: { [dev] }, key: { _ in dev }, read: { _ in })
-            .save([next], ConnectionNames([next], projects: [], hosts: hosts), "")
+            .save([next], ConnectionNames([next]), "")
         XCTAssertEqual(account.asked, 1)
         return account
     }
@@ -981,7 +980,7 @@ final class CredentialPagesTests: XCTestCase {
         var next = AccountConnection.agora(projects: [dev], account: nil, saved: pages.saved)
         next.see([dev.id])
         next.update(dev.id) { $0.places = [.global] }
-        try await pages.connections.save([next], ConnectionNames([next], projects: [], hosts: hosts), "")
+        try await pages.connections.save([next], ConnectionNames([next]), "")
     }
 
     func testBothPagesShowWhatIsSavedForAgoraConsole() async throws {
