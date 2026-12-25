@@ -112,6 +112,7 @@ internal open class MobileCredentialCore {
     // The device list.
     open fun frozen(log: MembershipLog): Boolean = log.frozen() != null
     open fun member(log: MembershipLog, device: String): MemberInfo? = log.member(device)
+    open fun members(log: MembershipLog): List<MemberInfo> = log.members()
     open fun hosts(log: MembershipLog): List<String> = MobileCredentialHostCheck.hosts(log)
     open fun hostState(log: MembershipLog, host: String, certificate: MobileCredentialCertificate?, now: HostClock): MobileCredentialHostState =
         MobileCredentialHostCheck.check(log, host, certificate, now)
@@ -178,7 +179,13 @@ internal sealed class MobileCredentialChange {
 internal class MobileCredentialOverview(val status: Status, val directoryCounter: ULong?, val names: CredNamesList,
     val scopes: List<Scope>, val hosts: List<Host>,
     /** The fetch log couldn't be read; the rest is current. */
-    val fetchLogUnavailable: Boolean) {
+    val fetchLogUnavailable: Boolean,
+    /**
+     * Waiting for keys from another manager: the Station's credentials verify, this phone doesn't hold their keys yet,
+     * and another current manager can hand them over. [status] is then `TakeoverRequired`, though no takeover is
+     * called for.
+     */
+    val waitingForKeys: Boolean = false) {
     sealed class Status {
         data object Empty : Status()
         data object Ready : Status()
@@ -215,7 +222,10 @@ internal class MobileCredentialOverview(val status: Status, val directoryCounter
  * the keystore and talks to the Station.
  *
  * [listView] is the device list's part that decides who holds which key: its current hosts and its live projects (by
- * default the current hosts and no project).
+ * default the current hosts and no project). [handedKeys] gives the key sets other managers handed to this phone, asked
+ * when a key of the Station's directory isn't here. [keysChanged] runs after this phone's key set changed and was saved
+ * (a commit that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand the set on; it
+ * runs inside an operation, so it only starts that work.
  */
 internal class MobileCredentialCustodian(
     val account: String, val genesis: String, val signer: String, private val keyId: String,
@@ -225,6 +235,8 @@ internal class MobileCredentialCustodian(
     private val core: MobileCredentialCore = MobileCredentialCore(),
     private val listView: (MembershipLog) -> CredListView = { CredListView(core.hosts(it), emptyList()) },
     private val random: (Int) -> ByteArray = ::secureRandom,
+    private val handedKeys: (suspend (MembershipLog) -> List<MobileCredentialKeySet>)? = null,
+    private val keysChanged: (() -> Unit)? = null,
 ) {
     /** The operations that use the keystore run one at a time. */
     private val turn = Mutex()
@@ -284,20 +296,26 @@ internal class MobileCredentialCustodian(
         val status = when (val base = loaded.base) {
             Base.Empty -> MobileCredentialOverview.Status.Empty
             is Base.Mine -> MobileCredentialOverview.Status.Ready
+            is Base.Waiting -> MobileCredentialOverview.Status.TakeoverRequired(base.signer)
             is Base.Foreign -> MobileCredentialOverview.Status.TakeoverRequired(base.signer)
         }
-        MobileCredentialOverview(status, loaded.base.directoryCounter, names, scopes, overviewHosts, fetchLogUnavailable)
+        MobileCredentialOverview(status, loaded.base.directoryCounter, names, scopes, overviewHosts, fetchLogUnavailable,
+            loaded.base is Base.Waiting)
     }
 
     /** The list of names: global's `atem.names` row, empty when it has none yet. */
-    suspend fun names(): CredNamesList = turn.withLock { names(load()) }
+    suspend fun names(): CredNamesList = turn.withLock {
+        val loaded = load()
+        loaded.base.waiting?.let { throw it }
+        names(loaded)
+    }
 
     /** One credential's content, opened with this manager's scope key after the core checks its row. */
     suspend fun content(scope: CredScope, reference: String): CredContent = turn.withLock {
         val loaded = load()
         val mine = loaded.base as? Base.Mine
         val index = loaded.keystore.index
-        if (mine == null || index == null) throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
+        if (mine == null || index == null) throw loaded.base.waiting ?: MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
         val scopeHmac = ask { scopeHmac(index.key, scope) }
         val record = loaded.keystore.scopes[scopeHmac]
         val manifest = mine.manifests[scopeHmac]
@@ -307,6 +325,23 @@ internal class MobileCredentialCustodian(
             else storedRows(loaded, mine, scopeHmac, listOf(nameHmac)).firstOrNull()
         if (row == null) throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
         ask { openValue(record.key.key, binding(row.row), reference, scope, row.value) }
+    }
+
+    /**
+     * This phone's credential keys, for the handoff it seals to another manager, and whether it signed the Station's
+     * directory: its keys may then be ones no other manager holds yet. Null while it holds no index key. A state that
+     * can't be read hands the saved keys as another's.
+     */
+    suspend fun handing(): MobileCredentialHanding? = turn.withLock {
+        val own = try {
+            (load().base as? Base.Mine)?.directory?.signer == signer
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        val keys = try { readKeystore().keySet() } catch (_: Exception) { null }
+        keys?.let { MobileCredentialHanding(it, own) }
     }
 
     /** Every fetch-log entry (a few pages at most). */
@@ -401,9 +436,20 @@ internal class MobileCredentialCustodian(
                 else -> throw failure
             }
         }
-        val settled = if (sent == Sent.Landed) keystore.applyPending() else keystore.copy(pending = null)
-        save(settled)
+        val settled = if (sent == Sent.Landed) land(keystore) else keystore.copy(pending = null).also(::save)
         return sent to settled
+    }
+
+    /**
+     * The pending commit is on the Station: its keys and floors become this phone's, and once they are saved a key
+     * set it changed is reported.
+     */
+    private fun land(keystore: MobileCredentialKeystore): MobileCredentialKeystore {
+        val held = keystore.keySet()?.digest
+        val landed = keystore.applyPending()
+        save(landed)
+        if (landed.keySet()?.digest != held) keysChanged?.invoke()
+        return landed
     }
 
     /**
@@ -489,14 +535,22 @@ internal class MobileCredentialCustodian(
         data object Empty : Base()
         class Mine(val signed: MobileCredentialSigned, val directory: CredDirectory, val floor: CredFloor,
             val manifests: Map<String, Pinned>) : Base()
+        /** A verified directory whose keys another current manager can hand to this phone. */
+        class Waiting(val readCounter: ULong, val signer: String?) : Base()
+        /** A directory whose keys only a takeover replaces. */
         class Foreign(val readCounter: ULong, val signer: String?) : Base()
 
         val directoryCounter: ULong?
             get() = when (this) {
                 Empty -> null
                 is Mine -> directory.counter
+                is Waiting -> readCounter
                 is Foreign -> readCounter
             }
+
+        /** What a read or a write throws while the keys are awaited. */
+        val waiting: MobileCredentialFailure?
+            get() = (this as? Waiting)?.let { MobileCredentialFailure(MobileCredentialFailure.WAITING_FOR_KEYS, signer = it.signer) }
     }
 
     private class Pinned(val signed: MobileCredentialSigned, val manifest: CredManifest)
@@ -513,30 +567,47 @@ internal class MobileCredentialCustodian(
         keystore.pending?.let { pending ->
             val hash = state.directory?.let(::hashOf)
             if (hash == pending.directory.hash) {
-                keystore = keystore.applyPending()
-                save(keystore)
+                keystore = land(keystore)
             } else if (hash == pending.base) {
                 // The answer to our last commit was lost before the Station applied it: the same bytes again.
                 keystore = send(pending, keystore).second
                 state = station.state(genesis)
             }
         }
-        val (base, classified) = classify(state, log, keystore)
-        keystore = classified
+        var classified = classify(state, log, keystore)
+        keystore = classified.keystore
+        var adopted = false
+        val lacking = classified.lacking
+        if (lacking != null && handedKeys != null) {
+            // The keys another manager handed over, then the same state once more.
+            for (set in handedKeys.invoke(log)) {
+                val (taken, added) = keystore.adopt(set, lacking, core)
+                keystore = taken
+                if (added) adopted = true
+            }
+            if (adopted) {
+                classified = classify(state, log, keystore)
+                keystore = classified.keystore
+            }
+        }
         // Still pending: the state is neither its directory nor its base. A refused state (thrown above) keeps it; a
         // verified directory means its base is gone, so it can never land.
         val hash = state.directory?.let(::hashOf)
         if (keystore.pending != null && hash != null && keystore.directory?.hash == hash) keystore = keystore.copy(pending = null)
         save(keystore)
-        return Loaded(log, keystore, state, base)
+        if (adopted) keysChanged?.invoke()
+        return Loaded(log, keystore, state, classified.base)
     }
 
-    /** What the Station's state is to this manager, and [held] with the floor it moved to. */
-    private fun classify(state: MobileCredentialState, log: MembershipLog, held: MobileCredentialKeystore): Pair<Base, MobileCredentialKeystore> {
+    /** [keystore] is the one given with the floor it moved to; [lacking] a verified directory it doesn't hold every key of. */
+    private class Classified(val base: Base, val keystore: MobileCredentialKeystore, val lacking: CredDirectory? = null)
+
+    /** What the Station's state is to this manager. */
+    private fun classify(state: MobileCredentialState, log: MembershipLog, held: MobileCredentialKeystore): Classified {
         val signed = state.directory
         if (signed == null) {
             held.directory?.let { throw MobileCredentialFailure(MobileCredentialFailure.WITHHELD, floor = it.counter) }
-            return Base.Empty to held
+            return Classified(Base.Empty, held)
         }
         val floor = CredFloor(held.directory?.counter ?: 0uL, held.directory?.hash)
         val checked = try {
@@ -554,7 +625,7 @@ internal class MobileCredentialCustodian(
                     val mine = held.directory
                     if (mine != null && parsed.counter <= mine.counter) throw MobileCredentialFailure(MobileCredentialFailure.STALE,
                         "directory ${parsed.counter} isn't above this phone's ${mine.counter}")
-                    return Base.Foreign(parsed.counter, parsed.signer) to held
+                    return Classified(Base.Foreign(parsed.counter, parsed.signer), held)
                 }
                 else -> throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, refusal.detail)
             }
@@ -562,9 +633,12 @@ internal class MobileCredentialCustodian(
         val directory = checked.directory
         val floorHash = checked.floor.hash ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, "no floor hash")
         val keystore = held.copy(directory = MobileCredentialFloorRecord(checked.floor.counter, floorHash))
-        val index = keystore.index
-        if (directory.signer != signer || index == null || index.kid != directory.indexKid)
-            return Base.Foreign(directory.counter, directory.signer) to keystore
+        // Any current manager's directory, verified above: this phone goes on when it holds its keys.
+        if (keystore.index?.kid != directory.indexKid || !directory.entries.all { keystore.scopes[it.scopeHmac]?.key?.kid == it.kid }) {
+            val other = core.members(log).any { it.deviceId != signer && isManager(it) }
+            return Classified(if (other) Base.Waiting(directory.counter, directory.signer)
+                else Base.Foreign(directory.counter, directory.signer), keystore, directory)
+        }
         val manifests = LinkedHashMap<String, Pinned>()
         val floors = keystore.manifests.toMutableMap()
         for (pin in directory.entries) {
@@ -577,8 +651,6 @@ internal class MobileCredentialCustodian(
             }
             val verified = (pinned as? CredManifestPin.Pinned)?.manifest
                 ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, "a manifest isn't its directory's pin")
-            if (keystore.scopes[pin.scopeHmac]?.key?.kid != pin.kid)
-                throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, "this phone holds no key for a scope it signed")
             val manifestHash = hashOf(manifest)
             val own = floors[pin.scopeHmac]
             if (own != null && (verified.counter < own.counter || (verified.counter == own.counter && manifestHash != own.hash)))
@@ -586,9 +658,13 @@ internal class MobileCredentialCustodian(
             floors[pin.scopeHmac] = MobileCredentialFloorRecord(verified.counter, manifestHash)
             manifests[pin.scopeHmac] = Pinned(manifest, verified)
         }
-        return Base.Mine(signed, directory, checked.floor, manifests) to
-            keystore.copy(manifests = floors, scopes = keystore.scopes.filterKeys { it in manifests })
+        return Classified(Base.Mine(signed, directory, checked.floor, manifests),
+            keystore.copy(manifests = floors, scopes = keystore.scopes.filterKeys { it in manifests }))
     }
+
+    /** A current native manager with a P-256 device-list key: the kind that signs credentials. */
+    private fun isManager(member: MemberInfo) = member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
+        "manage" in member.roles && member.authKey.alg == KeyAlg.P256
 
     private fun requireSigner(log: MembershipLog) {
         if (core.frozen(log)) throw MobileCredentialFailure(MobileCredentialFailure.NOT_MANAGER, "the device list is frozen")
@@ -737,6 +813,7 @@ internal class MobileCredentialCustodian(
         val index = when (val base = loaded.base) {
             Base.Empty -> fresh()
             is Base.Mine -> loaded.keystore.index ?: throw MobileCredentialFailure(MobileCredentialFailure.KEYSTORE_UNREADABLE)
+            is Base.Waiting -> throw MobileCredentialFailure(MobileCredentialFailure.WAITING_FOR_KEYS, signer = base.signer)
             is Base.Foreign -> throw MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED, signer = base.signer)
         }
         val scopes = LinkedHashMap<String, MobileCredentialScopeRecord>()

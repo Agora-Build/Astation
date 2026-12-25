@@ -29,6 +29,8 @@ class MobileManagerHandoffTest {
     /** The kid of [key]'s default bytes: the first 4 bytes of their SHA-256, as every real kid is. */
     private val kid = MobileManagerHandoff.kid(ByteArray(32) { 7 })
     private val hashes = (1L..5L).associateWith { "%02x".format(it).repeat(32) }
+    /** Judges a credential key set's scopes, which the shared core does on a device. */
+    private val core = CredentialStandIn()
 
     private class Device(val id: String, val roles: List<String>, val status: MemberStatusKind = MemberStatusKind.ACTIVE) {
         val signing: KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
@@ -65,10 +67,11 @@ class MobileManagerHandoffTest {
     private fun key(kid: String = this.kid, byte: Int = 7) = AccountKey(kid, ByteArray(32) { byte.toByte() })
 
     private fun seal(list: MobileHandoffList = list(), signer: Device = desk, target: String = "tablet",
-        keys: List<AccountKey> = listOf(key())) = MobileManagerHandoff.seal(list, signer.id, target, keys, signer::sign)
+        keys: List<AccountKey> = listOf(key()), credentials: MobileCredentialKeySet? = null) =
+        MobileManagerHandoff.seal(list, signer.id, target, keys, signer::sign, credentials = credentials, core = core)
 
-    private fun open(handoff: MobileManagerHandoff, list: MobileHandoffList = list(), device: Device = tablet) =
-        handoff.open(list, device.self(), { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) })
+    private fun open(handoff: MobileManagerHandoff, list: MobileHandoffList = list(), device: Device = tablet) = handoff.open(list,
+        device.self(), { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }, core = core)
 
     private fun reason(block: () -> Unit): String = try { block(); "none" } catch (failure: MobileManagerRequestFailure) { failure.reason }
 
@@ -88,7 +91,8 @@ class MobileManagerHandoffTest {
         assertFalse(MobileManagerHandoff.isSigningInput(MobileManagerCoding.input(MobileManagerRequest.DECISION_LABEL, mapOf("a" to 1))))
         assertFalse(MobileManagerHandoff.isSigningInput(MobileManagerCoding.input(MobileManagerReports.SEEN_LABEL, mapOf("a" to 1))))
         assertFalse(MobileManagerHandoff.isSigningInput(MobileManagerCoding.prefix(MobileManagerHandoff.LABEL + "x") + ByteArray(8)))
-        assertFalse(MobileManagerHandoff.isSigningInput(MobileManagerCoding.prefix(MobileManagerHandoff.LABEL) + ByteArray(262_144)))
+        assertFalse(MobileManagerHandoff.isSigningInput(
+            MobileManagerCoding.prefix(MobileManagerHandoff.LABEL) + ByteArray(MobileManagerHandoff.MAXIMUM_BYTES)))
     }
 
     @Test fun aSealedHandoffOpensForItsTargetWithExactlyItsKeys() {
@@ -215,6 +219,9 @@ class MobileManagerHandoffTest {
     @Test fun markersAreKeptPerListAndTarget() {
         assertEquals("none", MobileHandoffMarkers.of(null))
         assertEquals("h1", MobileHandoffMarkers.of("h1"))
+        val credentials = CredentialKeySets.sample()
+        assertEquals("h1+" + credentials.digest, MobileHandoffMarkers.of("h1", credentials))
+        assertEquals("none+" + credentials.digest, MobileHandoffMarkers.of(null, credentials))
         val state = JSONObject()
         MobileHandoffMarkers.record(state, genesis, "tablet", "h1")
         MobileHandoffMarkers.record(state, genesis, "phone", "h2")
@@ -337,11 +344,13 @@ class MobileManagerHandoffTest {
         val markers = JSONObject()
         var reads = 0
 
-        suspend fun run(marker: String, vararg targets: String) = MobileManagerHandoffs(station.station, list, "desk", marker,
-            contents = { reads++; keys?.map { AccountKey(it.kid, it.k.copyOf()) } }, sign = desk::sign,
-            sealed = { MobileHandoffMarkers.sealed(markers, genesis, it) },
-            record = { target, value -> MobileHandoffMarkers.record(markers, genesis, target, value) }
-        ).handOff(if (targets.isEmpty()) list.otherManagers("desk") else targets.toList()) {}
+        suspend fun run(marker: String, vararg targets: String, credentials: MobileCredentialHanding? = null) =
+            MobileManagerHandoffs(station.station, list, "desk", marker,
+                contents = { reads++; keys?.map { AccountKey(it.kid, it.k.copyOf()) } }, sign = desk::sign,
+                sealed = { MobileHandoffMarkers.sealed(markers, genesis, it) },
+                record = { target, value -> MobileHandoffMarkers.record(markers, genesis, target, value) },
+                credentials = credentials, core = core
+            ).handOff(if (targets.isEmpty()) list.otherManagers("desk") else targets.toList()) {}
     }
 
     @Test fun aManagerWithoutAHandoffGetsOneAndAnotherManagersIsLeftAlone() = runBlocking {
@@ -424,7 +433,7 @@ class MobileManagerHandoffTest {
         MobileCustodyBridge.of(JSONObject().put("host_id", host).toString(), ByteArray(32) { byte.toByte() })
 
     private fun openBridged(handoff: MobileManagerHandoff, device: Device = tablet) = handoff.open(list(), device.self(),
-        { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }, bridgeHost)
+        { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }, bridgeHost, core)
 
     @Test fun aHandoffCarriesItsBridgeUntilTheCustodianTakesIt() {
         val bridges = listOf(bridge("h1"), bridge("h2", 6))
@@ -480,6 +489,217 @@ class MobileManagerHandoffTest {
         MobileManagerHandoffs(FakeStation().station, list(), "desk", "h1", contents = { null }, sign = desk::sign,
             sealed = { null }, record = { _, _ -> }, handover = { unread++; handing }, host = bridgeHost).handOff(listOf("tablet")) {}
         assertEquals(0, unread)
+    }
+
+    // Credential keys.
+
+    private fun credentialKey(kid: String, byte: Int) = CredentialKeySets.key(kid, byte)
+
+    /** A set as native-remote's tests seal one, beside the account key 0x55 x 32. */
+    private val swiftSet = MobileCredentialKeySet.of(credentialKey("0a0b0c0d", 1), listOf(
+        MobileCredentialScopeRecord("global", null, credentialKey("1a1b1c1d", 2)),
+        MobileCredentialScopeRecord("host", "dev-1", credentialKey("2a2b2c2d", 3)),
+        MobileCredentialScopeRecord("repo", "github.com/agora-build/dialf", credentialKey("3a3b3c3d", 4))),
+        listOf("0a0b0c0d", "1a1b1c1d", "2a2b2c2d", "3a3b3c3d", "4a4b4c4d"))
+    private fun swiftKey() = AccountKey("84126d0d", ByteArray(32) { 0x55 })
+    private val swiftKeys = """"keys":[{"k":"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU","kid":"84126d0d"}]"""
+    /** The sealed part RemoteManagerHandoff writes for that set and key, byte for byte, and the one it writes with no set. */
+    private val swiftSealedPart = """{"credentials":{"index":{"key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","kid":"0a0b0c0d"},""" +
+        """"scopes":[{"key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI","kid":"1a1b1c1d","kind":"global"},""" +
+        """{"id":"dev-1","key":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM","kid":"2a2b2c2d","kind":"host"},""" +
+        """{"id":"github.com/agora-build/dialf","key":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ","kid":"3a3b3c3d","kind":"repo"}],""" +
+        """"used_kids":["0a0b0c0d","1a1b1c1d","2a2b2c2d","3a3b3c3d","4a4b4c4d"]},"custody":[],$swiftKeys}"""
+    private val swiftSealedPartWithoutCredentials = """{"custody":[],$swiftKeys}"""
+
+    /** A handoff opened as its target would open [part]: verified first, then read as the sealed part. */
+    private fun opened(handoff: MobileManagerHandoff, part: String, list: MobileHandoffList = list()) =
+        handoff.open(list, tablet.self(), { _, _, _, _ -> part.toByteArray() }, core = core)
+
+    /** The signer's credential keys travel in the sealed part, written as native-remote writes it, and stay with the opened handoff. */
+    @Test fun aCredentialKeySetTravelsInTheSealedPartAndIsKept() {
+        assertEquals(swiftKey().kid, MobileManagerHandoff.kid(swiftKey().k))
+        val list = list(kids = listOf(swiftKey().kid))
+        var plaintext = ""
+        val handoff = MobileManagerHandoff.seal(list, "desk", "tablet", listOf(swiftKey()), desk::sign, credentials = swiftSet, core = core) {
+                recipient, part, info, aad ->
+            plaintext = String(part)
+            com.google.crypto.tink.hybrid.internal.sealManagerHandoff(recipient, part, info, aad)
+        }
+        assertEquals(swiftSealedPart, plaintext)
+        assertEquals("the digest native-remote gives it", "a5cd714bb63c6136d23058b1ec886895bdc32a19606c81f6a78ff466970719ec", swiftSet.digest)
+        assertEquals(handoff, MobileManagerHandoff.parse(JSONObject(handoff.text)))
+        val authority = open(handoff, list)
+        assertEquals(swiftSet, authority.credentials)
+        assertEquals(listOf(swiftKey().kid), kids(authority.readiness(list, tablet.self())))
+
+        // What native-remote sealed opens to the same set, and a sealed part with no credential keys to none.
+        val fromSwift = opened(handoff, swiftSealedPart, list)
+        assertEquals(swiftSet, fromSwift.credentials)
+        assertArrayEquals(swiftKey().k, fromSwift.keys.single().k)
+        assertNull(opened(handoff, swiftSealedPartWithoutCredentials, list).credentials)
+        assertNull(open(seal()).credentials)
+
+        // Kept with the saved handoff, across a relaunch and once the custodian takes the bridge.
+        val saved = MobileManagerAuthority.parse(JSONObject(authority.json().toString()))
+        assertEquals(swiftSet, saved.credentials)
+        assertEquals(handoff, saved.handoff)
+        assertEquals(swiftSet, MobileManagerAuthority.parse(saved.withoutCustody().json()).credentials)
+        // One saved before handoffs carried credential keys.
+        val earlier = MobileManagerAuthority.parse(authority.json().apply { remove("credentials") })
+        assertNull(earlier.credentials)
+        assertEquals(handoff, earlier.handoff)
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileManagerAuthority.parse(authority.json().put("state", JSONObject.NULL)) })
+    }
+
+    @Test fun aCredentialKeySetOfMoreThan1024ScopesOrAnotherShapeIsRefused() {
+        val most = CredentialKeySets.sample(repos = 1_023)
+        val tooMany = CredentialKeySets.sample(repos = 1_024)
+        assertEquals(MobileCredentialKeySet.MAXIMUM_SCOPES, most.scopes.size)
+        seal(keys = emptyList(), credentials = most)
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { seal(keys = emptyList(), credentials = tooMany) })
+        val index = credentialKey("0a0b0c0d", 1)
+        val global = MobileCredentialScopeRecord("global", null, credentialKey("1a1b1c1d", 2))
+        seal(keys = emptyList(), credentials = MobileCredentialKeySet.of(index, listOf(global), emptyList()))
+        val bad = mapOf(
+            "a scope twice" to MobileCredentialKeySet.of(index, listOf(global, global), emptyList()),
+            "a key of 31 bytes" to MobileCredentialKeySet.of(MobileCredentialKey("0a0b0c0d", ByteArray(31) { 1 }), listOf(global), emptyList()),
+            "a kid that isn't 8 hex digits" to MobileCredentialKeySet.of(index, listOf(global), listOf("0a0b0c")),
+            "a host scope with no id" to MobileCredentialKeySet.of(index, listOf(MobileCredentialScopeRecord("host", null, global.key)), emptyList()),
+            "a kind that is no scope" to MobileCredentialKeySet.of(index, listOf(MobileCredentialScopeRecord("account", null, global.key)), emptyList()))
+        for ((why, set) in bad) assertEquals(why, MobileManagerRequestFailure.INVALID, reason { seal(keys = emptyList(), credentials = set) })
+
+        // The target refuses what a signer shouldn't have sealed.
+        val handoff = seal(keys = emptyList())
+        fun credentials(set: Any?) = opened(handoff, MobileManagerCoding.jcs(mapOf("keys" to emptyList<Any>(),
+            "custody" to emptyList<Any>(), "credentials" to set))).credentials
+        assertEquals(most, credentials(most.json()))
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(tooMany.json()) })
+        for ((why, set) in bad) assertEquals(why, MobileManagerRequestFailure.INVALID, reason { credentials(set.json()) })
+        // Its fields exactly, with nothing null in place of a field left out.
+        val one = MobileCredentialKeySet.of(index, listOf(global), emptyList())
+        assertEquals(one, credentials(one.json()))
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(null) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(one.json() + ("extra" to 1)) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(one.json() - "used_kids") })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(one.json() + ("index" to one.index.json() + ("extra" to 1))) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(one.json() + ("scopes" to listOf(one.scopes[0].json() + ("id" to null)))) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { credentials(one.json() + ("used_kids" to listOf(7))) })
+    }
+
+    /** 64 bridges at the encoded limit and 32 keys with 128-byte kids: the most a handoff carried before credential keys. */
+    private fun largest(): Pair<List<MobileCustodyBridge>, List<AccountKey>> {
+        val bridges = (1..64).map { number ->
+            val honest = bridge("h%02d-".format(number) + "x".repeat(124))
+            val room = MobileCustodyBridge.MAXIMUM_ENCODED_BYTES - honest.encodedBytes()
+            MobileCustodyBridge("{" + " ".repeat(room) + honest.custody.drop(1), honest.storageKey).also {
+                assertEquals(MobileCustodyBridge.MAXIMUM_ENCODED_BYTES, it.encodedBytes())
+            }
+        }
+        return bridges to (1..32).map { number -> AccountKey("%02d".format(number) + "k".repeat(126), ByteArray(32) { number.toByte() }) }
+    }
+
+    /**
+     * Beside all of that, 1,024 credential scope keys with 256-byte ids: it still seals, travels and opens within the
+     * limits. When the room is short the custody copies give way, never the credential keys.
+     */
+    @Test fun theLargestSealedPartWithCredentialKeysFits() {
+        assertEquals(524_288, MobileManagerHandoff.MAXIMUM_PAYLOAD_BYTES)
+        assertEquals(720_896, MobileManagerHandoff.MAXIMUM_BYTES)
+        val (bridges, keys) = largest()
+        val credentials = CredentialKeySets.sample(repos = 1_023, idBytes = 256)
+        assertEquals(MobileCredentialKeySet.MAXIMUM_SCOPES, credentials.scopes.size)
+        val fitted = MobileManagerHandoff.fit(bridges, keys, credentials, host = bridgeHost)
+        assertEquals(bridges, fitted.bridges)
+        assertTrue(fitted.leftOut.isEmpty())
+
+        fun sealed(custody: List<MobileCustodyBridge>, set: MobileCredentialKeySet = credentials) =
+            MobileManagerHandoff.seal(list(), "desk", "tablet", keys, desk::sign, custody, set, core)
+        val handoff = sealed(bridges)
+        val ciphertext = MobileManagerHandoff.bytes(handoff.ciphertext, MobileManagerHandoff.MAXIMUM_PAYLOAD_BYTES + 16)
+        assertTrue(ciphertext.size > 500_000)
+        assertTrue(handoff.text.toByteArray().size <= MobileManagerHandoff.MAXIMUM_BYTES)
+        // Past the limits a handoff had before: what this phone signs, and what it opens with its own key.
+        val input = MobileManagerHandoff.signingInput(handoff.context, handoff.enc, handoff.ciphertext)
+        assertTrue(input.size > 262_144 && MobileManagerHandoff.isSigningInput(input))
+        val authority = openBridged(MobileManagerHandoff.parse(JSONObject(handoff.text)))
+        assertEquals(credentials, authority.credentials)
+        assertEquals(bridges, authority.custody)
+        assertEquals(32, authority.keys.size)
+        assertEquals(credentials, MobileManagerAuthority.parse(authority.json()).credentials)
+
+        // Room for the keys, the credential keys and three bridges: the other 61 are left out.
+        val small = MobileManagerHandoff.fit(bridges, keys, credentials,
+            ciphertext.size - 16 - 61 * (MobileCustodyBridge.MAXIMUM_ENCODED_BYTES + 1), bridgeHost)
+        assertEquals(bridges.take(3), small.bridges)
+        assertEquals(List(61) { "too_large" }, small.leftOut.map { it.code })
+        assertEquals(credentials, openBridged(sealed(small.bridges)).credentials)
+        // The room the handoff had before credential keys holds them with no bridge at all.
+        val none = MobileManagerHandoff.fit(bridges, keys, credentials, 163_840, bridgeHost)
+        assertTrue(none.bridges.isEmpty())
+        assertEquals(64, none.leftOut.size)
+
+        // Past the sealed part's limit nothing is sealed, and a sealed part past it isn't read.
+        val over = CredentialKeySets.sample(repos = 1_023, idBytes = 256, used = (0 until 6_000).map { "%08x".format(0x1000_0000 + it) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { sealed(bridges, over) })
+        val tooLong = MobileManagerCoding.text(ByteArray(MobileManagerHandoff.MAXIMUM_PAYLOAD_BYTES + 17))
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileManagerHandoff.parse(JSONObject(handoff.text).put("ciphertext", tooLong)) })
+    }
+
+    /** The marker covers the credential keys' digest: this phone's handoff is sealed again when those keys change, and only then. */
+    @Test fun thisPhonesHandoffIsSealedAgainWhenItsCredentialKeysChangeAndNotOtherwise() = runBlocking {
+        val handoffs = Handoffs()
+        suspend fun round(credentials: MobileCredentialKeySet?) = handoffs.run(MobileHandoffMarkers.of("h1", credentials), "tablet",
+            credentials = credentials?.let { MobileCredentialHanding(it, false) })["tablet"]
+        fun carried() = open(MobileManagerHandoff.parse(JSONObject(handoffs.station.stored.getValue("tablet")))).credentials
+        fun puts() = handoffs.station.calls.count { it == "PUT tablet" }
+        // No credential keys: the marker is the k_backup's hash alone, and the sealed part carries none.
+        assertEquals(MobileHandoffOutcome.SENT, round(null))
+        assertEquals("h1", MobileHandoffMarkers.sealed(handoffs.markers, genesis, "tablet"))
+        assertNull(carried())
+
+        // This phone's first credential keys: sealed again, with them.
+        val one = CredentialKeySets.sample()
+        assertEquals(MobileHandoffOutcome.SENT, round(one))
+        assertEquals("h1+" + one.digest, MobileHandoffMarkers.sealed(handoffs.markers, genesis, "tablet"))
+        assertEquals(one, carried())
+
+        // The same keys, also with other used kids: nothing is sealed.
+        assertEquals(MobileHandoffOutcome.PRESENT, round(one))
+        val sameKeys = CredentialKeySets.sample(used = listOf("0f0f0f0f"))
+        assertEquals(one.digest, sameKeys.digest)
+        assertEquals(MobileHandoffOutcome.PRESENT, round(sameKeys))
+        assertEquals(2, puts())
+
+        // A scope's key more: sealed again, with the new set.
+        val two = CredentialKeySets.sample(repos = 1)
+        assertEquals(MobileHandoffOutcome.SENT, round(two))
+        assertEquals(two, carried())
+        assertEquals(3, puts())
+    }
+
+    @Test fun aPhoneThatSignedTheCredentialsSealsOverAnotherManagersHandoffOnce() = runBlocking {
+        val handoffs = Handoffs()
+        val other = seal(signer = phone).text
+        handoffs.station.stored["tablet"] = other
+        val held = CredentialKeySets.sample()
+        val marker = MobileHandoffMarkers.of("h1", held)
+
+        // Keys another manager made are that manager's to hand on.
+        assertEquals(MobileHandoffOutcome.PRESENT, handoffs.run(marker, "tablet", credentials = MobileCredentialHanding(held, false))["tablet"])
+        assertEquals(other, handoffs.station.stored["tablet"])
+        assertEquals("keys are read only to seal", 0, handoffs.reads)
+
+        // This phone's own may be ones the tablet can get from no one else.
+        val own = MobileCredentialHanding(held, true)
+        assertEquals(MobileHandoffOutcome.SENT, handoffs.run(marker, "tablet", credentials = own)["tablet"])
+        val sent = MobileManagerHandoff.parse(JSONObject(handoffs.station.stored.getValue("tablet")))
+        assertEquals("desk", sent.signer)
+        assertEquals(held, open(sent).credentials)
+
+        // The other manager seals its own again; this phone has handed these keys, so it leaves that one alone.
+        handoffs.station.stored["tablet"] = other
+        assertEquals(MobileHandoffOutcome.PRESENT, handoffs.run(marker, "tablet", credentials = own)["tablet"])
+        assertEquals(other, handoffs.station.stored["tablet"])
     }
 
     // The requester.

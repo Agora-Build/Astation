@@ -624,6 +624,7 @@ class MobileCredentialCustodianTest {
         val fresh = custodian(station)
         val overview = fresh.overview()
         assertEquals(MobileCredentialOverview.Status.TakeoverRequired("mgr-1"), overview.status)
+        assertFalse("no other P-256 manager could hand them over", overview.waitingForKeys)
         assertEquals(1uL, overview.directoryCounter)
         assertTrue(overview.scopes.isEmpty())
         assertEquals(0, overview.grantsDue)
@@ -642,6 +643,7 @@ class MobileCredentialCustodianTest {
         val custodian = custodian(station)
         val overview = custodian.overview()
         assertEquals(MobileCredentialOverview.Status.TakeoverRequired("mgr-old"), overview.status)
+        assertFalse(overview.waitingForKeys)
         assertEquals(40uL, overview.directoryCounter)
         failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { custodian.save("TOKEN", "mine") }
         assertTrue(station.commitBodies.isEmpty())
