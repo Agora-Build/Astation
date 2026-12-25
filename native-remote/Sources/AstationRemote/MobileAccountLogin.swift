@@ -72,6 +72,9 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     public var authorizing: Bool { authorizationMode != nil }
     public private(set) var subject: String?
     public private(set) var profile: AccountProfile?
+    /// The owner's device check for a change to Atem credentials, shown the change's summary. Without one, no
+    /// change that needs confirming is signed.
+    public var confirmCredentialChange: (@MainActor @Sendable (String) async -> Bool)?
 
     public static func builtInStation(development: Bool) -> String {
         development ? "https://station-dev.agora.build" : "https://station.agora.build"
@@ -256,7 +259,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
         let portal = try integrationPortal(for: owner)
-        return try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
+        let device = try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
             station: configuration.resource, transport: http, existingOnly: existingOnly, stationTransport: { [weak self] origin in
                 guard let self, self.generation == epoch, self.subject == owner else { throw AccountLoginError.changed }
                 let target = try AccountOIDCConfiguration(issuer: self.configuration.issuer, clientID: self.configuration.clientID,
@@ -267,6 +270,9 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                     catch AccountLoginError.signInRequired { throw VerifierStationSignIn(origin: origin) }
                 }
             }, custodyPortal: portal)
+        device.useCredentials(current: { [weak self] in self?.generation == epoch && self?.subject == owner },
+            confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false })
+        return device
     }
 
     /// Station's host presence for the signed-in owner's `genesis` list, read with this sign-in.

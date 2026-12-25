@@ -18,6 +18,7 @@ import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
+import 'scoped_items.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
@@ -2187,6 +2188,9 @@ class AccountHome extends StatefulWidget {
 class _AccountHomeState extends State<AccountHome> {
   final _title = GlobalKey();
 
+  /// The manager's state Credentials opened on. Null shows Account.
+  WorkspaceSnapshot? _credentials;
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -2197,6 +2201,13 @@ class _AccountHomeState extends State<AccountHome> {
     checkOpenTarget(controller, WorkspaceTab.account, state);
     if (controller.securityTab != null) {
       return DevicesSecurityPage(controller: controller);
+    }
+    if (_credentials case final reviewed?) {
+      return CredentialsPage(
+        controller: controller,
+        reviewed: reviewed,
+        onBack: () => setState(() => _credentials = null),
+      );
     }
     final requests = state.managesDeviceList ? state.managerRequests.length : 0;
     // Built in full, not lazily, so an open target's section far down the
@@ -2263,6 +2274,12 @@ class _AccountHomeState extends State<AccountHome> {
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
+            if (state.enrolled && state.managesDeviceList)
+              _setting(
+                'Credentials',
+                Icons.key_outlined,
+                () => setState(() => _credentials = state),
+              ),
             if (state.enrolled &&
                 state.managesDeviceList &&
                 state.integrationReviewAvailable)

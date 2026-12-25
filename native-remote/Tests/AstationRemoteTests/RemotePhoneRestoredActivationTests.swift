@@ -117,6 +117,19 @@ private final class RestoredPhoneFixture {
         try? FileManager.default.removeItem(at: stores)
     }
 
+    /// manager-a takes this phone's manager role away, on the list the phone holds and the Station serves.
+    func demote() throws {
+        try list.append(["action": "set_roles", "device_id": phoneID, "roles": ["control", "view"]])
+        let log = list.log
+        station.page = try JSONSerialization.data(withJSONObject: ["head": ["seq": log.head().seq, "hash": log.head().hash],
+            "more": false, "entries": []])
+        let restore = RestoreCheckpoint(accountID: list.kit.accountID, genesisHash: list.kit.genesisHash,
+            kitTag: list.kit.handle.kitTag(), keys: [.init(kid: key.kid, bytes: key.k)], entries: [], prepared: nil,
+            published: true, stopped: nil, membership: nil)
+        checkpoint = try PropertyListEncoder().encode(PhoneCheckpoint.replacement(.init(kitText: list.kit.text(),
+            member: phoneID, operation: PropertyListEncoder().encode(restore), membership: log.storedJson(), active: true)))
+    }
+
     func phone() -> RemotePhoneEnrollment {
         RemotePhoneEnrollment(issuer: "https://auth.dev.agora.build", owner: "account-a", station: origin, transport: http,
             identity: identity, read: { [unowned self] in checkpoint }, write: { [unowned self] in checkpoint = $0 },
@@ -216,6 +229,166 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         sent = try await phone.sendMissingManagerHandoffs(current: { true })
         XCTAssertEqual(sent, ["manager-a"])
         XCTAssertEqual(try received(), held)
+    }
+
+    // MARK: The phone's credentials client
+
+    /// A named value as the Credentials page adds it.
+    private func added(_ name: String) -> [String: Any] {
+        ["op": "add", "value": "test-value", "item": ["id": "", "kind": "credential", "name": name, "description": "",
+            "detail": "", "scope": ["scope": "global"], "service": NSNull(), "isDefault": false] as [String: Any]]
+    }
+
+    private func names(_ read: [String: Any]) -> [String] {
+        (read["items"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    }
+
+    /// manager-a's own client on the same Station.
+    @MainActor
+    private func managerA(_ f: RestoredPhoneFixture, _ station: CredMemoryStation) -> RemoteCredentialCustodian {
+        let log = f.list.log, now = f.list.now
+        return RemoteCredentialCustodian(account: "account-a", genesis: log.genesisHash(), signer: "manager-a", keyID: "key-a",
+            station: station, storage: CredMemoryStorage(), membership: { log },
+            signing: CredTestSigner(secret: f.list.manager.key.rawRepresentation, keyID: "key-a"), clock: { now })
+    }
+
+    /// Its changes are signed with its device-list key after one check that shows the change, its keys are kept
+    /// in the phone's protected store, and a change of them goes into the handoff the other manager reads.
+    @MainActor
+    func testAManagerPhoneKeepsCredentialsAndHandsItsKeysOn() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let check = CredOwnerCheck()
+        phone.useCredentials(current: { true }, confirm: { check.ask($0) })
+        let station = CredMemoryStation(log: f.list.log)
+        let custodian = try phone.credentials(station: station)
+        XCTAssertTrue(try phone.credentials() === custodian, "one client for the list")
+
+        let empty = try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.items("credential", in: $0) }
+        XCTAssertEqual(names(empty), [])
+        XCTAssertEqual(check.shown, [], "reading asks nothing")
+
+        let signed = [f.device.crypto.signatures, f.device.crypto.noninteractiveSignatures]
+        try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.save(self.added("TEST_TOKEN"), in: $0) }
+        XCTAssertEqual(check.shown, ["Save TEST_TOKEN in Global. Update the list of names."])
+        XCTAssertGreaterThan(f.device.crypto.signatures, signed[0], "signed with the device-list key")
+        let directory = try XCTUnwrap(station.directoryStatement)
+        XCTAssertEqual([directory.signer, String(directory.counter)], [f.phoneID, "1"])
+        let read = try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.items("credential", in: $0) }
+        XCTAssertEqual(names(read), ["TEST_TOKEN"])
+
+        // The keystore is this account's, list's and device's item in the phone's store.
+        let genesis = f.list.log.genesisHash()
+        XCTAssertNotNil(try RemotePhoneCredentialKeychain(account: "account-a", genesis: genesis, device: f.phoneID).read())
+        XCTAssertNil(try RemotePhoneCredentialKeychain(account: "account-a", genesis: genesis, device: "another-phone").read())
+
+        // The new keys started the handoff round.
+        let held = await custodian.handing()
+        let keys = try XCTUnwrap(held?.keys)
+        XCTAssertEqual(held?.own, true)
+        let managerA = RemoteDevicePublicIdentity(deviceID: "manager-a", authKey: try f.list.manager.publicKey(keyId: "key-a"),
+            encryptionKey: PublicKeyData(alg: .x25519, raw: f.list.managerEnc.publicKey.rawRepresentation))
+        func received() throws -> RemoteCredentialKeySet? {
+            guard let sent = f.station.sent["manager-a"] else { return nil }
+            return try f.list.open(RemoteManagerHandoff(json: sent), identity: managerA, key: f.list.managerEnc).credentials
+        }
+        for _ in 0..<500 where try received() != keys { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(try received(), keys)
+
+        // A declined check signs and saves nothing.
+        check.allow = false
+        do {
+            try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.save(self.added("OTHER_TOKEN"), in: $0) }
+            XCTFail("The owner declined")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(check.shown.count, 2)
+        XCTAssertEqual(station.directoryStatement?.counter, 1)
+    }
+
+    /// Without the app's device check there is no client, and a phone that isn't a manager gets none.
+    @MainActor
+    func testOnlyAManagerPhoneGetsACredentialsClient() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        let station = CredMemoryStation(log: f.list.log)
+        XCTAssertThrowsError(try phone.credentials(station: station))
+        phone.useCredentials(current: { true }, confirm: { _ in true })
+        XCTAssertNoThrow(try phone.credentials(station: station))
+
+        try f.demote()
+        let viewer = f.phone()
+        viewer.useCredentials(current: { true }, confirm: { _ in true })
+        XCTAssertThrowsError(try viewer.credentials(station: station)) {
+            XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .notManager)
+        }
+        let handed = try await viewer.credentialKeys?(f.list.log)
+        XCTAssertNil(handed?.keys, "and hands no keys")
+    }
+
+    /// Another manager wrote the credentials: the phone waits for its keys, reads the newer handoff that carries
+    /// them when the page asks again, and then reads and writes.
+    @MainActor
+    func testAPhoneWaitingForCredentialKeysReadsItsNewerHandoffFirst() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        f.station.handoff = try f.list.seal(keys: [f.key], target: f.phoneID).json()
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let check = CredOwnerCheck()
+        phone.useCredentials(current: { true }, confirm: { check.ask($0) })
+        let station = CredMemoryStation(log: f.list.log)
+        _ = try phone.credentials(station: station)
+
+        // manager-a writes first, with keys this phone doesn't hold.
+        let first = managerA(f, station)
+        try await first.save("TEST_TOKEN", "test-value")
+
+        do {
+            try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.save(self.added("OTHER_TOKEN"), in: $0) }
+            XCTFail("The phone holds no keys yet")
+        } catch {
+            guard case .waitingForKeys? = error as? RemoteCredentialError else { return XCTFail("\(error)") }
+            XCTAssertEqual(RemotePhoneCredentialPage.failure(error).message,
+                "This device is waiting for the credential keys from another manager of this account. Nothing was changed.")
+        }
+        XCTAssertEqual(check.shown, [], "nothing was asked or signed")
+
+        // manager-a's next handoff carries its keys; the phone reads it before it answers "waiting" again.
+        let handing = await first.handing()
+        f.station.handoff = try f.list.seal(keys: [f.key], target: f.phoneID, credentials: XCTUnwrap(handing?.keys)).json()
+        try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.save(self.added("OTHER_TOKEN"), in: $0) }
+        XCTAssertEqual(check.shown.count, 1)
+        let directory = try XCTUnwrap(station.directoryStatement)
+        XCTAssertEqual([directory.signer, String(directory.counter)], [f.phoneID, "2"])
+        let read = try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.items("credential", in: $0) }
+        XCTAssertEqual(names(read).sorted(), ["OTHER_TOKEN", "TEST_TOKEN"])
+    }
+
+    /// The page never takes a first handoff by itself: its signer is the owner's to confirm.
+    @MainActor
+    func testThePageDoesNotAcceptAFirstHandoffForItsCredentialKeys() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        phone.useCredentials(current: { true }, confirm: { _ in true })
+        let station = CredMemoryStation(log: f.list.log)
+        _ = try phone.credentials(station: station)
+        let first = managerA(f, station)
+        try await first.save("TEST_TOKEN", "test-value")
+        let handing = await first.handing()
+        f.station.handoff = try f.list.seal(keys: [f.key], target: f.phoneID, credentials: XCTUnwrap(handing?.keys)).json()
+
+        do {
+            try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.save(self.added("OTHER_TOKEN"), in: $0) }
+            XCTFail("No handoff was accepted")
+        } catch {
+            guard case .waitingForKeys? = error as? RemoteCredentialError else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try phone.handedCredentialKeys(in: f.list.log), [])
+        XCTAssertEqual(station.directoryStatement?.signer, "manager-a")
     }
 
     /// A handoff that parses but carries another handoff's signature: it reads, then fails verification.

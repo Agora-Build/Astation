@@ -11,7 +11,7 @@ import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway;
+import 'open_target_test.dart' show ManagerGateway, launch, tapTab;
 
 const _truck = 'Truck-1a2b3c4d';
 const _genie = 'genie-preview';
@@ -1796,5 +1796,59 @@ void main() {
     expect(_key('scoped-c7'), findsOneWidget);
     await tester.pumpAndSettle();
     await gateway.dispose();
+  });
+
+  group('Account’s Credentials row', () {
+    final row = find.widgetWithText(ListTile, 'Credentials');
+
+    testWidgets('opens Credentials on a manager phone, and Account again', (
+      tester,
+    ) async {
+      final gateway = _gateway();
+      await launch(tester, gateway, null);
+      await tapTab(tester, 'Account');
+      expect(row, findsOneWidget);
+      await _tap(tester, row);
+      expect(row, findsNothing);
+      expect(find.text(ScopedList.allCredentials), findsOneWidget);
+      expect(_key('scoped-c1'), findsOneWidget);
+
+      await _tap(tester, _key('credentials-back'));
+      expect(_key('credentials-back'), findsNothing);
+      expect(row, findsOneWidget);
+
+      // Leaving the tab closes the page.
+      await _tap(tester, row);
+      await tapTab(tester, 'Chats');
+      await tapTab(tester, 'Account');
+      expect(_key('credentials-back'), findsNothing);
+      expect(row, findsOneWidget);
+      await gateway.dispose();
+    });
+
+    testWidgets('isn’t shown on a phone that isn’t a manager', (tester) async {
+      final gateway = _gateway()..managesList = false;
+      await launch(tester, gateway, null);
+      await tapTab(tester, 'Account');
+      expect(find.text('YOUR ACCOUNT'), findsOneWidget);
+      expect(row, findsNothing);
+      await gateway.dispose();
+    });
+
+    testWidgets('a page left open when the phone stops managing says to go '
+        'back', (tester) async {
+      final gateway = _gateway();
+      await launch(tester, gateway, null);
+      await tapTab(tester, 'Account');
+      await _tap(tester, row);
+      gateway
+        ..managesList = false
+        ..emit();
+      await tester.pumpAndSettle();
+      expect(find.text('Go back and open Credentials again.'), findsOneWidget);
+      await _tap(tester, _key('credentials-back'));
+      expect(row, findsNothing);
+      await gateway.dispose();
+    });
   });
 }

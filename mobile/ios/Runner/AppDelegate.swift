@@ -124,8 +124,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
     let station = savedStation(for: environment)
-    do { accountLogin = try MobileAccountLogin(development: environment == "development", station: station) }
-    catch { notice = "Choose a valid registered Station to sign in." }
+    do {
+      let login = try MobileAccountLogin(development: environment == "development", station: station)
+      confirmCredentialChanges(login)
+      accountLogin = login
+    } catch { notice = "Choose a valid registered Station to sign in." }
     uniffiEnsureAtemClientFfiInitialized()
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
@@ -152,6 +155,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       return
     }
     if selected == environment && station == accountLogin?.configuration.resource { reply(nil); return }
+    confirmCredentialChanges(next)
     changingServer = true
     suspendHome()
     enrollment?.accountChanged()
@@ -676,6 +680,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
     await askOwner(reason, current: current) == .allowed
+  }
+
+  /// A change to Atem credentials is signed after the owner's check, which shows what changes.
+  private func confirmCredentialChanges(_ login: MobileAccountLogin) {
+    login.confirmCredentialChange = { [weak self, weak login] summary in
+      guard let self, let login else { return false }
+      let epoch = self.contextID
+      return await self.confirmManagerAction(summary, current: { [weak self, weak login] in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && UIApplication.shared.isProtectedDataAvailable
+      })
+    }
   }
 
   private enum OwnerAnswer { case allowed, denied, unavailable }
@@ -1764,6 +1780,35 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard let id = args["id"] as? String, let request = args["request"] as? String else { failed(.unavailable); return }
         agents.sendWorkRequest(request, id: id) { answer in
           if case .failure(let error) = answer { failed(error) } else { reply(nil) }
+        }
+      }
+    case "scopedItems", "saveScopedItem":
+      guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          // The signer shows its own summary of the change, so the page's `reason` isn't used.
+          let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
+            if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }
+            try await RemotePhoneCredentialPage.save(args["change"], in: store)
+            return nil
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneCredentialPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
     default:
