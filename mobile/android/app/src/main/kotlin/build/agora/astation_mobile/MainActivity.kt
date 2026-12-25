@@ -987,6 +987,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             return withManager(scope, active) { _, identity -> block(identity.keySigner()) }
         }
 
+        override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
+            val active = requireNotNull(account)
+            withManager(scope, active) { manager, _ -> manager.resealProjects(kid) { current(scope, active) } }
+        }
+
         override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)
 
         override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =

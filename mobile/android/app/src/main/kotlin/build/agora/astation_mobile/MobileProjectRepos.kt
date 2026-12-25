@@ -7,6 +7,7 @@ import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.ProjectInfo
 import uniffi.atem_client_ffi.ProjectReposData
 import uniffi.atem_client_ffi.fieldKid
 import uniffi.atem_client_ffi.projectReposAccept
@@ -69,6 +70,15 @@ internal class MobileProjectRepos(
         val document = accepted(project, reposHash, keys, genesis, device) ?: return false
         put(document, reposHash, under, genesis, device, time, sign)
         return true
+    }
+
+    /** [reseal] of every one of [projects] that has a document; throws at the first one the Station doesn't hold or take. */
+    suspend fun resealAll(projects: List<ProjectInfo>, keys: List<AccountKey>, under: AccountKey, genesis: String,
+        device: String, time: () -> Long, sign: (ByteArray) -> ByteArray) {
+        for (project in projects) {
+            val reposHash = project.reposHash ?: continue
+            if (!reseal(project.id, reposHash, keys, under, genesis, device, time(), sign)) throw MobileProjectReposFailure("refused", 404)
+        }
     }
 
     /** The document's bytes, opened and accepted against the hash and the project; null for a `404`. */

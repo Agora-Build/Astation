@@ -1690,6 +1690,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             finally { held.forEach { it.k.fill(0) } }
         }?.also { openedRepos[project to reposHash] = it }
 
+    /** [MobileKeyController.Environment.resealProjects], at the refreshed list. */
+    suspend fun resealProjects(kid: String, current: () -> Boolean) = withList(current) { state, log ->
+        require(keyCurrentKid(log) == kid)
+        val held = heldKeys(state, log)
+        try {
+            val key = held.firstOrNull { it.kid == kid } ?: throw MobileProjectReposFailure("missing_key", kid = kid)
+            projectRepos().resealAll(log.projects(), held, key, log.genesisHash(), identity.deviceId, System::currentTimeMillis,
+                identity::signRowsRequest)
+        } finally { held.forEach { it.k.fill(0) } }
+    }
+
     /** `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. */
     suspend fun accountProjects(current: () -> Boolean): Map<String, Any> =
         MobileProjectsPage.read(withList(current) { state, log -> projectList(state, log) }) { project, reposHash ->

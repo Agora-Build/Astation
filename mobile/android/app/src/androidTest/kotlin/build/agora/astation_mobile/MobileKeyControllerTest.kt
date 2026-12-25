@@ -57,6 +57,9 @@ class MobileKeyControllerTest {
     private val station = FakeStation()
     private val sent = mutableListOf<Triple<String, String, MobileKeyController.Operation>>()
     private var ready = listOf("host-a")
+    /** Each reseal's kid, with the signatures made before it. */
+    private val resealed = mutableListOf<Pair<String, Int>>()
+    private var reseals = true
     private val reached = mutableListOf<String>()
     private val held by lazy { v.keys }
     private val scope = MobileCustody.Scope("owner", v.genesis, "dev-mac", "https://station.invalid")
@@ -83,6 +86,10 @@ class MobileKeyControllerTest {
             override fun readBook(scope: MobileCustody.Scope) = book?.copy()
             override fun writeBook(scope: MobileCustody.Scope, book: MobileKeyBook) { this@MobileKeyControllerTest.book = book.copy() }
             override suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T) = block(signer())
+            override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
+                if (!reseals) throw MobileProjectReposFailure("unavailable")
+                resealed += kid to signatures
+            }
             override fun station(scope: MobileCustody.Scope) = station
             override suspend fun hintKeys(scope: MobileCustody.Scope): AppKeyProvider = hintProvider
             override suspend fun <T> withHintKeys(keys: AppKeyProvider, block: () -> T) = block()
@@ -217,6 +224,33 @@ class MobileKeyControllerTest {
         assertTrue("on kid2 retires kid1 for good", book?.retired?.contains(kid1) == true)
         assertEquals(setOf("host-a"), book?.hostsOn?.keys)
         assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
+    }
+
+    @Test fun noOnIsSignedBeforeTheProjectsReposAreSealedAgain() = runBlocking<Unit> {
+        committedEnabling()
+        assertTrue("an enabling needs none", resealed.isEmpty())
+        val keys = controller(this)
+        reseals = false
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        val signed = signatures
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
+            KeyNeedKind.ON, report("R1"))))
+        assertFalse(lastIsPut)
+        assertEquals("no on was signed", signed, signatures)
+        assertEquals(1, station.stored.size)
+
+        // Asked again after a minute, with the Station back.
+        reseals = true
+        wall += MobileKeyController.RETRY_DELAY
+        sent.clear()
+        keys.poll(emptyList())
+        settle { lastGet != null }
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
+            KeyNeedKind.ON, report("R1"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
+        assertEquals("sealed again before the on was signed", listOf(kid2 to signed), resealed)
     }
 
     @Test fun aReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() = runBlocking<Unit> {
