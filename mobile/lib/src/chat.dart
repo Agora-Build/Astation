@@ -957,7 +957,7 @@ class TaskTile extends StatelessWidget {
     final color = switch (task.state) {
       'submitting' || 'submitted' || 'running' => AppColors.live,
       'completed' => AppColors.deep,
-      'failed' || 'outcome_unknown' => AppColors.amber,
+      'failed' => AppColors.amber,
       _ => AppColors.muted,
     };
     final reply = task.reply;

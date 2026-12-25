@@ -116,10 +116,6 @@ public final class RemoteRecoveryStore {
         try self.init(notificationAccountID: pushAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "push-hints")
     }
 
-    public convenience init(outcomeAccountID: String, genesisHash: String, deviceID: String) throws {
-        try self.init(notificationAccountID: outcomeAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "outcome-reminders")
-    }
-
     public convenience init(controlReminderAccountID: String, genesisHash: String, deviceID: String) throws {
         try self.init(notificationAccountID: controlReminderAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "control-reminders")
     }
