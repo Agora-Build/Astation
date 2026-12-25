@@ -36,7 +36,6 @@ final class IntegrationApprovalViewController: NSViewController {
     private var coordinator: AstationRecoveryCoordinator?
     private var log: MembershipLog?
     private var approval: RemoteServiceApproval?
-    private var enrollmentParticipants: Result<AstationRecoveryCoordinator.EnrollmentParticipants, Error>?
     private var approvedScope: ApprovedScope?
     private var task: Task<Void, Never>?
     private var revocationRefresh: Task<Void, Never>?
@@ -217,15 +216,6 @@ final class IntegrationApprovalViewController: NSViewController {
             approveButton.title = "Approve on This Mac…"
         }
         approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
-        if !busy, approval != nil, approvalProgress == .needsSignature,
-           case .failure(let error) = enrollmentParticipants {
-            approveButton.isEnabled = false
-            if error as? RemoteRecoveryError == .requiresReview || error as? RemoteVerifierGateError == .invalidRoster {
-                status.stringValue = "This request can't be approved until Astation has checked your account's devices and Station servers."
-            } else {
-                status.stringValue = error.localizedDescription
-            }
-        }
         reviewAgainButton.isHidden = approval == nil
         reviewAgainButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
         sessions.isEnabled = canSelectHosts && hasSelectedHost; projects.isEnabled = sessions.isEnabled
@@ -523,14 +513,11 @@ final class IntegrationApprovalViewController: NSViewController {
                 let context = try? hub.verifierContext(for: coordinator)
                 let active = { [weak self] in self?.contextCurrent?() == true && !Task.isCancelled }
                 let hub = self.hub
-                let result = try await hub.withListedHostChannels(for: coordinator) { reach in
-                    if !review.requiredHostFeatures.isEmpty, context != nil, let log = try? coordinator.committedHostSenderMembership() {
-                        try await reach(log, { context?() == true && active() })
-                    }
-                    return try await coordinator.approveReviewedService(approval, portal: portal,
-                        participants: try? self.enrollmentParticipants?.get(), validateScope: { log in try hub.validateServiceHosts(review, log: log) },
-                        channels: hub.verifierHostChannels(_:requirement:), transport: { try hub.verifierTransport(for: $0, current: $1) },
-                        verifierCurrent: { context?() == true }, current: active)
+                let result = try await hub.withListedHostChannels(for: coordinator, current: active) { reach in
+                    try await coordinator.approveService(approval, portal: portal, checkHosts: { log in
+                        guard context?() == true else { throw AccountLoginError.changed }
+                        try hub.validateServiceHosts(review, log: log)
+                    }, reach: reach, current: active)
                 }
                 guard epoch == generation, let current = contextCurrent, current() else { return }
                 self.approval = nil; reviewText.stringValue = ""
@@ -719,18 +706,6 @@ final class IntegrationApprovalViewController: NSViewController {
             let prior = Date(timeIntervalSince1970: Double(previous) / 1_000)
             reviewText.stringValue = "Renew service access. Previous expiration " + prior.formatted() + ".\n\n" + reviewText.stringValue
         }
-        enrollmentParticipants = nil
-        if !value.requiredHostFeatures.isEmpty {
-            do {
-                guard let coordinator, let log else { throw RemoteVerifierGateError.staleMembership }
-                let participants = try coordinator.enrollmentParticipants(for: approval, log: log)
-                enrollmentParticipants = .success(participants)
-                reviewText.stringValue += "\n\nConfirm these are all the Stations and verifier processes for this account. Include offline devices.\n"
-                    + participants.rows.joined(separator: "\n")
-            } catch {
-                enrollmentParticipants = .failure(error)
-            }
-        }
     }
 
     struct ApprovedScope: Equatable {
@@ -779,33 +754,10 @@ final class IntegrationApprovalViewController: NSViewController {
             status.stringValue = "Authorization needs to be renewed. Click Load Requests to sign in and refresh integration access."
             render(); return
         }
-        status.stringValue = Self.approvalFailureMessage(error, records: records, log: log,
-            renewing: approval?.previousExpiry != nil && approval?.restrictedSessions == nil ? approval?.integrationID : nil)
+        status.stringValue = hub.named(error).localizedDescription
         render()
     }
 
-    /// The Agora.Build record behind a service on the device list, matched by its key.
-    static func listedServiceRecord(_ id: String, records: [PortalIntegrationRecord], log: MembershipLog?) -> PortalIntegrationRecord? {
-        guard let member = log?.member(deviceId: id),
-              let fingerprint = try? RemoteServiceKeyFingerprint.compute(member.authKey) else { return nil }
-        return records.first { "svc-" + $0.id == id && $0.r9Svc == fingerprint }
-    }
-
-    static func approvalFailureMessage(_ error: Error, records: [PortalIntegrationRecord], log: MembershipLog?,
-                                      renewing integrationID: String? = nil) -> String {
-        guard let gateError = error as? RemoteVerifierGateError, case .expiredEnrolledService(let id) = gateError,
-              let record = listedServiceRecord(id, records: records, log: log) else {
-            return error.localizedDescription
-        }
-        if integrationID == record.id {
-            return "Renewal is waiting for fresh verifier evidence for “\(record.name)”. Its earlier signed grant has expired."
-        }
-        var message = "“\(record.name)” has expired and is still on the account device list. "
-        if !["revoking", "revoked"].contains(record.state) {
-            message += "To retire it, revoke that integration in Agora.Build. "
-        }
-        return message + "Choose Review Changed Request to leave this draft, then select “\(record.name)” and choose Remove Revoked Access."
-    }
     private func selectedRenewalAvailable() -> Bool {
         guard records.indices.contains(picker.indexOfSelectedItem), let log else { return false }
         return (try? records[picker.indexOfSelectedItem].extendsSignedService(in: log,

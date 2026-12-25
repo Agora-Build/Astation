@@ -10,6 +10,9 @@ final class AstationChannelSigner {
 
     private let routine: RemoteRoutineChannelSigner
     private let foreground: () -> Bool
+    private final class Prompt { var change: (() async -> Bool)? }
+    /// The owner prompt of a change that connects as part of itself, in place of this signer's own.
+    private let prompt = Prompt()
     private var generation = UUID()
     private var activationWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -20,6 +23,7 @@ final class AstationChannelSigner {
         let expected = try identity.remotePublicKeys().signing
         let foreground = active ?? { NSApplication.shared.isActive }
         self.foreground = foreground
+        let prompt = self.prompt
         weak var authenticationWindow: NSWindow?
         var hadAuthenticationWindow = false
         let authenticate = confirm ?? {
@@ -46,7 +50,7 @@ final class AstationChannelSigner {
                 authenticationWindow = Self.presentationWindow(keyWindow: NSApp?.keyWindow, mainWindow: NSApp?.mainWindow)
                 hadAuthenticationWindow = authenticationWindow != nil
                 Log.info("[R9] Requesting owner authentication; foreground=\(foreground())")
-                let approved = await authenticate()
+                let approved = await (prompt.change ?? authenticate)()
                 Log.info("[R9] Owner authentication returned; approved=\(approved), foreground=\(foreground())")
                 return approved
             }, sign: { request in try identity.signChannel(request, keyID: keyID, expectedPublicKey: expected) })
@@ -70,7 +74,8 @@ final class AstationChannelSigner {
         try await routine.sign(request, isCurrent: isCurrent)
     }
 
-    func prepare(isCurrent: () -> Bool, stageChanged: (PreparationStage) -> Void = { _ in }) async throws {
+    func prepare(isCurrent: () -> Bool, confirm: (() async -> Bool)? = nil,
+                 stageChanged: (PreparationStage) -> Void = { _ in }) async throws {
         let expectedGeneration = generation
         if !foreground() {
             stageChanged(.waitingForForeground)
@@ -78,6 +83,8 @@ final class AstationChannelSigner {
             try await waitForActivation(generation: expectedGeneration, isCurrent: isCurrent)
         }
         stageChanged(.confirmingOwner)
+        if let confirm { prompt.change = confirm }
+        defer { if confirm != nil { prompt.change = nil } }
         try await routine.prepare(isCurrent: isCurrent)
     }
 

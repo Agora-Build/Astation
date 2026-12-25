@@ -88,7 +88,7 @@ final class FreshStartTests: XCTestCase {
             relayURL: "https://station.example",
             store: MemoryCheckpoint(item("build.agora.astation.recovery-v2", "account:account-a")), transport: NoStation(),
             dataKeys: NoDataKeys(), allowNewDataKey: { false }, confirmOwner: { _ in false },
-            confirmReplacement: { _ in false }, saveKit: { _ in false })
+            confirmReplacement: { _ in false }, saveKit: { _ in false }, deviceCheck: memoryDeviceCheck)
     }
 
     private func write(_ name: String) throws {

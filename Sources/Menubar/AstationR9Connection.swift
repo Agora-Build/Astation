@@ -46,7 +46,6 @@ final class AstationR9Connection {
     /// The host's messages and tasks, from its welcome until the channel closes.
     private(set) var items: RemoteHostItems?
     private let activityChanged: (AtemClient.ActivityEntry) -> Void
-    private let verifierGate: RemoteVerifierSigningGate?
 
     deinit { preparation?.cancel() }
 
@@ -63,7 +62,6 @@ final class AstationR9Connection {
          keyEvent: @escaping (KeyEvent) -> Void = { _ in },
          credChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
-         verifierGate: RemoteVerifierSigningGate? = nil,
          transport: RemoteChannelTransport? = nil,
          generation: UUID = UUID()) {
         self.context = context
@@ -80,7 +78,6 @@ final class AstationR9Connection {
         self.keyEvent = keyEvent
         self.credChanged = credChanged
         self.activityChanged = activityChanged
-        self.verifierGate = verifierGate
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
         })
@@ -91,7 +88,9 @@ final class AstationR9Connection {
             }
     }
 
-    func start(identity: ClientIdentity, log: MembershipLog, signer: AstationChannelSigner) throws {
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
+    func start(identity: ClientIdentity, log: MembershipLog, signer: AstationChannelSigner,
+               deviceCheck: RemoteDeviceCheck? = nil) throws {
         guard preparation == nil, channel == nil, !closed, current() else { throw RemoteChannelError.staleLink }
         membershipHead = log.head()
         membershipLog = log.snapshot()
@@ -108,7 +107,7 @@ final class AstationR9Connection {
                 guard !closed, current() else { return }
                 Log.info("[R9] Opening encrypted channel to \(context.device) with membership seq \(log.head().seq)")
                 channel = try router.open(hostID: context.device, identity: identity, log: log,
-                    verifierGate: verifierGate,
+                    deviceCheck: deviceCheck,
                     sign: { [weak self] request in
                         try await signer.sign(request, isCurrent: { self?.current() == true && self?.closed == false })
                     }, observe: { [weak self] event in self?.observe(event) })
@@ -126,11 +125,6 @@ final class AstationR9Connection {
     func receive(_ bytes: Data) {
         guard !closed, current() else { return }
         router.receive(bytes, generation: generation)
-    }
-
-    func hasLiveVerifierReport(in gate: RemoteVerifierSigningGate, requirement: VerifierRequirement?) -> Bool {
-        guard isCurrent, let membershipLog, (try? gate.requireMembership(membershipLog)) != nil else { return false }
-        return channel?.hasLiveVerifierReport(hostID: context.device, in: gate, requirement: requirement) == true
     }
 
     func matchesOutcomeNotification(_ notification: OutcomePushHint) -> Bool {

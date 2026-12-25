@@ -21,8 +21,8 @@ final class ProjectListFixture {
     var signedOut = false
     /// Hosts with a verified link to this Mac.
     var linked: Set<String> = ["genie", "truck"]
-    /// What the signer answers in place of signing a host's key, or the project.
-    var keyRefusal: Error?, projectRefusal: Error?
+    /// What the signer answers in place of signing, or once it signed the hosts' keys.
+    var refusal: Error?, projectRefusal: Error?
     /// Whether the credentials follow the entries after the list that ends at this seq.
     var credentialsFollow: (UInt64) -> Bool = { _ in true }
     /// What a save did, in order.
@@ -100,18 +100,15 @@ final class ProjectListFixture {
                 guard linked.contains(host) else { throw AccountProjectsError.hostNotConnected(host) }
                 return try key(host)
             },
-            sign: { [unowned self] change, head, reason in
+            sign: { [unowned self] change, keys, head, reason in
                 guard head == log.head() else { throw StaleRevision() }
-                switch change {
-                case .enrollKey(let host, _):
-                    events.append("sign \(host)’s key at \(head.seq): \(reason)")
-                    if let keyRefusal { throw keyRefusal }
-                case .project:
-                    events.append("sign the project at \(head.seq): \(reason)")
-                    if let projectRefusal { throw projectRefusal }
-                }
-                try append(change.action(log: log, signedAt: now.wallMs))
-                return log.snapshot()
+                events.append("sign \((keys.map { $0.hostID + "’s key" } + ["the project"]).joined(separator: ", ")) at \(head.seq): \(reason)")
+                if let refusal { throw refusal }
+                for key in keys { try append(key.initialAction(in: log, signedAt: now.wallMs)) }
+                if let projectRefusal { throw projectRefusal }
+                let before = log.snapshot()
+                try append(change.action(in: log, signedAt: now.wallMs))
+                return before
             },
             followed: { [unowned self] in
                 events.append("credentials follow")
@@ -164,7 +161,7 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(list.events, [])
     }
 
-    func testASaveSignsEachMissingKeyThenTheProjectAndTheOwnerConfirmsItsReasonForEach() async throws {
+    func testASaveSignsEachMissingKeyWithTheProjectUnderItsReason() async throws {
         let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
         await projects.refresh()
         let (builders, reason) = try created("Builders", hosts: ["truck", "genie"], repos: [astation], messaging: true)
@@ -175,9 +172,7 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(list.events, [
             "save repos \(astation)",
             "ask genie for its key at \(seq)", "ask truck for its key at \(seq)",
-            "sign genie’s key at \(seq): \(reason)", "credentials follow",
-            "sign truck’s key at \(seq + 1): \(reason)", "credentials follow",
-            "sign the project at \(seq + 2): \(reason)", "credentials follow"])
+            "sign genie’s key, truck’s key, the project at \(seq): \(reason)", "credentials follow"])
         let saved = try XCTUnwrap(list.log.project(projectId: builders.id))
         XCTAssertEqual(saved.hosts, ["genie", "truck"], "sorted, as the entry signs them")
         XCTAssertTrue(saved.messaging)
@@ -321,16 +316,17 @@ final class AccountProjectsTests: XCTestCase {
         let (builders, reason) = try created("Builders", hosts: ["genie", "truck"], messaging: true)
         let seq = list.log.head().seq
 
-        // The device check refuses the project once both keys are signed.
-        list.projectRefusal = RemoteVerifierGateError.invalidRoster
+        // The Station stops answering once both keys are signed.
+        list.projectRefusal = RemoteDeviceCheck.Blocker.station
         do {
             try await projects.saving.set(builders, reason)
-            XCTFail("saved a project its device check refused")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .invalidRoster) }
+            XCTFail("saved a project that wasn't signed")
+        } catch { XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .station) }
         XCTAssertEqual(list.log.head().seq, seq + 2)
         XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
         XCTAssertEqual(projects.projects, [])
-        XCTAssertEqual(list.events.last, "sign the project at \(seq + 2): \(reason)", "the credentials have no project to follow")
+        XCTAssertEqual(list.events.last, "sign genie’s key, truck’s key, the project at \(seq): \(reason)",
+            "the credentials have no project to follow")
 
         // The next try isn't stale, and asks for no key again.
         list.projectRefusal = nil
@@ -371,12 +367,12 @@ final class AccountProjectsTests: XCTestCase {
         await projects.refresh()
         let (builders, reason) = try created("Builders", hosts: ["genie", "truck"], messaging: true)
         let seq = list.log.head().seq
-        list.keyRefusal = CancellationError()
+        list.refusal = CancellationError()
         do {
             try await projects.saving.set(builders, reason)
             XCTFail("saved without the owner")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
-        XCTAssertEqual(list.events.suffix(1), ["sign genie’s key at \(seq): \(reason)"])
+        XCTAssertEqual(list.events.suffix(1), ["sign genie’s key, truck’s key, the project at \(seq): \(reason)"])
         XCTAssertEqual(list.log.head().seq, seq)
     }
 

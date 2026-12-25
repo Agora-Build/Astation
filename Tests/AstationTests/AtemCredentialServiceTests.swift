@@ -204,6 +204,42 @@ final class AtemCredentialServiceTests: XCTestCase {
         }
     }
 
+    /// What the credentials do about an entry the owner just confirmed is under that answer. Without one they ask once.
+    @MainActor func testTheCredentialsThatFollowAnEntryAreSignedUnderItsConfirmation() async throws {
+        let list = try ProjectListFixture(), service = try service(), log = try vectorLog()
+        let (identity, _, publicKey) = try identity()
+        let request = try directoryRequest(log).signRequest()
+        var asked: [String] = []
+        let signer = AtemCredentialSigner(identity: identity, keyID: "mgr-1", publicKey: publicKey) { reason, reply in
+            asked.append(reason)
+            reply(true)
+            return {}
+        }
+        /// The new keys, and then the grants they call for, as `listChanged` signs them.
+        func follow(confirmedAt: UInt64?) async -> [String] {
+            asked = []
+            service.follow(list.log.snapshot(), confirmedAt: confirmedAt) { _ in
+                for title in ["New keys.", "Grants."] {
+                    _ = try await signer.sign([request], summary: RemoteCredentialSummary(title: title, details: []))
+                }
+            }
+            let followed = await service.followed(since: list.log.snapshot())
+            XCTAssertTrue(followed)
+            return asked
+        }
+        let now = AstationRecoveryCoordinator.clock().monoMs
+        var prompts = await follow(confirmedAt: now)
+        XCTAssertEqual(prompts, [], "the entry's own confirmation covers both")
+        prompts = await follow(confirmedAt: now - 25_000)
+        XCTAssertEqual(prompts, ["sign this change to Atem credentials: New keys."], "an old answer is asked for again, once")
+        prompts = await follow(confirmedAt: nil)
+        XCTAssertEqual(prompts, ["sign this change to Atem credentials: New keys."])
+        // A change the owner makes on a page asks for itself.
+        asked = []
+        for _ in 0..<2 { _ = try await signer.sign([request], summary: RemoteCredentialSummary(title: "Add TOKEN.", details: [])) }
+        XCTAssertEqual(asked.count, 2)
+    }
+
     func testARoutineCommitIsSignedWithNoConfirmationAndAFreshOneNeverIs() async throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

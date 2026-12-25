@@ -90,6 +90,9 @@ final class AtemHostCeremonyStore {
 /// Signs each write's statements: after one Touch ID or login-password confirmation that names the
 /// change, or with none for a commit the shared core calls routine.
 final class AtemCredentialSigner: RemoteCredentialSigning, @unchecked Sendable {
+    /// Set while the credentials follow a device-list entry: the answer it was signed under covers them too.
+    @TaskLocal static var entry: OwnerConfirmation?
+
     private let identity: AtemE2EIdentity
     private let keyID: String
     private let publicKey: Data
@@ -104,10 +107,14 @@ final class AtemCredentialSigner: RemoteCredentialSigning, @unchecked Sendable {
 
     func sign(_ requests: [SignRequest], summary: RemoteCredentialSummary) async throws -> [Data] {
         let reason = "sign this change to Atem credentials: " + summary.text
-        let approved = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            DispatchQueue.main.async { _ = self.authenticate(reason) { done.resume(returning: $0) } }
+        var owner = Self.entry
+        if owner == nil { owner = await OwnerConfirmation() }
+        let confirmedAt = await owner?.answer {
+            await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+                DispatchQueue.main.async { _ = self.authenticate(reason) { done.resume(returning: $0) } }
+            }
         }
-        guard approved else { throw RemoteCredentialError.cancelled }
+        guard confirmedAt != nil else { throw RemoteCredentialError.cancelled }
         return try requests.map { try identity.signCredentialStatement($0, keyID: keyID, expectedPublicKey: publicKey) }
     }
 
@@ -253,32 +260,35 @@ final class AtemCredentialService {
         return CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: projects)
     }
 
-    /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac.
+    /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac. Not a
+    /// `k_backup`, which a rotation by rule signs with nobody asked and which changes no host's keys.
     nonisolated static func signedHere(_ log: MembershipLog, manager: String) -> Bool {
         guard let entry = log.entries().last, let body = try? signedObjectInfo(json: entry).bodyJcs,
               let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return false }
-        return fields["signer"] as? String == manager
+        return fields["signer"] as? String == manager && fields["action"] as? String != "k_backup"
     }
 
     /// Gives the credentials client one device-list entry this Mac applied, in the order they were applied: a
     /// host that left gets no further key, and a grant that is due is sent. For an entry the owner confirmed on
-    /// this Mac it may ask them again. One signed on another device is applied with nobody asked: what needs the
-    /// owner is left out.
-    func listEntryApplied(before: MembershipLog, after: MembershipLog) {
+    /// this Mac that is under the same answer, and asks them again once it is old. One signed on another device is
+    /// applied with nobody asked: what needs the owner is left out.
+    func listEntryApplied(before: MembershipLog, after: MembershipLog, confirmedAt: UInt64? = nil) {
         guard let (context, custodian) = try? client(), context.account == after.accountId(),
               context.genesis == after.genesisHash() else { return }
-        follow(after) { try await custodian.listChanged(before: before, after: after, routineOnly: $0) }
+        follow(after, confirmedAt: confirmedAt) { try await custodian.listChanged(before: before, after: after, routineOnly: $0) }
     }
 
     /// Runs `change`, the credentials change of the entry `list` ends with, after the ones before it. `quiet`: nobody
-    /// is asked.
-    func follow(_ list: MembershipLog, change: @escaping @MainActor (_ quiet: Bool) async throws -> Void) {
+    /// is asked. `confirmedAt`: the owner's answer the entry was signed under.
+    func follow(_ list: MembershipLog, confirmedAt: UInt64? = nil, change: @escaping @MainActor (_ quiet: Bool) async throws -> Void) {
         let quiet = !Self.signedHere(list, manager: managerID)
         let entry = (genesis: list.genesisHash(), seq: list.head().seq)
         let earlier = listWork
         listWork = Task { @MainActor in
             await earlier?.value
-            do { try await change(quiet) } catch where quiet {
+            do {
+                try await AtemCredentialSigner.$entry.withValue(OwnerConfirmation(at: confirmedAt)) { try await change(quiet) }
+            } catch where quiet {
                 Log.info("[Credentials] A device-list change signed on another device wasn't applied to the credentials here: \(error.localizedDescription)")
             } catch {
                 missed = entry

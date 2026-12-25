@@ -70,7 +70,7 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var agoraConnection: PortalAgoraConnection?
     private var projectLoadTask: Task<Void, Never>?
     @Published private var accountGeneration = UUID() {
-        didSet { verifierReportTasks.values.forEach { $0.cancel() } }
+        didSet { verifierReportTask?.cancel(); deviceRound?.cancel() }
     }
     var integrationAccountGeneration: UUID { accountGeneration }
     var integrationAccountChanges: AnyPublisher<Void, Never> {
@@ -396,7 +396,10 @@ class AstationHubManager: ObservableObject {
     }
 
     private var verifierReportTimer: Timer?
-    private var verifierReportTasks: [String: Task<Void, Never>] = [:]
+    private var verifierReportTask: Task<Void, Never>?
+    /// The device check's background round. One is due at start, on becoming active and after each list change.
+    private var deviceRound: Task<Void, Never>?
+    private var deviceRoundDue = false
     private var verifierWakeGeneration = UUID()
     @MainActor private var approvalPushHints: RemotePushHints?
     @MainActor private var approvalPushScope: String?
@@ -432,10 +435,12 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func updateVerifierPolling() {
-        verifierReportTasks.values.forEach { $0.cancel() }
+        verifierReportTask?.cancel()
+        deviceRound?.cancel()
+        deviceRoundDue = true
         verifierReportTimer?.invalidate()
         verifierReportTimer = nil
-        guard accountRecovery?.localVerifierOrigins.isEmpty == false else { return }
+        guard accountRecovery?.answersDeviceChecks == true else { return }
         let tick: @MainActor @Sendable () -> Void = { [weak self] in self?.pollLocalVerifier() }
         verifierReportTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
             MainActor.assumeIsolated { tick() }
@@ -457,25 +462,11 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    @MainActor func hostsWithLiveVerifierReports(in gate: RemoteVerifierSigningGate) -> Set<String> {
-        Set(verifierHostChannels(gate, requirement: nil).keys)
-    }
-
     /// This host's verified link at `head` that can answer a messaging key request.
     @MainActor func messagingLink(for hostID: String, head: LogHead) -> AstationR9Connection? {
         r9Connections.values.first {
             $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head &&
                 $0.advertisesHostMessaging == true
-        }
-    }
-
-    @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
-                                         requirement: VerifierRequirement?) -> [String: Set<UUID>] {
-        let current = (Array(r9Connections.values) + stationHostChannels.connections)
-            .filter { $0.isCurrent && $0.context.account == e2eDataAccount }
-        return Dictionary(grouping: current, by: { $0.context.device }).compactMapValues { channels in
-            guard channels.allSatisfy({ $0.hasLiveVerifierReport(in: gate, requirement: requirement) }) else { return nil }
-            return Set(channels.map(\.generation))
         }
     }
 
@@ -494,65 +485,56 @@ class AstationHubManager: ObservableObject {
         })
     }
 
-    /// Runs `body` with a collector that first reaches, through Station, listed hosts this Mac holds no
-    /// channel to. Those channels close when `body` returns.
-    @MainActor func withHostMembershipCollector<T>(for coordinator: AstationRecoveryCoordinator,
-        current: @escaping () -> Bool,
-        _ body: (@escaping AstationRecoveryCoordinator.CollectMembershipCheck) async throws -> T) async throws -> T {
-        try await withListedHostChannels(for: coordinator) { reach in
-            try await body { [weak self] request, log in
-                guard let self else { throw AccountLoginError.changed }
-                let collect = try self.hostMembershipCollector(for: coordinator, current: current)
-                try await reach(log, current)
-                return try await collect(request, log)
-            }
-        }
-    }
-
-    /// Runs `body` with `reach`, which opens r9 channels through Station to the hosts on a signed list
+    /// Runs `body` with `reach`, which opens r9 channels through Station to the given hosts of a signed list
     /// that this Mac holds no channel to and waits for their welcomes. They close when `body` returns.
-    @MainActor func withListedHostChannels<T>(for coordinator: AstationRecoveryCoordinator,
-        _ body: (_ reach: @escaping (MembershipLog, @escaping () -> Bool) async throws -> Void) async throws -> T
+    /// `confirm` asks the owner in place of the channel signer's own prompt.
+    @MainActor func withListedHostChannels<T>(for coordinator: AstationRecoveryCoordinator, current: @escaping () -> Bool,
+        confirm: (() async -> Bool)? = nil, _ body: (_ reach: @escaping AstationRecoveryCoordinator.ReachHosts) async throws -> T
     ) async throws -> T {
         stationHostChannels.retain()
         defer { stationHostChannels.release() }
-        return try await body { [weak self] log, current in
+        return try await body { [weak self] hosts, log in
             guard let self else { throw AccountLoginError.changed }
             let live = try self.verifierContext(for: coordinator)
             let account = self.e2eDataAccount
             let linked = Set(self.r9Connections.values.filter { $0.isCurrent && $0.context.account == account }
                 .map(\.context.device))
-            try await self.stationHostChannels.open(log, account: account, linked: linked, live: live, current: current)
+            try await self.stationHostChannels.open(hosts, in: log, account: account, linked: linked,
+                deviceCheck: coordinator.deviceCheck(for: log), confirm: confirm, live: live, current: current)
         }
     }
 
-    @MainActor private func hostMembershipCollector(for coordinator: AstationRecoveryCoordinator,
-        current: @escaping () -> Bool) throws -> AstationRecoveryCoordinator.CollectMembershipCheck {
-        let context = try verifierContext(for: coordinator)
-        let active: @MainActor @Sendable () -> Bool = { context() && current() && !Task.isCancelled }
-        let portal = try controlPortal()
-        return { [weak self] request, log in
-            guard let self, active() else { throw AccountLoginError.changed }
-            return try await coordinator.hostMembershipVerifier(request: request, log: log, portal: portal,
-                current: active, channels: self.verifierHostChannels(_:requirement:),
-                transport: self.verifierTransport(for:current:))
+    /// The device check's sentence with the host's or device's name, and any other error as it is.
+    @MainActor func named(_ error: Error) -> Error {
+        guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
+        return blocker.named { id in
+            HostDisplayName.read(supportedAtemClients.first { $0.atemId == id }?.displayName ?? stationHostName(id))
+                ?? accountDeviceName(id)
         }
     }
 
     @MainActor private func pollLocalVerifier() {
         guard let coordinator = accountRecovery,
               let current = try? verifierContext(for: coordinator) else { return }
-        for origin in coordinator.localVerifierOrigins where verifierReportTasks[origin] == nil {
-            verifierReportTasks[origin] = Task { [weak self] in
-                defer { self?.verifierReportTasks[origin] = nil }
-                // A slow Station must not hold up another slot's short-lived challenge.
-                try? await coordinator.answerVerifierChallenges(at: origin, current: current) { active in
+        if verifierReportTask == nil {
+            verifierReportTask = Task { [weak self] in
+                defer { self?.verifierReportTask = nil }
+                try? await coordinator.answerDeviceChecks(current: current) { active in
                     guard let self else { throw AccountLoginError.changed }
-                    return try self.verifierTransport(for: origin, current: active)
+                    return try self.verifierTransport(current: active)
                 }
             }
         }
+        if deviceRoundDue, deviceRound == nil {
+            deviceRoundDue = false
+            deviceRound = Task { [weak self] in
+                defer { self?.deviceRound = nil }
+                try? await coordinator.askSilentDevices(current: current)
+            }
+        }
     }
+
+    @objc private func appDidBecomeActive() { deviceRoundDue = true }
 
     @MainActor private func refreshBackgroundControlReviews() {
         guard !systemIsSleeping, let owner = signedInAccount, !accountSignInRequired else { return }
@@ -1135,10 +1117,10 @@ class AstationHubManager: ObservableObject {
                     return try await authorization.accessToken(relayURL: origin)
                 })
             })
-        coordinator.onListEntry = { [weak self, weak coordinator] before, after in
+        coordinator.onListEntry = { [weak self, weak coordinator] before, after, confirmedAt in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
-            self.atemCredentials.listEntryApplied(before: before, after: after)
+            self.atemCredentials.listEntryApplied(before: before, after: after, confirmedAt: confirmedAt)
         }
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,
@@ -1166,10 +1148,6 @@ class AstationHubManager: ObservableObject {
             guard let self, let coordinator, self.accountRecovery === coordinator, self.e2eDataAccount == account,
                   self.stationRelayUrl == targetRelay else { return nil }
             return await self.atemCredentials.keysToHand(at: log)
-        }
-        coordinator.onLocalVerifierSlotChange = { [weak self, weak coordinator] in
-            guard let self, let coordinator, self.accountRecovery === coordinator else { return }
-            self.updateVerifierPolling()
         }
         accountRecovery = coordinator
         // Set once this coordinator is in place, since dropping a pin refreshes trust, which reads it.
@@ -1474,6 +1452,8 @@ class AstationHubManager: ObservableObject {
         )
         NotificationCenter.default.addObserver(self, selector: #selector(stationServerChanged),
             name: .serverInfoChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+            name: NSApplication.didBecomeActiveNotification, object: nil)
         workspaceNotifications.addObserver(self, selector: #selector(systemWillSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
         workspaceNotifications.addObserver(self, selector: #selector(systemDidWake),
@@ -1508,7 +1488,8 @@ class AstationHubManager: ObservableObject {
         sessionExpiryTimer?.invalidate()
         controlReviewTimer?.invalidate()
         verifierReportTimer?.invalidate()
-        verifierReportTasks.values.forEach { $0.cancel() }
+        verifierReportTask?.cancel()
+        deviceRound?.cancel()
         identityRelayPathMonitor?.cancel()
         identityRelayTask?.cancel(with: .goingAway, reason: nil)
         if let core = coreHandle {
@@ -2961,7 +2942,8 @@ class AstationHubManager: ObservableObject {
             r9Connections[context.route.clientId] = link
             nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context)
             try link.start(identity: ClientIdentity(kind: .native, deviceId: AstationIdentity.shared.id,
-                keyId: AstationIdentity.shared.id, grantJson: nil), log: log, signer: signer)
+                keyId: AstationIdentity.shared.id, grantJson: nil), log: log, signer: signer,
+                deviceCheck: accountRecovery.flatMap { $0.accountID == context.account ? $0.deviceCheck(for: log) : nil })
         } catch {
             nativeSessionClients[context.route.clientId]?.channelFailed(
                 "r9 account membership is unavailable. Complete recovery setup and verify this Atem with an r9 build.")
@@ -3435,7 +3417,8 @@ class AstationHubManager: ObservableObject {
         guard !systemIsSleeping else { return }
         systemIsSleeping = true
         verifierWakeGeneration = UUID()
-        verifierReportTasks.values.forEach { $0.cancel() }
+        verifierReportTask?.cancel()
+        deviceRound?.cancel()
         MainActor.assumeIsolated {
             atemCustody.stopPolling()
             closeStationChannels()
