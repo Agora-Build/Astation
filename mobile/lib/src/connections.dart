@@ -301,8 +301,9 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   for (final pill in ConnectionRules.pills(
                     item,
                     loaded.projects,
+                    hosts,
                   ))
-                    AccountPill(pill, plain: !item.isDefault),
+                    AccountPill(pill, plain: pill != 'Default'),
                 ],
                 sub: ConnectionRules.summary(item, loaded.projects, hosts),
                 wrap: true,

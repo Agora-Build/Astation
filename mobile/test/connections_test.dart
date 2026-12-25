@@ -525,18 +525,22 @@ void main() {
 
   group('the page’s rules', () {
     test('a row says where it is the default', () {
-      expect(ConnectionRules.pills(_dev, _projects), ['Default']);
-      expect(ConnectionRules.pills(_playground, _projects), [
+      expect(ConnectionRules.pills(_dev, _projects, _hosts), ['Default']);
+      expect(ConnectionRules.pills(_playground, _projects, _hosts), [
         'Default in Astation app',
       ]);
       // A deleted project isn't named.
-      expect(ConnectionRules.pills(_playground, const [_truckGenie]), isEmpty);
-      expect(ConnectionRules.pills(_production, _projects), isEmpty);
+      expect(
+        ConnectionRules.pills(_playground, const [_truckGenie], _hosts),
+        isEmpty,
+      );
+      expect(ConnectionRules.pills(_production, _projects, _hosts), isEmpty);
       // The default everywhere says only that.
       expect(
         ConnectionRules.pills(
           _dev.copyWith(defaultIn: const ['p2']),
           _projects,
+          _hosts,
         ),
         ['Default'],
       );
@@ -553,6 +557,31 @@ void main() {
         ConnectionRules.defaultLine(_production, _projects),
         'Agents have to ask for it by name',
       );
+    });
+
+    test('a row says which hosts set it as their own default', () {
+      const connection = AccountConnection(
+        id: 'agora',
+        source: 'Agora Console',
+        service: 'Agora',
+        only: {'a1', 'a2'},
+        items: [_dev, _playground],
+      );
+      final shown = connection.withHostDefaults([
+        {'host': _genie, 'ref': 'agora:PLAYGROUND', 'project': 'p1'},
+        {'host': _truck, 'ref': 'Agora:Playground', 'project': null},
+        {'host': _truck, 'ref': 'Agora:Playground', 'project': 'gone'},
+        {'host': 'gone', 'ref': 'Agora:Playground'},
+        {'host': _truck, 'ref': 'Other:Playground'},
+      ]);
+      expect(ConnectionRules.pills(shown.items[1], _projects, _hosts), [
+        'Default in Astation app',
+        'Default in truck-genie, on Genie',
+        'Default on Truck',
+      ]);
+      expect(shown.items[0], _dev);
+      // A save doesn't carry it.
+      expect(shown.toJson(), connection.toJson());
     });
 
     test(

@@ -231,7 +231,7 @@ enum ScopedList {
                 .map { item in
                     let places = ConnectionPage.chips(item, projects: projects, hosts: hosts).map(\.name)
                     return Connected(id: connection.id + " " + item.id, title: connection.fullName(item),
-                        pills: ConnectionPage.pills(item, projects: projects),
+                        pills: ConnectionPage.pills(item, projects: projects, hosts: hosts),
                         detail: places.isEmpty ? noAccess : places.joined(separator: ", "))
                 }
         }

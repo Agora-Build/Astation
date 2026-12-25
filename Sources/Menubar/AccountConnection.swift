@@ -53,6 +53,14 @@ struct AccountConnection: Equatable, Identifiable {
         var isDefault = false
         /// Projects where it is the default instead.
         var defaultIn: [String] = []
+        /// Where a host set it as its own default. Only shown: it is changed on the host.
+        var hostDefaults: [HostDefault] = []
+    }
+
+    /// A default set on a host with `atem cred default`: for a project's agents there, or with none for the host itself.
+    struct HostDefault: Equatable {
+        let host: String
+        let project: String?
     }
 
     let id: String
@@ -134,6 +142,17 @@ struct AccountConnection: Equatable, Identifiable {
 
     mutating func update(_ id: String, _ change: (inout Item) -> Void) {
         if let index = items.firstIndex(where: { $0.id == id }) { change(&items[index]) }
+    }
+
+    /// The connection with the defaults its hosts report. Atem compares references ignoring ASCII case.
+    func with(hostDefaults: [(host: String, set: RemoteHostCred.Default)]) -> AccountConnection {
+        var connection = self
+        for index in items.indices {
+            guard let ref = ref(items[index]) else { continue }
+            connection.items[index].hostDefaults = hostDefaults.filter { $0.set.ref.lowercased() == ref.lowercased() }
+                .map { HostDefault(host: $0.host, project: $0.set.project) }
+        }
+        return connection
     }
 
     /// The connection without what was saved for a place that is gone: a deleted project, an unpaired host, or a
@@ -222,10 +241,15 @@ enum ConnectionPage {
         var id: String { scope + " " + name }
     }
 
-    /// "Default", "Default in truck-genie"
-    static func pills(_ item: AccountConnection.Item, projects: [AccountProject]) -> [String] {
-        (item.isDefault ? ["Default"] : [])
-            + item.defaultIn.compactMap { id in projects.first { $0.id == id }.map { "Default in \($0.name)" } }
+    /// "Default", "Default in truck-genie", and for one a host set itself "Default in truck-genie, on Genie" or "Default on Genie".
+    static func pills(_ item: AccountConnection.Item, projects: [AccountProject], hosts: [ProjectHost]) -> [String] {
+        func project(_ id: String) -> String? { projects.first { $0.id == id }.map { "Default in \($0.name)" } }
+        return (item.isDefault ? ["Default"] : []) + item.defaultIn.compactMap(project)
+            + item.hostDefaults.compactMap { set in
+                guard let host = hosts.first(where: { $0.id == set.host })?.name else { return nil }
+                guard let id = set.project else { return "Default on \(host)" }
+                return project(id).map { "\($0), on \(host)" }
+            }.sorted()
     }
 
     /// The item's places by scope: Git repos, projects, hosts, then every host. One that is gone is left out.

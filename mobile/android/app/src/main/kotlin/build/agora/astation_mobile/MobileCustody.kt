@@ -387,6 +387,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         env.changed()
     }
 
+    /** For the Connections page ([MobileHostLocks.defaults]). */
+    suspend fun hostDefaults(): List<Map<String, Any?>> = current()?.locks?.defaults().orEmpty()
+
     // A host's lock, on its page
 
     /** What the page shows, as Dart's `HostLock.fromJson` reads it. A Station that can't be read still leaves the host's

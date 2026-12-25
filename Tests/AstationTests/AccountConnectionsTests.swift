@@ -220,10 +220,25 @@ final class AccountConnectionsTests: XCTestCase {
     // MARK: - A row
 
     func testARowSaysWhereItIsTheDefault() {
-        XCTAssertEqual(ConnectionPage.pills(dev, projects: projects), ["Default"])
-        XCTAssertEqual(ConnectionPage.pills(playground, projects: projects), ["Default in Astation app"])
-        XCTAssertEqual(ConnectionPage.pills(playground, projects: [truckGenie]), [], "a deleted project isn't named")
-        XCTAssertEqual(ConnectionPage.pills(production, projects: projects), [])
+        XCTAssertEqual(ConnectionPage.pills(dev, projects: projects, hosts: hosts), ["Default"])
+        XCTAssertEqual(ConnectionPage.pills(playground, projects: projects, hosts: hosts), ["Default in Astation app"])
+        XCTAssertEqual(ConnectionPage.pills(playground, projects: [truckGenie], hosts: hosts), [], "a deleted project isn't named")
+        XCTAssertEqual(ConnectionPage.pills(production, projects: projects, hosts: hosts), [])
+    }
+
+    func testARowSaysWhereAHostSetTheDefault() throws {
+        let connection = agora(), (host, name) = (hosts[0].id, hosts[0].name)
+        let shown = connection.with(hostDefaults: [
+            (host, .init(ref: "agora:PRODUCTION", project: truckGenie.id)), (host, .init(ref: "Agora:Production", project: nil)),
+            (host, .init(ref: "Agora:Production", project: "gone")), ("gone", .init(ref: "Agora:Production", project: nil)),
+            (host, .init(ref: "Other:Production", project: nil)),
+        ])
+        let item = try XCTUnwrap(shown.items.first { $0.name == "Production" })
+        XCTAssertEqual(ConnectionPage.pills(item, projects: projects, hosts: hosts),
+            ["Default in \(truckGenie.name), on \(name)", "Default on \(name)"])
+        XCTAssertEqual(shown.items.filter { !$0.hostDefaults.isEmpty }.map(\.name), ["Production"])
+        XCTAssertEqual(ConnectionNames([shown], projects: projects, hosts: hosts), ConnectionNames([connection], projects: projects, hosts: hosts),
+            "a host's own default isn't in the list of names")
     }
 
     func testARowListsItsPlacesByScopeAndLeavesOutOnesThatAreGone() {

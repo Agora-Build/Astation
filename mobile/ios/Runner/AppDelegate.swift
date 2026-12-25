@@ -1697,7 +1697,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
           // The signer shows its own summary of the change, so the page's `reason` isn't used.
           let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
-            if call.method == "accountConnections" { return try await page.read(in: store) }
+            if call.method == "accountConnections" {
+              var answer = try await page.read(in: store)
+              answer["hostDefaults"] = self.custody?.hostDefaults
+              return answer
+            }
             try await page.save(args["connections"], names: args["names"], revision: args["revision"], in: store)
             return nil
           }

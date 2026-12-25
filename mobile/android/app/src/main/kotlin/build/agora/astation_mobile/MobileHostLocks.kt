@@ -17,9 +17,13 @@ import uniffi.atem_client_ffi.hostLockParse
 import uniffi.atem_client_ffi.verifyHostLockForCustodian
 
 /** Whether a host's keys are open, as the host says it: the `cred` of its welcome and of `cred_changed` (Atem
- * credentials.md "Lock states"). Its `defaults` aren't read: nothing here shows them. */
+ * credentials.md "Lock states"). */
 internal data class MobileHostCred(val state: String, val since: Long, val cause: String, val by: String?,
-    val sessions: List<String>, val lock: ULong) {
+    val sessions: List<String>, val lock: ULong, val defaults: List<Default> = emptyList()) {
+    /** A service's default set on this host (`atem cred default`), `ref` as `Service:name`: for the agents of [project]
+     * there, or with none for the host itself. One that an agent set for its own session isn't among them. */
+    data class Default(val ref: String, val project: String?)
+
     val open get() = state != "locked"
 
     companion object {
@@ -39,8 +43,15 @@ internal data class MobileHostCred(val state: String, val since: Long, val cause
             }
             MobileHostCred(state, MobileDeviceEnrollment.number(cred, "since"), cause,
                 if (cred.has("by")) (cred.get("by") as String).also { require(it.isNotEmpty()) } else null, sessions,
-                requireNotNull(MobileCredentialWire.counter(cred.get("lock"))))
+                requireNotNull(MobileCredentialWire.counter(cred.get("lock"))), defaults(cred))
         } catch (_: Exception) { null }
+
+        private fun defaults(cred: JSONObject): List<Default> {
+            val rows = cred.optJSONArray("defaults") ?: return emptyList()
+            return (0 until rows.length()).map(rows::getJSONObject).filter { !it.has("session_id") }.map {
+                Default(it.get("ref") as String, if (it.has("project_id")) it.get("project_id") as String else null)
+            }
+        }
     }
 }
 
@@ -91,6 +102,11 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
 
     /** The state [host] last reported. The lock statement never stands in for it. */
     fun cred(host: String): MobileHostCred? = creds[host]
+
+    /** The defaults that hosts set for themselves, as Dart's `AccountConnection.withHostDefaults` reads them. */
+    fun defaults(): List<Map<String, Any?>> = creds.flatMap { (host, cred) ->
+        cred.defaults.map { mapOf("host" to host, "ref" to it.ref, "project" to it.project) }
+    }
 
     /** A welcome's or `cred_changed`'s [message]. */
     fun heard(host: String, message: String): MobileHostCred? {

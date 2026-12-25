@@ -31,9 +31,9 @@ struct AccountConnectionsPage: View {
 extension AstationHubManager {
     /// The account's connections, each carrying what was saved for it. Agora Console is the only service today,
     /// once its account is linked.
-    func accountConnections(saved: AccountConnection?) -> [AccountConnection] {
+    @MainActor func accountConnections(saved: AccountConnection?) -> [AccountConnection] {
         guard agoraConnection?.connected == true || !projects.isEmpty else { return [] }
-        return [.agora(projects: projects, account: agoraConnection?.name, saved: saved)]
+        return [.agora(projects: projects, account: agoraConnection?.name, saved: saved).with(hostDefaults: hostDefaults)]
     }
 
     /// Every paired host, as Connections and Credentials list them.
@@ -157,9 +157,9 @@ struct AccountConnectionsView: View {
         let chips = ConnectionPage.chips(item, projects: projects, hosts: hosts)
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6) {
                     Text(item.name).fontWeight(.medium).lineLimit(1)
-                    ForEach(ConnectionPage.pills(item, projects: projects), id: \.self) { pill($0, accent: $0 == "Default") }
+                    ForEach(ConnectionPage.pills(item, projects: projects, hosts: hosts), id: \.self) { pill($0, accent: $0 == "Default") }
                 }
                 if item.description.isEmpty {
                     Text(ConnectionPage.noDescription).font(.caption).italic().foregroundStyle(.secondary)
@@ -265,14 +265,21 @@ private struct FlowLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for (subview, origin) in zip(subviews, place(subviews, width: bounds.width).origins) {
-            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                proposal: ProposedViewSize(size(subview, width: bounds.width)))
         }
+    }
+
+    /// One wider than a row gets the row, where its text is cut short.
+    private func size(_ subview: LayoutSubview, width: CGFloat) -> CGSize {
+        let size = subview.sizeThatFits(.unspecified)
+        return size.width > width ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) : size
     }
 
     private func place(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
         var origins: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = size(subview, width: width)
             if x > 0, x + size.width > width {
                 x = 0
                 y += rowHeight + spacing

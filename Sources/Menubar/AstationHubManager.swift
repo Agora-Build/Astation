@@ -856,6 +856,11 @@ class AstationHubManager: ObservableObject {
         r9Connections(to: host).compactMap(\.hostCred).max { $0.since < $1.since }
     }
 
+    /// The defaults that hosts set for themselves, of the hosts that report to this Mac now.
+    @MainActor var hostDefaults: [(host: String, set: RemoteHostCred.Default)] {
+        Set(r9Connections.values.map(\.context.device)).flatMap { host in (hostCred(host)?.defaults ?? []).map { (host, $0) } }
+    }
+
     @MainActor private func hostLockChanged(_ host: String) {
         Task { @MainActor [weak self] in
             await self?.hostLocks.read(host)
@@ -2688,6 +2693,8 @@ class AstationHubManager: ObservableObject {
                     if let cred = self.r9Connections[context.route.clientId]?.hostCred {
                         self.atemCustody.credChanged(host: context.device, cred)
                     }
+                    // Connections shows the defaults it reports.
+                    self.objectWillChange.send()
                     self.hostLockChanged(context.device)
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }

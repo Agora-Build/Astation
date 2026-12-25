@@ -19,6 +19,19 @@ public struct RemoteHostCred: Equatable, Sendable {
     public let sessions: [String]
     /// The counter of the newest lock statement the host applied, or 0.
     public let lock: UInt64
+    /// A service's default set on this host (`atem cred default`): for the agents of `project` there, or with none for
+    /// the host itself.
+    public struct Default: Equatable, Sendable {
+        /// `Service:name`
+        public let ref: String
+        public let project: String?
+
+        public init(ref: String, project: String?) {
+            self.ref = ref; self.project = project
+        }
+    }
+    /// One that an agent set for its own session isn't among them.
+    public let defaults: [Default]
 
     /// Reads an r9 welcome or a `cred_changed`. Nil without a `cred` that says what the contract says.
     public init?(message json: String) {
@@ -31,6 +44,12 @@ public struct RemoteHostCred: Equatable, Sendable {
             let by: String?
             let sessions: [String]?
             let lock: UInt64
+            let defaults: [Set]?
+        }
+        struct Set: Decodable {
+            let ref: String
+            let project_id: String?
+            let session_id: String?
         }
         let bytes = Data(json.utf8), decoder = JSONDecoder()
         guard let wire = (try? decoder.decode(Message.self, from: bytes))?.data.cred ?? (try? decoder.decode(Body.self, from: bytes))?.cred,
@@ -45,6 +64,7 @@ public struct RemoteHostCred: Equatable, Sendable {
         by = wire.by
         sessions = wire.sessions ?? []
         lock = wire.lock
+        defaults = (wire.defaults ?? []).filter { $0.session_id == nil }.map { Default(ref: $0.ref, project: $0.project_id) }
     }
 }
 

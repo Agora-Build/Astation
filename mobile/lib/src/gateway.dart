@@ -718,7 +718,8 @@ class NativeGateway implements AstationGateway {
     return (
       connections: [
         for (final row in (data['connections'] as List).cast<Map>())
-          AccountConnection.fromJson(Map<String, Object?>.from(row)),
+          AccountConnection.fromJson(Map<String, Object?>.from(row))
+              .withHostDefaults(data['hostDefaults'] as List? ?? const []),
       ],
       revision: data['revision'] as String,
     );
