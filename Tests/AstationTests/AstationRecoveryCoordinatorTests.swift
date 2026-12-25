@@ -2542,9 +2542,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             readRepos: { _, _, _ in nil },
             saveRepos: { _, _, _ in throw RemoteProjectReposError.unavailable },
             hostKey: { host, _ in try XCTUnwrap(keys[host]) },
-            sign: { change, keys, head, reason in
-                let owner = OwnerConfirmation()
-                return try await coordinator.signProject(change, adding: keys, expected: head, reach: { hosts, _ in
+            sign: { change, keys, head, reason, owner in
+                try await coordinator.signProject(change, adding: keys, expected: head, reach: { hosts, _ in
                     reached.append(hosts)
                     if genieAnswers { try h.welcome(["genie"], to: coordinator) }
                 }, current: { true }, confirm: { await owner.answer { asked.append(reason); return confirms } })

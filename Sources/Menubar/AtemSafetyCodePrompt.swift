@@ -6,9 +6,11 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
     let alert: NSAlert
     let safetyCode: NSTextField
     let authenticationView: LAAuthenticationView
+    let projectPicker = NSPopUpButton()
     let passwordButton = NSButton(title: "Use Mac Password...", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString:
         "If the codes match, choose Pair with Touch ID. You can use your Mac password instead.")
+    private let request: AtemVerificationApproval
     private let authentication: AtemOwnerAuthentication
     private var completion: ((Bool) -> Void)?
     private var shown = false
@@ -18,6 +20,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
 
     init(request: AtemVerificationApproval, context: LAContext,
          makePasswordContext: @escaping () -> LAContext = { LAContext() }, completion: @escaping (Bool) -> Void) {
+        self.request = request
         alert = AtemVerificationUI.verificationAlert()
         safetyCode = NSTextField(labelWithString: request.safetyCode)
         authentication = AtemOwnerAuthentication(context: context, makePasswordContext: makePasswordContext)
@@ -34,20 +37,28 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         safetyCode.setAccessibilityLabel("Atem safety code")
         var details = [("Device", AtemVerificationUI.displayText(request.deviceName))]
         var sections = [NSView]()
+        let hint = "Any of your Astation devices can start agents on a paired host."
+        // Items added to the menu keep a project whose name another item has.
+        for title in ["Not now"] + request.projects.map(\.name) {
+            projectPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        }
+        let projects = request.projects.isEmpty ? []
+            : [AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint)]
         if let membership = request.membership {
             details.append(("Messaging key", membership.review.keyID))
             sections.append(AtemAuthenticationLayout.details(details))
+            sections += projects
             let bodies = [membership.review.addHost.bodyJson,
                 membership.includesEncryptionKey ? membership.review.encryptionKey.bodyJson : nil].compactMap { $0 }
             let label = membership.includesEncryptionKey ? "Device and proposed messaging key entries" : "Device entry (messaging key pending)"
             sections.append(AtemAuthenticationLayout.reviewedEntries(bodies, label: label))
         } else {
             sections.append(AtemAuthenticationLayout.details(details))
+            sections += projects
         }
-        sections.append(contentsOf: [AtemAuthenticationLayout.code(safetyCode),
-            AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton),
-            AtemAuthenticationLayout.note("Any of your Astation devices can start agents on a paired host.")
-        ])
+        sections += [AtemAuthenticationLayout.code(safetyCode),
+            AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton)]
+        if projects.isEmpty { sections.append(AtemAuthenticationLayout.note(hint)) }
         alert.accessoryView = AtemAuthenticationLayout.content(sections)
     }
 
@@ -68,6 +79,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         guard isActive, shown, !codesMatched else { return }
         codesMatched = true
         alert.buttons[0].isEnabled = false
+        projectPicker.isEnabled = false
         passwordButton.isEnabled = true
         status.stringValue = "Use Touch ID to verify this device, or choose Use Mac Password."
         // Keep comparison explicit; evaluating on presentation could accept an incidental match.
@@ -111,7 +123,10 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         completion = nil
         authentication.cancel()
         alert.window.close()
-        callback(accepted && codesMatched)
+        let approved = accepted && codesMatched
+        // The first item is "Not now".
+        if approved, projectPicker.indexOfSelectedItem > 0 { request.chose(request.projects[projectPicker.indexOfSelectedItem - 1]) }
+        callback(approved)
     }
 
     func windowWillClose(_ notification: Notification) { finish(false) }

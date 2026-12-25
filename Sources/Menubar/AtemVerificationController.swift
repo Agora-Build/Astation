@@ -23,6 +23,10 @@ struct AtemVerificationApproval {
     let deviceName: String
     let safetyCode: String
     var membership: AtemPairingMembershipApproval?
+    /// The account's projects, which the host can be added to.
+    var projects: [ProjectInfo] = []
+    /// Given the project the owner chose, if any, just before they approve.
+    var chose: (ProjectInfo) -> Void = { _ in }
 }
 
 struct AtemPairingMembershipApproval {
@@ -35,6 +39,7 @@ struct AtemPreparedHostMembership {
     let publish: (UInt64, @escaping () -> Bool, @escaping (Result<[String], Error>) -> Void) -> Void
     var cancel: () -> Void = {}
     var membership: AtemPairingMembershipApproval?
+    var projects: [ProjectInfo] = []
 }
 
 final class AtemVerificationController {
@@ -61,6 +66,8 @@ final class AtemVerificationController {
     private let now: () -> Date
     /// A host verified: its certificate and ceremony values, for the credentials Station.
     private let verified: (_ account: String, _ genesis: String, _ host: String, RemoteCredentialCertificate) -> Void
+    /// A host paired whose owner chose a project for it, with when they confirmed the pairing.
+    private let addToProject: (AtemVerificationRoute, ProjectInfo, _ confirmedAt: UInt64) -> Void
     private var attempts: [AtemVerificationRoute: Attempt] = [:]
     private var approvalInFlight: UUID?
     private var promptId: UUID?
@@ -76,7 +83,8 @@ final class AtemVerificationController {
         prepareHost: @escaping (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys,
             @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void,
         now: @escaping () -> Date = Date.init,
-        verified: @escaping (String, String, String, RemoteCredentialCertificate) -> Void = { _, _, _, _ in }) {
+        verified: @escaping (String, String, String, RemoteCredentialCertificate) -> Void = { _, _, _, _ in },
+        addToProject: @escaping (AtemVerificationRoute, ProjectInfo, UInt64) -> Void = { _, _, _ in }) {
         self.identity = identity
         self.account = account
         self.pairingKeys = pairingKeys
@@ -87,6 +95,7 @@ final class AtemVerificationController {
         self.prepareHost = prepareHost
         self.now = now
         self.verified = verified
+        self.addToProject = addToProject
     }
 
     func start(_ commit: AtemVerifyCommit, route: AtemVerificationRoute, account capturedAccount: String) {
@@ -140,8 +149,10 @@ final class AtemVerificationController {
                 do {
                     let prepared = try result.get()
                     self.attempts[route]?.cancelPreparation = prepared.cancel
+                    var project: ProjectInfo?
                     let approval = try AtemVerificationApproval(deviceName: route.deviceName,
-                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()), membership: prepared.membership)
+                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()), membership: prepared.membership,
+                        projects: prepared.projects, chose: { project = $0 })
                     self.presentPrompt({ self.approve(approval, $0) }) { [weak self] accepted in
                         guard let self else { return }
                         guard self.current(attempt) else { self.finishApproval(attempt); return }
@@ -171,6 +182,7 @@ final class AtemVerificationController {
                                             signature: certificate.deviceVerified.signature),
                                         hostChannelPub: capturedReveal.hostChannelPublicKey, nonceA: capturedReveal.nonce, nonceS: keys.nonce))
                                 }
+                                if let project { self.addToProject(route, project, confirmedAt) }
                             } catch { self.abort(route, reason: error.localizedDescription) }
                         }
                     }

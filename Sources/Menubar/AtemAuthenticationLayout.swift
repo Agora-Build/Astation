@@ -97,6 +97,20 @@ enum AtemAuthenticationLayout {
         return card(row)
     }
 
+    static func picker(_ title: String, _ picker: NSPopUpButton, hint: String) -> NSView {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        picker.setAccessibilityLabel(title)
+        picker.widthAnchor.constraint(equalToConstant: width).isActive = true
+        let note = note(hint)
+        note.alignment = .natural
+        let stack = NSStackView(views: [label, picker, note])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        return stack
+    }
+
     static func note(_ text: String) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
         field.font = .systemFont(ofSize: 11)

@@ -933,6 +933,33 @@ class AstationHubManager: ObservableObject {
         }
     }
 
+    /// The project chosen on the safety-code sheet, saved as any project change once the host is paired. The pairing
+    /// stands when that fails, and the owner is told.
+    @MainActor private func addPairedHost(_ host: String, to project: ProjectInfo, confirmedAt: UInt64) {
+        let account = e2eDataAccount, origin = stationRelayUrl, epoch = accountGeneration
+        let current = { [weak self] in
+            self?.e2eDataAccount == account && self?.stationRelayUrl == origin && self?.accountGeneration == epoch
+        }
+        let name = lockHost(host).name, reason = "add \(name) to \(project.name)"
+        let owner = OwnerConfirmation(at: confirmedAt)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                // The save's device check needs the new host's answer, which its first welcome carries.
+                try await self.stationHostChannels.firstWelcome({ [weak self] in
+                    self?.r9Connections(to: host).contains(where: \.isWelcomed) != false
+                }, confirm: { await owner.answer(reason: reason) != nil }, current: current)
+                guard current() else { return }
+                try await self.accountProjects.add(host, to: project.id, reason: reason, owner: owner)
+            } catch {
+                guard current() else { return }
+                Log.warn("[Projects] \(host) was paired and its project wasn't fully saved: \(error.localizedDescription)")
+                let notice = ProjectPage.notAdded(name, to: project.name, error)
+                AtemVerificationUI.custodyNotice(title: notice.title, text: notice.text)
+            }
+        }
+    }
+
     /// A removal alert's own scope. The alert is modeless, so by the time a button is chosen the account,
     /// Station or saved draft may have changed: its buttons then do nothing.
     struct HostRemovalOffer {
@@ -1182,6 +1209,8 @@ class AstationHubManager: ObservableObject {
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
                     let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
                         includeMessagingKey: await coordinator.stationOffersHostMessaging())
+                    let projects = ((try? coordinator.custodyMembership().projects()) ?? [])
+                        .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in
@@ -1197,7 +1226,7 @@ class AstationHubManager: ObservableObject {
                             do { try coordinator.cancelUnsignedHost(request: approval.review.addHost) }
                             catch { Log.warn("[Recovery] Membership preparation could not be reconciled: \(error.localizedDescription)") }
                         }
-                    }, membership: approval)))
+                    }, membership: approval, projects: projects)))
                 } catch { completion(.failure(error)) }
             }
         },
@@ -1206,6 +1235,9 @@ class AstationHubManager: ObservableObject {
                 self?.atemCredentials.hostVerified(account: account, genesis: genesis, host: host, certificate: certificate)
                 self?.atemCustody.paired(host: host, account: account, genesis: genesis)
             }
+        },
+        addToProject: { [weak self] route, project, confirmedAt in
+            MainActor.assumeIsolated { self?.addPairedHost(route.deviceId, to: project, confirmedAt: confirmedAt) }
         }
     )
     /// Atem credentials: the Credentials panel's writes and reads, as this Mac's manager.
@@ -2824,6 +2856,7 @@ class AstationHubManager: ObservableObject {
                 }, welcomed: { [weak self] welcome in
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
+                    self?.stationHostChannels.linkWelcomed()
                     Task { await self?.readActivity() }
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
