@@ -84,4 +84,24 @@ class MobileCredentialSignerTest {
         refused { phone.signer.signRoutine(listOf(routine(), routine().copy(keyId = "dev-other"))) }
         assertTrue(phone.signed.isEmpty())
     }
+
+    @Test fun aHostLockIsSignedWithNoConfirmationOnlyWhenTheCoreCallsItRoutine() {
+        fun lock(purpose: SigningPurpose, fresh: Boolean = purpose == SigningPurpose.HOST_LOCK) =
+            request(purpose, fresh, "atem-host-lock-v1")
+        val routine = lock(SigningPurpose.HOST_LOCK_ROUTINE)
+        val fresh = lock(SigningPurpose.HOST_LOCK)
+        MobileCredentialSigner.validateHostLock(routine, "dev-phone", confirmed = false)
+        MobileCredentialSigner.validateHostLock(fresh, "dev-phone", confirmed = true)
+        fun reason(request: SignRequest, confirmed: Boolean) = assertThrows(MobileDeviceIdentityFailure::class.java) {
+            MobileCredentialSigner.validateHostLock(request, "dev-phone", confirmed)
+        }.reason
+        assertEquals("confirmation_required", reason(fresh, confirmed = false))
+        for (wrong in listOf(routine.copy(freshConfirmation = true), fresh.copy(freshConfirmation = false), routine.copy(keyId = "dev-other"),
+            routine.copy(label = "atem-cred-row-v1"), routine.copy(bodyJson = "{}"), routine.copy(purpose = SigningPurpose.CREDENTIALS_ROUTINE),
+            fresh.copy(purpose = SigningPurpose.UNLOCK_GRANT))) assertEquals("invalid_signing_request", reason(wrong, confirmed = true))
+        // And a lock statement is no credential.
+        for (request in listOf(routine, fresh)) assertThrows(MobileDeviceIdentityFailure::class.java) {
+            MobileCredentialSigner.validate(request, "dev-phone")
+        }
+    }
 }

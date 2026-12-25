@@ -40,5 +40,17 @@ internal class MobileCredentialSigner(private val keyId: String, private val inF
             if (!(fresh || routine) || request.keyId != keyId || request.label !in labels || request.bodyJson != null)
                 throw MobileDeviceIdentityFailure("invalid_signing_request")
         }
+
+        /**
+         * A host lock statement the shared core built, under [keyId]. `HostLockRoutine` only takes access away. `HostLock`
+         * gives some back: only for a change the owner has just [confirmed].
+         */
+        fun validateHostLock(request: SignRequest, keyId: String, confirmed: Boolean) {
+            val fresh = request.purpose == SigningPurpose.HOST_LOCK && request.freshConfirmation
+            val routine = request.purpose == SigningPurpose.HOST_LOCK_ROUTINE && !request.freshConfirmation
+            if (!(fresh || routine) || request.keyId != keyId || request.label != "atem-host-lock-v1" || request.bodyJson != null)
+                throw MobileDeviceIdentityFailure("invalid_signing_request")
+            if (fresh && !confirmed) throw MobileDeviceIdentityFailure("confirmation_required")
+        }
     }
 }

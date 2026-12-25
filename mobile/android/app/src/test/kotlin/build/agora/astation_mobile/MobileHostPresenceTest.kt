@@ -31,13 +31,15 @@ class MobileHostPresenceTest {
     }
 
     @Test fun parseAcceptsOnlyTheExactSortedReply() {
-        fun parse(connected: String, copies: String = "[]") =
+        fun answer(connected: String, copies: String) =
             MobileHostPresence.parse(JSONObject("""{"connected":$connected,"copies":$copies}"""))
+        fun parse(connected: String, copies: String = "[]") = answer(connected, copies).connected
         assertEquals(emptySet<String>(), parse("[]"))
         assertEquals(setOf("Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"),
             parse("""["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]""", """["Genie-0fed436-b744b8c3"]"""))
         assertEquals(setOf("A", "B", "a"), parse("""["A","B","a"]"""))
-        assertEquals("a second copy isn't a connection", emptySet<String>(), parse("[]", """["Genie-0fed436-b744b8c3"]"""))
+        assertEquals("a second copy isn't a connection", MobileHostPresence.Answer(emptySet(), setOf("Genie-0fed436-b744b8c3")),
+            answer("[]", """["Genie-0fed436-b744b8c3"]"""))
         val long = "a".repeat(129)
         for (list in listOf("""["b","a"]""", """["a","a"]""", """["B","a","A"]""", """["a",1]""", "[null]", """[""]""",
             """[["a"]]""", "\"a\"", "null", "{}", """["$long"]""")) {

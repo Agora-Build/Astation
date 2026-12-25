@@ -47,6 +47,7 @@ import uniffi.atem_client_ffi.VerifierReportRequest
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.custodyReadLabel
 import uniffi.atem_client_ffi.hashFields
+import uniffi.atem_client_ffi.hostUnlockedLabel
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.RecoveryKitHandle
 import uniffi.atem_client_ffi.signedObjectInfo
@@ -494,11 +495,11 @@ internal class MobileDeviceIdentity private constructor(
     override fun custodyBridgeKey(station: String, host: String, copy: String): ByteArray? =
         homeCheckpoint(station)?.let { MobileCustodyBridgeKeys.key(it, host, copy) }
 
-    /** The routine signature of a custody read (`astation-custody-read-v1` inputs only). */
+    /** The routine signature of a custody read, or of the report that a host accepted an unlock (`astation-custody-read-v1`
+     * and `astation-host-unlocked-v1` inputs only). */
     @Synchronized
     override fun signCustodyRead(input: ByteArray): ByteArray {
-        val prefix = custodyReadPrefix
-        if (input.size > 4096 || input.size < prefix.size || !input.copyOf(prefix.size).contentEquals(prefix))
+        if (input.size > 4096 || listOf(custodyReadLabel(), hostUnlockedLabel()).none { labelled(input, it) })
             throw MobileDeviceIdentityFailure("invalid_input")
         checkStorage()
         return sign(input)
@@ -638,9 +639,20 @@ internal class MobileDeviceIdentity private constructor(
         return sign(request.input)
     }
 
-    private val custodyReadPrefix: ByteArray get() {
-        val label = custodyReadLabel().toByteArray(Charsets.UTF_8)
-        return java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
+    /** The next statement of a host's lock, as the shared core built it. [confirmed]: the owner just confirmed it; without
+     * that only one the core calls routine is signed. */
+    @Synchronized
+    fun signHostLock(request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray {
+        MobileCredentialSigner.validateHostLock(request, deviceId, confirmed)
+        checkStorage()
+        requireManager(log)
+        return sign(request.input)
+    }
+
+    private fun labelled(input: ByteArray, name: String): Boolean {
+        val label = name.toByteArray(Charsets.UTF_8)
+        val prefix = java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
+        return input.size >= prefix.size && input.copyOf(prefix.size).contentEquals(prefix)
     }
 
     @Synchronized
