@@ -298,7 +298,7 @@ class MobileRowsTest {
     @Test fun factsSayWhoSavedThemAndWhen() {
         fact("mem_1", "From Truck")
         fact("mem_2", "From here", RowsCore.host(genie), machine = phone, with = old)
-        fact("mem_3", "From a device that is gone", inProject, machine = "dev-gone")
+        fact("mem_3", "From a device that is gone", inProject, machine = "dev-gone", validAt = 1_700_000_000)
         fact("mem_4", "Deleted")
         fact("mem_5", "Outdated")
         facts.getValue("mem_4").put("deleted", true)
@@ -307,7 +307,7 @@ class MobileRowsTest {
             MobileScopedItem("mem_1", MobileScopedItem.Kind.FACT, "From Truck", detail = "Saved by Truck at 1798000000", scope = here),
             MobileScopedItem("mem_2", MobileScopedItem.Kind.FACT, "From here", detail = "Saved on this phone at 1798000000",
                 scope = MobileConnectionPlace("host", genie)),
-            MobileScopedItem("mem_3", MobileScopedItem.Kind.FACT, "From a device that is gone", detail = "Saved at 1798000000", scope = projectPlace),
+            MobileScopedItem("mem_3", MobileScopedItem.Kind.FACT, "From a device that is gone", detail = "Saved at 1700000000", scope = projectPlace),
         ), facts())
         assertTrue(logged.isEmpty())
     }

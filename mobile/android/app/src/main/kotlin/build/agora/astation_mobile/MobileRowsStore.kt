@@ -67,7 +67,8 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
 
     private fun detail(fact: MobileFactRow, whenText: (Long) -> String): String {
         val by = if (fact.machine == device) "on this phone " else name(fact.machine)?.let { "by $it " }.orEmpty()
-        return "Saved $by${whenText(fact.createdAt * 1000)}"
+        // A fact written again in another scope keeps the time it was first saved.
+        return "Saved $by${whenText((fact.validAt ?: fact.createdAt) * 1000)}"
     }
 
     private suspend fun saveFact(change: MobileScopedChange) {
