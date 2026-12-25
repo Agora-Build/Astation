@@ -92,14 +92,17 @@ Atem pairing. Sharing stops on address loss or app quit and starts off after
 relaunch. Keep UI/docs network-neutral and refer to "this Mac" and "your development
 machine". See `docs/android-device-sharing.md` for validation limits.
 
-**Atem credentials** (`CredentialsViewController.swift`, `AtemCredentialService.swift`, native-remote
+**Atem credentials** (`CredentialPages.swift`, `CredentialStores.swift`, `AtemCredentialService.swift`, native-remote
 `RemoteCredential*.swift`): `RemoteCredentialCustodian` is a manager's client for Atem's end-to-end
 credentials (Atem `designs/credentials.md`): four scopes (global, host, project, repo), named values and
 connections, and the list of names. It keeps the keystore (keys, floors, used key ids, a
 signed-but-unconfirmed commit's exact bytes), builds every commit and grant with the shared core
 (`CredCommit`), and commits to the Station's `/api/remote/v1/logs/:genesis/cred` routes. The core says
 which confirmation a commit asks: a routine one is signed with no prompt, a fresh one after one Touch ID.
-Settings → Credentials still lists only named values in Global and repo scopes. The Mac keeps the keystore
+Settings › Credentials (`AccountCredentialsView`: named values by scope, under the connections' rows) and
+Settings › Connections (`AccountConnectionsPage`: Agora Console) read and save through the stores in
+`CredentialStores.swift`; `CredentialPages` gives both their stores and what was saved for Agora Console.
+They are given no Projects and no agents' requests yet. The Mac keeps the keystore
 in the data-protection Keychain (`build.agora.astation.atem-credentials-v2`, account
 `<data account>/<genesis>`), signs with its Secure Enclave key, and keeps each host's verification
 certificate (`build.agora.astation.atem-host-ceremonies-v1`) for the Station. The

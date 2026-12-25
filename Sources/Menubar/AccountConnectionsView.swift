@@ -12,23 +12,6 @@ struct AccountConnectionsPage: View {
     var requests: AgentRequests?
     var showCredentials: () -> Void = {}
 
-    /// Agora Console is the only service today, once its account is linked.
-    private var connections: [AccountConnection] {
-        guard hubManager.agoraConnection?.connected == true || !hubManager.projects.isEmpty else { return [] }
-        return [.agora(projects: hubManager.projects, account: hubManager.agoraConnection?.name, saved: saved)]
-    }
-
-    private var hosts: [ProjectHost] {
-        let rows = AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
-            listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
-            displayName: hubManager.stationHostName, pairedOn: hubManager.pairedOnLabel(host:),
-            status: hubManager.hostStatus(clientID:))
-        return ProjectHost.hosts(rows, name: { host in
-            hubManager.supportedAtemClients.first { $0.atemId == host }?.displayName ?? hubManager.stationHostName(host)
-        }, keys: [])
-    }
-
     /// Agora.Build's account page, where Agora Projects already sends you to link the Agora account.
     private var openPortal: (() -> Void)? {
         guard hubManager.signedInAccount != nil, !hubManager.accountSignInRequired, !hubManager.accountSignInInProgress,
@@ -37,8 +20,28 @@ struct AccountConnectionsPage: View {
     }
 
     var body: some View {
-        AccountConnectionsView(connections: connections, projects: projects, hosts: hosts, saving: saving, requests: requests,
-            openPortal: openPortal, showCredentials: showCredentials)
+        AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), projects: projects,
+            hosts: hubManager.pairedHosts, saving: saving, requests: requests, openPortal: openPortal, showCredentials: showCredentials)
+    }
+}
+
+extension AstationHubManager {
+    /// The account's connections, each carrying what was saved for it. Agora Console is the only service today,
+    /// once its account is linked.
+    func accountConnections(saved: AccountConnection?) -> [AccountConnection] {
+        guard agoraConnection?.connected == true || !projects.isEmpty else { return [] }
+        return [.agora(projects: projects, account: agoraConnection?.name, saved: saved)]
+    }
+
+    /// Every paired host, as Connections and Credentials list them.
+    var pairedHosts: [ProjectHost] {
+        let rows = AtemClientListModel.hostRows(
+            online: AtemClientListModel.onlineClients(supportedAtemClients, preferredClientId: pinnedClientId),
+            listed: needsAccountSignIn ? [] : listedHostIDs,
+            displayName: stationHostName, pairedOn: pairedOnLabel(host:), status: hostStatus(clientID:))
+        return ProjectHost.hosts(rows, name: { host in
+            supportedAtemClients.first { $0.atemId == host }?.displayName ?? stationHostName(host)
+        }, keys: [])
     }
 }
 

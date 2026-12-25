@@ -37,61 +37,6 @@ final class AtemCredentialServiceTests: XCTestCase {
         return try CredStatementRequest(log: log, kind: .directory, statement: statement, signer: "mgr-1", keyId: keyID)
     }
 
-    private func value(_ value: String) -> CredContent { .value(value: value, sessions: []) }
-
-    private func entry(_ name: String, _ scope: CredScope) -> CredListEntry {
-        CredListEntry(reference: name, service: nil, description: "", scopes: [scope])
-    }
-
-    @MainActor
-    func testANamedValueIsSavedWithTheListThatNamesItInItsOneScope() throws {
-        let repo = CredScope.repo("github.com/agora-build/dialf")
-        let none = CredNamesList(entries: [], defaults: [])
-        let first = try AtemCredentialService.saving(scope: .global, name: "TOKEN", value: "one", list: none)
-        let listed = CredNamesList(entries: [entry("TOKEN", .global)], defaults: [])
-        XCTAssertEqual(first, [.put(scope: .global, reference: "TOKEN", content: value("one")), .names(listed)])
-        // Its next version, typed in any case, keeps its stored spelling and leaves the list as it is;
-        // the same name in a repo is a separate credential.
-        XCTAssertEqual(try AtemCredentialService.saving(scope: .global, name: "token", value: "two", list: listed),
-            [.put(scope: .global, reference: "TOKEN", content: value("two"))])
-        XCTAssertEqual(try AtemCredentialService.saving(scope: repo, name: "TOKEN", value: "three", list: listed),
-            [.put(scope: repo, reference: "TOKEN", content: value("three")),
-             .names(CredNamesList(entries: [entry("TOKEN", .global), entry("TOKEN", repo)], defaults: []))])
-
-        // What a host's credentials launch mode refuses isn't written.
-        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_BASE_URL", value: "http://api.example.com",
-            list: none)) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidURL) }
-        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_API_KEY", value: "sk ant", list: none))
-        // Typed in another case, it is still the stored credential and held to its rules.
-        let based = CredNamesList(entries: [entry("ANTHROPIC_BASE_URL", .global)], defaults: [])
-        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "anthropic_base_url", value: "http://api.example.com",
-            list: based)) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidURL) }
-        let keyed = CredNamesList(entries: [entry("ANTHROPIC_API_KEY", .global)], defaults: [])
-        XCTAssertThrowsError(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_AUTH_TOKEN", value: "token", list: keyed)) {
-            XCTAssertEqual(($0 as? RemoteCredentialError)?.errorDescription?.contains("ANTHROPIC_API_KEY"), true)
-        }
-        XCTAssertNoThrow(try AtemCredentialService.saving(scope: repo, name: "ANTHROPIC_AUTH_TOKEN", value: "token", list: keyed))
-        XCTAssertNoThrow(try AtemCredentialService.saving(scope: .global, name: "ANTHROPIC_API_KEY", value: "sk-ant-2", list: keyed))
-    }
-
-    @MainActor
-    func testADeleteTakesTheNameOffTheListAndAReposScopeGoesWithItsLastCredential() {
-        let repo = CredScope.repo("github.com/agora-build/dialf")
-        let list = CredNamesList(entries: [entry("TOKEN", .global), entry("TOKEN", repo), entry("OTHER", repo)],
-            defaults: [CredListDefault(service: "Tokens", reference: "OTHER", projectId: nil)])
-        XCTAssertEqual(AtemCredentialService.deleting(scope: .global, name: "TOKEN", list: list),
-            [.delete(scope: .global, reference: "TOKEN"),
-             .names(CredNamesList(entries: [entry("TOKEN", repo), entry("OTHER", repo)], defaults: list.defaults))])
-        let one = CredNamesList(entries: [entry("TOKEN", .global), entry("OTHER", repo)], defaults: list.defaults)
-        XCTAssertEqual(AtemCredentialService.deleting(scope: repo, name: "TOKEN", list: list), [.delete(scope: repo, reference: "TOKEN"), .names(one)])
-        // The repo's last credential: its scope goes, and the default that named it.
-        XCTAssertEqual(AtemCredentialService.deleting(scope: repo, name: "OTHER", list: one),
-            [.deleteScope(repo), .names(CredNamesList(entries: [entry("TOKEN", .global)], defaults: []))])
-        // Global stays when its last credential goes: it holds the list.
-        XCTAssertEqual(AtemCredentialService.deleting(scope: .global, name: "TOKEN", list: CredNamesList(entries: [entry("TOKEN", .global)], defaults: [])),
-            [.delete(scope: .global, reference: "TOKEN"), .names(CredNamesList(entries: [], defaults: []))])
-    }
-
     func testTheMacSignsOnlyCredentialStatementsWithItsExpectedKey() throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

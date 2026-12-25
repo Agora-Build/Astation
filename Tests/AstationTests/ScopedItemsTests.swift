@@ -331,6 +331,39 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertNil(refused("NPM_TOKEN", service: " Fish Audio "))
     }
 
+    func testWhatAHostsCredentialsModeRefusesIsRefusedBeforeItIsSaved() {
+        let add = pick(.add(.credential), in: truckGenie)
+        func refused(_ name: String, _ value: String, to place: ConnectionPlace = .host("Linux-5e6f")) -> String? {
+            if case .refused(let why) = add.edit(name: name, value: value, to: place, among: credentials) { return why }
+            return nil
+        }
+        XCTAssertEqual(refused("ANTHROPIC_BASE_URL", "http://api.example.com"),
+            "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment.")
+        XCTAssertEqual(refused("ANTHROPIC_BASE_URL", "https://user@api.example.com"), RemoteCredentialError.invalidURL.errorDescription)
+        XCTAssertNil(refused("ANTHROPIC_BASE_URL", "https://api.example.com"))
+        XCTAssertNil(refused("OPENAI_BASE_URL", "http://localhost:8080/v1"), "only the names that the launch mode reads")
+
+        XCTAssertEqual(refused("ANTHROPIC_API_KEY", "sk ant"), "ANTHROPIC_API_KEY must be 1 to 4,096 bytes of visible ASCII.")
+        XCTAssertEqual(refused("ANTHROPIC_AUTH_TOKEN", String(repeating: "a", count: 4097)),
+            "ANTHROPIC_AUTH_TOKEN must be 1 to 4,096 bytes of visible ASCII.")
+        XCTAssertNil(refused("ANTHROPIC_AUTH_TOKEN", String(repeating: "a", count: 4096)))
+        XCTAssertNil(refused("NPM_TOKEN", "two words"), "any other value is saved as typed")
+
+        // The project and Global each hold ANTHROPIC_API_KEY.
+        let both = "This scope already holds ANTHROPIC_API_KEY. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN."
+        XCTAssertEqual(refused("ANTHROPIC_AUTH_TOKEN", "token", to: .project("p1")), both)
+        XCTAssertEqual(refused("ANTHROPIC_AUTH_TOKEN", "token", to: .global), both)
+        XCTAssertNil(refused("ANTHROPIC_AUTH_TOKEN", "token", to: .project("p2")), "another scope may hold the other key")
+
+        // The sheet and the store ask the one check, which says what the old Credentials window did.
+        XCTAssertEqual(ScopePick.refusal(name: "ANTHROPIC_BASE_URL", value: "ftp://api.example.com", holds: { _ in false }), .invalidURL)
+        XCTAssertEqual(ScopePick.refusal(name: "ANTHROPIC_API_KEY", value: "", holds: { _ in false }),
+            .refused("ANTHROPIC_API_KEY must be 1 to 4,096 bytes of visible ASCII."))
+        XCTAssertEqual(ScopePick.refusal(name: "ANTHROPIC_API_KEY", value: "sk-ant", holds: { $0 == "ANTHROPIC_AUTH_TOKEN" }),
+            .refused("This scope already holds ANTHROPIC_AUTH_TOKEN. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN."))
+        XCTAssertNil(ScopePick.refusal(name: "ANTHROPIC_API_KEY", value: "sk-ant", holds: { $0 == "ANTHROPIC_API_KEY" }))
+    }
+
     func testAValueIsSavedAsTypedWithinWhatAtemSeals() {
         let add = pick(.add(.credential), in: truckGenie)
         func edit(_ value: String) -> ScopedEdit { add.edit(name: "DEPLOY_KEY", value: value, to: .project("p1"), among: []) }

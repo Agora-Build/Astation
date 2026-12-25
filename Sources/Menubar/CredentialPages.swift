@@ -1,0 +1,82 @@
+import AstationRemote
+import SwiftUI
+
+/// What Settings › Credentials and Settings › Connections share: their stores in Atem's credentials, and what was
+/// saved for Agora Console, which both pages show.
+@MainActor
+final class CredentialPages: ObservableObject {
+    /// nil until it is read, and when it can't be.
+    @Published private(set) var saved: AccountConnection?
+    private let custodian: @MainActor () throws -> RemoteCredentialCustodian
+    private let projects: @MainActor () -> [AgoraProject]
+    private let key: @MainActor (String) async throws -> AgoraProject
+    private let appeared: @MainActor () async -> Void
+
+    /// `custodian` is the client for the account and Station signed in to now, asked again at every read and save.
+    /// `projects` are Agora Console's now, and `key` fetches one with its certificate. `appeared` runs before a
+    /// page that appears reads.
+    init(custodian: @escaping @MainActor () throws -> RemoteCredentialCustodian, projects: @escaping @MainActor () -> [AgoraProject],
+        key: @escaping @MainActor (String) async throws -> AgoraProject, appeared: @escaping @MainActor () async -> Void = {}) {
+        self.custodian = custodian
+        self.projects = projects
+        self.key = key
+        self.appeared = appeared
+    }
+
+    convenience init(hub: AstationHubManager) {
+        self.init(custodian: { try hub.atemCredentials.custodian() }, projects: { hub.projects },
+            key: { try await hub.projectWithCertificate(id: $0) }, appeared: { await hub.atemCredentials.offerCertificates() })
+    }
+
+    /// The named values.
+    var credentials: ScopedItemStore {
+        ScopedItemStore(read: { try await ScopedItemStore.credentials(self.custodian()).read($0) },
+            save: { try await ScopedItemStore.credentials(self.custodian()).save($0, $1) })
+    }
+
+    /// Agora Console's connection. Every read of what was saved lands in `saved`.
+    var connections: ConnectionSaving {
+        ConnectionSaving(save: { try await self.agora().save($0, $1, $2) }, refresh: { try await self.agora().refresh() })
+    }
+
+    private func agora() throws -> ConnectionSaving {
+        .agora(try custodian(), projects: projects, key: key, read: { self.saved = $0 })
+    }
+
+    /// A page appeared. What was saved for another account, or can't be read now, isn't shown.
+    func refresh() async {
+        await appeared()
+        do { try await connections.refresh() } catch {
+            guard !Task.isCancelled else { return }
+            saved = nil
+            Log.info("[Connections] What was saved couldn't be read: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Settings › Credentials on the hub's hosts and the account's credentials. Projects, and agents' requests and
+/// sessions, wait for Atem.
+struct CredentialsPane: View {
+    @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var pages: CredentialPages
+    var showConnections: () -> Void = {}
+
+    var body: some View {
+        AccountCredentialsView(projects: [], hosts: hubManager.pairedHosts, connections: hubManager.accountConnections(saved: pages.saved),
+            store: pages.credentials, showConnections: showConnections)
+            .task { await pages.refresh() }
+    }
+}
+
+/// Settings › Connections on what was saved in the account's credentials.
+struct ConnectionsPane: View {
+    @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var pages: CredentialPages
+    var showCredentials: () -> Void = {}
+
+    var body: some View {
+        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, projects: [], saving: pages.connections,
+            showCredentials: showCredentials)
+            .task { await pages.refresh() }
+    }
+}

@@ -1,5 +1,6 @@
 import AtemClient
 import CryptoKit
+import SwiftUI
 import XCTest
 @testable import AstationRemote
 @testable import Menubar
@@ -26,6 +27,8 @@ private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable 
     private let lock = NSLock()
     private let log: MembershipLog
     private let certificates: [String: RemoteCredentialCertificate]
+    /// The certificate uploads it took, by host.
+    private var uploads: [String: Data] = [:]
     private var directory: RemoteCredentialSigned?
     private var manifests: [String: RemoteCredentialSigned] = [:]
     private var rows: [String: [String: RemoteCredentialRowWire]] = [:]
@@ -40,6 +43,8 @@ private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable 
 
     /// How many commits it took.
     var commits: Int { lock.withLock { applied } }
+
+    var uploaded: [String: Data] { lock.withLock { uploads } }
 
     func state(genesis: String) async throws -> RemoteCredentialState {
         lock.withLock { RemoteCredentialState(directory: directory, manifests: manifests) }
@@ -98,7 +103,7 @@ private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable 
 
     func devices(genesis: String) async throws -> [String: RemoteCredentialCertificate] { certificates }
 
-    func putDevice(genesis: String, device: String, body: Data) async throws { throw RemoteCredentialStationError.unavailable }
+    func putDevice(genesis: String, device: String, body: Data) async throws { lock.withLock { uploads[device] = body } }
 
     func fetches(genesis: String, after: UInt64?) async throws -> (entries: [RemoteCredentialFetch], next: UInt64?) {
         lock.withLock { (fetched.filter { $0.seq > (after ?? 0) }, nil) }
@@ -149,6 +154,8 @@ private final class Account {
     static let project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3", repo = "github.com/agora-build/dialf"
 
     let station: MemoryStation
+    /// dev-1's certificate, which the Station holds unless the account is made without it.
+    let certificate: RemoteCredentialCertificate
     private(set) lazy var custodian = client()
     /// What the owner answers at Touch ID, and what each one showed.
     var approve = true
@@ -157,7 +164,7 @@ private final class Account {
     private let log: MembershipLog
     private let now: HostClock
 
-    init() throws {
+    init(certified: Bool = true) throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("relay-server/src/credentials/fixtures/device-list-v1.json")
         let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -168,7 +175,8 @@ private final class Account {
         now = HostClock(wallMs: wall.uint64Value, monoMs: 1000, bootId: "boot-1")
         log = try MembershipLog.verify(accountId: "acct-1", genesisHash: try XCTUnwrap(file["genesis_hash"] as? String),
             entries: entries, now: now)
-        station = MemoryStation(log: log, certificates: ["dev-1": try Self.certificate(log)])
+        certificate = try Self.certificate(log)
+        station = MemoryStation(log: log, certificates: certified ? ["dev-1": certificate] : [:])
     }
 
     /// The Mac's client for the account, with a keystore of its own: a second one is another setup of this Mac.
@@ -426,6 +434,42 @@ final class ScopedCredentialStoreTests: XCTestCase {
         XCTAssertEqual(names.entries, [entry("NPM_TOKEN", [project])])
         XCTAssertEqual(try account.station.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
         XCTAssertNil(try account.station.hostRead(global, "NPM_TOKEN"))
+    }
+
+    func testWhatAHostsCredentialsModeRefusesIsNotWritten() async throws {
+        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
+        func refused(_ change: ScopedChange) async -> String? {
+            do { try await store.save(change, "") } catch { return error.localizedDescription }
+            return nil
+        }
+        var why = await refused(.add(try item("ANTHROPIC_BASE_URL", global), value: "http://api.example.com"))
+        XCTAssertEqual(why, RemoteCredentialError.invalidURL.errorDescription)
+        why = await refused(.add(try item("ANTHROPIC_API_KEY", global), value: "sk ant"))
+        XCTAssertEqual(why, "ANTHROPIC_API_KEY must be 1 to 4,096 bytes of visible ASCII.")
+        XCTAssertEqual(account.station.commits, 0)
+        XCTAssertEqual(account.asked, 0, "refused before Touch ID")
+
+        try await store.save(.add(item("ANTHROPIC_BASE_URL", global), value: "https://api.example.com"), "")
+        try await store.save(.add(item("ANTHROPIC_API_KEY", global), value: "sk-ant-1"), "")
+        let both = "This scope already holds ANTHROPIC_API_KEY. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN."
+        why = await refused(.add(try item("ANTHROPIC_AUTH_TOKEN", global), value: "token"))
+        XCTAssertEqual(why, both)
+        try await store.save(.add(item("ANTHROPIC_AUTH_TOKEN", project), value: "token"), "")
+        XCTAssertEqual(try account.station.hostRead(project, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"), "another scope may hold it")
+
+        // Change Scope… and Copy To… write the value in another scope, which holds one of the two as well.
+        let read = try await store.read(.credential)
+        let token = try XCTUnwrap(read.first { $0.name == "ANTHROPIC_AUTH_TOKEN" })
+        let commits = account.station.commits, asked = account.asked
+        why = await refused(.move(token, to: .global))
+        XCTAssertEqual(why, both)
+        why = await refused(.copy(token, to: .global))
+        XCTAssertEqual(why, both)
+        XCTAssertEqual(account.station.commits, commits)
+        XCTAssertEqual(account.asked, asked)
+        XCTAssertNil(try account.station.hostRead(global, "ANTHROPIC_AUTH_TOKEN"))
+        try await store.save(.move(token, to: .host("dev-1")), "")
+        XCTAssertEqual(try account.station.hostRead(host, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"))
     }
 
     func testFactsAndVaultsHaveNothingYet() async throws {
@@ -738,5 +782,133 @@ final class AgoraConnectionSavingTests: XCTestCase {
         let names = try await account.names()
         XCTAssertEqual(Set(names.entries), [entry("Agora:Astation dev", [project]), entry("Agora:Playground", []),
             entry("NPM_TOKEN", [global])])
+    }
+}
+
+/// Settings › Credentials and Settings › Connections on one account, as the Settings window builds them.
+@MainActor
+final class CredentialPagesTests: XCTestCase {
+    private let dev = AgoraProject(id: "0123456789abcdef0123456789abcdef", name: "Astation dev",
+        vendorKey: "0123456789abcdef0123456789abcdef", signKey: "00112233445566778899aabbccddeeff", status: "active", created: 0)
+    private let hosts = [ProjectHost(id: "dev-1", name: "Genie", label: "Genie (dev-1)", pairing: "Paired on Truck", status: .connected,
+        hasKey: true)]
+
+    /// The account signed in to; nil when signed out.
+    private var account: Account?
+    private var appeared = 0
+
+    private func pages() -> CredentialPages {
+        CredentialPages(custodian: { [unowned self] in
+            guard let account else { throw AtemCredentialServiceError.signedOut }
+            return account.custodian
+        }, projects: { [dev] in [dev] }, key: { [dev] _ in dev }, appeared: { [unowned self] in appeared += 1 })
+    }
+
+    /// Ticks Astation dev for every host, as the Connections page saves it.
+    private func tick(_ pages: CredentialPages) async throws {
+        var next = AccountConnection.agora(projects: [dev], account: nil, saved: pages.saved)
+        next.see(.only([dev.id]))
+        next.update(dev.id) { $0.places = [.global] }
+        try await pages.connections.save([next], ConnectionNames([next], projects: [], hosts: hosts), "")
+    }
+
+    func testBothPagesShowWhatIsSavedForAgoraConsole() async throws {
+        account = try Account()
+        let pages = pages()
+        XCTAssertNil(pages.saved, "nothing is read until a page appears")
+
+        await pages.refresh()
+        XCTAssertEqual(appeared, 1)
+        XCTAssertEqual(pages.saved?.shown, [])
+        XCTAssertNil(pages.saved?.revision)
+
+        try await tick(pages)
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"], "a save reads what it left")
+        XCTAssertEqual(pages.saved?.shown.first?.places, [.global])
+        XCTAssertEqual(pages.saved?.revision, "1")
+        // The Credentials page lists it above the named values.
+        let shown = [AccountConnection.agora(projects: [dev], account: nil, saved: pages.saved)]
+        XCTAssertEqual(ScopedList.connected(shown, in: nil, projects: [], hosts: hosts).map(\.title), ["Agora: Astation dev"])
+
+        try await pages.credentials.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+        let named = try await pages.credentials.read(.credential)
+        XCTAssertEqual(named.map(\.name), ["NPM_TOKEN"], "a connection's row isn't a named value")
+        await pages.refresh()
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"], "the named value left the connection as it was")
+        XCTAssertEqual(pages.saved?.revision, "2")
+    }
+
+    func testEveryReadAndSaveIsOnTheAccountSignedInToNow() async throws {
+        let first = try Account(), second = try Account()
+        account = first
+        let pages = pages()
+        try await tick(pages)
+        try await pages.credentials.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+
+        // Signed out: each page says why, and the last account's choices aren't shown.
+        account = nil
+        do {
+            _ = try await pages.credentials.read(.credential)
+            XCTFail("read while signed out")
+        } catch let error as AtemCredentialServiceError { XCTAssertEqual(error, .signedOut) }
+        do {
+            try await pages.connections.refresh()
+            XCTFail("read while signed out")
+        } catch let error as AtemCredentialServiceError { XCTAssertEqual(error, .signedOut) }
+        XCTAssertNotNil(pages.saved, "a refresh the page asked for itself keeps what it shows")
+        await pages.refresh()
+        XCTAssertNil(pages.saved)
+
+        // Another account has its own.
+        account = second
+        await pages.refresh()
+        XCTAssertEqual(pages.saved?.shown, [])
+        let named = try await pages.credentials.read(.credential)
+        XCTAssertEqual(named, [])
+        XCTAssertEqual(second.station.commits, 0)
+        XCTAssertEqual(first.station.commits, 2)
+    }
+
+    func testAHostsCertificateThatTheStationLacksIsUploaded() async throws {
+        let account = try Account(certified: false)
+        let stranger = RemoteCredentialCertificate(hostTrustGen: 1,
+            certificate: RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64)),
+            hostChannelPub: Data(repeating: 2, count: 32), nonceA: Data(repeating: 3, count: 32), nonceS: Data(repeating: 4, count: 32))
+        try await AtemCredentialService.offer([:], to: account.custodian)
+        XCTAssertEqual(account.station.uploaded, [:])
+
+        // dev-1 is a host of the account. dev-9 isn't, so its certificate stays here.
+        try await AtemCredentialService.offer(["dev-1": account.certificate, "dev-9": stranger], to: account.custodian)
+        XCTAssertEqual(account.station.uploaded, ["dev-1": try account.certificate.uploadBody()])
+
+        // A Station that holds it is sent nothing.
+        let certified = try Account()
+        try await AtemCredentialService.offer(["dev-1": certified.certificate], to: certified.custodian)
+        XCTAssertEqual(certified.station.uploaded, [:])
+    }
+
+    func testConnectionsAndCredentialsAreSettingsPanesThatShowEachOther() throws {
+        _ = NSApplication.shared
+        let (connections, credentials) = SettingsWindowController.credentialTabItems(
+            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages())
+        XCTAssertEqual([connections, credentials].map { $0.identifier as? String }, ["connections", "credentials"])
+        XCTAssertEqual([connections, credentials].map(\.label), ["Connections", "Credentials"])
+        XCTAssertEqual(SettingsWindowController.sidebarSymbol("connections"), "powerplug")
+        XCTAssertEqual(SettingsWindowController.sidebarSymbol("credentials"), "key")
+        for pane in ["general", "account", "connections", "integrations", "credentials", "shortcuts", "recording", "transcription",
+            "dictation", "security", "about"] {
+            XCTAssertNotNil(NSImage(systemSymbolName: SettingsWindowController.sidebarSymbol(pane), accessibilityDescription: nil), pane)
+        }
+
+        // Integrations sits between them in the sidebar.
+        let tabs = NSTabView(), integrations = NSTabViewItem(identifier: "integrations")
+        for item in [connections, integrations, credentials] { tabs.addTabViewItem(item) }
+        tabs.selectTabViewItem(integrations)
+        let credentialsPane = try XCTUnwrap(credentials.viewController as? NSHostingController<CredentialsPane>)
+        credentialsPane.rootView.showConnections()
+        XCTAssertTrue(tabs.selectedTabViewItem === connections)
+        let connectionsPane = try XCTUnwrap(connections.viewController as? NSHostingController<ConnectionsPane>)
+        connectionsPane.rootView.showCredentials()
+        XCTAssertTrue(tabs.selectedTabViewItem === credentials)
     }
 }

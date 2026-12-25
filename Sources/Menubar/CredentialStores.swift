@@ -108,19 +108,26 @@ extension ScopedItemStore {
             }) else { throw RemoteCredentialError.notFound }
             return index
         }
+        /// A value's row in a scope. What the sheet refuses isn't written, whoever asks.
+        func put(_ name: String, _ value: String, in scope: CredScope) throws -> RemoteCredentialChange {
+            if let refusal = ScopePick.refusal(name: name, value: value, holds: { other in
+                list.entries.contains { key($0.reference) == key(other) && $0.scopes.contains(scope) }
+            }) { throw refusal }
+            return .put(scope: scope, reference: name, content: .value(value: value, sessions: []))
+        }
         /// The item's value as a row of another scope.
         func put(_ item: ScopedItem, in place: ConnectionPlace) async throws -> RemoteCredentialChange {
             guard case .value(let value, _) = try await custodian.content(scope: CredScope(item.scope), reference: item.name) else {
                 throw RemoteCredentialError.notFound
             }
-            return .put(scope: CredScope(place), reference: item.name, content: .value(value: value, sessions: []))
+            return try put(item.name, value, in: CredScope(place))
         }
         var rows: [RemoteCredentialChange] = []
         switch change {
         case .add(let item, let value):
             guard let value else { throw RemoteCredentialError.invalidValue }
             let scope = CredScope(item.scope)
-            rows = [.put(scope: scope, reference: item.name, content: .value(value: value, sessions: []))]
+            rows = [try put(item.name, value, in: scope)]
             list.entries.append(CredListEntry(reference: item.name, service: item.service, description: item.description, scopes: [scope]))
             if item.isDefault, let service = item.service { list.makeDefault(item.name, of: service) }
         case .move(let item, let place):
