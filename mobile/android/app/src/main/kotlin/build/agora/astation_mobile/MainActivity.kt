@@ -79,10 +79,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var recoveryKitAvailable = false
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
-    private var stationServerReview: MobileStationServerReview? = null
+    /** The list head the background device round last ran at, since the app last came to the foreground. */
+    private var deviceRoundHead: String? = null
+    private var deviceRoundJob: Job? = null
     private var integrationReview: MobileIntegrationApproval? = null
-    private var processReview: MobileProcessReview? = null
-    private var processInspectionId: Int? = null
     private var hostSendingChangeId: Int? = null
     private var managesList = false
     private var managerRequestAvailable = false
@@ -291,9 +291,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val changed = reset || managerContext != (active to owner)
         if (changed) {
             integrationReview = null
-            stationServerReview = null
-            processReview = null
             retireVerifierCheck()
+            deviceRoundJob?.cancel()
+            deviceRoundHead = null
             disconnectAgents()
             recentChats = emptyList()
             directoryJob?.cancel()
@@ -443,6 +443,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     publish()
                     startHome(active, owner, directory.homeHosts)
                     if (foreground) custody.startPolling()
+                    if (directory.managesList) startDeviceRound(active, owner, directory.head)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
@@ -559,7 +560,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     try {
                         if (call.method == "switchAccount") {
                             directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
-                            retireVerifierCheck(); stationServerReview = null; processReview = null
+                            retireVerifierCheck()
                         }
                         val intent = active.signInIntent(call.method == "switchAccount", integrationOwner)
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
@@ -716,16 +717,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers",
-            "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration" ->
+                stationCompatibility(call, result)
             // Host sending access and Messaging projects are gone; the pages that still call these get a plain failure.
             "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey",
             "messagingProjects", "changeMessagingProject" -> result.error("gone", "This page is no longer available.", null)
-            "cancelMemberProcessCheck" -> {
-                val id = call.argument<Int>("id")
-                if (id != null && processInspectionId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
-                result.success(null)
-            }
             "cancelHostSendingChange" -> {
                 val id = call.argument<Int>("id")
                 if (id != null && hostSendingChangeId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
@@ -1017,7 +1013,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val client = uniffi.atem_client_ffi.ClientConnection(host,
                 uniffi.atem_client_ffi.ClientIdentity(uniffi.atem_client_ffi.PrincipalKind.NATIVE, scope.device, scope.device, null), null)
             try {
-                val (info, receivedAt) = relay.authenticate(client, log, scope.device, host, trust.toULong(), ::current) { request ->
+                val (info, receivedAt) = relay.authenticate(client, log, scope.device, host, trust.toULong(), ::current,
+                    welcomed = { rememberHost(active, scope.owner, host, it, ::current) }) { request ->
                     withManager(scope, active) { _, identity ->
                         val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { channelApproval.live }
                         try { signer.sign(request, ::current) } finally { signer.invalidate() }
@@ -1288,7 +1285,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 log.use { journal.use {
                     check(current())
                     active.memberRelay(owner, log.genesisHash(), host).use { relay ->
-                        workspace.serve(relay, log, device, journal) { request ->
+                        workspace.serve(relay, log, device, journal, welcomed = { rememberHost(active, owner, host, it, ::current) }) { request ->
                             identityLock.withLock {
                                 check(current())
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -1686,30 +1683,64 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    /**
+     * The device check's background round, once per head of the list each time the app comes to the foreground: asks
+     * the other member devices this phone remembers no answer of. It shows nothing; a save asks again.
+     */
+    private fun startDeviceRound(active: MobileAccountAuth, owner: String, head: String) {
+        if (deviceRoundHead == head) return
+        deviceRoundHead = head
+        deviceRoundJob?.cancel()
+        val context = contextId
+        fun current() = foreground && contextId == context && account === active && active.subject == owner &&
+            managerAccess == "enrolled" && !isFinishing && !isDestroyed
+        suspend fun <T> manager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
+            check(current())
+            MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { identity ->
+                operation(MobileHomeManager(this, active, owner, identity))
+            }
+        }
+        deviceRoundJob = accountScope.launch {
+            try {
+                val heard = manager { it.deviceRound(::current) }?.invoke() ?: return@launch
+                if (heard.answers.isNotEmpty()) manager { it.rememberDevices(heard, ::current) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {}
+        }
+    }
+
+    /** Remembers what [host]'s welcome says of its verifier, without holding up the channel it came on. */
+    private fun rememberHost(active: MobileAccountAuth, owner: String, host: String, welcome: uniffi.atem_client_ffi.WelcomeInfo,
+        current: () -> Boolean) {
+        accountScope.launch {
+            try {
+                identityLock.withLock {
+                    check(current())
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).rememberHost(host, welcome, current)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {}
+        }
+    }
+
+    /** A blocked device check in its sentence, with the host's own name or the Station's label for the device. */
+    private fun deviceCheckSentence(blocked: MobileDeviceCheckBlocked) = blocked.sentence(
+        (if (blocked.host) hostNames.get(blocked.id)?.let(MobileHostName::isolate) else deviceNames[blocked.id]) ?: blocked.id)
+
     private fun stationCompatibility(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val epoch = call.argument<String>("context")
-        val inspectingHosts = call.method == "inspectHostVerifiers"
         val changingIntegration = call.method in setOf("approveIntegrationAccess", "removeRevokedIntegration")
         val changeId = if (changingIntegration) call.argument<Int>("id") else null
-        val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
-        val reviewed = stationServerReview
-        val processes = processReview
-        val inspection = if (call.method == "checkMemberProcesses") call.argument<Int>("id") else null
-        val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
-            (changingIntegration && changeId == null) ||
-            (call.method == "checkMemberProcesses" && inspection == null) ||
-            (needsReview && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
-            (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
-            result.error("context_changed", "Reopen the compatibility review.", null); return
+            (changingIntegration && changeId == null)) {
+            result.error("context_changed", "Reopen integrations.", null); return
         }
-        if (processOperation) processReview = null
-        processInspectionId = inspection
         hostSendingChangeId = changeId
-        if (!inspectingHosts) stationServerReview = null
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
@@ -1740,55 +1771,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               integrationReview = approval
                               data
                           }
-                          "approveIntegrationAccess" -> {
+                          else -> {
                               manager.approveIntegration(requireNotNull(call.argument<String>("integration")),
                                   requireNotNull(call.argument<String>("approvalId")), requireNotNull(call.argument<String>("genesis")),
                                   integrationReview.takeUnless { call.argument<Boolean>("resume") == true }, ::current, confirmConnections = {
                                       current() && foreground && confirmOwner("Check host compatibility", "Connect to the paired Atem hosts to review this integration.")
-                                  }, reviewParticipants = {
-                                      current() && foreground && dialog("Confirm participating verifiers", it, "Continue")
                                   }) { current() && foreground && confirmOwner("Approve integration access", it) }
                               integrationReview = null
                               null
-                          }
-                          "processMembers" -> manager.processMembers(::current)
-                          "checkMemberProcesses" -> manager.checkMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
-                          "reviewMemberProcesses" -> {
-                            val review = manager.reviewMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
-                            check(current() && foreground)
-                            processReview = review
-                            review.presentation()
-                          }
-                          "acceptMemberProcesses" -> {
-                            val review = requireNotNull(processes)
-                            manager.acceptMemberProcesses(review, requireNotNull(call.argument<List<String>>("lines")), ::current) {
-                                current() && foreground && confirmOwner("Approve device processes", review.member)
-                            }
-                            null
-                          }
-                          "inspectHostVerifiers" ->
-                            manager.inspectHostVerifiers(::current) {
-                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                            }
-                          "authorizeVerifierStation" -> {
-                            manager.authorizeVerifierStation(requireNotNull(reviewed), requireNotNull(call.argument<String>("station")), ::current) { intent ->
-                                if (!current() || !foreground || getSystemService(KeyguardManager::class.java).isDeviceLocked)
-                                    throw MobileDeviceIdentityFailure("context_changed")
-                                managerActivity.open(intent)
-                            }
-                            null
-                          }
-                          "reviewStationServers" -> {
-                            val review = manager.reviewStationServers(::current)
-                            if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
-                            stationServerReview = review
-                            review.presentation()
-                          }
-                          else -> {
-                            manager.acceptStationServers(requireNotNull(reviewed), ::current) {
-                                current() && foreground && confirmOwner("Approve Station servers", reviewed.station)
-                            }
-                            null
                           }
                         }
                     }
@@ -1797,32 +1787,21 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (error: Exception) {
                 val reason = (error as? MobileDeviceIdentityFailure)?.reason
                 val message = when {
+                    error is MobileDeviceCheckBlocked -> deviceCheckSentence(error)
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
                     reason == "integration_pending" -> "Finish the saved integration approval first."
                     (error as? MobileLoginFailure)?.code == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
                     reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
                     reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
                     reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
-                    reason == "process_conflict" ->
-                        "A different process answered. Review this member's reported conflicts."
-                    reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
-                    reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
-                    reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
-                    reason == "station_sign_in_required" -> "Open Account, review Station servers and sign in to each listed Station."
-                    call.method == "authorizeVerifierStation" -> (error as? MobileLoginFailure)?.message ?: "Reopen the Station server review and sign in again."
-                    reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
                     reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
                     call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
                     call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
                     call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
-                    call.method == "removeRevokedIntegration" -> "Refresh integrations to check the current access on this device list."
-                    processOperation -> "Check the process list and reopen its review."
-                    inspectingHosts -> "The host check did not finish. Reopen it to try again."
-                    else -> "Reopen the review to check the current Station servers."
+                    else -> "Refresh integrations to check the current access on this device list."
                 }
                 result.error("server_review", message, null)
             } finally {
-                processInspectionId = null
                 hostSendingChangeId = null
                 managerJob = null
                 refreshHosts()
@@ -2167,7 +2146,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
                 result.success(answer)
             } catch (error: Exception) {
-                val (code, message) = MobileProjectsPage.failure(error, saving)
+                val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
                 result.error(code, message, null)
             } finally {
                 if (saving) {
@@ -2645,9 +2624,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStop() {
         if (credential == null) { integrationReview = null; managerKeysAsked = false }
-        stationServerReview = null
-        processReview = null
         retireVerifierCheck()
+        deviceRoundJob?.cancel()
+        deviceRoundHead = null
         foreground = false
         if (credential == null || !agentConfirming) {
             disconnectAgents(); publish()
@@ -2698,7 +2677,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun cancelPendingLogin() {
-        if (account?.authorizingVerifier == true) managerJob?.cancel()
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null)
         loginResult = null
         loginRequest = null

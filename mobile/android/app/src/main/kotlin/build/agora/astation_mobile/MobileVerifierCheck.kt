@@ -47,7 +47,7 @@ internal class MobileVerifierCheck(val member: String, val station: String, log:
     val id = UUID.randomUUID().toString()
     val anchor = MobileVerifierReportAnchor(log)
     val head = log.head()
-    val slot = "phone"
+    val slot = MobileDeviceCheck.SLOT
     private val signer = "member:$member"
     private val accepted = mutableSetOf<String>()
     private val outstanding = mutableMapOf<String, String>()

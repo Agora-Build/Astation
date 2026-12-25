@@ -16,6 +16,7 @@ import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.VerifierInventory
+import uniffi.atem_client_ffi.WelcomeInfo
 
 internal object MobileHostVerifierInspection {
     internal class Link(val relay: MobileMemberRelay, val welcome: MobileMemberRelay.Welcome, private val client: ClientConnection) {
@@ -47,8 +48,7 @@ internal object MobileHostVerifierInspection {
         }
     }
 
-    internal class Links(val hosts: Set<String>, private val live: Map<String, Link>, private val member: String,
-        private val current: () -> Boolean) {
+    internal class Links(private val live: Map<String, Link>, private val member: String, private val current: () -> Boolean) {
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
         }
@@ -86,7 +86,8 @@ internal object MobileHostVerifierInspection {
 
     suspend fun <T> withLinks(hosts: Map<String, Long>, log: MembershipLog, member: String, current: () -> Boolean,
         refresh: suspend () -> Unit, open: suspend (String) -> MobileMemberRelay,
-        sign: suspend (SignRequest) -> ByteArray, use: suspend (Links) -> T): T = coroutineScope {
+        welcomed: (String, WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray,
+        use: suspend (Links) -> T): T = coroutineScope {
         val live = mutableMapOf<String, Link>()
         val waiting = hosts.mapValues { CompletableDeferred<Unit>() }
         val jobs = hosts.map { (host, trust) ->
@@ -95,7 +96,7 @@ internal object MobileHostVerifierInspection {
                     open(host).use { relay ->
                         ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, member, member, null), null).use { client ->
                             try {
-                                val welcome = relay.authenticate(client, log, member, host, trust.toULong(), current, sign)
+                                val welcome = relay.authenticate(client, log, member, host, trust.toULong(), current, { welcomed(host, it) }, sign)
                                 val link = Link(relay, welcome, client)
                                 live[host] = link
                                 waiting.getValue(host).complete(Unit)
@@ -121,7 +122,7 @@ internal object MobileHostVerifierInspection {
             withTimeoutOrNull(15_000) { for (ready in waiting.values) ready.await() }
             refresh()
             check(current())
-            use(Links(hosts.keys, live, member, current))
+            use(Links(live, member, current))
         } finally { jobs.forEach { it.cancel() } }
     }
 }

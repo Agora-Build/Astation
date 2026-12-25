@@ -148,12 +148,17 @@ internal object MobileProjectsPage {
         },
         "keys" to list.keys.sorted(), "repos" to emptyList<String>(), "revision" to list.head)
 
-    /** Why a read or a save ([saving]) didn't go through, as the gateway's code and the sentence the page shows. */
-    fun failure(error: Throwable, saving: Boolean): Pair<String, String> {
+    /**
+     * Why a read or a save ([saving]) didn't go through, as the gateway's code and the sentence the page shows.
+     * [blocked] is the device check's sentence for the host or device that holds the save.
+     */
+    fun failure(error: Throwable, saving: Boolean,
+        blocked: (MobileDeviceCheckBlocked) -> String = { it.sentence(it.id) }): Pair<String, String> {
         val reason = (error as? MobileDeviceIdentityFailure)?.reason
         val unknown = if (saving) "The change wasn’t saved. Try again." else "Projects didn’t load."
         return when {
             error is MobileProjectStale -> STALE to "This changed on another device. Check it and try again."
+            error is MobileDeviceCheckBlocked -> UNAVAILABLE to blocked(error)
             error is CancellationException || reason == "context_changed" || (error as? MobileLoginFailure)?.code == "changed" ->
                 CONTEXT_CHANGED to "Open Projects again."
             error is MobileProjectReposFailure -> UNAVAILABLE to when (error.reason) {
@@ -163,7 +168,6 @@ internal object MobileProjectsPage {
                 else -> if (saving) "The Station didn’t save the project’s repos. Try again."
                     else "The Station didn’t give a project’s repos."
             }
-            // The device check's own reasons, in the sentences Integrations show for them.
             reason != null -> UNAVAILABLE to when (reason) {
                 "confirmation_required" -> "Confirmation cancelled."
                 "decision_pending" -> "Retry your previously confirmed decision before choosing another."
@@ -171,10 +175,6 @@ internal object MobileProjectsPage {
                 "offer_pending" -> MobileManagerOfferMade.PENDING
                 "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
                 "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
-                "process_unanswered" -> "Open the reviewed device processes and retry the change."
-                "process_conflict" -> "A different process answered. Review this member's reported conflicts."
-                "station_sign_in_required" -> "Open Account, review Station servers and sign in to each listed Station."
-                "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
                 else -> unknown
             }
             error is MobileLoginFailure -> UNAVAILABLE to error.message.orEmpty()

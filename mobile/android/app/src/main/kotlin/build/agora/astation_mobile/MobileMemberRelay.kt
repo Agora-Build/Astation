@@ -84,8 +84,9 @@ internal class MobileMemberRelay(station: String, genesis: String, host: String,
 
     data class Welcome(val info: WelcomeInfo, val receivedAt: Long)
 
+    /** [welcomed] gets every verified welcome: the device check remembers what the host said about its verifier. */
     suspend fun authenticate(client: ClientConnection, log: MembershipLog, device: String, host: String, trust: ULong,
-        current: () -> Boolean, sign: suspend (SignRequest) -> ByteArray): Welcome {
+        current: () -> Boolean, welcomed: (WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray): Welcome {
         fun now() = SystemClock.elapsedRealtime()
         check(current() && !ended)
         open()
@@ -102,6 +103,8 @@ internal class MobileMemberRelay(station: String, genesis: String, host: String,
         require(info.clientKind == "native" && info.principal == "member:$device" && info.accountId == log.accountId() &&
             info.atemDeviceId == host && info.hostTrustGen == trust && info.head == log.head() &&
             info.authorizationMsLeft in 1uL..9_007_199_254_740_991uL)
+        // The channel stands whether or not the answer could be saved.
+        try { welcomed(info) } catch (_: Exception) {}
         return Welcome(info, receivedAt)
     }
 
