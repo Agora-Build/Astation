@@ -886,7 +886,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                       autocorrect: false,
                       enableSuggestions: false,
                       decoration: const InputDecoration(
-                        labelText: 'Allowed project hashes',
+                        labelText: 'Allowed project IDs',
                         helperText: 'Leave empty for all projects on the selected hosts.',
                       ),
                     ),
