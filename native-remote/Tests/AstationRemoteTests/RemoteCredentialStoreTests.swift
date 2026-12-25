@@ -535,14 +535,17 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", items: [dev, playground])
     }
 
+    /// A project's key once Agora Console gives another than its first.
+    private var changed: [String: RemoteAgoraKey] = [:]
+
     private func agoraKey(_ id: String) -> RemoteAgoraKey {
-        RemoteAgoraKey(appID: id, certificate: id == dev.id ? "00112233445566778899aabbccddeeff" : "")
+        changed[id] ?? RemoteAgoraKey(appID: id, certificate: id == dev.id ? "00112233445566778899aabbccddeeff" : "")
     }
 
-    private func key(_ item: Item) -> CredContent {
+    private func key(_ item: Item, sessions: [String] = []) -> CredContent {
         let key = agoraKey(item.id)
         return .connection(publicFields: [CredField(name: "app_id", value: key.appID)],
-            secretFields: key.certificate.isEmpty ? [] : [CredField(name: "certificate", value: key.certificate)], sessions: [])
+            secretFields: key.certificate.isEmpty ? [] : [CredField(name: "certificate", value: key.certificate)], sessions: sessions)
     }
 
     private func refresh() async throws {
@@ -565,6 +568,15 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     private func add(_ name: String, service: String? = nil, isDefault: Bool = false, _ value: String) async throws {
         try await store.save(RemoteScopedChange(op: .add, item: RemoteScopedItem(kind: .credential, name: name, scope: everywhere,
             service: service, isDefault: isDefault), value: value))
+    }
+
+    /// The keys brought up to date, as an app does by itself. Agora Console can't give the `failing` projects' now.
+    private func update(_ connection: RemoteAccountConnection? = nil, failing: Set<String> = []) async throws -> Int {
+        try await store.update([connection ?? agora]) { id in
+            fetched.append(id)
+            if failing.contains(id) { throw URLError(.notConnectedToInternet) }
+            return agoraKey(id)
+        }
     }
 
     func testAnItemTickedInTwoPlacesHasTwoRowsWithOneContent() async throws {
@@ -829,6 +841,188 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         let names = try await account.names()
         XCTAssertEqual(Set(names.entries), [entry("Agora:Astation dev", [project]), entry("Agora:Playground", []),
             entry("NPM_TOKEN", [global])])
+    }
+
+    // MARK: - Keeping the keys up to date
+
+    private let devRef = "Agora:Astation dev", playgroundRef = "Agora:Playground"
+
+    private func certificate(_ id: String, _ certificate: String) -> RemoteAgoraKey { RemoteAgoraKey(appID: id, certificate: certificate) }
+
+    func testAChangedCertificateReachesEveryRowAndTheOwnerIsNotAsked() async throws {
+        try await save {
+            $0.only = Set($0.items.map(\.id))
+            $0.update(dev.id) {
+                $0.places = [inProject, onHost]
+                $0.description = "Test calls for Astation"
+                $0.isDefault = true
+            }
+            $0.update(playground.id) { $0.places = [everywhere] }
+        }
+        let names = try await account.names()
+        let commits = account.commits, asked = account.asked
+        fetched = []
+
+        // Agora Console has a new certificate for one project, and the other has its first.
+        changed[dev.id] = certificate(dev.id, "ffeeddccbbaa99887766554433221100")
+        changed[playground.id] = certificate(playground.id, "89abcdef0123456789abcdef01234567")
+        let updated = try await update()
+        XCTAssertEqual(updated, 2)
+        XCTAssertEqual(fetched, [dev.id, playground.id])
+        XCTAssertEqual(account.commits, commits + 1, "every changed row in one commit")
+        XCTAssertEqual(account.asked, asked, "the owner isn't asked")
+        XCTAssertEqual(account.signer.routine, 7, "three rows, their three manifests and the directory, each signed as routine")
+        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
+        XCTAssertEqual(try account.hostRead(host, devRef), key(dev))
+        XCTAssertEqual(try account.hostRead(global, playgroundRef), key(playground))
+        XCTAssertEqual(try account.hostRead(project, devRef), .connection(publicFields: [CredField(name: "app_id", value: dev.id)],
+            secretFields: [CredField(name: "certificate", value: "ffeeddccbbaa99887766554433221100")], sessions: []))
+        let first = try await account.rows(project), second = try await account.rows(host)
+        XCTAssertEqual(first, ["Agora:Astation dev v2"])
+        XCTAssertEqual(second, ["Agora:Astation dev v2"])
+        let after = try await account.names()
+        XCTAssertEqual(after, names, "who can use them, their descriptions and the defaults stay")
+
+        // A certificate that Agora Console no longer has leaves the hosts as well.
+        changed[playground.id] = certificate(playground.id, "")
+        let gone = try await update()
+        XCTAssertEqual(gone, 1)
+        XCTAssertEqual(account.asked, asked)
+        XCTAssertEqual(try account.hostRead(global, playgroundRef), .connection(publicFields: [
+            CredField(name: "app_id", value: playground.id)], secretFields: [], sessions: []))
+    }
+
+    func testAnUpdateWithNothingChangedMakesNoCommit() async throws {
+        try await save {
+            $0.only = [dev.id]
+            $0.update(dev.id) { $0.places = [inProject, onHost] }
+        }
+        let commits = account.commits, asked = account.asked
+        fetched = []
+        let updated = try await update()
+        XCTAssertEqual(updated, 0)
+        XCTAssertEqual(fetched, [dev.id], "its certificate is fetched once, whatever the number of its rows")
+        XCTAssertEqual(account.commits, commits)
+        XCTAssertEqual(account.asked, asked)
+        XCTAssertEqual(account.signer.routine, 0, "nothing is signed")
+        let rows = try await account.rows(project)
+        XCTAssertEqual(rows, ["Agora:Astation dev v1"])
+        XCTAssertEqual(revision, "1")
+    }
+
+    func testAnUpdateWithNothingSavedReadsNoKey() async throws {
+        let updated = try await update()
+        XCTAssertEqual(updated, 0)
+        XCTAssertEqual(fetched, [])
+        XCTAssertEqual(account.commits, 0)
+    }
+
+    func testAFetchThatFailsSkipsOnlyItsProject() async throws {
+        try await save {
+            $0.only = Set($0.items.map(\.id))
+            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(playground.id) { $0.places = [everywhere] }
+        }
+        let first = key(dev)
+        let commits = account.commits, asked = account.asked
+        changed[dev.id] = certificate(dev.id, "ffeeddccbbaa99887766554433221100")
+        changed[playground.id] = certificate(playground.id, "89abcdef0123456789abcdef01234567")
+
+        var updated = try await update(failing: [dev.id])
+        XCTAssertEqual(updated, 1)
+        XCTAssertEqual(account.commits, commits + 1)
+        XCTAssertEqual(try account.hostRead(global, playgroundRef), key(playground))
+        XCTAssertEqual(try account.hostRead(project, devRef), first, "the host goes on with the last one")
+        var rows = try await account.rows(project)
+        XCTAssertEqual(rows, ["Agora:Astation dev v1"])
+
+        // Nothing can be fetched: nothing is written.
+        updated = try await update(failing: [dev.id, playground.id])
+        XCTAssertEqual(updated, 0)
+        XCTAssertEqual(account.commits, commits + 1)
+
+        // Once it can be fetched again, it is saved.
+        updated = try await update()
+        XCTAssertEqual(updated, 1)
+        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
+        rows = try await account.rows(project)
+        XCTAssertEqual(rows, ["Agora:Astation dev v2"])
+        XCTAssertEqual(account.asked, asked)
+    }
+
+    func testAnEntryWithNoPlaceOrNoItemIsNeverFetched() async throws {
+        try await save {
+            $0.only = Set($0.items.map(\.id))
+            $0.update(playground.id) { $0.places = [everywhere] }
+        }
+        let commits = account.commits
+        fetched = []
+        changed[dev.id] = certificate(dev.id, "ffeeddccbbaa99887766554433221100")
+        changed[playground.id] = certificate(playground.id, "89abcdef0123456789abcdef01234567")
+
+        // Agora Console no longer has the project that hosts can use.
+        var updated = try await update(RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", items: [dev]))
+        XCTAssertEqual(updated, 0)
+        XCTAssertEqual(fetched, [], "the one that is left has no place")
+        XCTAssertEqual(account.commits, commits)
+
+        updated = try await update()
+        XCTAssertEqual(updated, 1)
+        XCTAssertEqual(fetched, [playground.id])
+        XCTAssertEqual(try account.hostRead(global, playgroundRef), key(playground))
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry(devRef, []), entry(playgroundRef, [global])])
+    }
+
+    func testASessionsRowGetsTheNewCertificateAndKeepsItsSessions() async throws {
+        try await save {
+            $0.only = [dev.id]
+            $0.update(dev.id) { $0.places = [inProject] }
+        }
+        // Approved for two sessions on the host: a row there that the list doesn't name.
+        let sessions = ["ses-abcdefghij23", "ses-zyxwvutsrq76"]
+        try await account.custodian.apply([.put(scope: host, reference: devRef, content: key(dev, sessions: sessions))])
+        XCTAssertEqual(try account.hostRead(host, devRef), key(dev, sessions: sessions))
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry(devRef, [project])])
+        let commits = account.commits, asked = account.asked
+
+        changed[dev.id] = certificate(dev.id, "ffeeddccbbaa99887766554433221100")
+        let updated = try await update()
+        XCTAssertEqual(updated, 1, "one entry, with both of its rows")
+        XCTAssertEqual(account.commits, commits + 1)
+        XCTAssertEqual(account.asked, asked, "the owner isn't asked")
+        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
+        XCTAssertEqual(try account.hostRead(host, devRef), key(dev, sessions: sessions))
+        let after = try await account.names()
+        XCTAssertEqual(after, names)
+    }
+
+    func testAnUpdateTheOwnerWouldConfirmThrowsAndWritesNothing() async throws {
+        try await save {
+            $0.only = Set($0.items.map(\.id))
+            $0.update(dev.id) { $0.places = [inProject, onHost] }
+            $0.update(playground.id) { $0.places = [everywhere] }
+        }
+        let first = key(dev)
+        let commits = account.commits, asked = account.asked, signed = account.signer.signed
+
+        // Another App ID is no new key from the service, so the core asks the owner, and nobody is there.
+        changed[dev.id] = RemoteAgoraKey(appID: "0123456789abcdef0123456789abcdee", certificate: "ffeeddccbbaa99887766554433221100")
+        changed[playground.id] = certificate(playground.id, "89abcdef0123456789abcdef01234567")
+        do {
+            _ = try await update()
+            XCTFail("saved what the owner confirms")
+        } catch RemoteCredentialError.refused(let why) {
+            XCTAssertEqual(why, "This change needs the owner's confirmation. Nothing was changed.")
+        }
+        XCTAssertEqual(account.asked, asked, "the owner isn't asked")
+        XCTAssertEqual([account.signer.signed, account.signer.routine], [signed, 0], "nothing is signed")
+        XCTAssertEqual(account.commits, commits)
+        XCTAssertEqual(try account.hostRead(project, devRef), first)
+        XCTAssertEqual(try account.hostRead(host, devRef), first)
+        XCTAssertEqual(try account.hostRead(global, playgroundRef), .connection(publicFields: [
+            CredField(name: "app_id", value: playground.id)], secretFields: [], sessions: []), "nothing of the commit is written")
     }
 
     func testAReferenceIsTheServiceThenTheName() {

@@ -839,6 +839,110 @@ final class AgoraConnectionSavingTests: XCTestCase {
     }
 }
 
+/// The Agora certificates kept up to date by themselves, through the Mac's own signer.
+@MainActor
+final class CertificateSyncTests: XCTestCase {
+    private let global = CredScope.global
+    private let hosts = [ProjectHost(id: "dev-1", name: "Genie", label: "Genie (dev-1)", pairing: "Paired on Truck", status: .connected,
+        hasKey: true)]
+    /// What Agora Console gives for the project now.
+    private var appID = "0123456789abcdef0123456789abcdef", certificate = "00112233445566778899aabbccddeeff"
+    /// Whether Agora.Build can be reached.
+    private var online = true
+    private var fetched = 0
+    /// This Mac's client for the account signed in to; nil when signed out.
+    private var client: RemoteCredentialCustodian?
+
+    private var dev: AgoraProject {
+        AgoraProject(id: "0123456789abcdef0123456789abcdef", name: "Astation dev", vendorKey: appID, signKey: certificate,
+            status: "active", created: 0)
+    }
+
+    private var key: CredContent {
+        .connection(publicFields: [CredField(name: "app_id", value: appID)],
+            secretFields: [CredField(name: "certificate", value: certificate)], sessions: [])
+    }
+
+    private func sync() -> CertificateSync {
+        CertificateSync(custodian: { [unowned self] in
+            guard let client else { throw AtemCredentialServiceError.signedOut }
+            return client
+        }, projects: { [unowned self] in [dev] }, key: { [unowned self] _ in
+            fetched += 1
+            guard online else { throw URLError(.notConnectedToInternet) }
+            return dev
+        })
+    }
+
+    /// An account whose Astation dev is ticked for every host, as the Connections page saves it.
+    private func ticked() async throws -> Account {
+        let account = try Account(), dev = dev
+        client = account.custodian
+        var next = AccountConnection.agora(projects: [dev], account: nil, saved: nil)
+        next.see([dev.id])
+        next.update(dev.id) { $0.places = [.global] }
+        try await ConnectionSaving.agora(account.custodian, projects: { [dev] }, key: { _ in dev }, read: { _ in })
+            .save([next], ConnectionNames([next], projects: [], hosts: hosts), "")
+        XCTAssertEqual(account.asked, 1)
+        return account
+    }
+
+    func testAChangedCertificateIsSavedForTheSameHostsWithNoTouchID() async throws {
+        let account = try await ticked(), sync = sync()
+        var saved = await sync.update()
+        XCTAssertEqual(saved, 0, "Agora has the one that is saved")
+        XCTAssertEqual(fetched, 1)
+        XCTAssertEqual(account.station.commits, 1)
+
+        certificate = "ffeeddccbbaa99887766554433221100"
+        saved = await sync.update()
+        XCTAssertEqual(saved, 1)
+        XCTAssertEqual(account.station.commits, 2)
+        XCTAssertEqual(account.asked, 1, "no Touch ID")
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Astation dev"), key)
+        let names = try await account.names()
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [global])])
+    }
+
+    func testItDoesNothingWhenItCantReachAgoraOrReadTheCredentials() async throws {
+        let account = try await ticked(), sync = sync()
+        let first = key
+        certificate = "ffeeddccbbaa99887766554433221100"
+
+        // Agora.Build can't be reached: hosts go on with the last one.
+        online = false
+        var saved = await sync.update()
+        XCTAssertEqual(saved, 0)
+        XCTAssertEqual(fetched, 1)
+        online = true
+
+        // Signed out, and then another setup of this Mac, which holds none of the keys.
+        for unreadable in [nil, account.client()] {
+            client = unreadable
+            saved = await sync.update()
+            XCTAssertEqual(saved, 0)
+        }
+        XCTAssertEqual(fetched, 1, "no certificate is fetched for credentials that can't be read")
+        XCTAssertEqual(account.station.commits, 1)
+        XCTAssertEqual(account.asked, 1)
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Astation dev"), first)
+    }
+
+    func testAChangeTheOwnerWouldConfirmIsNeitherAskedNorSaved() async throws {
+        let account = try await ticked(), sync = sync()
+        let first = key
+        // Another App ID is no new certificate, so the core asks for the owner, and nobody is there.
+        appID = "0123456789abcdef0123456789abcdee"
+        certificate = "ffeeddccbbaa99887766554433221100"
+        let saved = await sync.update()
+        XCTAssertEqual(saved, 0)
+        XCTAssertEqual(fetched, 1)
+        XCTAssertEqual(account.asked, 1, "no Touch ID")
+        XCTAssertEqual(account.station.commits, 1)
+        XCTAssertEqual(try account.station.hostRead(global, "Agora:Astation dev"), first)
+    }
+}
+
 /// Settings › Credentials and Settings › Connections on one account, as the Settings window builds them.
 @MainActor
 final class CredentialPagesTests: XCTestCase {

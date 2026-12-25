@@ -54,6 +54,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
     private var managerRequestWatcher: ManagerRequestWatcher?
+    private var certificateSync: CertificateSync?
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("Initializing Astation components...")
@@ -77,6 +78,11 @@ class AstationApp: NSObject, NSApplicationDelegate {
         // Direct and relay transports must authenticate against the same devices.
         let deviceSessionStore = SessionStore()
         hubManager = AstationHubManager(deviceSessionStore: deviceSessionStore)
+        // The hub is loading its projects already, so this is wired before they arrive.
+        let certificates = CertificateSync(hub: hubManager)
+        hubManager.projectsDidLoad = { [weak certificates] in certificates?.run() }
+        certificates.start()
+        certificateSync = certificates
 
         // Initialize auth grant controller for deep-link auth flow
         authGrantController = AuthGrantController()

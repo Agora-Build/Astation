@@ -414,6 +414,8 @@ class AstationHubManager: ObservableObject {
     var controlReviewNotificationsEnabled: (@MainActor () -> Bool)?
     /// Awaited before sign-out or an account switch clears the session, while presence can still be ended.
     var accountWillClear: (@MainActor () async -> Void)?
+    /// Runs once Agora.Build has given the projects: after start, and after each refresh.
+    var projectsDidLoad: (@MainActor () -> Void)?
 
     /// What the manager request watcher polls: nothing while signed out or before account security is set up.
     @MainActor func managerRequestContext() -> ManagerRequestWatcher.Context? {
@@ -1840,6 +1842,7 @@ class AstationHubManager: ObservableObject {
                 }
                 guard epoch == accountGeneration, !Task.isCancelled else { return }
                 NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
+                projectsDidLoad?()
             } catch {
                 guard epoch == accountGeneration, !Task.isCancelled else { return }
                 if error as? AccountLoginError == .signInRequired || error as? PortalAPIError == .signInRequired {
@@ -1877,8 +1880,9 @@ class AstationHubManager: ObservableObject {
         try projectCache?.save(subject: subject, metadata: Array(portalProjects.values), projects: projects, updatedAt: updatedAt)
     }
 
-    /// Cached credentials sign tokens locally, including offline. Project refresh fetches again.
-    @MainActor func projectWithCertificate(id: String, refresh: Bool = false) async throws -> AgoraProject {
+    /// Cached credentials sign tokens locally, including offline. Project refresh fetches again, and with
+    /// `orSaved` false a fetch that fails throws, so what it answers is Agora's now.
+    @MainActor func projectWithCertificate(id: String, refresh: Bool = false, orSaved: Bool = true) async throws -> AgoraProject {
         guard let project = projects.first(where: { $0.id == id }) else { throw PortalAPIError.invalidResponse }
         if !refresh, !project.signKey.isEmpty { return project }
         guard let remote = portalProjects[id], let settings = portalSettings, let auth = portalAuth else {
@@ -1894,7 +1898,7 @@ class AstationHubManager: ObservableObject {
                 accountSignInRequired = true
                 NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
             }
-            if epoch == accountGeneration, !Task.isCancelled, !project.signKey.isEmpty, Self.isProjectNetworkFailure(error) {
+            if orSaved, epoch == accountGeneration, !Task.isCancelled, !project.signKey.isEmpty, Self.isProjectNetworkFailure(error) {
                 usingSavedProjects = true
                 projectLoadError = "Offline. Using saved projects and local token generation."
                 return project

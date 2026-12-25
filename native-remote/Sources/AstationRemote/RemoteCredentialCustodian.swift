@@ -391,13 +391,15 @@ public actor RemoteCredentialCustodian {
     /// The changes as one commit, built by the core from the verified state. The core says which
     /// confirmation it asks: a routine one is signed with no prompt, a fresh one asks the owner.
     /// A conflict whose directory moved re-reads, checks against the floor and builds again.
-    public func apply(_ changes: [RemoteCredentialChange]) async throws {
+    /// `routineOnly` is for a change made with nobody there to confirm it: a commit that asks the
+    /// owner throws instead, with nothing signed or written.
+    public func apply(_ changes: [RemoteCredentialChange], routineOnly: Bool = false) async throws {
         await enter()
         defer { leave() }
-        try await write(changes)
+        try await write(changes, routineOnly: routineOnly)
     }
 
-    private func write(_ changes: [RemoteCredentialChange]) async throws {
+    private func write(_ changes: [RemoteCredentialChange], routineOnly: Bool = false) async throws {
         for attempt in 0..<Self.maxCommitAttempts {
             let loaded = try await load()
             let draft = try await build(changes, loaded: loaded, retry: attempt > 0)
@@ -409,6 +411,9 @@ public actor RemoteCredentialCustodian {
                 // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
                 signatures = try await signing.signRoutine(requests)
             case .fresh:
+                guard !routineOnly else {
+                    throw RemoteCredentialError.refused("This change needs the owner's confirmation. Nothing was changed.")
+                }
                 grants = draft.grants
                 signatures = try await signing.sign(requests + grants.map { $0.request.signRequest() }, summary: draft.summary)
             }

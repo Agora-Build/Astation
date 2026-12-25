@@ -245,6 +245,12 @@ private func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
     return scope
 }
 
+/// An Agora project's key as a row's content: every host that sees it reads the App ID, and the certificate is secret.
+private func content(_ agora: RemoteAgoraKey, sessions: [String] = []) -> CredContent {
+    .connection(publicFields: [CredField(name: "app_id", value: agora.appID)],
+        secretFields: agora.certificate.isEmpty ? [] : [CredField(name: "certificate", value: agora.certificate)], sessions: sessions)
+}
+
 private extension RemoteCredentialCustodian {
     /// What this device can read. Credentials whose keys it doesn't hold can't be read here: it waits for another
     /// manager to hand them over, or only a takeover replaces them.
@@ -427,6 +433,40 @@ public struct RemoteCredentialStore: Sendable {
         try await custodian.commit(changes(connections, names, stored: overview.names, key: fetch))
     }
 
+    /// Brings the stored keys up to date with nobody asked, because who can use them doesn't change. `connections`
+    /// are the services' as they are now, and `key` fetches one project's App ID and certificate. Each entry that
+    /// has a place and whose item is still there is fetched, and one whose fetch fails is skipped. The keys that
+    /// changed are written in one commit, the list of names untouched, and it answers how many entries that is.
+    /// A commit that the core says the owner confirms throws, and nothing is written.
+    @discardableResult
+    public func update(_ connections: [RemoteAccountConnection],
+        key fetch: (_ id: String) async throws -> RemoteAgoraKey) async throws -> Int {
+        let overview = try await custodian.readable()
+        let ids = Dictionary(connections.flatMap { connection in
+            let nameable = connection.nameable
+            return connection.items.filter { nameable.contains($0.id) }
+                .compactMap { item in connection.ref(item).map { (key($0), item.id) } }
+        }, uniquingKeysWith: { first, _ in first })
+        var rows: [RemoteCredentialChange] = []
+        var updated = 0
+        for entry in overview.names.entries {
+            guard isConnection(entry.reference), let first = entry.scopes.first, let id = ids[key(entry.reference)],
+                  let agora = try? await fetch(id),
+                  try await custodian.content(scope: first, reference: entry.reference) != content(agora) else { continue }
+            rows += entry.scopes.map { .put(scope: $0, reference: entry.reference, content: content(agora)) }
+            // A host's row that the entry doesn't name is the key for some sessions there, which it keeps.
+            for held in overview.scopes where held.scope.kind == .host && !entry.scopes.contains(held.scope)
+                && held.rows.contains(where: { key($0.reference) == key(entry.reference) }) {
+                guard case .connection(_, _, let sessions) = try await custodian.content(scope: held.scope,
+                    reference: entry.reference) else { continue }
+                rows.append(.put(scope: held.scope, reference: entry.reference, content: content(agora, sessions: sessions)))
+            }
+            updated += 1
+        }
+        if !rows.isEmpty { try await custodian.apply(rows, routineOnly: true) }
+        return updated
+    }
+
     private static func revision(_ overview: RemoteCredentialOverview) -> String? { overview.directoryCounter.map { String($0) } }
 
     /// The rows and the list for the choices to keep. The connections' entries and defaults become `names`'; the
@@ -447,10 +487,8 @@ public struct RemoteCredentialStore: Sendable {
             // of its places. Only then is its certificate fetched.
             guard scopes.contains(where: { !had.contains($0) }) else { continue }
             guard let id = ids[entry.ref] else { throw RemoteCredentialError.notFound }
-            let agora = try await fetch(id)
-            let content = CredContent.connection(publicFields: [CredField(name: "app_id", value: agora.appID)],
-                secretFields: agora.certificate.isEmpty ? [] : [CredField(name: "certificate", value: agora.certificate)], sessions: [])
-            rows += scopes.map { .put(scope: $0, reference: entry.ref, content: content) }
+            let agora = content(try await fetch(id))
+            rows += scopes.map { .put(scope: $0, reference: entry.ref, content: agora) }
         }
         // A place that was unticked, or a connection that Atem no longer sees, loses its row.
         for old in before {
