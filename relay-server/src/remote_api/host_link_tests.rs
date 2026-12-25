@@ -796,6 +796,13 @@ async fn postgres_host_copy_marks_a_host_whose_earlier_link_still_answers_until_
     s.lock(2, false).await;
     assert!(marked(app, list).await);
 
+    // `locked` clear after `locked` clear needs no confirmation, so it leaves the mark.
+    s.lock(3, false).await;
+    assert!(marked(app, list).await);
+    s.lock(4, true).await;
+    s.lock(5, false).await;
+    assert!(!marked(app, list).await);
+
     // Presence lists current hosts only; the link read has no removed host.
     let (removed, head) = (s.f.remove_host(), s.f.log.head());
     let appended = s
@@ -907,8 +914,10 @@ async fn postgres_host_copy_two_replicas_mark_a_host_whose_links_are_on_each() {
     closes(first).await;
     assert_eq!(s.read().await["connected"], true);
 
-    // Either replica stores the statement that ends the mark for both.
-    s.lock(1, false).await;
+    // Either replica stores the statement that ends the mark for both: the one that clears a lock.
+    s.lock(1, true).await;
+    assert!(marked(&other_app, list).await);
+    s.lock(2, false).await;
     assert!(!marked(&other_app, list).await);
     other.relay.drain(Duration::from_secs(5)).await;
     closes(second).await;

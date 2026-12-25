@@ -169,6 +169,9 @@ impl RecoveryStore {
         }
         // The table's counters are 1 to 2^62.
         let held_counter = held.as_ref().map_or(0, |(counter, ..)| *counter as u64);
+        let was_locked = held.as_ref().is_some_and(|(_, statement, _)| {
+            HostLock::parse(statement).is_ok_and(|lock| lock.locked)
+        });
         let lock = match check(&log, host, &statement, &signature, held_counter) {
             Ok(lock) => lock,
             Err(Refusal::Invalid) => return refused(StatusCode::BAD_REQUEST, "invalid_lock"),
@@ -198,8 +201,9 @@ impl RecoveryStore {
             .bind(&signature)
             .execute(&mut *tx)
             .await?;
-            if !lock.locked {
-                // Signed under the owner's confirmation: the mark of a second copy ends.
+            if was_locked && !lock.locked {
+                // Clearing a lock is signed under the owner's confirmation: the
+                // mark of a second copy ends. Any other statement may be routine.
                 sqlx::query(
                     "UPDATE station_host_links SET copies=false WHERE genesis_hash=$1 AND host_id=$2",
                 )
