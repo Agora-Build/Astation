@@ -1076,8 +1076,8 @@ async fn postgres_delegated_service_drafts_retry_without_signing_or_reopening() 
     assert_eq!(bodies[0].issued_at + 1, bodies[1].issued_at);
     assert_ne!(bodies[0].record_id, bodies[1].record_id);
     assert_eq!(bodies[0].principal.id(), service);
-    assert_eq!(bodies[0].principal_key.unwrap().to_hex(), key);
-    assert_eq!(bodies[0].feed.as_ref().unwrap().feed_id, review["candidate_feed_id"]);
+    assert_eq!(bodies[0].principal_key.to_hex(), key);
+    assert_eq!(bodies[0].feed.feed_id, review["candidate_feed_id"]);
     assert_eq!(store.reservations(fixture.log.account_id(), &genesis).await.unwrap()[0].highest_ms, 0);
     let read = "SELECT bodies FROM station_delegated_service_drafts WHERE plan_id=$1";
     let plan_id = review["plan_id"].as_str().unwrap();
@@ -1167,7 +1167,7 @@ async fn postgres_delegated_empty_candidate_is_identical_across_replicas() {
     assert_eq!(missing_journal["replacement_feed"]["status"], "awaiting_reporting_history");
     // Model a restored reservation whose owner never returned a signed copy.
     sqlx::query("INSERT INTO station_delegated_copy_reservations(plan_id,original_id,manager,principal,review_hash,issued_at)
-        VALUES($1,$2,'phone','host:host-a',$3,4500)")
+        VALUES($1,$2,'phone','service:svc-lost',$3,4500)")
         .bind(missing_journal["plan_id"].as_str().unwrap()).bind(uuid::Uuid::new_v4().to_string())
         .bind(missing_journal["evidence_hash"].as_str().unwrap()).execute(&primary.pool).await.unwrap();
     sqlx::query("INSERT INTO station_delegated_reporting(binding,events,in_flight) VALUES ($1,$2,'lost-response')")
@@ -1193,7 +1193,7 @@ async fn postgres_delegated_empty_candidate_is_identical_across_replicas() {
             .bind(review["plan_id"].as_str().unwrap()).fetch_one(pool).await.unwrap();
         assert_eq!(image["feed_id"], review["candidate_feed_id"]);
         assert_eq!(image["records"], json!([]));
-        assert_eq!(image["signing_high_water"]["host:host-a"], 4500);
+        assert_eq!(image["signing_high_water"]["service:svc-lost"], 4500);
         assert_eq!(image["ledger"]["stopped"], runtime.binding.report_client_id);
         assert_eq!(image["report_control_seq"], 2);
         assert_eq!(image["ledger"]["done"], json!([]));
@@ -1289,7 +1289,7 @@ async fn postgres_delegated_candidate_service_signatures_bind_the_reviewed_clock
     let candidate = initial["candidate_feed_id"].as_str().unwrap().to_owned();
     let old_feed = uuid::Uuid::new_v4().to_string();
     let mut mixed = bodies.clone();
-    mixed[1].feed.as_mut().unwrap().feed_id = old_feed.clone();
+    mixed[1].feed.feed_id = old_feed.clone();
     assert!(signer.sign_control_batch(clock, &log, &candidate, &mixed, &mark, || true).await.is_err());
     assert!(signer.sign_control_batch(clock, &log, &old_feed, &bodies, &mark, || true).await.is_err());
     let mut wrong_key = mark.clone();
@@ -1410,7 +1410,7 @@ async fn postgres_delegated_candidate_service_signatures_bind_the_reviewed_clock
     let (stale_review, stale_records) = sign_revoke().await;
     // A manager's late interrupt changes the author evidence, even while the stored unsigned draft is unchanged.
     let mut intent = stale_records[0].body().clone();
-    intent.action = atem_client::control::ControlAction::InterruptRunning { revoke_seq: None };
+    intent.action = atem_client::control::ControlAction::InterruptRunning;
     intent.signer = atem_client::control::ControlSigner::Member("phone".into());
     intent.about.by = "owner".into();
     intent.record_id = uuid::Uuid::new_v4().to_string();

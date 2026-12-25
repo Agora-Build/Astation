@@ -87,9 +87,9 @@ fn parse(bytes: &[u8]) -> Result<Archive, sqlx::Error> {
             || !matches!(body.signer, ControlSigner::Member(_))
             || !matches!(
                 body.action,
-                ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+                ControlAction::Revoke { .. } | ControlAction::InterruptRunning
             )
-            || body.feed.as_ref().is_some_and(|feed| feed.origin != origin)
+            || body.feed.origin != origin
             || bodies.insert(body.record_id.clone(), body).is_some()
         {
             return Err(invalid());
@@ -99,26 +99,14 @@ fn parse(bytes: &[u8]) -> Result<Archive, sqlx::Error> {
     if routes.len() != bodies.len() {
         return Err(invalid());
     }
-    for (id, body) in &bodies {
+    // Every record names its feed, so its one destination is this Station.
+    for id in bodies.keys() {
         let destinations = routes
             .get(id)
             .and_then(Value::as_array)
             .ok_or_else(invalid)?;
-        if destinations.is_empty()
-            || destinations.len() > 64
-            || destinations[0] != origin
-            || (body.feed.is_some() && destinations.len() != 1)
-        {
+        if destinations.len() != 1 || destinations[0] != origin {
             return Err(invalid());
-        }
-        let mut seen = BTreeSet::new();
-        for destination in destinations {
-            let destination = destination.as_str().ok_or_else(invalid)?;
-            if normalize_relay(destination).ok().as_deref() != Some(destination)
-                || !seen.insert(destination)
-            {
-                return Err(invalid());
-            }
         }
     }
     Ok(Archive {
@@ -216,7 +204,7 @@ pub(super) async fn inspection(
                 reviews.push(json!({"record_id": id, "principal": body.principal.name(),
                     "signer": body.signer.name(&body.principal), "action": body.action.name(),
                     "issued_at": body.issued_at,
-                    "interrupt_running": matches!(body.action, ControlAction::Revoke { interrupt_running: true } | ControlAction::InterruptRunning { .. }),
+                    "interrupt_running": matches!(body.action, ControlAction::Revoke { interrupt_running: true } | ControlAction::InterruptRunning),
                     "requirement": "unsigned_owner_intent"}));
             }
         }

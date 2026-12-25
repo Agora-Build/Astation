@@ -1264,12 +1264,13 @@ impl KnowledgeStore for PgKnowledgeStore {
             "UPDATE memories SET content = '', content_hash = '', \
              deleted_at = COALESCE(deleted_at, $3), seq = nextval('knowledge_seq') \
              WHERE id = $1 AND account_id = $2 AND {} RETURNING seq",
-            sent_sql("$4")
+            sent_sql("$4", "$5")
         ))
         .bind(id)
         .bind(account)
         .bind(now_secs())
         .bind(reach.host())
+        .bind(reach.projects())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1293,13 +1294,14 @@ impl KnowledgeStore for PgKnowledgeStore {
              seq = nextval('knowledge_seq') \
              WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL AND invalid_at IS NULL \
              AND {} RETURNING seq",
-            sent_sql("$5")
+            sent_sql("$5", "$6")
         ))
         .bind(id)
         .bind(account)
         .bind(invalid_at)
         .bind(superseded_by)
         .bind(reach.host())
+        .bind(reach.projects())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1317,13 +1319,14 @@ impl KnowledgeStore for PgKnowledgeStore {
         let sql = format!(
             "SELECT {MEMORY_COLS} FROM memories WHERE account_id = $1 AND seq > $2 AND {} \
              ORDER BY seq ASC LIMIT $3",
-            sent_sql("$4")
+            sent_sql("$4", "$5")
         );
         sqlx::query_as::<_, MemoryRow>(&sql)
             .bind(account)
             .bind(since)
             .bind(clamp_limit(limit))
             .bind(reach.host())
+            .bind(reach.projects())
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)
@@ -1537,13 +1540,14 @@ impl KnowledgeStore for PgKnowledgeStore {
         let sql = format!(
             "SELECT {SKILL_COLS} FROM skill_versions WHERE account_id = $1 AND seq > $2 AND {} \
              ORDER BY seq ASC LIMIT $3",
-            sent_sql("$4")
+            sent_sql("$4", "$5")
         );
         let rows: Vec<PgSkillRow> = sqlx::query_as(&sql)
             .bind(account)
             .bind(since)
             .bind(clamp_limit(limit))
             .bind(reach.host())
+            .bind(reach.projects())
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)?;
@@ -1582,7 +1586,7 @@ impl KnowledgeStore for PgKnowledgeStore {
             "UPDATE memories SET repo = $3, content = $4, content_hash = $5, \
                seq = nextval('knowledge_seq') WHERE account_id = $1 AND id = $2 \
                AND (scope = 'repo') = ($3 <> '') AND {} RETURNING seq",
-            sent_sql("$6")
+            sent_sql("$6", "$7")
         ))
         .bind(account)
         .bind(id)
@@ -1590,6 +1594,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(content)
         .bind(content_hash)
         .bind(reach.host())
+        .bind(reach.projects())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;

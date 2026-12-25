@@ -4,7 +4,7 @@ use super::{
     MAX_STATE,
 };
 use atem_client::{
-    control::{verify_control, ControlCheck, ControlPrincipal, ControlRecord, ControlSigner},
+    control::{verify_control, ControlCheck, ControlRecord, ControlSigner},
     membership::Membership,
     Hash32,
 };
@@ -48,8 +48,7 @@ impl Component {
         for value in values {
             let record = ControlRecord::parse(&serde_json::to_vec(value).map_err(|_| invalid())?)
                 .map_err(|_| invalid())?;
-            if record.feed() != Some((origin, plan.candidate_feed_id.as_str()))
-                || !matches!(record.principal(), ControlPrincipal::Service(_))
+            if record.feed() != (origin, plan.candidate_feed_id.as_str())
                 || record.signer() != &ControlSigner::Principal
                 || !ids.insert(record.record_id().to_owned())
                 || !matches!(verify_control(&record, log), ControlCheck::Valid(_))
@@ -97,7 +96,7 @@ impl Component {
             let mark: crate::service_signing_ceilings::SigningMark =
                 serde_json::from_value(clock["snapshot_signing_marks"][&principal].clone())
                     .map_err(|_| invalid())?;
-            if record.principal_key().ok_or_else(invalid)?.to_hex() != mark.key_fingerprint
+            if record.principal_key().to_hex() != mark.key_fingerprint
                 || mark.sign_above_ms < mark.highest_reserved_ms
                 || record.issued_at() <= mark.sign_above_ms
                 || previous

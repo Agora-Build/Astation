@@ -73,9 +73,8 @@ impl Fault {
 pub(super) fn recovery_record_review(record: &ControlRecord, log: &Membership) -> Value {
     let (verification, requirement) = match verify_control(record, log) {
         ControlCheck::Valid(_) => {
-            let requirement = match (record.action(), record.feed()) {
-                (ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }, None) => "retain_host_record",
-                (ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }, Some(_)) => "retain_service_stop",
+            let requirement = match record.action() {
+                ControlAction::Revoke { .. } | ControlAction::InterruptRunning => "retain_service_stop",
                 _ => "service_state_reconciliation",
             };
             ("valid".to_owned(), requirement)
@@ -88,14 +87,10 @@ pub(super) fn recovery_record_review(record: &ControlRecord, log: &Membership) -
     serde_json::json!({
         "record_id": record.record_id(),
         "principal": record.principal().name(),
-        "principal_key": record.body().principal_key.map(|key| key.to_hex()),
+        "principal_key": record.principal_key().to_hex(),
         "signer": record.signer().name(record.principal()),
         "action": record.action().name(),
-        "interrupt_running": matches!(record.action(), ControlAction::Revoke { interrupt_running: true } | ControlAction::InterruptRunning { .. }),
-        "revoke_seq": match record.action() {
-            ControlAction::InterruptRunning { revoke_seq } => revoke_seq,
-            _ => None,
-        },
+        "interrupt_running": matches!(record.action(), ControlAction::Revoke { interrupt_running: true } | ControlAction::InterruptRunning),
         "issued_at": record.issued_at(),
         "verification": verification,
         "requirement": requirement,
@@ -124,10 +119,11 @@ impl Stored {
             ).map_err(|_| Fault::Unavailable)?;
             // A reset carries the exact signed revoke or interrupt from this
             // origin. Covers, holds and releases are signed for the new feed.
-            let stop = matches!(record.action(), ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. });
+            let stop = matches!(record.action(), ControlAction::Revoke { .. } | ControlAction::InterruptRunning);
             if record.account_id() != log.account_id()
                 || record.genesis_hash() != log.genesis_hash()
-                || record.feed().is_some_and(|(station, feed)| station != origin || (!stop && feed != self.feed_id))
+                || record.feed().0 != origin
+                || (!stop && record.feed().1 != self.feed_id)
                 || !seen.insert(record.record_id().to_owned())
                 || self.signing_high_water.get(&record.principal().name())
                     .is_none_or(|watermark| *watermark < record.issued_at())
@@ -218,24 +214,7 @@ impl Stored {
         {
             return Err(Fault::Unavailable);
         }
-        // Older Stations included the sending host in its own interrupt's
-        // recipient set. Repair only that set in the validated v1 snapshot.
-        // The next ledger write persists it, including after a rolling restart.
-        let mut repaired = None;
-        for (id, record) in self.ledger["records"].as_object().ok_or(Fault::Unavailable)? {
-            let Some(sender) = record["principal"].as_str().and_then(|p| p.strip_prefix("host:")) else {
-                continue;
-            };
-            let covered = record["covered"].as_array().ok_or(Fault::Unavailable)?;
-            if let Some(index) = covered.iter().position(|host| host.as_str() == Some(sender)) {
-                let state = repaired.get_or_insert_with(|| self.ledger.clone());
-                state["records"][id]["covered"].as_array_mut().ok_or(Fault::Unavailable)?.remove(index);
-            }
-        }
-        match repaired {
-            Some(state) => AckLedger::from_json(&state).map_err(|_| Fault::Unavailable),
-            None => Ok(ledger),
-        }
+        Ok(ledger)
     }
 
     fn heads(&self, origin: &str, log: &Membership, now: u64) -> Result<Value, Fault> {
@@ -262,7 +241,7 @@ impl Stored {
                 &serde_json::to_vec(value).map_err(|_| Fault::Unavailable)?,
             ).map_err(|_| Fault::Unavailable)?;
             if matches!(record.signer(), ControlSigner::Member(_))
-                && matches!(record.action(), ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. })
+                && matches!(record.action(), ControlAction::Revoke { .. } | ControlAction::InterruptRunning)
             {
                 stored.insert(record.record_id().to_owned());
             }
@@ -491,9 +470,7 @@ impl Stored {
     ) -> Result<bool, Fault> {
         if log.frozen().is_some()
             || !matches!(verify_control(record, log), ControlCheck::Valid(_))
-            || record
-                .feed()
-                .is_some_and(|feed| feed != (origin, self.feed_id.as_str()))
+            || record.feed() != (origin, self.feed_id.as_str())
         {
             return Err(Fault::Invalid);
         }
@@ -552,9 +529,9 @@ impl Stored {
         let mut ledger = feed.ledger(origin, log)?;
         for record in records {
             feed.check_page(origin, record, now)?;
-            let revoked_at = match (record.signer(), record.principal(), record.action()) {
-                (ControlSigner::Principal, ControlPrincipal::Service(id), ControlAction::Revoke { .. }) =>
-                    revocations.get(&(id.clone(), record.principal_key().ok_or(Fault::Invalid)?.to_hex()))
+            let revoked_at = match (record.signer(), record.action()) {
+                (ControlSigner::Principal, ControlAction::Revoke { .. }) =>
+                    revocations.get(&(record.principal().id().to_owned(), record.principal_key().to_hex()))
                         .copied(),
                 _ => None,
             };
@@ -586,7 +563,7 @@ impl Stored {
         if fingerprint.to_hex() != expected_fingerprint {
             return Err(Fault::Invalid);
         }
-        let principal = ControlPrincipal::Service(context.service_id.clone());
+        let principal = ControlPrincipal::service(&context.service_id).ok_or(Fault::Invalid)?;
         let records = self
             .records
             .iter()
@@ -603,9 +580,9 @@ impl Stored {
             .collect();
         let previously_signed = own.iter().map(|r| r.issued_at()).max().unwrap_or(0);
         if own.iter().any(|record| {
-            record.principal_key() != Some(fingerprint)
-                || record.about().integration_id.as_deref() != Some(context.integration_id.as_str())
-                || record.feed().map(|(station, _)| station) != Some(origin)
+            record.principal_key() != fingerprint
+                || record.about().integration_id != context.integration_id
+                || record.feed().0 != origin
         }) {
             return Err(Fault::Invalid);
         }
@@ -621,7 +598,7 @@ impl Stored {
                 record.action(),
                 ControlAction::Revoke {
                     interrupt_running: true
-                } | ControlAction::InterruptRunning { .. }
+                } | ControlAction::InterruptRunning
             )
         });
         let covered_before = own
@@ -642,7 +619,7 @@ impl Stored {
                 if !own_revoked {
                     actions.push(ControlAction::Revoke { interrupt_running });
                 } else if interrupt_running && !interrupted {
-                    actions.push(ControlAction::InterruptRunning { revoke_seq: None });
+                    actions.push(ControlAction::InterruptRunning);
                 }
             }
             _ if revoked || member.status == atem_client::membership::MemberStatus::Removed => {}
@@ -672,18 +649,18 @@ impl Stored {
             bodies.push(ControlBody {
                 account_id: log.account_id().into(),
                 genesis_hash: log.genesis_hash(),
-                feed: Some(ControlFeed {
+                feed: ControlFeed {
                     origin: origin.into(),
                     feed_id: self.feed_id.clone(),
-                }),
+                },
                 principal: principal.clone(),
-                principal_key: Some(fingerprint),
+                principal_key: fingerprint,
                 signer: ControlSigner::Principal,
                 action,
                 record_id: uuid::Uuid::new_v4().to_string(),
                 issued_at,
                 about: ControlAbout {
-                    integration_id: Some(context.integration_id.clone()),
+                    integration_id: context.integration_id.clone(),
                     by: "reconciled".into(),
                 },
             });
@@ -774,7 +751,7 @@ impl super::RecoveryStore {
         };
         let first_revoke = bodies.iter().any(|body| matches!(body.action, ControlAction::Revoke { .. }));
         if let Some(at) = revoked_at.filter(|_| !first_revoke) {
-            let principal = ControlPrincipal::Service(context.service_id.clone()).name();
+            let principal = format!("service:{}", context.service_id);
             let learned = feed.ledger(origin, &log).map_err(|_| ())?
                 .learn_revoked_at(&principal, at, clock.wall_ms).map_err(|_| ())?.next.to_json();
             if learned != feed.ledger {
@@ -968,23 +945,18 @@ fn manager(log: &Membership, id: &str) -> bool {
 
 fn covered_hosts(log: &Membership, principal: &ControlPrincipal) -> Vec<String> {
     let mut hosts = std::collections::BTreeSet::new();
+    let id = principal.id();
     for entry in log.entries() {
-        match (&entry.action, principal) {
-            (Action::Add { member }, ControlPrincipal::Service(id)) if member.device_id == *id => {
+        match &entry.action {
+            Action::Add { member } if member.device_id == id => {
                 if let MemberKind::Service { scope, .. } = &member.kind {
                     hosts.extend(scope.hosts.iter().cloned());
                 }
             }
-            (
-                Action::SetRoles {
-                    device_id,
-                    change: RolesChange::Service { scope, .. },
-                },
-                ControlPrincipal::Service(id),
-            ) if device_id == id => hosts.extend(scope.hosts.iter().cloned()),
-            (Action::AddHost { host }, ControlPrincipal::Host(sender)) if &host.host_id != sender => {
-                hosts.insert(host.host_id.clone());
-            }
+            Action::SetRoles {
+                device_id,
+                change: RolesChange::Service { scope, .. },
+            } if device_id == id => hosts.extend(scope.hosts.iter().cloned()),
             _ => {}
         }
     }
@@ -1020,12 +992,8 @@ fn owner(
             expected,
         } => {
             if expected != log.head() || !manager(log, &id)
-                || match &principal {
-                    ControlPrincipal::Service(id) => !log.member(id).is_some_and(|member|
-                        matches!(member.member.kind, MemberKind::Service { .. })),
-                    ControlPrincipal::Host(id) => !log.entries().iter().any(|entry|
-                        matches!(&entry.action, Action::AddHost { host } if host.host_id == *id)),
-                }
+                || !log.member(principal.id()).is_some_and(|member|
+                    matches!(member.member.kind, MemberKind::Service { .. }))
             { return Err(Fault::Invalid); }
             Ok(serde_json::json!({"issued_at":reserve(root, origin, log, &principal.name(), now)?}))
         }
@@ -1034,7 +1002,7 @@ fn owner(
                 || !matches!(record.signer(), ControlSigner::Member(id) if manager(log, id))
                 || !matches!(
                     record.action(),
-                    ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+                    ControlAction::Revoke { .. } | ControlAction::InterruptRunning
                 )
             {
                 return Err(Fault::Invalid);
@@ -1100,13 +1068,10 @@ pub(super) fn apply(
         Command::Publish {
             record,
             revoked_at,
-            mut covered,
+            covered,
         } => {
             if binding.is_some() {
                 return Err(Fault::Invalid);
-            }
-            if let ControlPrincipal::Host(sender) = record.principal() {
-                covered.retain(|host| host != sender);
             }
             let appended = publish(root, origin, log, &record, Some(revoked_at), &covered, now)?;
             Ok(serde_json::json!({"appended":appended}))

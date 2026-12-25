@@ -231,6 +231,7 @@ pub(crate) fn host_record(f: &mut Fixture, id: &str, generation: u64) -> HostRec
         host_id: id.into(),
         host_trust_gen: generation,
         host_key: f.keys.public_key(&key).unwrap(),
+        machine: None,
     }
 }
 
