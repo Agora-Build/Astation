@@ -490,7 +490,7 @@ void main() {
     await launch(tester, gateway, 'account');
     await openDevice(tester, other);
     expect(offerRow, findsOneWidget);
-    expect(find.text('Waiting for the device to accept.'), findsOneWidget);
+    expect(find.text('Waiting for you to accept on it.'), findsOneWidget);
     for (final label in [
       'Control agents',
       'Manage devices and account access',

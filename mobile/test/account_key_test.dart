@@ -8,8 +8,7 @@ import 'open_target_test.dart'
 
 const _kid = '0a1b2c3d';
 const _rotated = 'ffee0011';
-const _stale =
-    'The key changed. Your saved encryption recovery key is out of date. Show it to save the new one.';
+const _stale = 'The key changed. Save the new one.';
 
 /// A manager phone whose account key native reports as [keyStatus].
 class _KeyGateway extends ManagerGateway {
@@ -93,6 +92,10 @@ const _rowsLeft = KeyStatus(
 
 final _statusTile = find.byKey(const ValueKey('account-key-status'));
 final _showTile = find.byKey(const ValueKey('show-encryption-recovery-key'));
+final _showButton = find.descendant(
+  of: _showTile,
+  matching: find.widgetWithText(TextButton, 'Show'),
+);
 final _staleNote = find.byKey(const ValueKey('recovery-key-stale'));
 final _leaveTile = find.byKey(const ValueKey('leave-key-rows'));
 final _changeTile = find.byKey(const ValueKey('change-account-key'));
@@ -141,7 +144,7 @@ void main() {
       await _show(tester, gateway, status: status);
       await tester.ensureVisible(_statusTile);
       expect(
-        find.descendant(of: _statusTile, matching: find.text(status.text)),
+        find.descendant(of: _statusTile, matching: find.text(status.line(2))),
         findsOneWidget,
         reason: status.text,
       );
@@ -156,7 +159,7 @@ void main() {
     }
 
     await _show(tester, gateway);
-    expect(find.text('Account data encryption'), findsNothing);
+    expect(find.text('Account key'), findsNothing);
     expect(_showTile, findsNothing);
   });
 
@@ -198,7 +201,9 @@ void main() {
     expect(
       find.descendant(
         of: _statusTile,
-        matching: find.text('Rotating to key $_rotated. 0 of 1 host is on it.'),
+        matching: find.text(
+          'Changing to key $_rotated. 0 of 1 host uses it so far.',
+        ),
       ),
       findsOneWidget,
     );
@@ -231,8 +236,8 @@ void main() {
         hosts: 1,
       ),
     );
-    await tester.ensureVisible(_showTile);
-    await tester.tap(_showTile);
+    await tester.ensureVisible(_showButton);
+    await tester.tap(_showButton);
     await tester.pumpAndSettle();
     expect(gateway.shown, [
       ('preview-0', 'preview-account', '1' * 64, _rotated),
@@ -251,14 +256,20 @@ void main() {
     await openSecurity(tester, SecurityTab.recovery);
     await tester.ensureVisible(_showTile);
     expect(_staleNote, findsNothing);
-    expect(find.text('Recovers encrypted Atem data'), findsOneWidget);
+    expect(
+      find.text('Opens your encrypted memory, vaults and skills'),
+      findsOneWidget,
+    );
 
     await _show(tester, gateway, status: statuses[1], stale: true);
     expect(
       find.descendant(of: _showTile, matching: find.text(_stale)),
       findsOneWidget,
     );
-    expect(find.text('Recovers encrypted Atem data'), findsNothing);
+    expect(
+      find.text('Opens your encrypted memory, vaults and skills'),
+      findsNothing,
+    );
 
     await _show(tester, gateway, status: statuses[1]);
     expect(find.text(_stale), findsNothing);
@@ -300,7 +311,7 @@ void main() {
     expect(_leaveTile, findsOneWidget);
     expect(
       find.text(
-        "Rotating to key $_rotated. 0 of 1 host is on it. 37 rows can't move to the new key: no host knows their project.",
+        "Changing to key $_rotated. 0 of 1 host uses it so far. 37 rows can't move to the new key: no host knows their project.",
       ),
       findsOneWidget,
     );
@@ -355,7 +366,7 @@ void main() {
     expect(_leaveTile, findsNothing);
     expect(
       find.text(
-        'Rotating to key $_rotated. 0 of 1 host is on it. The rows no host could move are being left behind.',
+        'Changing to key $_rotated. 0 of 1 host uses it so far. The rows no host could move are being left behind.',
       ),
       findsOneWidget,
     );

@@ -192,7 +192,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Devices and Security'));
     await tester.pumpAndSettle();
-    expect(find.text('$managerOnlyHelp $lostManagersHelp'), findsOneWidget);
+    expect(find.text(managerOnlyHelp), findsOneWidget);
+    await tester.tap(find.text('Recovery'));
+    await tester.pumpAndSettle();
+    expect(find.text(lostManagersHelp), findsOneWidget);
     expect(lostManagersHelp, contains('Restore from Recovery Kit'));
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();

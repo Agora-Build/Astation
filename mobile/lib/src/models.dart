@@ -1799,15 +1799,25 @@ class KeyStatus {
       'No key yet. Astation makes one when it backs up your account keys.',
     KeyStatusState.on => 'On. Key $kid.',
     KeyStatusState.rotating =>
-      'Rotating to key $kid. $hostsOn of $hosts '
-          '${hosts == 1 ? 'host is' : 'hosts are'} on it.$_rowsNote',
-    KeyStatusState.rotationDue =>
-      'Rotation due. A device or host was removed, so the key needs to change.',
+      'Changing to key $kid. $hostsOn of $hosts '
+          '${hosts == 1 ? 'host uses' : 'hosts use'} it so far.$_rowsNote',
+    KeyStatusState.rotationDue => 'A device or host was removed, so the key needs to change. Astation does it by itself.',
     KeyStatusState.waitingForKeys =>
-      'Rotation waits for this phone to receive every account key.',
-    KeyStatusState.failed => 'Rotation failed. $reason Astation tries again.',
+      'The key change waits for this phone to receive every account key.',
+    KeyStatusState.failed =>
+      'The key change failed. $reason Astation tries again.',
     KeyStatusState.unavailable => 'The key status is unavailable.',
   };
+
+  /// The Encryption tab's line: for a settled key, also how many of the
+  /// account's [paired] hosts use it, which is all of them.
+  String line(int paired) => state != KeyStatusState.on
+      ? text
+      : switch (paired) {
+          0 => 'On. Key $kid. No hosts are paired yet.',
+          1 => 'On. Key $kid, used by your host.',
+          _ => 'On. Key $kid, used by all $paired hosts.',
+        };
 
   factory KeyStatus.fromJson(Map<String, Object?> json) {
     final state = _enum(json, 'state', KeyStatusState.values);

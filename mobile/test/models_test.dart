@@ -549,7 +549,7 @@ void main() {
             hostsOn: 2,
             hosts: 3,
           ),
-          'Rotating to key ffee0011. 2 of 3 hosts are on it.',
+          'Changing to key ffee0011. 2 of 3 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -558,7 +558,7 @@ void main() {
             hostsOn: 1,
             hosts: 2,
           ),
-          'Rotating to key ffee0011. 1 of 2 hosts are on it.',
+          'Changing to key ffee0011. 1 of 2 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -567,7 +567,7 @@ void main() {
             hostsOn: 1,
             hosts: 1,
           ),
-          'Rotating to key ffee0011. 1 of 1 host is on it.',
+          'Changing to key ffee0011. 1 of 1 host uses it so far.',
         ),
         (
           const KeyStatus(
@@ -576,7 +576,7 @@ void main() {
             hostsOn: 0,
             hosts: 1,
           ),
-          'Rotating to key ffee0011. 0 of 1 host is on it.',
+          'Changing to key ffee0011. 0 of 1 host uses it so far.',
         ),
         (
           const KeyStatus(
@@ -585,7 +585,7 @@ void main() {
             hostsOn: 0,
             hosts: 0,
           ),
-          'Rotating to key ffee0011. 0 of 0 hosts are on it.',
+          'Changing to key ffee0011. 0 of 0 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -595,7 +595,7 @@ void main() {
             hosts: 1,
             rowsLeft: 37,
           ),
-          "Rotating to key ffee0011. 0 of 1 host is on it. 37 rows can't move to the new key: no host knows their project.",
+          "Changing to key ffee0011. 0 of 1 host uses it so far. 37 rows can't move to the new key: no host knows their project.",
         ),
         (
           const KeyStatus(
@@ -605,7 +605,7 @@ void main() {
             hosts: 2,
             rowsLeft: 1,
           ),
-          "Rotating to key ffee0011. 1 of 2 hosts are on it. 1 row can't move to the new key: no host knows their project.",
+          "Changing to key ffee0011. 1 of 2 hosts use it so far. 1 row can't move to the new key: no host knows their project.",
         ),
         (
           const KeyStatus(
@@ -616,26 +616,26 @@ void main() {
             rowsLeft: 37,
             leavingRows: true,
           ),
-          'Rotating to key ffee0011. 0 of 1 host is on it. The rows no host could move are being left behind.',
+          'Changing to key ffee0011. 0 of 1 host uses it so far. The rows no host could move are being left behind.',
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue),
-          'Rotation due. A device or host was removed, so the key needs to change.',
+          'A device or host was removed, so the key needs to change. Astation does it by itself.',
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue, kid: '0a1b2c3d'),
-          'Rotation due. A device or host was removed, so the key needs to change.',
+          'A device or host was removed, so the key needs to change. Astation does it by itself.',
         ),
         (
           const KeyStatus(KeyStatusState.waitingForKeys, kid: '0a1b2c3d'),
-          'Rotation waits for this phone to receive every account key.',
+          'The key change waits for this phone to receive every account key.',
         ),
         (
           const KeyStatus(
             KeyStatusState.failed,
             reason: 'This phone doesn\'t have every account key.',
           ),
-          'Rotation failed. This phone doesn\'t have every account key. Astation tries again.',
+          'The key change failed. This phone doesn\'t have every account key. Astation tries again.',
         ),
         (
           const KeyStatus(KeyStatusState.unavailable),
@@ -643,7 +643,15 @@ void main() {
         ),
       ]) {
         expect(status.text, text);
+        if (status.state != KeyStatusState.on) expect(status.line(2), text);
       }
+    });
+
+    test('a settled key says how many hosts use it', () {
+      const key = KeyStatus(KeyStatusState.on, kid: '0a1b2c3d');
+      expect(key.line(0), 'On. Key 0a1b2c3d. No hosts are paired yet.');
+      expect(key.line(1), 'On. Key 0a1b2c3d, used by your host.');
+      expect(key.line(5), 'On. Key 0a1b2c3d, used by all 5 hosts.');
     });
 
     test('a stale recovery key is said only when native says so', () {

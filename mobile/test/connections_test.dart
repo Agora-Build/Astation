@@ -1586,7 +1586,7 @@ void main() {
       await gateway.dispose();
     });
 
-    testWidgets('a connection’s row in Credentials opens Connections', (
+    testWidgets('a connection’s row in Credentials opens its page', (
       tester,
     ) async {
       final gateway = _gateway();
@@ -1595,11 +1595,17 @@ void main() {
       await _tap(tester, find.widgetWithText(ListTile, 'Credentials'));
       await _tap(tester, _key('connected-agora-a1'));
       expect(_key('connected-agora-a1'), findsNothing);
-      expect(find.text(ConnectionRules.lead), findsOneWidget);
-      expect(_key('connection-agora-a1'), findsOneWidget);
+      expect(find.text(ConnectionRules.lead), findsNothing);
+      expect(_key('connection-description'), findsOneWidget);
 
       await _tap(tester, _key('connections-back'));
+      expect(_key('connection-agora-a1'), findsOneWidget);
+      await _tap(tester, _key('connections-back'));
       expect(row, findsOneWidget);
+
+      // Account's own row still opens the list.
+      await _tap(tester, row);
+      expect(_key('connection-agora-a1'), findsOneWidget);
       await gateway.dispose();
     });
 

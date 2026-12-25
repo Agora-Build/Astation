@@ -30,11 +30,15 @@ class ConnectionsPage extends StatefulWidget {
     required this.controller,
     required this.reviewed,
     required this.onBack,
+    this.open,
   });
   final WorkspaceController controller;
 
   /// The manager's state the page opened on.
   final WorkspaceSnapshot reviewed;
+
+  /// The item whose page shows first; null for the list.
+  final ({String connection, String item})? open;
 
   /// Back to Account.
   final VoidCallback onBack;
@@ -48,7 +52,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   _Loaded? _loaded;
 
   /// The item whose page shows; null for the list.
-  ({String connection, String item})? _open;
+  late var _open = widget.open;
 
   /// Why the newest read failed. It shows over the rows of the read before,
   /// and nothing is changed until a read succeeds.

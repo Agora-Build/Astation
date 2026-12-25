@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'account_widgets.dart';
 import 'controller.dart';
 import 'device_access.dart';
 import 'manager_offer.dart';
@@ -228,7 +229,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
                       : managerKeysWaitingHelp
                 : offered
                 ? 'A manager offered this phone manager access.'
-                : '$managerOnlyHelp $lostManagersHelp',
+                : managerOnlyHelp,
             key: offered ? const ValueKey('manager-offer-received') : null,
             style: const TextStyle(
               fontSize: 12,
@@ -342,7 +343,7 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     subtitle: Text(
       offer.accepted
           ? 'Accepted. Open to finish.'
-          : 'Waiting for the device to accept.',
+          : 'Waiting for you to accept on it.',
     ),
     trailing: const Icon(Icons.chevron_right, size: 17),
     onTap: !controller.foreground
@@ -376,13 +377,18 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
   }
 
   List<Widget> _encryption(WorkspaceSnapshot state) => [
+    const Text(
+      'Memory, vaults and skills are encrypted before they leave your devices. Station can’t read them.',
+      style: _muted,
+    ),
+    const SizedBox(height: 12),
     if (state.keyStatus case final key?) ...[
       ListTile(
         key: const ValueKey('account-key-status'),
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.lock_outline),
-        title: const Text('Account data encryption'),
-        subtitle: Text(key.text),
+        title: const Text('Account key'),
+        subtitle: Text(key.line(state.hosts.length)),
       ),
       if (state.managesDeviceList)
         ListTile(
@@ -449,29 +455,46 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         state.deviceListGenesis != null;
     final key = state.managesDeviceList && state.keyStatus?.kid != null;
     return [
+      if (kit && key) ...[
+        const Text(
+          'For when you lose your devices. Keep both of these somewhere other than this phone.',
+          style: _muted,
+        ),
+        const SizedBox(height: 12),
+      ],
       if (kit)
         ListTile(
+          key: const ValueKey('show-recovery-kit'),
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.key_outlined),
-          title: const Text('Show Recovery Kit'),
-          onTap: _idle ? () => controller.showRecoveryKit(state) : null,
+          title: const Text('Recovery Kit'),
+          subtitle: const Text(
+            'Gets your account back if every manager is lost',
+          ),
+          trailing: TextButton(
+            onPressed: _idle ? () => controller.showRecoveryKit(state) : null,
+            child: const Text('Show'),
+          ),
         ),
       if (key)
         ListTile(
           key: const ValueKey('show-encryption-recovery-key'),
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.key_outlined),
-          title: const Text('Show encryption recovery key'),
+          title: const Text('Encryption recovery key'),
           subtitle: state.recoveryKeyStale
               ? const Text(
-                  'The key changed. Your saved encryption recovery key is out of date. Show it to save the new one.',
+                  'The key changed. Save the new one.',
                   key: ValueKey('recovery-key-stale'),
                   style: TextStyle(color: AppColors.amber),
                 )
-              : const Text('Recovers encrypted Atem data'),
-          onTap: _idle
-              ? () => controller.showEncryptionRecoveryKey(state)
-              : null,
+              : const Text('Opens your encrypted memory, vaults and skills'),
+          trailing: TextButton(
+            onPressed: _idle
+                ? () => controller.showEncryptionRecoveryKey(state)
+                : null,
+            child: const Text('Show'),
+          ),
         ),
       if (!kit && !key)
         const Text(
@@ -483,18 +506,50 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     ];
   }
 
+  /// What this phone may do, as Devices names it, and what that covers. Null
+  /// until a device list verifies the phone.
+  (String, String)? _access(WorkspaceSnapshot state) => state.managesDeviceList
+      ? ('Manager', 'Pairs hosts, changes devices, projects and credentials')
+      : switch (state.access) {
+          DeviceAccess.control => (
+            'Can control agents',
+            'Chats with agents and answers approvals',
+          ),
+          DeviceAccess.view => ('View only', 'Reads chats only'),
+          _ => null,
+        };
+
   List<Widget> _thisPhone(WorkspaceSnapshot state) => [
-    DeviceNameRow(controller: controller, noteBelow: _title),
-    const SizedBox(height: 12),
-    Text(switch (state.access) {
-      DeviceAccess.control => 'Verified · Control access',
-      DeviceAccess.view => 'Verified · View access',
-      DeviceAccess.notEnrolled => 'Not yet enrolled',
-      DeviceAccess.pending => 'Device setup in progress',
-      DeviceAccess.enrolled => 'Device enrollment saved',
-      DeviceAccess.unavailable => 'Device access status unavailable',
-      DeviceAccess.revoked => removedDeviceTitle,
-    }),
+    AccountCard(
+      rows: [
+        DeviceNameRow(controller: controller, noteBelow: _title),
+        if (_access(state) case (final role, final covers)) ...[
+          AccountRow(
+            title: 'Access',
+            sub: covers,
+            wrap: true,
+            pills: [AccountPill(role, plain: role != 'Manager')],
+          ),
+          const AccountRow(
+            title: 'Station',
+            sub: 'This phone’s key is verified',
+            wrap: true,
+            pills: [AccountPill('Verified')],
+          ),
+        ] else
+          AccountRow(
+            title: 'Access',
+            sub: switch (state.access) {
+              DeviceAccess.pending => 'Device setup in progress',
+              DeviceAccess.enrolled => 'Device enrollment saved',
+              DeviceAccess.revoked => removedDeviceTitle,
+              DeviceAccess.unavailable => 'Device access status unavailable',
+              _ => 'Not yet enrolled',
+            },
+            wrap: true,
+          ),
+      ],
+    ),
     const SizedBox(height: 14),
     if (state.deviceId.isNotEmpty)
       SelectableText(
