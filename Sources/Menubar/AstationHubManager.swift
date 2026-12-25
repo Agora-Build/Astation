@@ -2954,7 +2954,8 @@ class AstationHubManager: ObservableObject {
                 guard self.sessionContext(for: context.route.clientId) == context,
                       self.r9Connections[context.route.clientId] === previous else { return }
                 self.nativeSessionClients[context.route.clientId]?.channelFailed(
-                    "The signed membership update could not be verified or saved. Review account verification before reconnecting.")
+                    error as? RemoteRecoveryError == .appNeedsUpdate ? error.localizedDescription
+                        : "The signed membership update could not be verified or saved. Review account verification before reconnecting.")
             }
         }
     }

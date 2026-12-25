@@ -297,7 +297,11 @@ final class PhoneTaskReplyViewController: UIViewController {
     case .update(.family(let family, let op, let json)) where family == "session" && op == "host_work_result":
       _ = work.receive(json)
     case .update(.error(_, _, _, let json)):
-      _ = work.receive(json)
+      if let held = RemoteHostNeedsUpdate.message(errorJSON: json, host: host.atem_device_id) {
+        clearConnection()
+        status.text = held
+        retryPicker()
+      } else { _ = work.receive(json) }
     case .update(.registry):
       updateSessions()
     case .update(.membershipHead(_, let head, _)) where head == welcomeHead:
@@ -316,7 +320,8 @@ final class PhoneTaskReplyViewController: UIViewController {
       clearConnection()
       if awaitingResolution {
         status.text = "Atem disconnected before confirming the outcome. Reconnect and check this host's unknown outcomes."
-      } else if let waiting = RemoteHostRecoveryWait.message(for: error) {
+      } else if let waiting = RemoteHostRecoveryWait.message(for: error)
+        ?? RemoteHostNeedsUpdate.message(for: error, host: host.atem_device_id) {
         status.text = waiting
       } else if let refusal = error as? RemoteRelayHandshakeError {
         status.text = "Could not connect to " + host.atem_device_id + ". Station returned HTTP " + String(refusal.statusCode) + "."

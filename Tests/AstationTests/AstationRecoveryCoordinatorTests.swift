@@ -7393,6 +7393,43 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertEqual(events.count, 3, "An unchanged list hands nothing over")
     }
 
+    func testAChangeThisMacDoesntKnowKeepsTheEntriesBeforeItAndAsksForAnUpdate() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let start = try XCTUnwrap(coordinator.committedHead).seq
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]], harness: h)
+        let stored = await h.relay.log
+        let log = try XCTUnwrap(stored)
+        // A newer app's entry follows the host's, signed by this account's manager key.
+        let body: [String: Any] = ["type": "atem-membership-entry", "v": 1, "account_id": log.accountId(), "seq": log.head().seq + 1,
+            "prev_hash": log.head().hash, "genesis_hash": log.genesisHash(), "action": "project_archive",
+            "project_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3", "signer": "manager-a",
+            "signed_at": AstationRecoveryCoordinator.clock().wallMs]
+        let input = try signedObjectInfo(json: recoveryTestJSON(["body": body, "sig": recoveryTestBase64(Data(repeating: 0, count: 64))])).signingInput
+        let unknown = try recoveryTestJSON(["body": body, "sig": recoveryTestBase64(AtemE2ECrypto.normalizedP256Signature(
+            h.identityCryptography.signing.signature(for: input).rawRepresentation))])
+        let appends = await h.relay.appends.count
+        await h.relay.injectNextEntries(log.entriesAfter(seq: start) + [unknown])
+        do {
+            try await coordinator.refreshChannelMembership(hostID: "host-a", requiredHead: log.head())
+            XCTFail("A list held at an unknown change was used")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .appNeedsUpdate) }
+        XCTAssertEqual(coordinator.committedHead, log.head(), "The host's entry is kept")
+        // The next read finds the same entry right after the head and stops the same way.
+        await h.relay.injectNextEntries([unknown])
+        do {
+            _ = try await coordinator.hostSenderMembership()
+            XCTFail("A list held at an unknown change was used")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                "Your device list has a change this version of Astation doesn't know. Update Astation to continue.")
+        }
+        XCTAssertEqual(coordinator.committedHead, log.head())
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, appends)
+    }
+
     func testHostSenderListBindingIsAskedOnlyOfAStationOfferingHostMessaging() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         try await senderHost(coordinator, harness: h)

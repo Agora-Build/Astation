@@ -323,6 +323,29 @@ final class RemoteHostRecoveryWaitTests: XCTestCase {
         XCTAssertNil(RemoteHostRecoveryWait.message(for: RemoteChannelError.staleLink))
     }
 
+    /// A held host refuses `busy` with the entry it is held at; the same error reaches a channel that was open.
+    func testAHostHeldAtAChangeItsAtemDoesntKnowAsksForAnAtemUpdateByName() throws {
+        func error(_ code: String, _ fields: String) -> String {
+            #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
+                + #""re":"11111111-1111-4111-8111-111111111111","code":"\#(code)"\#(fields)}}"#
+        }
+        let held = error("busy", #","unknown_action":{"seq":7,"action":"project_archive"}"#)
+        let next = try refusedNextStep(errorJson: held)
+        XCTAssertEqual(next, .hostNeedsUpdate(seq: 7, action: "project_archive"))
+        let sentence = "truck-1 can't read the latest change on your device list. Update Atem on it, then reconnect."
+        XCTAssertEqual(RemoteHostNeedsUpdate.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: held, next: next),
+            host: "truck-1"), sentence)
+        XCTAssertEqual(RemoteHostNeedsUpdate.message(errorJSON: held, host: "truck-1"), sentence)
+        XCTAssertNil(RemoteHostRecoveryWait.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: held, next: next)))
+        let busy = error("busy", "")
+        XCTAssertNil(RemoteHostNeedsUpdate.message(errorJSON: busy, host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(errorJSON: "{}", host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: busy,
+            next: try refusedNextStep(errorJson: busy)), host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: nil, host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: RemoteChannelError.staleLink, host: "truck-1"))
+    }
+
     func testTheWaitShowsWhenTheHostBecomesUsableInLocalTime() {
         let local = Date(timeIntervalSince1970: 1_793_350_600).formatted(date: .abbreviated, time: .shortened)
         XCTAssertEqual(RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000),

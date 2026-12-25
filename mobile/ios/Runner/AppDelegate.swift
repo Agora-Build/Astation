@@ -509,6 +509,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if reason == .removed { self?.stopRemovedDevice(); self?.publish() }
               return
             }
+            // The list stays held at a change this build doesn't know until the app is updated.
+            if error as? RemoteRecoveryError == .appNeedsUpdate {
+              self?.notice = error.localizedDescription
+              self?.publish()
+              return
+            }
           }
           guard current(), !Task.isCancelled else { return }
           if ProcessInfo.processInfo.systemUptime - start > 30 { delay = 1 }

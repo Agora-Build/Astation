@@ -112,7 +112,7 @@ final class AstationR9Connection {
                 if let failure = error as? RemoteOwnerAuthenticationError {
                     Log.warn("[R9] Owner authentication stopped before channel init: \(failure.rawValue)")
                 }
-                finish(Self.connectionFailureMessage(error), kind: Self.failureKind(error))
+                finish(Self.connectionFailureMessage(error, host: context.device), kind: Self.failureKind(error))
             }
         }
     }
@@ -224,7 +224,7 @@ final class AstationR9Connection {
         case refused(re: String, code: String)
     }
 
-    private func observe(_ event: RemoteAgentChannel.Event) {
+    func observe(_ event: RemoteAgentChannel.Event) {
         guard !closed, current() else { return }
         switch event {
         case .ready(let info):
@@ -258,6 +258,9 @@ final class AstationR9Connection {
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
         case .update(let update):
+            // A host held at a change its Atem doesn't know answers so and closes; nothing here asks it again.
+            if case .error(_, _, _, let json) = update,
+               let held = RemoteHostNeedsUpdate.message(errorJSON: json, host: context.device) { finish(held); return }
             if controlCarriage?.receiveVerified(update) == true { return }
             if items?.receive(update) == true { return }
             switch update {
@@ -307,7 +310,7 @@ final class AstationR9Connection {
             Log.warn("[R9] Channel to \(context.device) closed: \(error.map { String(describing: $0) } ?? "no error")")
             let kind = Self.failureKind(error)
             finish(kind == .unsupported ? "Upgrade Atem to a supported r9 build."
-                : Self.connectionFailureMessage(error), kind: kind, sendClose: false)
+                : Self.connectionFailureMessage(error, host: context.device), kind: kind, sendClose: false)
         default: break
         }
     }
@@ -318,8 +321,9 @@ final class AstationR9Connection {
         return .error
     }
 
-    static func connectionFailureMessage(_ error: Error?) -> String {
+    static func connectionFailureMessage(_ error: Error?, host: String = "This host") -> String {
         if let waiting = RemoteHostRecoveryWait.message(for: error) { return waiting }
+        if let held = RemoteHostNeedsUpdate.message(for: error, host: host) { return held }
         if let error = error as? AtemError, case .Invalid(_, let detail) = error {
             return "Atem sent a message this Astation can't read (\(detail)). Update Astation and Atem to matching versions, then retry."
         }
