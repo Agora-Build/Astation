@@ -309,17 +309,18 @@ internal class MobileDeviceIdentity private constructor(
         return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
     }
 
+    /** [deviceCheck] is the device check an entry that waits for it must pass again as it is signed. */
     @Synchronized
     fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
-        expected: String, evidence: MobileHostGrantEvidence? = null, beforeSign: () -> Unit): AppKeyProvider {
+        expected: String, deviceCheck: (() -> Unit)? = null, beforeSign: () -> Unit): AppKeyProvider {
         checkStorage()
         val member = requireNotNull(log.member(deviceId))
         require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
             member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
         val required = uniffi.atem_client_ffi.membershipRequiredVersion(expected)
-        require((required == null) == (evidence == null))
+        require((required == null) == (deviceCheck == null))
         return reviewedSigner(expected, review.purpose) {
-            evidence?.requireSupport(expected, log)
+            deviceCheck?.invoke()
             beforeSign()
         }
     }
@@ -411,18 +412,6 @@ internal class MobileDeviceIdentity private constructor(
 
     @Synchronized
     fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
-
-    @Synchronized
-    fun verifierOrigins(genesis: String, station: String, retain: Boolean = false): Set<String> {
-        require(MobileDeviceEnrollment.hash(genesis))
-        val slot = hashFields(listOf("astation-phone-verifier-origins-v1", scope, deviceId, genesis).map { it.toByteArray() })
-        val previous = checkpoint(slot, null)?.let { MobileDeviceEnrollment.strings(it.getJSONArray("origins")) }.orEmpty()
-        require(previous == previous.distinct().sorted())
-        val origins = (previous + station).toSortedSet()
-        require(origins.size <= 64 && origins.all(MobileOAuthConfig::validOrigin))
-        if (retain && station !in previous) checkpoint(slot, JSONObject().put("origins", JSONArray(origins.toList())))
-        return origins
-    }
 
     /**
      * Where this device keeps its credential keys for [genesis]'s account: sealed as the manager checkpoint is, in a

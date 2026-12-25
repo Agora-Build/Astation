@@ -95,7 +95,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun now() = SystemClock.elapsedRealtime()
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        sign: suspend (SignRequest) -> ByteArray) {
+        welcomed: (WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -103,7 +103,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         client.use {
             core = client
             try {
-                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, sign)
+                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, welcomed, sign)
                 require("view" in info.permissions)
                 authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
