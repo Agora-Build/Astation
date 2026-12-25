@@ -2775,7 +2775,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(try checkpoint(h.store)["publication"])
     }
 
-    func testHostHigherGenerationPreservesEvidenceOfInvalidSignedDuplicate() async throws {
+    func testAHigherGenerationReplacesASignedDuplicateTheListRefuses() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
         let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1)
@@ -2798,7 +2798,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let (replacement, replacementReveal, replacementKeys) = try await hostAttempt(coordinator!, generation: 2)
         let draft = try await coordinator!.prepareHost(commit: replacement, reveal: replacementReveal, keys: replacementKeys)
         _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        XCTAssertEqual((try checkpoint(h.store)["supersededHostPublications"] as? [Data])?.count, 1)
+        XCTAssertNil(try checkpoint(h.store)["publication"])
         XCTAssertEqual(try coordinator!.channelMembership(hostID: "host-a").host(hostId: "host-a")?.hostTrustGen, 2)
     }
 
@@ -2843,6 +2843,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         log = try coordinator!.custodyMembership()
         XCTAssertNotNil(log.host(hostId: "host-c"))
         XCTAssertEqual(log.projects(), [site])
+
+        // So does another host's pairing.
+        try await lose("host-d")
+        let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1, hostID: "host-e")
+        let draft = try await coordinator!.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        log = try coordinator!.custodyMembership()
+        XCTAssertNotNil(log.host(hostId: "host-d"))
+        XCTAssertNotNil(log.host(hostId: "host-e"))
     }
 
     /// A pairing that was never signed, or whose entry the list went past, is dropped.

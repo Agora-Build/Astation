@@ -96,6 +96,25 @@ final class RemotePhoneHostAuthority {
         return try !publication.requiresRefresh && publication.outstanding()?.expected == log.head()
     }
 
+    /// Sends the entry of a pairing the owner confirmed earlier that never arrived, if it is still `log`'s next one:
+    /// nothing else can be signed before it. Returns its hash. One the list went past, or can't take any more, is dropped.
+    func sendSaved(in log: MembershipLog) async throws -> String? {
+        guard !publishing else { throw RemoteRecoveryError.busy }
+        guard let bytes = try load().publication else { return nil }
+        var sent: String?
+        let publication = try RemoteMembershipPublication(checkpoint: bytes, accountID: account,
+            genesisHash: genesis, now: now(), persist: { bytes in try self.update { $0.publication = bytes } })
+        if !publication.requiresRefresh, let entry = try publication.outstanding(), entry.expected == log.head(),
+           try log.snapshot().extend(entries: [entry.entryJson], now: now()).appended == 1 {
+            publishing = true
+            defer { publishing = false }
+            _ = try await append(genesis, entry)
+            sent = entry.entryHash
+        }
+        try update { $0.publication = nil }
+        return sent
+    }
+
     private func update(_ change: (inout Saved) throws -> Void) throws {
         var next = try load()
         try change(&next)

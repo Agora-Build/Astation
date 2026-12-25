@@ -2002,6 +2002,7 @@ public final class RemotePhoneEnrollment {
         current: () -> Bool, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck? = nil,
         reusing confirmation: @autoclosure () -> HostClock? = nil, credentials: RemotePhoneCredentialFollow? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
+        let head = try await sendSavedPairing(reviewed: head, current: current)
         // An earlier decision sent first can be one the credentials follow.
         let credentials = credentials ?? RemotePhoneCredentialFollow(current: credentialApp?.current ?? { false })
         try await appendDecision(change, genesis: genesis, head: head, current: current, deviceCheck: deviceCheck,
@@ -2014,6 +2015,7 @@ public final class RemotePhoneEnrollment {
     @discardableResult
     private func sendSavedDecision(reviewed head: String = "", current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil,
         unless own: (RemotePhoneMemberDecision) -> Bool = { _ in false }) async throws -> String {
+        let head = try await sendSavedPairing(reviewed: head, current: current)
         let pinned = try localMembership(), genesis = pinned.genesisHash(), decisions = try decisionPublisher(genesis: genesis)
         guard try decisions.hasOutstanding(in: pinned) else { return head }
         try await waitForMembershipRefresh(current: current)
@@ -2031,6 +2033,27 @@ public final class RemotePhoneEnrollment {
         }
         await follow(credentials)
         return holds
+    }
+
+    /// The same for a pairing whose entry never arrived.
+    private func sendSavedPairing(reviewed head: String, current: () -> Bool) async throws -> String {
+        let pinned = try localMembership(), authority = try authority(for: pinned)
+        guard try authority.hasOutstanding(in: pinned) else { return head }
+        try await waitForMembershipRefresh(current: current)
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func latest() async throws -> MembershipLog {
+            let log = try await refreshMembership(current: current)
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            return log
+        }
+        let log = try await latest()
+        try requireHomeManager(in: log)
+        guard let sent = try await authority.sendSaved(in: log) else { return head }
+        let holds = try await latest().head().hash == sent && log.head().hash == head
+        return holds ? sent : head
     }
 
     /// The integration's record on Portal now.
@@ -2121,7 +2144,7 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    private func authority(for pinned: MembershipLog) throws -> RemotePhoneHostAuthority {
+    func authority(for pinned: MembershipLog) throws -> RemotePhoneHostAuthority {
         if let hostAuthority { return hostAuthority }
         let account = pinned.accountId(), genesis = pinned.genesisHash()
         let scope = hashFields(fields: ["astation-phone-host-authority-v1", issuer, owner, station, account,
