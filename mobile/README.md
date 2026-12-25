@@ -195,51 +195,8 @@ hosts**, choose **Remove host** and confirm on the phone. The signed removal
 ends that host's current membership in every messaging project. Pairing it
 again requires a fresh verification and new project grants.
 
-During a manager's verifier check, open **Account → Devices and Security → This Phone → Device compatibility** on
-the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
-identify the row to review on the managing device. Keep the screen open to
-answer the manager's requests through the selected Station. The count advances
-when the phone verifies Station's receipt for its signed report. Locking the
-phone or leaving the app pauses the check; it reopens on return with the same
-process ID. A failed open or poll shows its reason and retries every few
-seconds. Closing the screen ends the check. Reopen it after the device list or
-account changes.
-
-On a managing phone, open **Account → Devices and Security → This Phone**. Under **Station**, tap
-**Review Station servers**.
-Check the server names and any removals, then approve the list with your
-device credential. The phone checks the selected Station and the signed
-device list again before saving. An offline server stays in the review.
-
-In the same list, open **Review device processes** to record which
-processes use a device or service key. Choose the member and enter the slot
-and process ID for each copy, including offline copies. The manager fills
-in its own phone process. Review any removed rows, then tap **Approve list**
-and confirm with your device credential. Each process still needs to answer
-a live compatibility check before a change that requires its support.
-
-After approving the Station servers and the member's processes, tap **Check
-live** beside that member. Each reviewed slot shows **Answered** or **No
-reply** for this check. The managing phone can answer for its own process.
-If a different process answers for a slot, open the member to review the
-reported IDs, confirm the correct roster, and run a fresh check. Closing
-the page cancels a pending check.
-
-In the same list, **Check paired hosts** opens a temporary
-authenticated channel to each Atem on your signed device list. After device
-confirmation, the phone shows the verifier version and supported actions
-each host reported. Hosts without a current report remain in the list.
-
-Approving an integration requires fresh compatibility reports from the paired hosts,
-reviewed device processes, Station replicas, and any services whose keys a
-Station holds. Each previously reviewed Station needs its own authorized
-connection. On either phone, open **Account → Devices and Security → This Phone → Review Station servers** and
-tap the other Station's address to sign in for its compatibility checks. Use
-the same Agora.Build account. The app keeps its selected Station. The phone
-protects the additional grant with iOS Keychain or Android Keystore and
-clears it on sign-out. A service
-whose grant has expired can also require proof of
-custody from the Portal.
+When another device saves a change, an enrolled phone confirms by itself that
+its app can read it, from anywhere in Astation while the app is in front.
 
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
@@ -490,7 +447,6 @@ never opens over another screen or sheet. An unknown target is ignored.
 | `chats`, `agents`, `account` | That tab |
 | `trusted-devices` | **Account → Devices and Security**, on **Devices** |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
-| `device-compatibility` | **Account → Devices and Security → This Phone**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
 | `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager**, or to the card that says the phone is waiting for the account keys |
 | `custody` | **Chats**, scrolled to the unlock requests |
 

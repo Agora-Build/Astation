@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/controller.dart';
-import 'package:astation_mobile/src/gateway.dart' show DeviceVerifierCheck;
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
@@ -71,20 +70,6 @@ class ManagerGateway extends PreviewGateway {
     String account,
     String genesis,
   ) async => actions.add('showRecoveryKit');
-  @override
-  Future<DeviceVerifierCheck> beginVerifierCheck(
-    String context,
-    String account,
-  ) {
-    actions.add('beginVerifierCheck');
-    return super.beginVerifierCheck(context, account);
-  }
-
-  @override
-  Future<int> pollVerifierCheck(String context, String account, String id) {
-    actions.add('pollVerifierCheck');
-    return super.pollVerifierCheck(context, account, id);
-  }
 }
 
 Future<void> launch(
@@ -171,7 +156,6 @@ void main() {
   test('parses only the listed names', () {
     expect(OpenTarget.parse('account'), OpenTarget.account);
     expect(OpenTarget.parse('trusted-devices'), OpenTarget.trustedDevices);
-    expect(OpenTarget.parse('device-compatibility'), isNotNull);
     for (final name in [null, '', 'Account', 'settings', 'trustedDevices']) {
       expect(OpenTarget.parse(name), isNull, reason: name);
     }
@@ -341,20 +325,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
     await expectCollapsed(tester);
-    await gateway.dispose();
-  });
-
-  testWidgets('device-compatibility shows the tile without opening it', (
-    tester,
-  ) async {
-    final gateway = ManagerGateway();
-    await launch(tester, gateway, 'device-compatibility');
-    expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(controllerOf(tester).securityTab, SecurityTab.thisPhone);
-    expect(onScreen(tester, find.text('Device compatibility')), isTrue);
-    expect(find.byType(AppBar), findsNothing);
-    await tester.pump(const Duration(seconds: 10));
-    expect(gateway.actions, isEmpty);
     await gateway.dispose();
   });
 

@@ -1034,95 +1034,21 @@ class PreviewGateway implements AstationGateway {
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
     String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open this check on an enrolled device.',
+  ) async => const DeviceVerifierCheck(
+    'preview-check',
+    'preview-device',
+    'app',
+    'preview-process',
+    1,
   );
   @override
   Future<int> pollVerifierCheck(
     String context,
     String account,
     String id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open this check on an enrolled device.',
-  );
+  ) async => 0;
   @override
   Future<void> endVerifierCheck(String id) async {}
-  @override
-  Future<List<ProcessMember>> processMembers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<List<MemberProcessReport>> checkMemberProcesses(
-    String context,
-    String account,
-    String member,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open the live check on an enrolled manager.',
-  );
-  @override
-  Future<void> cancelMemberProcessCheck(String context, int id) async {}
-  @override
-  Future<MemberProcessReview> reviewMemberProcesses(
-    String context,
-    String account,
-    String member,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> acceptMemberProcesses(
-    String context,
-    String account,
-    String id,
-    List<String> lines,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<List<HostVerifierReport>> inspectHostVerifiers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<StationServerReview> reviewStationServers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> acceptStationServers(
-    String context,
-    String account,
-    String id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> authorizeVerifierStation(
-    String context,
-    String account,
-    String id,
-    String station,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
   @override
   Future<void> showRecoveryKit(
     String context,

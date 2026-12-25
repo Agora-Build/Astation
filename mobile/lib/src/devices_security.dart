@@ -4,11 +4,9 @@ import 'package:flutter/material.dart';
 
 import 'controller.dart';
 import 'device_access.dart';
-import 'device_verifier_check.dart';
 import 'manager_offer.dart';
 import 'models.dart';
 import 'reveal.dart';
-import 'station_servers.dart';
 import 'theme.dart';
 import 'workspace.dart' show ManagerRequestNotices, OpenTargetAnchor;
 
@@ -517,33 +515,6 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         alignment: AlignmentDirectional.centerStart,
         child: SetUpAsNewDeviceButton(controller: controller),
       ),
-    ],
-    // Kept until the check runs by itself: the screen answers verifier
-    // requests once open. The target only scrolls here.
-    if (state.enrolled &&
-        state.enrollmentAvailable &&
-        !state.preview &&
-        state.deviceId.isNotEmpty)
-      OpenTargetAnchor(
-        key: const ValueKey('open-device-compatibility'),
-        controller: controller,
-        target: OpenTarget.deviceCompatibility,
-        child: ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.verified_user_outlined),
-          title: const Text('Device compatibility'),
-          onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) =>
-                  DeviceVerifierScreen(controller: controller, reviewed: state),
-            ),
-          ),
-        ),
-      ),
-    // These go when Projects ships.
-    if (state.enrolled && state.managesDeviceList && !state.preview) ...[
-      const SectionLabel('Station'),
-      StationServersTile(controller: controller, reviewed: state),
     ],
   ];
 }
