@@ -230,29 +230,7 @@ authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions
 each host reported. Hosts without a current report remain in the list.
 
-On a managing iPhone or Android, open **Account → Devices and Security → This Phone → Host sending access**.
-Each host shows its signed project memberships and whether it has a messaging peer.
-Tap **Check messaging setting** to ask that host whether messaging is on, off, or paused.
-Older hosts can advertise messaging without reporting their setting.
-
-Choose **Revoke** on a host to cancel queued work from it. You can also request an
-interruption of its running work. **Readmit** allows future messages under
-the host's project grants. The list includes removed hosts with a retained
-sending status. Review the change and confirm with your device credential.
-If the connection drops after confirmation, reopen **Host sending access**.
-Under **Previously confirmed change**, tap **Finish**. The phone checks the
-device list and retries the original signed entry if Station still needs it.
-This also works for a confirmed messaging key.
-
-To replace an enrolled host's messaging key, tap **Rotate messaging key**.
-Choose **Allow messages in transit** to let Atem accept mail for the current
-key for up to 24 hours. Choose **Retire the current key immediately** if that
-key is compromised. Review the host and both key IDs on the phone. If an older
-key still has a delivery window, the confirmation names the key whose window
-will close. After a lost connection, reopening the action asks the host for
-the same pending key. A signed change can be completed with **Finish**.
-
-This action requires fresh compatibility reports from the paired hosts,
+Approving an integration requires fresh compatibility reports from the paired hosts,
 reviewed device processes, Station replicas, and any services whose keys a
 Station holds. Each previously reviewed Station needs its own authorized
 connection. On either phone, open **Account → Devices and Security → This Phone → Review Station servers** and
@@ -262,15 +240,6 @@ protects the additional grant with iOS Keychain or Android Keystore and
 clears it on sign-out. A service
 whose grant has expired can also require proof of
 custody from the Portal.
-
-To let agents on two machines exchange messages, first enable host sending on
-each Atem and choose **Confirm messaging key** for each host in **Host sending
-access**. Then open **Account → Devices and Security → This Phone → Messaging projects → Create project**.
-Name the project, choose the hosts, and confirm the listed permissions. Both
-hosts must be online with messaging enabled when you approve. Open an existing
-project to remove hosts or permissions, or select **Remove project** to end its
-grant. If the connection drops after confirmation, reopen **Messaging projects**
-and tap **Retry** to finish the saved change. Physical phone verification is pending.
 
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
