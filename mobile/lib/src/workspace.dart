@@ -19,6 +19,7 @@ import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
+import 'projects.dart';
 import 'scoped_items.dart';
 
 class WorkspaceMaster extends StatelessWidget {
@@ -2192,6 +2193,9 @@ class _AccountHomeState extends State<AccountHome> {
   /// The manager's state Credentials opened on. Null shows Account.
   WorkspaceSnapshot? _credentials;
 
+  /// The same for Projects.
+  WorkspaceSnapshot? _projects;
+
   /// The same for Connections.
   WorkspaceSnapshot? _connections;
 
@@ -2205,6 +2209,17 @@ class _AccountHomeState extends State<AccountHome> {
     checkOpenTarget(controller, WorkspaceTab.account, state);
     if (controller.securityTab != null) {
       return DevicesSecurityPage(controller: controller);
+    }
+    if (_projects case final reviewed?) {
+      return ProjectsPage(
+        controller: controller,
+        reviewed: reviewed,
+        onBack: () => setState(() => _projects = null),
+        onConnection: (_, _) => setState(() {
+          _projects = null;
+          _connections = reviewed;
+        }),
+      );
     }
     if (_credentials case final reviewed?) {
       return CredentialsPage(
@@ -2291,6 +2306,11 @@ class _AccountHomeState extends State<AccountHome> {
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
             if (state.enrolled && state.managesDeviceList) ...[
+              _setting(
+                'Projects',
+                Icons.folder_outlined,
+                () => setState(() => _projects = state),
+              ),
               _setting(
                 'Credentials',
                 Icons.key_outlined,

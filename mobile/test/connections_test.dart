@@ -1603,6 +1603,26 @@ void main() {
       await gateway.dispose();
     });
 
+    testWidgets('Projects is the row above Credentials, and opens', (
+      tester,
+    ) async {
+      final gateway = _gateway();
+      await launch(tester, gateway, null);
+      await tapTab(tester, 'Account');
+      final projects = find.widgetWithText(ListTile, 'Projects');
+      expect(
+        tester.getBottomLeft(projects).dy,
+        tester.getTopLeft(find.widgetWithText(ListTile, 'Credentials')).dy,
+      );
+      await _tap(tester, projects);
+      expect(_key('projects-back'), findsOneWidget);
+      expect(row, findsNothing);
+
+      await _tap(tester, _key('projects-back'));
+      expect(row, findsOneWidget);
+      await gateway.dispose();
+    });
+
     testWidgets('isn’t shown on a phone that isn’t a manager', (tester) async {
       final gateway = _gateway()..managesList = false;
       await launch(tester, gateway, null);
