@@ -1220,10 +1220,7 @@ class AstationHubManager: ObservableObject {
                         }
                     }, cancel: {
                         publishing?.cancel()
-                        Task { @MainActor in
-                            do { try coordinator.cancelUnsignedHost(request: approval.review.addHost) }
-                            catch { Log.warn("[Recovery] Membership preparation could not be reconciled: \(error.localizedDescription)") }
-                        }
+                        Task { @MainActor in coordinator.cancelUnsignedHost(request: approval.review.addHost) }
                     }, membership: approval, projects: projects)))
                 } catch { completion(.failure(error)) }
             }
