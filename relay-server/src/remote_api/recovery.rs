@@ -64,7 +64,6 @@ pub(crate) mod host_lock;
 #[path = "host_link.rs"]
 pub(crate) mod host_link;
 
-#[cfg(feature = "host-senders")]
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;
 
@@ -451,7 +450,6 @@ impl RecoveryStore {
             |_, _| action()).await
     }
 
-    #[cfg(feature = "host-senders")]
     pub(crate) async fn with_mailbox_route<T, F, Fut>(&self, binding: &HostBinding, action: F) -> Option<T>
     where F: FnOnce() -> Fut, Fut: std::future::Future<Output = T> {
         let origin = self.delegated_origin.get()?;
@@ -928,7 +926,6 @@ impl RecoveryStore {
         sqlx::query("DELETE FROM station_manager_offers WHERE retain_until_ms <= $1")
             .bind(now().wall_ms as i64).execute(pool).await?;
         crate::credentials::collect_fetch_log(pool, now().wall_ms as i64).await?;
-        #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
             sqlx::query("DELETE FROM station_host_mail WHERE expires_at <= $1")
                 .bind(now().wall_ms as i64).execute(pool).await?;

@@ -25,7 +25,7 @@ RUN touch src/main.rs && \
     case "$ASTATION_HOSTED_AGENT_API:$ASTATION_DEV_HOST_WORK" in \
       false:false) set -- ;; \
       true:false) set -- --features hosted-agent-api ;; \
-      true:true) set -- --features host-work-api,host-senders ;; \
+      true:true) set -- --features host-work-api ;; \
       *) echo 'Invalid relay build flags: dev host work requires hosted API' >&2; exit 1 ;; \
     esac && \
     ASTATION_BUILD_COMMIT="$ASTATION_BUILD_COMMIT" cargo build --locked --release "$@"

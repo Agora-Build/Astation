@@ -283,7 +283,7 @@ jobs:
         working-directory: relay-server
         env:
           RECOVERY_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:55433/postgres
-        run: cargo test --locked --features host-senders host_mail -- --include-ignored
+        run: cargo test --locked host_mail -- --include-ignored
       - name: Run relay Redis (Valkey) suites
         working-directory: relay-server
         env:

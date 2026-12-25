@@ -85,11 +85,6 @@ impl RelayHub {
         })
     }
 
-    #[cfg(not(feature = "host-senders"))]
-    async fn changed_mailbox_routes(&self) -> Vec<HostBinding> {
-        std::future::pending().await
-    }
-
     pub(crate) async fn close_retired_binding_connections(
         &self,
         store: &crate::remote_api::recovery::RecoveryStore,
@@ -143,7 +138,6 @@ impl RelayHub {
         let Some(store) = self.inner.recovery.get().filter(|s| s.delegated_enabled()) else {
             return true;
         };
-        #[cfg(feature = "host-senders")]
         if self.mailbox_announced(binding) {
             return self.send_mailbox_frame(store, binding, None).await;
         }

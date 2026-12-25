@@ -120,9 +120,7 @@ pub struct SocketOutbox {
 pub(crate) enum FrameScope {
     HostRoute,
     DelegatedFeed,
-    #[cfg(feature = "host-senders")]
     MailboxHeads,
-    #[cfg(feature = "host-senders")]
     MailboxReply,
 }
 

@@ -43,7 +43,6 @@ mod verification;
 mod delegated;
 mod host_suspension;
 mod owner_channels;
-#[cfg(feature = "host-senders")]
 mod host_mail;
 
 /// A room code as it may appear in logs: the first 4 characters plus "…".
@@ -264,18 +263,14 @@ struct HubInner {
     verifications: std::sync::Mutex<HashMap<String, verification::VerificationWindow>>,
     delegated_updates: tokio::sync::Notify,
     custody_puts: tokio::sync::Semaphore,
-    #[cfg(feature = "host-senders")]
     mailbox_updates: tokio::sync::Notify,
 }
 
 struct TrackedHost {
     binding: crate::remote_api::recovery::HostBinding,
     custody: delegated::CustodyLink,
-    #[cfg(feature = "host-senders")]
     host_senders: host_mail::Announcement,
-    #[cfg(feature = "host-senders")]
     native_mail: bool,
-    #[cfg(feature = "host-senders")]
     mailbox_dirty: bool,
 }
 
@@ -336,7 +331,6 @@ impl RelayHub {
                 verifications: std::sync::Mutex::new(HashMap::new()),
                 delegated_updates: tokio::sync::Notify::new(),
                 custody_puts: tokio::sync::Semaphore::new(crate::remote_api::recovery::custody::STORE_PUTS),
-                #[cfg(feature = "host-senders")]
                 mailbox_updates: tokio::sync::Notify::new(),
             }),
         }
@@ -378,11 +372,8 @@ impl RelayHub {
             .insert(binding.connection.conn.clone(), TrackedHost {
                 binding,
                 custody: Default::default(),
-                #[cfg(feature = "host-senders")]
                 host_senders: host_mail::Announcement::Pending,
-                #[cfg(feature = "host-senders")]
                 native_mail: false,
-                #[cfg(feature = "host-senders")]
                 mailbox_dirty: false,
             });
     }
@@ -1006,7 +997,6 @@ impl RelayHub {
                     BusEvent::Broadcast(BroadcastMessage::DelegatedChanged { source_replica }) => {
                         if source_replica != hub.inner.replica_id { hub.inner.delegated_updates.notify_one(); }
                     }
-                    #[cfg(feature = "host-senders")]
                     BusEvent::Broadcast(BroadcastMessage::HostMailStored { source_replica, genesis, host, generation }) => {
                         if source_replica != hub.inner.replica_id { hub.wake_mailbox(&genesis, &host, generation); }
                     }
@@ -2731,7 +2721,6 @@ where S: futures_util::Sink<Message> + Unpin {
 async fn write_host_frame<S>(sink: &mut S, frame: crate::cluster::local::SocketFrame, hub: Option<&RelayHub>, channels: Option<&host_suspension::RoutedHostChannels>) -> bool
 where S: futures_util::Sink<Message> + Unpin {
     use crate::cluster::local::FrameScope;
-    #[cfg(feature = "host-senders")]
     let mailbox_head = if matches!(&frame.route, Some((FrameScope::MailboxHeads, _))) {
         use atem_client::control::{relay::Accept, Heads};
         Heads::decode_with(frame.text.as_bytes(), Accept { mailbox: true, native_mailbox: false }).ok().and_then(|v| v.mailbox)
@@ -2748,19 +2737,16 @@ where S: futures_util::Sink<Message> + Unpin {
     let write = |text| async {
         if hub.host_binding(&binding.connection.conn).as_ref() != Some(&binding)
             || !hub.delegated_peer_current(&binding).await { return None; }
-        #[cfg(feature = "host-senders")]
         if scope == FrameScope::MailboxHeads && !hub.mailbox_announced(&binding) { return None; }
         Some(send(text).await)
     };
     let written = match scope {
         FrameScope::HostRoute => store.with_host_route(&binding, || write(frame.text)).await,
         FrameScope::DelegatedFeed => store.with_delegated_route(&binding, || write(frame.text)).await,
-        #[cfg(feature = "host-senders")]
         FrameScope::MailboxHeads => match mailbox_head {
             Some(head) => store.with_current_mailbox_head(&binding, &head, write).await,
             None => None,
         },
-        #[cfg(feature = "host-senders")]
         FrameScope::MailboxReply => store.with_mailbox_route(&binding, || write(frame.text)).await,
     }.flatten();
     match written {
@@ -3120,7 +3106,6 @@ async fn handle_ws(
                         );
                         break;
                     }
-                    #[cfg(feature = "host-senders")]
                     match hub.host_mail_frame(&connection_id, &text).await {
                         Ok(true) => continue,
                         Ok(false) => {},
