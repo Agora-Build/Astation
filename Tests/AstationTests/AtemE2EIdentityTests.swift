@@ -196,7 +196,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         let id = identity(storage, crypto)
         let keys = try prepare(id)
         let listed = HostInfo(hostId: deviceId, hostTrustGen: 1,
-            hostKey: PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
+            hostKey: PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation), machine: nil)
         XCTAssertThrowsError(try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil, listed: listed),
             "the reveal's channel key isn't the listed one")

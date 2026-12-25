@@ -385,3 +385,23 @@ public enum RemoteHostRecoveryWait {
         return "This host is waiting for the account's recovery. It can be used from \(time), or sooner once a trusted manager approves the recovery."
     }
 }
+
+/// A host whose device list is held at a change its Atem doesn't know. It serves no client until its Atem is
+/// updated, so nothing retries it on a timer.
+public enum RemoteHostNeedsUpdate {
+    /// A refused hello.
+    public static func message(for error: Error?, host: String) -> String? {
+        guard case .Refused(_, _, _, .hostNeedsUpdate)? = error as? AtemError else { return nil }
+        return message(host: host)
+    }
+
+    /// The session error a held host sends on a channel that was open when the hold began, before it closes it.
+    public static func message(errorJSON: String, host: String) -> String? {
+        guard case .hostNeedsUpdate? = try? refusedNextStep(errorJson: errorJSON) else { return nil }
+        return message(host: host)
+    }
+
+    public static func message(host: String) -> String {
+        "\(host) can't read the latest change on your device list. Update Atem on it, then reconnect."
+    }
+}

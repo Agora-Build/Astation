@@ -96,8 +96,6 @@ fn changes(action: &Action, parties: &[&str]) -> bool {
         | Action::KBackup(_)
         | Action::ProjectSet { .. }
         | Action::ProjectRemove { .. }
-        | Action::HostSenderRevoke { .. }
-        | Action::HostSenderReadmit { .. }
         | Action::HostEncKey { .. } => false,
     }
 }

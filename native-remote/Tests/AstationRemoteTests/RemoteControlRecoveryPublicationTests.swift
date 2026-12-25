@@ -48,9 +48,9 @@ private final class ControlRecoveryFixture {
     var failBeforeWrite = false
     var failAfterWrite = false
 
-    init(host: Bool = false, removed: Bool = false) throws {
+    init(removed: Bool = false) throws {
         source = try ControlPublicationFixture()
-        let body = try host ? source.hostBody() : source.body(interrupt: true)
+        let body = try source.body(interrupt: true)
         _ = try source.prepare(body)
         original = try source.sign(body)
         if removed { _ = try source.replaceManager() }
@@ -401,19 +401,6 @@ final class RemoteControlRecoveryPublicationTests: XCTestCase {
             else { XCTAssertEqual(f.bytes, bytes) }
             XCTAssertThrowsError(try f.journal.export(context: review.context, recordIDs: [review.body.recordId]))
         }
-    }
-
-    @MainActor
-    func testHostInterruptionKeepsExactRevokeSequenceAndNoFeedBinding() throws {
-        let f = try ControlRecoveryFixture(host: true), old = try parseControlRecord(recordJson: f.original)
-        let review = try f.prepare(), record = try f.sign(review)
-        XCTAssertEqual(review.body.principal, old.principal)
-        XCTAssertEqual(review.body.revokeSeq, old.revokeSeq)
-        XCTAssertEqual(review.body.by, old.by)
-        XCTAssertNil(review.body.feedId)
-        XCTAssertNil(review.body.origin)
-        XCTAssertEqual(try parseControlRecord(recordJson: record), review.body)
-        XCTAssertEqual(try f.source.journal.pendingDeliveryIDs(), [old.recordId])
     }
 
     @MainActor

@@ -19,7 +19,7 @@ public struct RemoteHostMembershipEvidence {
         let enrollmentID = enrollment.map { "svc-" + $0.integrationID }
         let supported = enrollment.map { $0.sdkPublicKeyJSON == nil && $0.genesisHash == genesis &&
             $0.bodyJSON == request.bodyJson && request.purpose == ($0.previousExpiry == nil ? .enroll : .roles) } ??
-            [.hostEncKey, .project, .hostSender].contains(request.purpose)
+            [.hostEncKey, .project].contains(request.purpose)
         guard let body = request.bodyJson, supported,
               request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager)),
               let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],

@@ -12,6 +12,8 @@ public enum RemoteRecoveryError: LocalizedError, Equatable {
     case confirmationRequired
     case requiresReview
     case enrollmentPending
+    /// The device list is held at a change this build doesn't know (designs/projects §5.2).
+    case appNeedsUpdate
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,7 @@ public enum RemoteRecoveryError: LocalizedError, Equatable {
         case .confirmationRequired: return "Nothing was signed: the change wasn't confirmed, or something changed while it waited for you. Try again."
         case .requiresReview: return "Recovery stopped because signed membership history could not be reconciled. A trusted manager must review it. The saved operation was retained."
         case .enrollmentPending: return "This device's recovery request is still pending. A trusted manager can approve it now; otherwise the recovery waiting period must finish before pairing or account changes."
+        case .appNeedsUpdate: return "Your device list has a change this version of Astation doesn't know. Update Astation to continue."
         }
     }
 }

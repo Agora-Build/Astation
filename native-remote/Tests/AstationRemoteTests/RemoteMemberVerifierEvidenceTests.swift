@@ -29,6 +29,9 @@ enum VerifierReportTestSupport {
     }
 }
 
+/// A verifier version above this build's.
+private let newerVersion = Int(verifierInventory().version) + 1
+
 @MainActor
 private final class MemberReportFixture {
     let key = Curve25519.Signing.PrivateKey()
@@ -136,10 +139,12 @@ private final class MemberReportFixture {
         try evidence.receive(report, for: challenge, log: log, wallMs: wall)
     }
 
+    /// Authorizes a change every verifier must know: a project holding the host.
     func authorize() throws {
-        let review = try RemoteHostSenderReview(stationOrigin: origin, log: log, managerID: "manager", hostID: "host",
-            operation: .revoke(interruptRunning: false), now: HostClock(wallMs: wall, monoMs: time, bootId: "member-report-tests"))
-        try gate.authorize(review.signingRequest(managerID: "manager"), log: log)
+        let project = ProjectInfo(id: "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b", name: "Site", address: "Site",
+            hosts: ["host"], messaging: false, reposHash: nil)
+        let body = try log.draftEntry(signer: "manager", signedAt: wall, actionJson: projectSetAction(project: project, signedAt: wall))
+        try gate.authorize(RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: "manager"), log: log)
     }
 
     func confirmAll() throws {
@@ -398,7 +403,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
             slots: f.slots, journal: f.journal, current: { true }, now: { f.time })
         let challenge = try other.begin(f.slots[0], log: f.log, wallMs: f.wall)
         let report = try f.report(challenge) { body in
-            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = 3; body["verifier"] = inventory
+            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = newerVersion; body["verifier"] = inventory
         }
         try other.receive(report, for: challenge, log: f.log, wallMs: f.wall)
         try f.evidence.refresh(log: f.log, wallMs: f.wall)
@@ -434,7 +439,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         let f = try MemberReportFixture(slotNames: ["phone"])
         let original = try f.begin()
         try f.receive(f.report(original) { body in
-            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = 3; body["verifier"] = inventory
+            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = newerVersion; body["verifier"] = inventory
         }, original)
         let stored = try XCTUnwrap(f.checkpoint)
         f.evidence.retire()
@@ -673,7 +678,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
     func testLegacyConflictAndInventoryFloorSurviveReviewAndJournalUpgrade() throws {
         let f = try MemberReportFixture(slotNames: ["phone"])
         let roster = verifierInventory()
-        let row: [String: Any] = ["member": "manager", "slot": "phone", "version": 3, "actions": roster.actions, "conflicted": true]
+        let row: [String: Any] = ["member": "manager", "slot": "phone", "version": newerVersion, "actions": roster.actions, "conflicted": true]
         let v1: [String: Any] = ["v": 1, "account": f.log.accountId(), "genesis": f.log.genesisHash(), "origin": f.origin, "rows": [row]]
         f.checkpoint = try JSONSerialization.data(withJSONObject: v1)
         let legacyBytes = f.checkpoint
@@ -691,7 +696,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         }
         let high = try f.begin()
         let now = try f.report(high) {
-            var inventory = $0["verifier"] as! [String: Any]; inventory["version"] = 3; $0["verifier"] = inventory
+            var inventory = $0["verifier"] as! [String: Any]; inventory["version"] = newerVersion; $0["verifier"] = inventory
         }
         try f.receive(now, high)
         XCTAssertNoThrow(try f.authorize())
@@ -712,7 +717,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         let f = try MemberReportFixture(slotNames: ["phone"])
         let initial = try f.begin()
         let high: (inout [String: Any]) -> Void = { body in
-            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = 3; body["verifier"] = inventory
+            var inventory = body["verifier"] as! [String: Any]; inventory["version"] = newerVersion; body["verifier"] = inventory
         }
         try f.receive(f.report(initial, mutate: high), initial)
         XCTAssertNoThrow(try f.authorize())
@@ -729,7 +734,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         let narrow = try f.begin()
         let narrowed = try f.report(narrow) { body in
             var inventory = body["verifier"] as! [String: Any]
-            inventory["version"] = 3
+            inventory["version"] = newerVersion
             inventory["actions"] = (inventory["actions"] as! [String]).filter { $0 != "project_set" }
             body["verifier"] = inventory
         }

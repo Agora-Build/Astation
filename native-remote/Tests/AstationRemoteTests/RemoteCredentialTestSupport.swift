@@ -65,6 +65,11 @@ enum CredVectors {
             "roles": ["control", "manage", "view"]]], to: log, now: now)
     }
 
+    /// A host removed by mgr-1.
+    static func removeHost(_ id: String, from log: MembershipLog, now: HostClock) throws {
+        try append(["action": "remove_host", "host_id": id], to: log, now: now)
+    }
+
     /// A member removed by mgr-1.
     static func removeMember(_ id: String, from log: MembershipLog, now: HostClock) throws {
         try append(["action": "remove", "device_id": id], to: log, now: now)

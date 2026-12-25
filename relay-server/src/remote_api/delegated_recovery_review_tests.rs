@@ -73,7 +73,7 @@ async fn post_recovery(app: &crate::AppState, path: &str, owner: Option<&str>, b
 fn copy_input(f: &Fixture, plan: &Value, root: &Value) -> Value {
     let original = ControlRecord::parse(&serde_json::to_vec(&root["delegated"][ORIGIN]["records"][1]).unwrap()).unwrap();
     let mut body = original.body().clone();
-    body.feed = Some(ControlFeed { origin: ORIGIN.into(), feed_id: plan["candidate_feed_id"].as_str().unwrap().into() });
+    body.feed = ControlFeed { origin: ORIGIN.into(), feed_id: plan["candidate_feed_id"].as_str().unwrap().into() };
     body.record_id = uuid::Uuid::new_v4().to_string();
     body.issued_at = f.created + 1000;
     let copy = build_control(&f.keys, &KeyId::new("manager"), &body).unwrap();
@@ -1029,7 +1029,7 @@ async fn postgres_delegated_history_retains_signer_exports_after_abandonment() {
     let mut wrong_target = body.clone();
     wrong_target.record_id = uuid::Uuid::new_v4().to_string();
     wrong_target.issued_at += 1000;
-    wrong_target.principal_key = Some(atem_client::Hash32::of(b"unknown-service-key"));
+    wrong_target.principal_key = atem_client::Hash32::of(b"unknown-service-key");
     let unresolved = build_control(&f.keys, &KeyId::new("manager"), &wrong_target).unwrap().to_json();
     let store = RecoveryStore::postgres(database.reconnect(2).await);
     store.configure_recovery_review(ORIGIN, 1).await.unwrap();

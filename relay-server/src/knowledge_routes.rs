@@ -2426,7 +2426,7 @@ mod tests {
 
     // ─────────────────────────── scopes ───────────────────────────
 
-    use crate::vault_routes::tests::{bind_host, manager};
+    use crate::vault_routes::tests::{bind_host, manager, set_project};
 
     /// Account ws-1 with hosts host-1 and host-2 and its manager's app.
     struct Scoped {
@@ -2618,26 +2618,35 @@ mod tests {
         assert_eq!(s.pulled("h2", "memory", "").await, ["m-two"]);
     }
 
-    /// A project's hosts aren't read yet: a manager's row in a project's scope
-    /// is stored, and only managers are sent it.
+    /// A project's rows are sent to the hosts in the project's `hosts` and to
+    /// managers, and a row goes only into a live project.
     #[tokio::test]
-    async fn a_project_row_is_stored_for_a_manager_and_sent_only_to_managers() {
+    async fn a_project_row_is_sent_to_the_projects_hosts() {
         let s = scoped().await;
+        set_project(&s.state, "ws-1", "p-1", &["host-1"]).await;
         let refused = json!({"ok": false, "error": "out of scope"});
-        for who in ["h1", "h2"] {
-            assert_eq!(s.op(who, "memory", scoped_memory("in-p", "project", "p-1")).await, refused, "{who}");
-            assert_eq!(s.op(who, "skills", scoped_skill("in-p", "project", "p-1")).await, refused, "{who}");
+        // A host outside the project, and a project the list doesn't hold.
+        for (who, project) in [("h2", "p-1"), ("h1", "p-9"), ("manager", "p-9")] {
+            assert_eq!(s.op(who, "memory", scoped_memory("out", "project", project)).await, refused, "{who}");
+            assert_eq!(s.op(who, "skills", scoped_skill("out", "project", project)).await, refused, "{who}");
         }
-        assert_eq!(s.op("manager", "memory", scoped_memory("in-p", "project", "p-1")).await["ok"], true);
+        assert_eq!(s.op("h1", "memory", scoped_memory("in-p", "project", "p-1")).await["ok"], true);
         assert_eq!(s.op("manager", "skills", scoped_skill("in-p", "project", "p-1")).await["ok"], true);
         for (kind, list) in [("memory", "memories"), ("skills", "skills")] {
-            assert_eq!(s.pulled("manager", kind, "").await, ["in-p"], "{kind}");
-            for who in ["h1", "h2"] {
-                assert!(s.pulled(who, kind, "").await.is_empty(), "{kind} {who}");
+            for who in ["manager", "h1"] {
+                assert_eq!(s.pulled(who, kind, "").await, ["in-p"], "{kind} {who}");
             }
+            assert!(s.pulled("h2", kind, "").await.is_empty(), "{kind}");
             let (_, body) = s.call("manager", "GET", &format!("/api/{kind}"), "", json!(null)).await;
             let row = &body[list][0];
             assert_eq!((&row["scope"], &row["project"]), (&json!("project"), &json!("p-1")), "{kind}");
+        }
+
+        // A host that leaves the project is sent none of its rows.
+        set_project(&s.state, "ws-1", "p-1", &["host-2"]).await;
+        for kind in ["memory", "skills"] {
+            assert!(s.pulled("h1", kind, "").await.is_empty(), "{kind}");
+            assert_eq!(s.pulled("h2", kind, "").await, ["in-p"], "{kind}");
         }
     }
 

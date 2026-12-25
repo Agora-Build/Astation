@@ -198,8 +198,6 @@ final class AstationRecoveryCoordinator {
         var controlJournalIDs: [String: Data]?
         var controlPublications: [String: Data]?
         var controlRecoveryPublications: [String: Data]?
-        var hostSenderReview: Data?
-        var supersededHostSenderPublications: [Data]?
         var verifierRosters: [String: AcceptedVerifierRoster]?
         var processRosters: [String: [String: AstationProcessRoster]]?
         var verifierHistoryRoots: [String: String]?
@@ -297,10 +295,12 @@ final class AstationRecoveryCoordinator {
     var onControlDelivery: ((RemoteControlDelivery) -> Void)?
     /// Deliver only durable head changes, after the account operation releases its lock.
     var onMembershipCommit: ((LogHead) -> Void)?
+    /// Each device-list entry this Mac applies, as the list before and after it, in order and ahead of
+    /// `onMembershipCommit`.
+    var onListEntry: ((_ before: MembershipLog, _ after: MembershipLog) -> Void)?
     /// A `k_backup` this Mac committed lists this kid first, and its key is installed. True once the key
     /// controller durably recorded it; until then `announceCommittedKey` offers it again.
     var onKeyCommitted: ((String) -> Bool)?
-    var onControlCommit: (() -> Void)?
     var onLocalVerifierSlotChange: (() -> Void)?
     /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
     /// It throws only when nothing could be decided (a locked key store), and the handoff then waits. `quiet` is
@@ -313,10 +313,10 @@ final class AstationRecoveryCoordinator {
     /// committed list or nil, throwing while it can't.
     var dropHostPin: ((_ host: String, _ listed: HostInfo?) throws -> Void)? { didSet { sweepHostPins() } }
     private var pendingMembershipHead: LogHead?
-    private var pendingControlCommit = false
+    private var pendingListEntries: [(before: MembershipLog, after: MembershipLog)] = []
     private var sweepingHostPins = false
     private var busy = false {
-        didSet { notifyMembershipCommit(); notifyControlCommit(); sweepHostPins() }
+        didSet { notifyMembershipCommit(); sweepHostPins() }
     }
     private var uncertain = false
     private var verifierRosterReview: VerifierRosterReview?
@@ -334,7 +334,6 @@ final class AstationRecoveryCoordinator {
                     let reason = request.purpose == .genesis ? "confirm this account's recovery setup"
                         : request.purpose == .signerReport ? "sign this Mac's recovery report for the reviewed Station plan"
                         : request.purpose == .controlRecord ? "authorize the reviewed stop of delegated agent work"
-                        : request.purpose == .hostSender ? "confirm the reviewed host sending change"
                         : request.purpose == .project ? "confirm the reviewed project permissions"
                         : request.purpose == .hostEncKey ? "confirm the reviewed host encryption key"
                         : request.purpose == .host ? "remove a host from this account"
@@ -497,25 +496,43 @@ final class AstationRecoveryCoordinator {
         do {
             let state = try log.storedJson()
             let entries = log.entries()
-            let headChanged = membershipLog?.head() != log.head()
+            let previous = membershipLog
+            let headChanged = previous?.head() != log.head()
             try persist { $0.entries = entries; $0.membership = state; change(&$0) }
             membershipLog = log.snapshot()
-            if headChanged { pendingMembershipHead = log.head() }
+            if headChanged {
+                pendingMembershipHead = log.head()
+                pendingListEntries += listEntries(from: previous, to: log)
+            }
             notifyMembershipCommit()
             sweepHostPins()
         } catch { uncertain = true; throw error }
     }
 
+    /// The list before and after each entry `log` adds to `previous`; none when `log` doesn't continue it.
+    private func listEntries(from previous: MembershipLog?, to log: MembershipLog) -> [(before: MembershipLog, after: MembershipLog)] {
+        guard let previous, previous.genesisHash() == log.genesisHash(), previous.head().seq < log.head().seq else { return [] }
+        var steps: [(before: MembershipLog, after: MembershipLog)] = []
+        var before = previous
+        for entry in log.entriesAfter(seq: previous.head().seq) {
+            let after = before.snapshot()
+            guard (try? after.extend(entries: [entry], now: now()))?.appended == 1 else {
+                Log.warn("[Membership] A committed device-list entry could not be replayed for the credentials")
+                break
+            }
+            steps.append((before, after))
+            before = after
+        }
+        return steps
+    }
+
     private func notifyMembershipCommit() {
         guard !busy, let head = pendingMembershipHead else { return }
         pendingMembershipHead = nil
+        let applied = pendingListEntries
+        pendingListEntries = []
+        for step in applied { onListEntry?(step.before, step.after) }
         onMembershipCommit?(head)
-    }
-
-    private func notifyControlCommit() {
-        guard !busy, !uncertain, pendingControlCommit else { return }
-        pendingControlCommit = false
-        onControlCommit?()
     }
 
     /// Reconciles this account's host pins with the committed list, after every committed list and account
@@ -558,10 +575,9 @@ final class AstationRecoveryCoordinator {
         } catch { uncertain = true; throw error }
     }
 
-    private func begin(nativeDevice: Bool = false, hostSender: Bool = false) throws {
+    private func begin(nativeDevice: Bool = false) throws {
         guard !uncertain else { throw RemoteRecoveryError.storageUncertain }
-        guard !busy, nativeDevice || saved.deviceReview == nil,
-              hostSender || saved.hostSenderReview == nil else { throw RemoteRecoveryError.busy }
+        guard !busy, nativeDevice || saved.deviceReview == nil else { throw RemoteRecoveryError.busy }
         busy = true
     }
 
@@ -852,13 +868,11 @@ final class AstationRecoveryCoordinator {
     }
 
     func prepareHostApproval(commit: RemotePairingCommit, reveal: RemotePairingReveal,
-        keys: AtemVerifyKeys, collectVerifierReports: Bool = false) async throws -> AtemPairingMembershipApproval {
+        keys: AtemVerifyKeys, includeMessagingKey: Bool = false) async throws -> AtemPairingMembershipApproval {
         let host = try await prepareHost(commit: commit, reveal: reveal, keys: keys)
         do {
             let review = try RemotePairingMembershipReview(addHost: host, commit: commit, keys: keys.remote(), reveal: reveal)
-            // The key entry follows the add. Its gate must check the head which actually
-            // contains that add, including the newly enrolled host, after confirmation.
-            return AtemPairingMembershipApproval(review: review, includesEncryptionKey: collectVerifierReports || authorizeNewMembership != nil)
+            return AtemPairingMembershipApproval(review: review, includesEncryptionKey: includeMessagingKey || authorizeNewMembership != nil)
         } catch {
             try cancelUnsignedHost(request: host)
             throw error
@@ -869,8 +883,7 @@ final class AstationRecoveryCoordinator {
     typealias HostMembershipEvidence = RemoteHostMembershipEvidence
     typealias CollectMembershipCheck = (SignRequest, MembershipLog) async throws -> HostMembershipEvidence
 
-    func commitHost(approval: AtemPairingMembershipApproval, confirmedAt: UInt64,
-        collect: CollectMembershipCheck? = nil, current: () -> Bool) async throws -> [String] {
+    func commitHost(approval: AtemPairingMembershipApproval, confirmedAt: UInt64, current: () -> Bool) async throws -> [String] {
         try begin(); defer { busy = false }
         let review = approval.review
         let hostEntries = try await publishHost(request: review.addHost, confirmedAt: confirmedAt, current: current)
@@ -885,13 +898,9 @@ final class AstationRecoveryCoordinator {
             try requireManager(log)
             let body = try log.draftEntry(signer: managerID, signedAt: review.signedAt, actionJson: review.keyAction)
             guard body == review.encryptionKey.bodyJson else { throw RemoteRecoveryError.requiresReview }
-            let authorize: MembershipCheck
-            if let collect { authorize = try await collect(review.encryptionKey, log).check }
-            else if let authorizeNewMembership { authorize = authorizeNewMembership }
-            else { return hostEntries }
-            guard current(), !Task.isCancelled else { return hostEntries }
+            // The core holds no host key for the device check, so it follows the host's entry at once.
             let entry = try await publishHostMembership(review.encryptionKey, log: log, confirmedAt: confirmedAt,
-                authorize: authorize, current: current)
+                authorize: authorizeNewMembership ?? { _, _ in }, current: current)
             return hostEntries + [entry]
         } catch {
             Log.warn("[Pairing] Device enrolled; its messaging key still needs confirmation or delivery")
@@ -927,33 +936,16 @@ final class AstationRecoveryCoordinator {
     }
 
     enum HostMessagingChange {
-        static let projectOperations = RemoteMessagingProjectChange.defaultOperations
-
         case enrollKey(host: String, key: RemotePairingHostKey)
-        case createProject(name: String, hosts: [String])
-        case restrictProject(ProjectInfo, hosts: Set<String>, operations: Set<String>)
-        case removeProject(ProjectInfo)
-
-        static func restrictionProblem(_ project: ProjectInfo, hosts: Set<String>, operations: Set<String>) -> String? {
-            RemoteMessagingProjectChange.restrictionProblem(project, hosts: hosts, operations: operations)
-        }
+        case project(RemoteMessagingProjectChange)
 
         func action(log: MembershipLog, signedAt: UInt64) throws -> String {
             switch self {
             case let .enrollKey(id, key):
                 guard key.hostID == id else { throw RemoteRecoveryError.requiresReview }
                 return try key.initialAction(in: log, signedAt: signedAt)
-            case let .createProject(name, hosts):
-                return try RemoteMessagingProjectChange(kind: .create, name: name, hosts: hosts.sorted(),
-                    operations: Self.projectOperations).action(in: log, signedAt: signedAt)
-            case let .restrictProject(project, hosts, operations):
-                guard log.projects().contains(project),
-                      Self.restrictionProblem(project, hosts: hosts, operations: operations) == nil
-                else { throw RemoteRecoveryError.requiresReview }
-                return try projectSetAction(name: project.name, hosts: hosts.sorted(), ops: operations.sorted(), signedAt: signedAt)
-            case let .removeProject(project):
-                guard log.projects().contains(project) else { throw RemoteRecoveryError.requiresReview }
-                return try projectRemoveAction(name: project.name, signedAt: signedAt)
+            case let .project(change):
+                return try change.action(in: log, signedAt: signedAt)
             }
         }
     }
@@ -973,8 +965,9 @@ final class AstationRecoveryCoordinator {
         guard try log.checkChange(actionJson: action, nowMs: stamp) == nil else { throw RemoteRecoveryError.requiresReview }
         let body = try log.draftEntry(signer: managerID, signedAt: stamp, actionJson: action)
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
-        let before = try await collect(request, log)
-        try before.check(request, log)
+        // Only a change the core holds for the device check collects its answers; a host key isn't one.
+        let before = try membershipRequiredVersion(bodyJson: body) == nil ? nil : try await collect(request, log)
+        try before?.check(request, log)
         guard current(), review(request), current(), await confirmOwner(request), current(), !Task.isCancelled else {
             throw RemoteRecoveryError.confirmationRequired
         }
@@ -983,8 +976,8 @@ final class AstationRecoveryCoordinator {
         guard current(), log.head() == expected else { throw RemoteRecoveryError.requiresReview }
         try requireManager(log, createKeys: false)
         guard await stationOffersHostMessaging(), current() else { throw RemoteRecoveryError.requiresReview }
-        try before.check(request, log)
-        let after = try await before.refresh(log)
+        try before?.check(request, log)
+        let after = try await before?.refresh(log) ?? { _, _ in }
         _ = try await publishHostMembership(request, log: log, confirmedAt: confirmedAt, authorize: after, current: current)
     }
 
@@ -1104,7 +1097,7 @@ final class AstationRecoveryCoordinator {
         try check()
         // Synchronous from the last check on, so no operation can start before the commit.
         if !busy, !uncertain, saved.entries == entries, saved.membership == membership, saved.pendingPairingKey == nil,
-           saved.deviceReview == nil, saved.hostSenderReview == nil {
+           saved.deviceReview == nil {
             try commitLog(log)
         }
         guard let latest = try managingLog(log) else { return .notManager }
@@ -1511,7 +1504,7 @@ final class AstationRecoveryCoordinator {
     /// No operation runs, and no list change or key waits to be signed, sent or reviewed.
     private var idle: Bool {
         !busy && !uncertain && saved.publication == nil && saved.backup == nil && saved.pendingDataKey == nil &&
-            saved.pendingPairingKey == nil && saved.deviceReview == nil && saved.hostSenderReview == nil
+            saved.pendingPairingKey == nil && saved.deviceReview == nil
     }
 
     /// The other native managers a handoff can be sealed to.
@@ -3940,17 +3933,8 @@ extension AstationRecoveryCoordinator {
         verifierRosterReview = nil
     }
 
-    var hostSenderControlsAvailable: Bool {
-        hostMessagingEnrollmentAvailable || (authorizeNewMembership != nil && delegatedControlsAvailable)
-    }
-
-    func pendingHostSenderReview() throws -> RemoteHostSenderReview? {
-        guard !uncertain else { throw RemoteRecoveryError.storageUncertain }
-        return try saved.hostSenderReview.map { try JSONDecoder().decode(RemoteHostSenderReview.self, from: $0) }
-    }
-
     func hostSenderMembership(checkMessagingStation: Bool = false) async throws -> MembershipLog {
-        try begin(hostSender: true); defer { busy = false }
+        try begin(); defer { busy = false }
         if checkMessagingStation { hostMessagingStationGenesis = nil }
         guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
         let log = try await refreshedLog(genesis: kit.genesisHash)
@@ -3973,161 +3957,9 @@ extension AstationRecoveryCoordinator {
         return log
     }
 
-    func prepareHostSender(hostID: String, operation: RemoteHostSenderReview.Operation, expected: LogHead? = nil,
-        current: () -> Bool) async throws -> RemoteHostSenderReview {
-        try begin(hostSender: true); defer { busy = false }
-        guard hostSenderControlsAvailable else { throw AstationDelegatedControlError.notVerified }
-        guard current(), !Task.isCancelled, let kit = try currentKit() else { throw RemoteChannelError.staleLink }
-        if let pending = try pendingHostSenderReview() {
-            guard pending.hostID == hostID, pending.operation == operation else { throw RemoteRecoveryError.requiresReview }
-            return pending
-        }
-        try requireNoPendingRemoval()
-        guard saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.busy }
-        let log = try await refreshedLog(genesis: kit.genesisHash)
-        guard expected == nil || expected == log.head() else { throw RemoteRecoveryError.requiresReview }
-        try requireManager(log, createKeys: false)
-        try authorizeDelegatedControl?(log)
-        guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-        let review = try RemoteHostSenderReview(stationOrigin: relayURL, log: log, managerID: managerID,
-            hostID: hostID, operation: operation, now: now())
-        try authorizeNewMembership?(review.signingRequest(managerID: managerID), log)
-        let context = try review.checkpoint()
-        let publisher = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in
-            try self.persist { $0.publication = bytes; $0.hostSenderReview = context }
-        })
-        try review.prepare(publication: publisher, managerID: managerID, now: now())
-        publication = publisher
-        return review
-    }
-
-    /// The saved entry owns retries. A fresh confirmation is required only before its first signature.
-    func commitHostSender(_ review: RemoteHostSenderReview, collect: CollectMembershipCheck? = nil,
-        reviewChange: () -> Bool = { true }, current: () -> Bool) async throws {
-        try begin(hostSender: true); defer { busy = false }
-        guard hostSenderControlsAvailable else { throw AstationDelegatedControlError.notVerified }
-        guard current(), !Task.isCancelled, review.stationOrigin == relayURL,
-              saved.hostSenderReview == (try review.checkpoint()), let checkpoint = saved.publication,
-              let kit = try currentKit(), kit.genesisHash == review.genesisHash else { throw RemoteChannelError.staleLink }
-        if publication == nil {
-            publication = try RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
-                genesisHash: kit.genesisHash, now: now(), persist: { [unowned self] bytes in
-                    try self.persist { $0.publication = bytes }
-                })
-        }
-        guard let publisher = publication, publisher.operationContext == (try review.checkpoint()) else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        var log = try await refreshedLog(genesis: kit.genesisHash)
-        guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-        if try reconcileHostSender(review, publisher: publisher, log: log) { return }
-        try requireManager(log, createKeys: false)
-        try authorizeDelegatedControl?(log)
-        let append: AppendRequest
-        if let retry = try publisher.outstanding() { append = retry }
-        else {
-            let request = try review.signingRequest(managerID: managerID)
-            try review.validate(log: log, managerID: managerID, now: now())
-            let evidence: HostMembershipEvidence?
-            if hostMessagingEnrollmentAvailable, let collect {
-                evidence = try await collect(request, log)
-            } else {
-                guard delegatedControlsAvailable, authorizeNewMembership != nil else { throw AstationDelegatedControlError.notVerified }
-                evidence = nil
-            }
-            try evidence?.check(request, log)
-            try authorizeNewMembership?(request, log)
-            guard current(), !Task.isCancelled, reviewChange(), current(), !Task.isCancelled,
-                  await confirmOwner(request), current(), !Task.isCancelled else { throw RemoteRecoveryError.confirmationRequired }
-            let stamp = Self.clock().monoMs
-            log = try await refreshedLog(genesis: kit.genesisHash)
-            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            try requireManager(log, createKeys: false)
-            try authorizeDelegatedControl?(log)
-            guard log.head() == publisher.head else { throw RemoteRecoveryError.requiresReview }
-            let refreshed = try await evidence?.refresh(log)
-            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            let authorize: MembershipCheck = { [authorizeNewMembership] exact, latest in
-                try authorizeNewMembership?(exact, latest)
-                try refreshed?(exact, latest)
-            }
-            try authorize(request, log)
-            let snapshot = log.snapshot()
-            let provider = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
-                publicKey: try identity.remotePublicKeys(create: false).signing,
-                authorizeNewMembership: { request in try authorize(request, snapshot) })
-            append = try review.sign(publication: publisher, provider: provider, managerID: managerID,
-                validationClock: now(), confirmedAt: stamp, now: { Self.clock().monoMs }, current: current)
-        }
-        guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-        switch try await http.append(genesisHash: kit.genesisHash, request: append) {
-        case .stored:
-            guard case .committed = try publisher.relayStored(now: now()) else { throw RemoteRecoveryError.requiresReview }
-            try commitLog(publisher.committedLog()) { $0.publication = nil; $0.hostSenderReview = nil }
-            publication = nil
-        case .conflict:
-            log = try await refreshedLog(genesis: kit.genesisHash)
-            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            if try reconcileHostSender(review, publisher: publisher, log: log) { return }
-            throw RemoteRecoveryError.requiresReview
-        }
-    }
-
-    /// A verified chain either proves our exact entry stored or proves its old CAS can no longer win.
-    /// Keep a losing signed publication as evidence, and never silently re-sign it at the new head.
-    private func reconcileHostSender(_ review: RemoteHostSenderReview, publisher: RemoteMembershipPublication,
-        log: MembershipLog) throws -> Bool {
-        if try log.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == review.bodyJSON }) {
-            try commitLog(log) { $0.publication = nil; $0.hostSenderReview = nil }
-            publication = nil
-            return true
-        }
-        guard log.head() != publisher.head else { return false }
-        guard log.head().seq > publisher.head.seq,
-              (saved.supersededHostSenderPublications?.count ?? 0) < 16,
-              let checkpoint = saved.publication else { throw RemoteRecoveryError.requiresReview }
-        let entries = log.entriesAfter(seq: publisher.head.seq)
-        _ = try publisher.relayConflict(head: log.head(), entries: entries, more: false, now: now())
-        try commitLog(log) {
-            $0.supersededHostSenderPublications = ($0.supersededHostSenderPublications ?? []) + [checkpoint]
-            $0.publication = nil; $0.hostSenderReview = nil
-        }
-        publication = nil
-        // Concurrent Revoke/Readmit is already done only when it has the reviewed effect. A revoke
-        // with interruption cannot be satisfied by another manager's noninterrupting revoke.
-        switch (review.operation, log.hostSenderState(hostId: review.hostID)) {
-        case (.revoke(interruptRunning: false), .revoked), (.readmit, .authorized): return true
-        default: throw RemoteRecoveryError.requiresReview
-        }
-    }
-
-    func cancelUnsignedHostSender(_ review: RemoteHostSenderReview) throws {
-        try begin(hostSender: true); defer { busy = false }
-        guard saved.hostSenderReview == (try review.checkpoint()), let checkpoint = saved.publication else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        if publication == nil {
-            publication = try RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
-                genesisHash: review.genesisHash, now: now(), persist: { [unowned self] bytes in
-                    try self.persist { $0.publication = bytes }
-                })
-        }
-        guard try publication?.outstanding() == nil else { throw RemoteRecoveryError.requiresReview }
-        try persist { $0.publication = nil; $0.hostSenderReview = nil }
-        publication = nil
-    }
 }
 
 extension AstationRecoveryCoordinator {
-    struct HostInterruptReview: Equatable {
-        let stationOrigin: String
-        let body: ControlRecordBody
-        let request: SignRequest
-        var additionalStationOrigins: [String] = []
-        var hostID: String { String(body.principal.dropFirst(5)) }
-        var recordID: String { body.recordId }
-    }
-
     struct ServiceControlReview {
         let integrationID: String
         let integrationName: String
@@ -4219,7 +4051,7 @@ extension AstationRecoveryCoordinator {
         return try records.map { record in
             let body = try parseControlRecord(recordJson: record)
             guard body.accountId == accountID, body.genesisHash == context.genesisHash,
-                  body.origin == nil || body.origin == relayURL, body.signer.hasPrefix("member:"),
+                  body.origin == relayURL, body.signer.hasPrefix("member:"),
                   ["revoke", "interrupt_running"].contains(body.action),
                   case .refused(let reason) = try verifyControlRecord(log: log, recordJson: record),
                   reason == "removed_manager" else { throw RemoteRecoveryError.requiresReview }
@@ -4772,8 +4604,7 @@ extension AstationRecoveryCoordinator {
         guard delegatedControlsAvailable else { throw AstationDelegatedControlError.notVerified }
         guard current(), !Task.isCancelled, let source = review.resignsRecordID, let kit = try currentKit(),
               let saved = try controls().savedResignReview(recordID: source), saved.body == review.body,
-              saved.request == review.request, saved.additionalStationOrigins == review.additionalStationOrigins,
-              review.body.signer == "member:" + managerID else {
+              saved.request == review.request, review.body.signer == "member:" + managerID else {
             throw RemoteRecoveryError.requiresReview
         }
         if !saved.signed {
@@ -4821,29 +4652,6 @@ extension AstationRecoveryCoordinator {
             return result
         }
         let reports = try await readStatus(origin, transport, ids)
-        // Query only destinations named by this signed record, once its source
-        // reports application. A storage receipt cannot settle a peer's effects.
-        var peerIDs: [String: [String]] = [:]
-        for row in activity where row.signed && reports[row.body.recordId] == .effectsReported {
-            for peer in row.additionalStations.keys { peerIDs[peer, default: []].append(row.body.recordId) }
-        }
-        guard peerIDs.count <= 63 else { throw RemoteRecoveryError.requiresReview }
-        // Each reviewed Station has at most one status call in flight. A slow peer
-        // cannot serialize the timeouts of every other peer behind it.
-        let peerReports = await withTaskGroup(of: (String, [String: RemoteControlApplicationState]?).self) { group in
-            for (peer, recordIDs) in peerIDs {
-                group.addTask { @MainActor in
-                    guard current(), !Task.isCancelled,
-                          (try? self.requireControlActivitySource(origin: origin, log: log)) != nil,
-                          let peerTransport = try? self.controlActivitySource(origin: peer, log: log) as? RemoteControlStatusTransport
-                    else { return (peer, nil) }
-                    return (peer, try? await readStatus(peer, peerTransport, recordIDs))
-                }
-            }
-            var observations: [String: [String: RemoteControlApplicationState]] = [:]
-            for await (peer, states) in group { observations[peer] = states }
-            return observations
-        }
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
         try requireControlActivitySource(origin: origin, log: log)
         // Reject a changed list even if a delayed status response looked complete.
@@ -4852,9 +4660,7 @@ extension AstationRecoveryCoordinator {
         try requireManager(latest)
         try requireDelegatedControl(latest)
         try requireControlActivitySource(origin: origin, log: latest)
-        let availablePeers = try peerReports.isEmpty ? [] : controlActivityOrigins(latest)
-        return try controls(stationOrigin: origin).activity(log: latest, status: reports,
-            additionalStatus: peerReports.filter { availablePeers.contains($0.key) })
+        return try controls(stationOrigin: origin).activity(log: latest, status: reports)
     }
 
     func resumeControlDelivery(portal: PortalIntegrationHTTP, current: @escaping () -> Bool) {
@@ -4904,7 +4710,6 @@ extension AstationRecoveryCoordinator {
                 $0.version = 6
                 $0.controlPublications = ($0.controlPublications ?? [:]).merging([origin: bytes]) { _, new in new }
             }
-            self.pendingControlCommit = true
         }
         let value: RemoteControlPublication
         if let data = saved.controlPublications?[origin] {
@@ -4938,14 +4743,9 @@ extension AstationRecoveryCoordinator {
     }
 
     private func retainedControlOrigins(_ log: MembershipLog) throws -> Set<String> {
-        let journals = (saved.controlPublications ?? [:]).keys
-        var origins = Set(journals).union((saved.verifierRosters ?? [:]).compactMap {
+        let origins = Set((saved.controlPublications ?? [:]).keys).union((saved.verifierRosters ?? [:]).compactMap {
             $0.value.genesis == log.genesisHash() ? $0.key : nil
         })
-        // A signed host interrupt can name a Station that has no journal of its own.
-        for origin in journals {
-            origins.formUnion(try controls(stationOrigin: origin).previouslyReviewedStations())
-        }
         guard origins.union([relayURL]).count <= 64 else { throw RemoteRecoveryError.requiresReview }
         return origins
     }
@@ -4966,140 +4766,6 @@ extension AstationRecoveryCoordinator {
                 (retainedControlTransport != nil && retainedControlOrigins(log).contains(origin)) else {
             throw RemoteChannelError.staleLink
         }
-    }
-
-    /// Native delivery uses the same durable signatures, independently of Station storage receipts.
-    func signedHostControls(for log: MembershipLog) throws -> [String] {
-        guard delegatedControlsAvailable else { return [] }
-        guard !uncertain else { throw RemoteRecoveryError.storageUncertain }
-        guard let kit = try currentKit(), log.frozen() == nil, log.accountId() == accountID,
-              log.genesisHash() == kit.genesisHash, log.head() == membershipLog?.head() else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        let journal = try controls()
-        return try journal.recordIDs.compactMap { id in
-            guard let delivery = try journal.retainedDelivery(recordID: id),
-                  try parseControlRecord(recordJson: delivery.recordJSON).principal.hasPrefix("host:"),
-                  case .valid = try verifyControlRecord(log: log, recordJson: delivery.recordJSON) else { return nil }
-            return delivery.recordJSON
-        }
-    }
-
-    static func latestHostSenderRevocation(log: MembershipLog, hostID: String) throws -> UInt64? {
-        for entry in log.entries().reversed() {
-            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if body?["action"] as? String == "host_sender_revoke", body?["host_id"] as? String == hostID,
-               let seq = body?["seq"] as? NSNumber { return seq.uint64Value }
-        }
-        return nil
-    }
-
-    func pendingHostInterrupts() throws -> [HostInterruptReview] {
-        try controls().pendingReviews().filter { $0.body.principal.hasPrefix("host:") }.map {
-            HostInterruptReview(stationOrigin: relayURL, body: $0.body, request: $0.request,
-                additionalStationOrigins: try controls().stationOrigins(recordID: $0.body.recordId).filter { $0 != relayURL })
-        }
-    }
-
-    struct InterruptStations {
-        let primary: String
-        let previous: Set<String>
-        let candidates: Set<String>
-        let unavailable: Set<String>
-        let directoryComplete: Bool
-    }
-
-    private func interruptStationChoices(hostID: String, configured: Set<String>,
-        directory: (() async throws -> PortalStationDirectorySnapshot)?) async throws -> InterruptStations {
-        var previous = Set<String>()
-        for origin in (saved.controlPublications ?? [:]).keys {
-            previous.formUnion(try controls(stationOrigin: origin).previouslyReviewedStations(hostID: hostID))
-        }
-        previous.remove(relayURL)
-        let snapshot = try? await directory?()
-        var candidates = configured.union(previous)
-        var unavailable = Set<String>()
-        let complete = snapshot?.complete == true && snapshot?.stale == false
-        if complete, let snapshot {
-            for (origin, rows) in Dictionary(grouping: snapshot.stations, by: \.origin) where origin != relayURL {
-                if rows.allSatisfy(\.availableForIntegrations) { candidates.insert(origin) }
-                else { unavailable.insert(origin) }
-            }
-        }
-        return InterruptStations(primary: relayURL, previous: previous, candidates: candidates,
-            unavailable: unavailable, directoryComplete: complete)
-    }
-
-    func prepareHostInterrupt(hostID: String, directory: (() async throws -> PortalStationDirectorySnapshot)? = nil,
-        chooseStations: ((InterruptStations) throws -> Set<String>)? = nil,
-        current: () -> Bool) async throws -> HostInterruptReview {
-        try begin(); defer { busy = false }
-        guard delegatedControlsAvailable else { throw AstationDelegatedControlError.notVerified }
-        guard current(), let kit = try currentKit(), let transport = http as? RemoteControlTransport else {
-            throw RemoteChannelError.staleLink
-        }
-        guard try pendingHostInterrupts().isEmpty else { throw RemoteRecoveryError.busy }
-        let log = try await refreshedLog(genesis: kit.genesisHash)
-        try requireManager(log)
-        try requireDelegatedControl(log)
-        guard let revokeSeq = try Self.latestHostSenderRevocation(log: log, hostID: hostID) else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        let configured = Set(try controlStationTransports(log).keys)
-        let origins: Set<String>
-        if let chooseStations {
-            let choices = try await interruptStationChoices(hostID: hostID, configured: configured, directory: directory)
-            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            origins = try chooseStations(choices)
-            guard current(), !Task.isCancelled, origins.count <= 63, origins.isSubset(of: choices.candidates) else {
-                throw RemoteRecoveryError.requiresReview
-            }
-        } else { origins = configured }
-        let heads = try relayDecodeToHost(message: await transport.controlHeads(genesisHash: kit.genesisHash))
-        guard current(), case .heads(let feeds, let head) = heads, head == log.head(), feeds.count == 1,
-              feeds[0].origin == relayURL else { throw RemoteRecoveryError.requiresReview }
-        let time = try await transport.reserveControlTime(genesisHash: kit.genesisHash, principal: "host:" + hostID,
-            managerID: managerID, expected: log.head())
-        guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-        // Host interrupts bind to the historical revoke, even after a readmit or key removal.
-        // They have no service feed/key/Portal fields in the shared wire format.
-        let body = ControlRecordBody(accountId: accountID, genesisHash: kit.genesisHash, origin: nil,
-            feedId: nil, principal: "host:" + hostID, principalKey: nil, signer: "member:" + managerID,
-            action: "interrupt_running", interruptRunning: nil, revokeSeq: revokeSeq,
-            recordId: UUID().uuidString.lowercased(), issuedAt: time, integrationId: nil, by: "owner")
-        let destinations = origins.sorted()
-        let request = try controls().prepare(body: body, log: log, additionalStationOrigins: destinations)
-        return HostInterruptReview(stationOrigin: relayURL, body: body, request: request, additionalStationOrigins: destinations)
-    }
-
-    func commitHostInterrupt(_ review: HostInterruptReview, current: () -> Bool) async throws -> RemoteControlDelivery {
-        try begin(); defer { busy = false }
-        guard delegatedControlsAvailable else { throw AstationDelegatedControlError.notVerified }
-        guard current(), review.stationOrigin == relayURL, review.body.principal.hasPrefix("host:"),
-              review.body.action == "interrupt_running", let kit = try currentKit() else { throw AccountLoginError.changed }
-        let journal = try controls()
-        guard try journal.stationOrigins(recordID: review.recordID) == [relayURL] + review.additionalStationOrigins else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        let savedRequest = try journal.signingRequest(recordID: review.recordID)
-        if let retained = try journal.retainedDelivery(recordID: review.recordID) {
-            guard try parseControlRecord(recordJson: retained.recordJSON) == review.body else {
-                throw RemoteRecoveryError.requiresReview
-            }
-        } else {
-            guard savedRequest == review.request,
-                  try journal.pendingReviews().contains(where: { $0.body == review.body && $0.request == review.request }) else {
-                throw RemoteRecoveryError.requiresReview
-            }
-            try await signControl(recordID: review.recordID, request: review.request, genesis: kit.genesisHash, current: current)
-        }
-        return try await deliverControl(review.recordID, portal: nil, current: current)
-    }
-
-    func cancelUnsignedHostInterrupt(_ review: HostInterruptReview) throws {
-        guard !busy, !uncertain, review.stationOrigin == relayURL,
-              try controls().signingRequest(recordID: review.recordID) == review.request else { throw RemoteRecoveryError.requiresReview }
-        try controls().cancelUnsigned(recordID: review.recordID, authorJournal: readControlJournal)
     }
 
     /// Looking up a draft never creates a protected journal or a pin. A rolled-back
@@ -5192,7 +4858,8 @@ extension AstationRecoveryCoordinator {
         try requireDelegatedControl(log)
         let records = try await portal.owned(stationOrigin: relayURL)
         guard current(), let fresh = records.first(where: { $0.id == record.id }), fresh.role == "owner",
-              fresh.r9Svc == record.r9Svc, let service = try Self.controlService(record: fresh, log: log),
+              fresh.r9Svc == record.r9Svc, let key = fresh.r9Svc,
+              let service = try Self.controlService(record: fresh, log: log),
               !interruptOnly || ["revoking", "revoked"].contains(fresh.state) else { throw AccountLoginError.changed }
         let heads = try relayDecodeToHost(message: await transport.controlHeads(genesisHash: kit.genesisHash))
         guard current(), case .heads(let feeds, let head) = heads, head == log.head(), feeds.count == 1,
@@ -5202,9 +4869,9 @@ extension AstationRecoveryCoordinator {
             managerID: managerID, expected: log.head())
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
         let body = ControlRecordBody(accountId: accountID, genesisHash: kit.genesisHash, origin: relayURL,
-            feedId: feeds[0].feedId, principal: principal, principalKey: fresh.r9Svc, signer: "member:" + managerID,
+            feedId: feeds[0].feedId, principal: principal, principalKey: key, signer: "member:" + managerID,
             action: interruptOnly ? "interrupt_running" : "revoke", interruptRunning: interruptOnly ? nil : interruptRunning,
-            revokeSeq: nil, recordId: UUID().uuidString.lowercased(), issuedAt: time, integrationId: fresh.id, by: "owner")
+            recordId: UUID().uuidString.lowercased(), issuedAt: time, integrationId: fresh.id, by: "owner")
         let mirror = interruptOnly ? nil : try RemoteControlPortalMirror(issuer: portal.configuration.issuer,
             ownerAccount: portal.ownerAccount, stationOrigin: relayURL, integrationID: fresh.id, interruptRunning: interruptRunning)
         let request = try controls().prepare(body: body, log: log, portalMirror: mirror)
@@ -5261,24 +4928,24 @@ extension AstationRecoveryCoordinator {
         guard current(), !Task.isCancelled, let kit = try currentKit() else {
             throw RemoteChannelError.staleLink
         }
-        let journal = try controls(stationOrigin: stationOrigin)
+        let origin = stationOrigin ?? relayURL
+        let journal = try controls(stationOrigin: origin)
         guard let delivery = try journal.retainedDelivery(recordID: id) else { throw RemoteRecoveryError.notCommitted }
-        let origins = try journal.stationOrigins(recordID: id)
-        for origin in origins where try journal.stationDeliveryNeeded(recordID: id, stationOrigin: origin) {
+        if try journal.stationDeliveryNeeded(recordID: id) {
             do {
                 guard let anchor = membershipLog?.snapshot() else { throw RemoteChannelError.staleLink }
-                let membershipTransport = try controlDeliverySource(origin: origin, approvedOrigins: origins, log: anchor)
+                let membershipTransport = try controlDeliverySource(origin: origin, log: anchor)
                 guard let target = membershipTransport as? RemoteControlTransport else { throw RemoteChannelError.staleLink }
                 let log = try await refreshedLog(genesis: kit.genesisHash, transport: membershipTransport)
                 try requireDelegatedControl(log)
                 guard current(), !Task.isCancelled, let verified = try journal.delivery(recordID: id, log: log) else {
                     throw RemoteChannelError.staleLink
                 }
-                _ = try controlDeliverySource(origin: origin, approvedOrigins: origins, log: log)
+                _ = try controlDeliverySource(origin: origin, log: log)
                 _ = try await target.publishControl(log: log, recordJSON: verified.recordJSON)
                 guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-                _ = try controlDeliverySource(origin: origin, approvedOrigins: origins, log: log)
-                try journal.stationStored(verified, stationOrigin: origin)
+                _ = try controlDeliverySource(origin: origin, log: log)
+                try journal.stationStored(verified)
             } catch {
                 guard !uncertain, !journal.storageUncertain else { throw RemoteRecoveryError.storageUncertain }
                 guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
@@ -5304,12 +4971,9 @@ extension AstationRecoveryCoordinator {
         return result
     }
 
-    /// A retained signature authorizes only its protected, previously reviewed
-    /// destinations. Selection changes never add a destination or sign again.
-    private func controlDeliverySource(origin: String, approvedOrigins: [String], log: MembershipLog) throws -> RemoteRecoveryTransport {
-        guard approvedOrigins.contains(origin), PortalIntegrationRecord.validOrigin(origin) else {
-            throw RemoteRecoveryError.requiresReview
-        }
+    /// A retained signature goes only to the Station whose journal holds it.
+    private func controlDeliverySource(origin: String, log: MembershipLog) throws -> RemoteRecoveryTransport {
+        guard PortalIntegrationRecord.validOrigin(origin) else { throw RemoteRecoveryError.requiresReview }
         if origin == relayURL { return http }
         let source: RemoteControlStationTransport
         if let current = try controlStationTransports(log)[origin] { source = current }

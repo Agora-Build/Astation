@@ -522,7 +522,6 @@ public final class RemoteControlSigningJournal {
     }
 
     /// Holds the interprocess lock through draft creation or cancellation.
-    /// A service stop names one Station. A host interrupt may reach any of them.
     func withPermittedStopChange<T>(bodyJSON: String, _ change: () throws -> T) throws -> T {
         try requireStopChange(bodyJSON: bodyJSON)
         try establish()
@@ -548,20 +547,10 @@ public final class RemoteControlSigningJournal {
         }
     }
 
-    public func requireStopChange(origin: String?) throws {
+    public func requireStopChange(origin: String) throws {
         guard !operating else { throw RemoteControlPublicationError.busy }
         try checkStorage()
-        try requirePermitted(origin: origin)
-    }
-
-    private func requirePermitted(origin: String?) throws {
-        guard let barriers = saved.barriers else { return }
-        if let origin {
-            if let barrier = barriers[origin], barrier.isHeld {
-                throw RemoteControlRecoveryHold(context: barrier.context)
-            }
-        } else if let station = barriers.keys.sorted().first(where: { barriers[$0]?.isHeld == true }),
-                  let barrier = barriers[station] {
+        if let barrier = saved.barriers?[origin], barrier.isHeld {
             throw RemoteControlRecoveryHold(context: barrier.context)
         }
     }

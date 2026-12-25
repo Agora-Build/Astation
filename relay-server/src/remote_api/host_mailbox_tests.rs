@@ -72,6 +72,7 @@ fn two_hosts() -> (Fixture, KeyId) {
         host_id: "host-b".into(),
         host_trust_gen: 1,
         host_key: f.keys.public_key(&b).unwrap(),
+        machine: None,
     };
     let entry = sign_entry(
         &f.keys,

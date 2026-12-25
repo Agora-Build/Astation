@@ -238,6 +238,8 @@ final class PhoneAgentWorkspace {
 
   private func receive(_ event: RemoteAgentChannel.Event) {
     guard isCurrent else { return }
+    if case .update(.error(_, _, _, let json)) = event,
+       let held = RemoteHostNeedsUpdate.message(errorJSON: json, host: host.atem_device_id) { fail(held); return }
     switch event {
     case .ready(let info):
       guard info.clientKind == "native", info.accountId == host.account_id,
@@ -272,7 +274,7 @@ final class PhoneAgentWorkspace {
     case .update(.membershipHead), .update(.fenced):
       fail("Access changed. Reconnect to check the signed device list.")
     case .closed(let error):
-      fail(RemoteHostRecoveryWait.message(for: error)
+      fail(RemoteHostRecoveryWait.message(for: error) ?? RemoteHostNeedsUpdate.message(for: error, host: host.atem_device_id)
         ?? (error as? RemoteRelayHandshakeError)?.localizedDescription ?? "The host disconnected.")
     default: break
     }

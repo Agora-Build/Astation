@@ -149,6 +149,7 @@ final class AtemCredentialService {
     private let accessToken: @MainActor (String) -> @Sendable () async throws -> String
     private let authenticate: LocalCredentialActions.Authenticate
     private var cached: (context: Context, custodian: RemoteCredentialCustodian)?
+    private var listWork: Task<Void, Never>?
 
     init(identity: AtemE2EIdentity, managerID: String,
         context: @escaping @MainActor () throws -> (Context, AstationRecoveryCoordinator),
@@ -204,6 +205,19 @@ final class AtemCredentialService {
         guard let (context, custodian) = try? client(), context.account == log.accountId(),
               context.genesis == log.genesisHash() else { return nil }
         return await custodian.handing()?.keys
+    }
+
+    /// Gives the credentials client one device-list entry this Mac applied, in the order they were applied: a
+    /// host that left gets no further key, and a grant that is due is sent. It may ask the owner to confirm.
+    func listEntryApplied(before: MembershipLog, after: MembershipLog) {
+        guard let (context, custodian) = try? client(), context.account == after.accountId(),
+              context.genesis == after.genesisHash() else { return }
+        let earlier = listWork
+        listWork = Task { @MainActor in
+            await earlier?.value
+            do { try await custodian.listChanged(before: before, after: after) }
+            catch { Log.warn("[Credentials] A device-list change wasn't applied to the credentials: \(error.localizedDescription)") }
+        }
     }
 
     /// Gives the Station the certificates this Mac keeps that it lacks, as the Credentials and Connections pages ask

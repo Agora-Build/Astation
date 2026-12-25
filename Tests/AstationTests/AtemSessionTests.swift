@@ -1311,14 +1311,9 @@ final class AtemSessionClientTests: XCTestCase {
         let f = SessionFixture()
         try f.ready()
         let opens = f.opens
-        typealias Support = HostSenderAccessWindowController.SessionSupport
-        XCTAssertEqual(Support.canOpen.actionTitle, "Open Session")
-        XCTAssertNil(Support.disconnected.actionTitle)
-        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens, opens)
         f.client.channelFailed("Connection timed out.")
-        XCTAssertEqual(Support.session(f.client.connectionStatus).actionTitle, "Retry Session")
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens, opens + [try XCTUnwrap(f.source)])
         XCTAssertEqual(f.client.phase, .connecting)
@@ -1326,7 +1321,6 @@ final class AtemSessionClientTests: XCTestCase {
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
         f.client.channelFailed("Unsupported version.", kind: .unsupported)
-        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
     }

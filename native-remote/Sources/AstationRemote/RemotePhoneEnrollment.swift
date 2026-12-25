@@ -1577,13 +1577,6 @@ public final class RemotePhoneEnrollment {
         return result
     }
 
-    public func hostSenders(current: () -> Bool) async throws -> (rows: [RemoteHostSenderAccess], genesis: String, head: String, pending: RemotePendingHostChange?) {
-        let log = try await currentMembership(current: current)
-        try requireHomeManager(in: log)
-        let genesis = log.genesisHash()
-        return try (RemoteHostSenderAccess.rows(in: log), genesis, log.head().hash, decisionPublisher(genesis: genesis).pendingHostChange(in: log))
-    }
-
     public func resumeHostChange(genesis: String, entryHash: String, current: () -> Bool) async throws -> Bool {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
@@ -1594,23 +1587,6 @@ public final class RemotePhoneEnrollment {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         })
-    }
-
-    public func checkHostMessaging(host: String, genesis: String, head: String, current: @escaping () -> Bool,
-        confirm: @escaping () async -> Bool) async throws -> String {
-        guard !busy else { throw RemoteRecoveryError.busy }
-        busy = true
-        defer { busy = false }
-        return try await withHostVerifierLinks(current: current, confirm: confirm, targets: [host], reviewedHead: head) { log, links in
-            guard log.genesisHash() == genesis, let link = links[host],
-                  link.hasAuthenticatedWelcome(member: deviceID, log: log) else { throw RemoteChannelError.staleLink }
-            let setting = try await link.messagingSetting()
-            let latest = try await refreshMembership(current: current)
-            try requireHomeManager(in: latest)
-            guard current(), latest.genesisHash() == genesis, latest.head() == log.head(),
-                  link.hasAuthenticatedWelcome(member: deviceID, log: latest) else { throw RemoteChannelError.staleLink }
-            return setting
-        }
     }
 
     private struct HostKeyRequest: Codable {
@@ -1685,48 +1661,45 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    public func changeHostSending(_ host: String, operation: RemoteHostSenderReview.Operation, genesis: String,
-        head: String, current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
-        confirmChange: @escaping () async -> Bool) async throws {
-        try await changeMessaging(.hostSending(host, operation), genesis: genesis, head: head, current: current,
-            confirmConnections: confirmConnections, confirmChange: { _ in await confirmChange() })
-    }
-
     public func messagingProjects(current: () -> Bool) async throws -> (station: String, genesis: String, head: String,
         hosts: [String], projects: [ProjectInfo], pending: (change: RemoteMessagingProjectChange, head: String)?) {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         let hosts = try Self.hosts(in: log).map(\.atem_device_id).filter { RemoteMessagingProjectChange.eligible($0, in: log) }.sorted()
         let pending = try decisionPublisher(genesis: log.genesisHash()).pendingProject(in: log)
-        return (station, log.genesisHash(), log.head().hash, hosts, log.projects().sorted { $0.name < $1.name }, pending)
+        return (station, log.genesisHash(), log.head().hash, hosts, log.projects().sorted { ($0.name, $0.id) < ($1.name, $1.id) }, pending)
     }
 
     public func changeMessagingProject(_ change: RemoteMessagingProjectChange, genesis: String, head: String,
         current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
         confirmChange: @escaping (String) async -> Bool) async throws {
-        try await changeMessaging(.project(change), genesis: genesis, head: head, current: current,
+        try await changeMessaging(change, genesis: genesis, head: head, current: current,
             confirmConnections: confirmConnections, confirmChange: { log in
-                let old = log.projects().first { $0.name == change.name }
-                let hosts = change.kind == .remove ? old?.members ?? [] : change.hosts
-                let ops = change.kind == .remove ? old?.ops ?? [] : change.operations
-                let verb = change.kind.rawValue.capitalized
-                return await confirmChange("\(verb) \(change.name) on \(self.station)? Hosts: \(hosts.joined(separator: ", ")). Permissions: \(ops.joined(separator: ", ")).")
+                switch change {
+                case .set(let project):
+                    let verb = log.project(projectId: project.id) == nil ? "Create" : "Change"
+                    return await confirmChange("\(verb) \(project.name) on \(self.station)? Hosts: \(project.hosts.joined(separator: ", ")). Messaging: \(project.messaging ? "on" : "off").")
+                case .remove(let id):
+                    guard let old = log.project(projectId: id) else { return false }
+                    return await confirmChange("Remove \(old.name) on \(self.station)? Hosts: \(old.hosts.joined(separator: ", ")).")
+                }
             })
     }
 
-    private func changeMessaging(_ decision: RemotePhoneMemberDecision, genesis: String,
+    private func changeMessaging(_ change: RemoteMessagingProjectChange, genesis: String,
         head: String, current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
         confirmChange: @escaping (MembershipLog) async -> Bool) async throws {
         // A lost append is replayed from its signed journal; opening host links is only needed to sign a new entry.
         var retained: [String: RemoteRelayClient] = [:]
         defer { for link in retained.values { link.disconnect() } }
-        try await publishDecision(decision, genesis: genesis, head: head, current: current,
+        try await publishDecision(.project(change), genesis: genesis, head: head, current: current,
             collect: { [self] request, log in
                 guard try await transport.offersHostMessagingEnrollment() else { throw RemoteVerifierGateError.unconfirmedVerifiers }
                 return try await withHostVerifierLinks(current: current, confirm: confirmConnections, keep: { retained = $0 }) { latest, links in
                     guard latest.head() == log.head() else { throw RemoteVerifierGateError.staleMembership }
                     let evidence = try await hostGrantEvidence(request, log: latest, links: links, current: current)
-                    guard case .project(let project) = decision, project.kind == .create else { return evidence }
+                    // A new project with messaging on needs each of its hosts to accept messages now.
+                    guard case .set(let project) = change, project.messaging, latest.project(projectId: project.id) == nil else { return evidence }
                     @MainActor func checkSelected(_ list: MembershipLog) async throws {
                         for id in project.hosts {
                             guard current(), let link = links[id], link.hostVerifierInventory(member: self.deviceID, log: list) != nil

@@ -165,10 +165,11 @@ final class AstationR9NativeChannelTests: XCTestCase {
             if case .host = verifier { try gate.observeHostWelcome(welcome, on: token) }
             else { try gate.observeConsumer(verifierInventory(), on: token) }
         }
-        let review = try RemoteHostSenderReview(stationOrigin: "https://station.example", log: f.log,
-            managerID: "manager-a", hostID: "host-a", operation: .revoke(interruptRunning: false),
-            now: HostClock(wallMs: 1_792_400_000_000, monoMs: 100, bootId: "test-boot"))
-        let request = try review.signingRequest(managerID: "manager-a")
+        let project = ProjectInfo(id: "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b", name: "Site", address: "Site",
+            hosts: ["host-a"], messaging: false, reposHash: nil)
+        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: f.log.draftEntry(signer: "manager-a",
+            signedAt: 1_792_400_000_000, actionJson: projectSetAction(project: project, signedAt: 1_792_400_000_000)),
+            keyID: "manager-a")
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
 
         let started = expectation(description: "Real shared-core init sent")
@@ -459,6 +460,28 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(waiting), RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000))
         let busy = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .retryLater)
         XCTAssertEqual(AstationR9Connection.connectionFailureMessage(busy), AstationR9Connection.connectionFailureMessage(nil))
+        let held = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .hostNeedsUpdate(seq: 7, action: "project_archive"))
+        XCTAssertEqual(AstationR9Connection.connectionFailureMessage(held, host: "host-a"), RemoteHostNeedsUpdate.message(host: "host-a"))
+        XCTAssertEqual(AstationR9Connection.failureKind(held), .error)
+    }
+
+    /// A channel that was open when the hold began: the host says why and closes, and nothing asks it again.
+    @MainActor
+    func testAHostHeldAtAChangeItsAtemDoesntKnowEndsItsChannelWithTheUpdateSentence() {
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
+            account: "account-a", device: "host-a", pairingSession: "pairing-a")
+        var failures: [String] = []
+        let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
+            welcomed: { _ in }, receive: { _ in XCTFail("A held host's refusal was passed on as a session message") },
+            failed: { message, kind in XCTAssertEqual(kind, .error); failures.append(message) },
+            refreshMembership: { _ in XCTFail("A held host's refusal started a list refresh") })
+        let json = #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
+            + #""code":"busy","unknown_action":{"seq":7,"action":"project_archive"}}}"#
+        channel.observe(.update(.error(code: "busy", re: nil, detail: nil, json: json)))
+        XCTAssertEqual(failures, ["host-a can't read the latest change on your device list. Update Atem on it, then reconnect."])
+        XCTAssertTrue(channel.isClosed)
+        channel.observe(.closed(nil))
+        XCTAssertEqual(failures.count, 1)
     }
 
     @MainActor

@@ -558,6 +558,12 @@ public actor RemoteCredentialCustodian {
         return calls
     }
 
+    /// The same for the lists themselves, read through this client's `listView`.
+    @discardableResult
+    public func listChanged(before: MembershipLog, after: MembershipLog) async throws -> CredKeyChanges {
+        try await listChanged(before: listView(before), after: listView(after))
+    }
+
     /// The list without the deleted scopes: an entry left with no scope goes, and so does a
     /// default whose credential or project went.
     static func removing(_ deleted: [CredScope], from list: CredNamesList) -> CredNamesList {

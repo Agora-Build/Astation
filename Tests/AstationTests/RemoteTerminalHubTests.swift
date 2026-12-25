@@ -585,15 +585,8 @@ final class RemoteTerminalHubTests: XCTestCase {
 
     func testConnectionsAndTerminalShareOneR9ClientAndNeverSendPlaintextHello() async throws {
         let f = try TerminalHubFixture()
-        let account = AstationIdentity.shared.id
         try await f.start()
-        XCTAssertNil(f.hub.messagingSessionContext(for: f.deviceId, account: account))
         try await f.authenticate()
-        let checked = try XCTUnwrap(f.hub.messagingSessionContext(for: f.deviceId, account: account))
-        XCTAssertEqual(checked.route.clientId, f.clientId)
-        XCTAssertEqual(checked.account, account)
-        XCTAssertNil(f.hub.messagingSessionContext(for: "another-host", account: account))
-        XCTAssertNil(f.hub.messagingSessionContext(for: f.deviceId, account: "another-account"))
         let client = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
         for _ in 0..<3 {
             XCTAssertTrue(f.hub.sessionClient(for: f.clientId) === client)

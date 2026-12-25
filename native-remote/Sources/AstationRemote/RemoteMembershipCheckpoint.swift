@@ -44,6 +44,7 @@ public enum RemoteMembershipCheckpoint {
             entries.append(contentsOf: page.entries)
             if !page.more {
                 let log = try MembershipLog.verify(accountId: accountID, genesisHash: genesisHash, entries: entries, now: now())
+                guard log.unknownAction() == nil else { throw RemoteRecoveryError.appNeedsUpdate }
                 guard log.head() == page.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
                 return log
             }
@@ -62,6 +63,7 @@ public enum RemoteMembershipCheckpoint {
             try check()
             let result = try log.extend(entries: page.entries, now: now())
             try commit(log)
+            if case .unknownAction = result.stop { throw RemoteRecoveryError.appNeedsUpdate }
             guard result.stop == nil, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
             if !page.more {
                 guard log.head() == page.head else { throw RemoteRecoveryTransportError.invalidResponse }

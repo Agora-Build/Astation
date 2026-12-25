@@ -97,22 +97,14 @@ enum RemotePhoneMemberDecision: Equatable {
     case removeDevice(String)
     case removeService(RemoteServiceRemoval)
     case removeHost(String)
-    case hostSending(String, RemoteHostSenderReview.Operation)
     case hostKey(RemotePairingHostKey, replacing: String? = nil, retirePrevious: Bool = false)
     case project(RemoteMessagingProjectChange)
     case service(RemotePhoneIntegrationGrant)
 
-    init(fields: [String: Any], projectKind: RemoteMessagingProjectChange.Kind? = nil, rotationFrom: String? = nil,
-         changedRole: RemotePhoneTrustedDevice.Role? = nil) throws {
+    init(fields: [String: Any], rotationFrom: String? = nil, changedRole: RemotePhoneTrustedDevice.Role? = nil) throws {
         switch fields["action"] as? String {
-        case "project_set":
-            guard let projectKind, projectKind != .remove, let project = fields["project"] as? [String: Any],
-                  let name = project["name"] as? String, let hosts = project["hosts"] as? [String],
-                  let operations = project["ops"] as? [String] else { throw RemoteRecoveryError.invalidCheckpoint }
-            self = try .project(.init(kind: projectKind, name: name, hosts: hosts, operations: operations))
-        case "project_remove":
-            guard projectKind == .remove, let name = fields["name"] as? String else { throw RemoteRecoveryError.invalidCheckpoint }
-            self = try .project(.init(kind: .remove, name: name, hosts: [], operations: []))
+        case "project_set", "project_remove":
+            self = try .project(RemoteMessagingProjectChange(fields: fields))
         case "recovery_approve", "recovery_veto":
             guard let target = fields["target"] as? String, RemoteRecoveryKit.validHash(target) else {
                 throw RemoteRecoveryError.invalidCheckpoint
@@ -143,15 +135,6 @@ enum RemotePhoneMemberDecision: Equatable {
             }
             self = try .hostKey(RemotePairingHostKey(fields: fields.filter { ["host_id", "host_trust_gen", "enc_key", "enc_sig"].contains($0.key) }),
                 replacing: rotationFrom, retirePrevious: retire)
-        case "host_sender_revoke", "host_sender_readmit":
-            guard let host = fields["host_id"] as? String, RemoteRecoveryKit.validID(host) else {
-                throw RemoteRecoveryError.invalidCheckpoint
-            }
-            if fields["action"] as? String == "host_sender_revoke" {
-                guard let interrupt = fields["interrupt_running"] as? NSNumber, CFGetTypeID(interrupt) == CFBooleanGetTypeID()
-                else { throw RemoteRecoveryError.invalidCheckpoint }
-                self = .hostSending(host, .revoke(interruptRunning: interrupt.boolValue))
-            } else { self = .hostSending(host, .readmit) }
         default: throw RemoteRecoveryError.invalidCheckpoint
         }
     }
@@ -181,8 +164,9 @@ enum RemotePhoneMemberDecision: Equatable {
             let action = try change.action(in: log, signedAt: signedAt)
             guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
             let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
-            guard try membershipRequiredVersion(bodyJson: body)?.action == (change.kind == .remove ? "project_remove" : "project_set")
-            else { throw RemoteVerifierGateError.unsupportedEntry }
+            let expected: String
+            switch change { case .set: expected = "project_set"; case .remove: expected = "project_remove" }
+            guard try membershipRequiredVersion(bodyJson: body)?.action == expected else { throw RemoteVerifierGateError.unsupportedEntry }
             return body
         case .recovery(let target, let allow):
             guard let row = try RemotePhoneRecoveryRequest.pending(in: log, now: now).first(where: { $0.target == target }) else {
@@ -221,13 +205,6 @@ enum RemotePhoneMemberDecision: Equatable {
             }
             let action = try key.action(in: log, replacing: previous, retirePrevious: retire, signedAt: signedAt)
             guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
-            return try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
-        case .hostSending(let host, let operation):
-            guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
-                  signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else {
-                throw RemoteRecoveryError.requiresReview
-            }
-            let action = try RemoteHostSenderReview.action(hostID: host, operation: operation, signedAt: signedAt, log: log)
             return try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
         }
     }
@@ -280,7 +257,6 @@ struct RemotePhoneIntegrationGrant: Codable, Equatable {
 private struct RemoteSignedDecision: Codable {
     var changedRole: RemotePhoneTrustedDevice.Role?
     var rotationFrom: String?
-    var kind: RemoteMessagingProjectChange.Kind?
     var service: RemotePhoneIntegrationGrant?
     var removal: RemoteServiceRemoval?
     let entry: String
@@ -298,19 +274,9 @@ private struct RemoteSignedMemberDecision {
     let decision: RemotePhoneMemberDecision
 
     func hostChange() throws -> RemotePendingHostChange? {
-        switch decision {
-        case .hostSending(let host, let operation):
-            let action: String
-            switch operation {
-            case .readmit: action = "readmit"
-            case .revoke(let interrupt): action = interrupt ? "revokeAndInterrupt" : "revoke"
-            }
-            return .init(entryHash: request.entryHash, host: host, action: action, keyID: nil)
-        case .hostKey(let key, let previous, let retire):
-            let action = previous == nil ? "confirmKey" : (retire ? "rotateAndRetire" : "rotateKey")
-            return try .init(entryHash: request.entryHash, host: key.hostID, action: action, keyID: encKid(encKey: key.publicKey))
-        default: return nil
-        }
+        guard case .hostKey(let key, let previous, let retire) = decision else { return nil }
+        let action = previous == nil ? "confirmKey" : (retire ? "rotateAndRetire" : "rotateKey")
+        return try .init(entryHash: request.entryHash, host: key.hostID, action: action, keyID: encKid(encKey: key.publicKey))
     }
 
     init(_ data: Data, in log: MembershipLog, managerID: String) throws {
@@ -324,22 +290,21 @@ private struct RemoteSignedMemberDecision {
               body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous) else { throw RemoteRecoveryError.invalidCheckpoint }
         request = AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence - 1, hash: previous))
         if let removal = details?.removal {
-            guard details?.kind == nil, details?.service == nil, body["action"] as? String == "remove",
+            guard details?.service == nil, body["action"] as? String == "remove",
                   body["device_id"] as? String == removal.device, PortalIntegrationRecord.validID(removal.integration),
                   RemoteRecoveryKit.validHash(removal.fingerprint) else { throw RemoteRecoveryError.invalidCheckpoint }
             decision = .removeService(removal)
         } else if let grant = details?.service {
-            guard details?.kind == nil, grant.approval.bodyJSON == info.bodyJcs, grant.approval.genesisHash == log.genesisHash(),
+            guard grant.approval.bodyJSON == info.bodyJcs, grant.approval.genesisHash == log.genesisHash(),
                   grant.record.id == grant.approval.integrationID else { throw RemoteRecoveryError.invalidCheckpoint }
             decision = .service(grant)
         } else {
             if let previous = details?.rotationFrom {
-                guard body["action"] as? String == "host_enc_key", details?.kind == nil,
-                      previous.utf8.count == 16, previous.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+                guard body["action"] as? String == "host_enc_key", previous.utf8.count == 16, previous.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
                 else { throw RemoteRecoveryError.invalidCheckpoint }
             }
             if details?.changedRole != nil, body["action"] as? String != "set_roles" { throw RemoteRecoveryError.invalidCheckpoint }
-            decision = try RemotePhoneMemberDecision(fields: body, projectKind: details?.kind, rotationFrom: details?.rotationFrom,
+            decision = try RemotePhoneMemberDecision(fields: body, rotationFrom: details?.rotationFrom,
                 changedRole: details?.changedRole)
         }
     }
@@ -512,8 +477,6 @@ struct RemotePhoneDecisionPublisher {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(rotationFrom: previous, entry: append.entryJson)))
             } else if case .setRoles(_, _, .control) = decision {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(changedRole: .control, entry: append.entryJson)))
-            } else if case .project(let change) = decision {
-                try write(PropertyListEncoder().encode(RemoteSignedDecision(kind: change.kind, entry: append.entryJson)))
             } else if case .service(let grant) = decision {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(service: grant, entry: append.entryJson)))
             } else if case .removeService(let removal) = decision {
@@ -563,13 +526,6 @@ struct RemotePhoneDecisionPublisher {
             try archiveSupersededHostEntry(Data(request.entryJson.utf8))
             let current = log.hostEncKey(hostId: key.hostID)?.current
             satisfied = try previous == nil && current?.hostTrustGen == key.generation && current?.key == key.publicKey
-        }
-        if !committed, case .hostSending(let host, let operation) = decision {
-            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
-            switch (operation, log.hostSenderState(hostId: host)) {
-            case (.revoke(interruptRunning: false), .revoked), (.readmit, .authorized): satisfied = true
-            default: break
-            }
         }
         try write(Data())
         return satisfied

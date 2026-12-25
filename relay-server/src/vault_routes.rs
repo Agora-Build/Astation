@@ -429,6 +429,14 @@ pub(crate) mod tests {
         session_id
     }
 
+    /// Makes `project` a live project of `astation_id`'s list, holding `hosts`.
+    pub(crate) async fn set_project(state: &AppState, astation_id: &str, project: &str, hosts: &[&str]) {
+        let genesis = genesis(astation_id);
+        let (owner, mut list) = state.recovery.directory(&genesis).await.unwrap().unwrap();
+        list.projects.insert(project.into(), hosts.iter().map(|host| host.to_string()).collect());
+        state.recovery.set_directory(&genesis, &owner, list);
+    }
+
     /// The query of a manager's app: device `astation_id` of its own list.
     pub(crate) fn manager(astation_id: &str) -> String {
         format!("id={astation_id}&genesis={}", genesis(astation_id))
@@ -1034,28 +1042,39 @@ pub(crate) mod tests {
         assert_eq!(s.listed("h2").await, ["for host-2"]);
     }
 
-    /// A project's hosts aren't read yet: a manager's vault in a project's
-    /// scope is stored, and only managers are sent it.
+    /// A project's vault is sent to the hosts in the project's `hosts` and to
+    /// managers, and a vault goes only into a live project.
     #[tokio::test]
-    async fn a_project_vault_is_stored_for_a_manager_and_sent_only_to_managers() {
+    async fn a_project_vault_is_sent_to_the_projects_hosts() {
         let s = scoped().await;
+        set_project(&s.state, "ws-1", "p-1", &["host-1"]).await;
         let project = json!({"summary": "plan", "scope": "project", "project": "p-1"});
-        let (status, body) = s.call("h1", "POST", "/api/vault", project.clone()).await;
-        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
-        let vault_id = s.create("manager", project).await;
+        // A host outside the project, and a project the list doesn't hold.
+        let unlisted = json!({"summary": "plan", "scope": "project", "project": "p-9"});
+        for (who, body) in [("h2", &project), ("h1", &unlisted), ("manager", &unlisted)] {
+            let (status, body) = s.call(who, "POST", "/api/vault", body.clone()).await;
+            assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")), "{who}");
+        }
+        let vault_id = s.create("h1", project).await;
         assert_eq!(s.listed("manager").await, ["plan"]);
-        assert!(s.listed("h1").await.is_empty());
-        assert_eq!(s.call("h1", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(s.listed("h1").await, ["plan"]);
+        assert!(s.listed("h2").await.is_empty());
+        assert_eq!(s.call("h2", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
 
-        // A manager moves a vault into a project, and a host can't.
-        let own = s.create("h1", json!({"summary": "notes", "scope": "host", "host": "host-1"})).await;
+        // A vault moves into a project by a caller that is sent the project's vaults.
+        let own = s.create("h2", json!({"summary": "notes", "scope": "host", "host": "host-2"})).await;
         let scope = format!("/api/vault/{own}/scope");
         let moved = json!({"scope": "project", "project": "p-1"});
-        let (status, body) = s.call("h1", "POST", &scope, moved.clone()).await;
+        let (status, body) = s.call("h2", "POST", &scope, moved.clone()).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
         assert_eq!(s.call("manager", "POST", &scope, moved).await.0, StatusCode::OK);
-        assert_eq!(s.listed("manager").await, ["notes", "plan"]);
+        assert_eq!(s.listed("h1").await, ["notes", "plan"]);
+        assert!(s.listed("h2").await.is_empty());
+
+        // A host that leaves the project is sent none of its vaults.
+        set_project(&s.state, "ws-1", "p-1", &["host-2"]).await;
         assert!(s.listed("h1").await.is_empty());
+        assert_eq!(s.listed("h2").await, ["notes", "plan"]);
     }
 
     #[tokio::test]

@@ -461,21 +461,12 @@ class AstationHubManager: ObservableObject {
         Set(verifierHostChannels(gate, requirement: nil).keys)
     }
 
+    /// This host's verified link at `head` that can answer a messaging key request.
     @MainActor func messagingLink(for hostID: String, head: LogHead) -> AstationR9Connection? {
-        let matching = r9Connections.values.filter { $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head }
-        return matching.first { $0.reportsMessagingStatus } ?? matching.first { $0.advertisesHostMessaging == true }
-            ?? matching.first { $0.advertisesHostMessaging == false }
-    }
-
-    @MainActor func messagingSessionContext(for hostID: String, account: String) -> AtemSessionContext? {
-        guard account == e2eDataAccount else { return nil }
-        // Filter before choosing between LAN and relay. A visible but blocked LAN
-        // connection must not hide this host's authenticated relay connection.
-        let routes = connectedClients.filter { client in
-            client.clientType == "Atem" && client.atemId == hostID && terminalConnection(for: client.id) != nil
+        r9Connections.values.first {
+            $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head &&
+                $0.advertisesHostMessaging == true
         }
-        guard let client = AtemClientListModel.onlineClients(routes).first else { return nil }
-        return sessionContext(for: client.id, atemId: hostID)
     }
 
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
@@ -1077,6 +1068,11 @@ class AstationHubManager: ObservableObject {
                     return try await authorization.accessToken(relayURL: origin)
                 })
             })
+        coordinator.onListEntry = { [weak self, weak coordinator] before, after in
+            guard let self, let coordinator, self.accountRecovery === coordinator,
+                  self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
+            self.atemCredentials.listEntryApplied(before: before, after: after)
+        }
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
@@ -1107,13 +1103,6 @@ class AstationHubManager: ObservableObject {
         coordinator.onLocalVerifierSlotChange = { [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator else { return }
             self.updateVerifierPolling()
-        }
-        coordinator.onControlCommit = { [weak self, weak coordinator] in
-            guard let self, let coordinator, self.accountRecovery === coordinator,
-                  self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
-            for link in self.r9Connections.values where link.context.account == account {
-                link.refreshControlRecords()
-            }
         }
         accountRecovery = coordinator
         // Set once this coordinator is in place, since dropping a pin refreshes trust, which reads it.
@@ -1208,16 +1197,13 @@ class AstationHubManager: ObservableObject {
                     guard let self, self.e2eDataAccount == commit.context.accountID else { throw AtemIdentityError.identityChanged }
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
                     let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
-                        collectVerifierReports: await coordinator.stationOffersHostMessaging())
+                        includeMessagingKey: await coordinator.stationOffersHostMessaging())
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in
                             do {
-                                // A missing verifier context can defer the messaging key while the device still pairs.
-                                reply(.success(try await self.withHostMembershipCollector(for: coordinator, current: current) { collect in
-                                    try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt,
-                                        collect: approval.includesEncryptionKey ? collect : nil, current: current)
-                                }))
+                                reply(.success(try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt,
+                                    current: current)))
                             }
                             catch { reply(.failure(error)) }
                         }
@@ -2885,11 +2871,6 @@ class AstationHubManager: ObservableObject {
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
                     self.activityChanged?(ActivityEntry(entry), context.device)
-                }, signedHostControls: { [weak self] log in
-                    guard let self, self.sessionContext(for: context.route.clientId) == context,
-                          let coordinator = self.accountRecovery, coordinator.accountID == context.account,
-                          coordinator.relayURL == self.stationRelayUrl else { throw RemoteChannelError.staleLink }
-                    return try coordinator.signedHostControls(for: log)
                 }, transport: StationHostSessions.host(clientID: context.route.clientId) != nil ? .relay : nil,
                 generation: generation)
             r9Connections[context.route.clientId] = link
@@ -2973,7 +2954,8 @@ class AstationHubManager: ObservableObject {
                 guard self.sessionContext(for: context.route.clientId) == context,
                       self.r9Connections[context.route.clientId] === previous else { return }
                 self.nativeSessionClients[context.route.clientId]?.channelFailed(
-                    "The signed membership update could not be verified or saved. Review account verification before reconnecting.")
+                    error as? RemoteRecoveryError == .appNeedsUpdate ? error.localizedDescription
+                        : "The signed membership update could not be verified or saved. Review account verification before reconnecting.")
             }
         }
     }
