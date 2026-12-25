@@ -89,9 +89,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             requiredScope: "astation.remote")
         self.configuration = configuration
         client = AccountOIDCClient(configuration: configuration)
-        portalConfiguration = try AccountOIDCConfiguration(issuer: configuration.issuer, clientID: configuration.clientID,
-            resource: development ? "https://dev.agora.build" : "https://agora.build",
-            requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        portalConfiguration = try .phonePortal(issuer: configuration.issuer, clientID: configuration.clientID,
+            resource: development ? "https://dev.agora.build" : "https://agora.build")
         portalClient = AccountOIDCClient(configuration: portalConfiguration)
         let environment = development ? "development" : "production"
         let slot = station == Self.builtInStation(development: development) ? environment : environment + "|" + station
@@ -290,6 +289,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
         } : nil
+    }
+
+    /// Agora Console through the Portal, read with this sign-in's Portal grant.
+    public func agoraPortal(for owner: String) throws -> PortalAgoraHTTP {
+        guard subject == owner else { throw AccountLoginError.changed }
+        let epoch = generation
+        let portalConfig = portalConfiguration
+        return try PortalAgoraHTTP(origin: portalConfig.resource) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
+        }
     }
 
     public func hasIntegrationAccess(for owner: String) async throws -> Bool {

@@ -409,6 +409,92 @@ final class AccountOIDCTests: XCTestCase {
         _ = try await mac.client.authorizationURL(attempt: mac.attempt, redirectURI: "http://127.0.0.1:1234/callback")
     }
 
+    private func phoneFixture() throws -> AccountFixture {
+        let f = try AccountFixture(resource: "https://portal.example", requiredScope: "integrations:read",
+            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"], clientID: "astation-ios")
+        XCTAssertEqual(f.config, try .phonePortal(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource))
+        return f
+    }
+
+    private func phoneProvider(_ f: AccountFixture, _ station: AccountOIDCConfiguration, _ store: AccountTestStorage) throws -> AccountTokenProvider {
+        try AccountTokenProvider(phonePortal: f.config, station: station, client: f.client, storage: store,
+                                 now: { [clock = f.clock] in clock.now() })
+    }
+
+    func testPhonePortalGrantAsksForIntegrationsAndAgoraTogetherWithTheStation() async throws {
+        let f = try phoneFixture(), selected = try station(f), redirect = try XCTUnwrap(f.config.mobileRedirectURI)
+        try await f.prepare()
+        let url = try await f.client.authorizationURL(attempt: f.attempt, redirectURI: redirect, mode: .consent, station: selected)
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.filter { $0.name == "resource" }.map(\.value), [f.config.resource, selected.resource])
+        XCTAssertEqual(items.filter { $0.name == "scope" }.map(\.value),
+            ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates astation.remote"])
+
+        try await groupedResponse(f, selected)
+        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: redirect, station: selected)
+        let store = AccountTestStorage(pair.portal), provider = try phoneProvider(f, selected, store)
+        try await provider.install(pair)
+        let grant = try await provider.current(for: f.config)
+        XCTAssertEqual(grant?.station, selected)
+        let portalToken = try await provider.validToken(for: f.config), stationToken = try await provider.validToken(for: selected)
+        XCTAssertEqual(portalToken, pair.portal.accessToken)
+        XCTAssertEqual(stationToken, pair.station.accessToken)
+
+        // Part of the permissions is not the grant: the sign-in is refused, not saved with less.
+        for scope in ["integrations:read integrations:approve", "agora:projects agora:certificates",
+                      "integrations:read integrations:approve agora:projects agora:certificates astation.remote"] {
+            try await groupedResponse(f, selected, portalClaims: ["scope": scope])
+            do {
+                _ = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: redirect, station: selected)
+                XCTFail("Accepted a Portal token for \(scope)")
+            } catch { XCTAssertEqual(error as? AccountLoginError, .rejected) }
+        }
+    }
+
+    func testPhoneSignInSavedWithTheOldPortalGrantKeepsTheStationAndAsksForThePortalAgain() async throws {
+        let f = try phoneFixture(), selected = try station(f)
+        try await f.prepare()
+        let old = try AccountOIDCConfiguration(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource,
+                                               requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        let authenticated = Int64(f.clock.now().timeIntervalSince1970) - 300
+        let saved = AccountLoginSession(configuration: old, subject: AccountFixture.subject, accessToken: "",
+            refreshToken: "old-refresh", expiresAt: .distantPast, authenticatedAt: authenticated)
+        let store = AccountTestStorage(saved)
+        try store.write(AccountSessionRecord(session: saved, station: selected))
+        let provider = try phoneProvider(f, selected, store)
+
+        let portal = try await provider.current(for: f.config)
+        XCTAssertNil(portal)
+        do { _ = try await provider.validToken(for: f.config); XCTFail("Used the old Portal grant") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
+        let kept = try await provider.current(for: selected)
+        XCTAssertEqual(kept?.session.subject, AccountFixture.subject)
+        XCTAssertEqual(kept?.session.authenticatedAt, authenticated)
+
+        let stationJWT = try f.jwt(["aud": selected.resource, "scope": "astation.remote", "auth_time": authenticated])
+        try await f.http.expectRefresh("old-refresh", resource: selected.resource,
+            response: ["token_type": "Bearer", "access_token": stationJWT, "refresh_token": "station-refresh"])
+        let token = try await provider.validToken(for: selected)
+        XCTAssertEqual(token, stationJWT)
+        let forms = await f.http.forms()
+        XCTAssertEqual(forms.map { $0["resource"] }, [selected.resource])
+        let after = try XCTUnwrap(store.read())
+        XCTAssertEqual(after.session.configuration, selected)
+        XCTAssertEqual(after.session.refreshToken, "station-refresh")
+        XCTAssertNil(after.station)
+        XCTAssertFalse(after.refreshPending)
+
+        // Left without its Station, the old grant is no sign-in, and a new one can be saved over it.
+        let leftover = AccountTestStorage(saved), signedOut = try phoneProvider(f, selected, leftover)
+        let nothing = try await signedOut.current()
+        XCTAssertNil(nothing)
+        try await groupedResponse(f, selected)
+        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt,
+            redirectURI: try XCTUnwrap(f.config.mobileRedirectURI), station: selected)
+        try await signedOut.install(pair)
+        XCTAssertEqual(try leftover.read()?.session.configuration, f.config)
+    }
+
     func testMobileRenewalRotatesOnceAndPreservesAuthenticationTime() async throws {
         let f = try AccountFixture(requiredScope: "astation.remote", clientID: "astation-ios")
         try await f.prepare()
