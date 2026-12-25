@@ -56,7 +56,7 @@ proof-of-possession + durable pairing"; summary in `README.md`.
   the current owner is untouched.
 - **Key cache.** The relay keeps every registered key in memory: loaded from
   Postgres at startup, written through on registration. Connecting does no
-  database I/O (Pending vs legacy is decided from the cache), and a proof with
+  database I/O, and a proof with
   the cached key verifies without the database (`last_verified_at` is updated
   in the background), so a connect flood or a database outage cannot lock
   registered Astations out of relay chat. Registering a new key needs the
@@ -107,7 +107,7 @@ Residual risks:
 - **First-use squatting.** Whoever proves a key first for a room code owns it,
   and the code is not secret: every Atem paired with that Astation stores it
   (`astation_relay_code` in its `config.toml`) and sends it in its WebSocket
-  URL, and it appears in the pairing link. Anyone holding it can register their
+  URL. Anyone holding it can register their
   own key before the real Astation does. That squat locks the real Astation out
   of its relay room entirely (relay chat and remote control as well as vault
   and memory), because its connections stay pending and are rejected. Recovery

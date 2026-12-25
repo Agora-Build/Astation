@@ -17,7 +17,7 @@ use crate::session_store::{DenyOutcome, GrantOutcome, SessionBackend};
 /// `expired` (and grants `410`) as they did before the 60 s sweep.
 pub const PENDING_GRACE_SECS: i64 = 60;
 
-/// Granted and denied sessions: a week, refreshed on each `?session=` use.
+/// Granted and denied sessions: a week.
 pub const DECIDED_SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
 // KEYS[1]; ARGV: otp, now_ms, token, decided_ttl
@@ -42,14 +42,6 @@ if status ~= 'pending' then return {'not_pending', status} end
 redis.call('HSET', KEYS[1], 'status', 'denied')
 redis.call('EXPIRE', KEYS[1], ARGV[1])
 return {'denied'}
-"#;
-
-// KEYS[1]; ARGV: decided_ttl
-const TOUCH: &str = r#"
-if redis.call('HGET', KEYS[1], 'status') == 'granted' then
-  redis.call('EXPIRE', KEYS[1], ARGV[1])
-end
-return {'1'}
 "#;
 
 fn status_name(status: &SessionStatus) -> String {
@@ -110,7 +102,6 @@ pub struct RedisSessionBackend {
     conn: RedisConn,
     grant: Script,
     deny: Script,
-    touch: Script,
 }
 
 impl RedisSessionBackend {
@@ -119,7 +110,6 @@ impl RedisSessionBackend {
             conn,
             grant: Script::new(GRANT),
             deny: Script::new(DENY),
-            touch: Script::new(TOUCH),
         }
     }
 
@@ -237,12 +227,6 @@ impl SessionBackend for RedisSessionBackend {
         })
     }
 
-    async fn touch(&self, id: &str) -> Result<(), StoreError> {
-        self.script(&self.touch, id, vec![DECIDED_SESSION_TTL_SECS.to_string()])
-            .await
-            .map(|_| ())
-    }
-
     async fn cleanup_expired(&self) -> Result<(), StoreError> {
         Ok(())
     }
@@ -307,16 +291,6 @@ mod tests {
             store.grant(&id, &otp).await.unwrap(),
             GrantOutcome::NotPending(SessionStatus::Granted)
         ));
-        // Lower the TTL first, so the touch visibly restores it.
-        let key = keys::session(&id);
-        conn.run(|mut c| async move { redis::cmd("EXPIRE").arg(&key).arg(100).query_async::<()>(&mut c).await })
-            .await
-            .unwrap();
-        assert!(ttl(&conn, &id).await <= 100);
-        store.touch(&id).await.unwrap();
-        let touched_ttl = ttl(&conn, &id).await;
-        assert!(touched_ttl > DECIDED_SESSION_TTL_SECS - 10, "touched ttl {touched_ttl}");
-
         assert!(matches!(store.grant("missing", &otp).await.unwrap(), GrantOutcome::NotFound));
         store.delete(&id).await.unwrap();
         assert!(store.get(&id).await.unwrap().is_none());
@@ -353,20 +327,6 @@ mod tests {
     async fn redis_sessions_concurrent_grants_apply_once() {
         let _guard = REDIS_LOCK.lock().await;
         scenarios::concurrent_grants_apply_once(store().await.0).await;
-    }
-
-    /// A touch that fails reaches the caller (relay.rs logs it).
-    #[tokio::test]
-    #[ignore]
-    async fn redis_sessions_touch_reports_errors() {
-        let _guard = REDIS_LOCK.lock().await;
-        let (store, conn) = store().await;
-        let key = keys::session("wrong-type");
-        conn.run(|mut c| async move { redis::cmd("SET").arg(&key).arg("x").query_async::<()>(&mut c).await })
-            .await
-            .unwrap();
-        assert!(store.touch("wrong-type").await.is_err());
-        store.touch("missing").await.unwrap();
     }
 
     /// The same scenarios the in-memory backend passes, including the

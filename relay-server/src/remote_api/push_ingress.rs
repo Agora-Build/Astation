@@ -333,8 +333,6 @@ impl PushState {
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) mod outcome_stages;
-
 /// Consume relay-control frames from a current host socket. Every ACK follows
 /// a committed root transaction; malformed/unidentified or failed writes get none.
 pub(crate) async fn handle(
@@ -343,14 +341,8 @@ pub(crate) async fn handle(
     text: &str,
 ) -> Option<Vec<String>> {
     let value: Value = serde_json::from_str(text).ok()?;
-    if value["type"] == "relay"
-        && !matches!(value["op"].as_str(), Some("push_hint" | "push_seen"))
-    {
-        return None;
-    }
     if value["type"] != "relay"
-        && value["type"] != "push_approval"
-        && value["type"] != "push_resolved"
+        || !matches!(value["op"].as_str(), Some("push_hint" | "push_seen"))
     {
         return None;
     }

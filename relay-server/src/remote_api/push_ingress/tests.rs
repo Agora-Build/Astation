@@ -373,7 +373,7 @@ async fn disabled_storage_and_malformed_or_plaintext_push_never_acknowledge() {
         .unwrap()
         .is_empty());
     for text in [
-        r#"{"type":"push_approval","tool":"Bash","summary":"secret"}"#,
+        r#"{"type":"relay","op":"push_hint","tool":"Bash","summary":"secret"}"#,
         r#"{"type":"relay","op":"push_seen","seen":{},"extra":true}"#,
         r#"{"type":"relay","type":"relay","op":"push_hint","hints":[]}"#,
     ] {
@@ -503,11 +503,6 @@ async fn websocket_retry_after_disconnect(store: std::sync::Arc<RecoveryStore>) 
     let mut forged = push::push_hint_message(&[approval]);
     forged["hints"][0]["body"]["session_id"] = json!("forged");
     send_json(&mut next, forged).await;
-    send_json(
-        &mut next,
-        json!({"type":"push_approval","tool":"secret","summary":"secret"}),
-    )
-    .await;
     send_json(&mut next, message.clone()).await;
     assert_eq!(next_client_json(&mut next).await, ack);
     // A room join alone cannot report another host's signed hint.

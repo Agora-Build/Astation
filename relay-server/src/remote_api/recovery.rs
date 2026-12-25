@@ -136,8 +136,6 @@ struct Root {
 pub(crate) struct HostBinding {
     pub genesis: String,
     pub host: String,
-    // Older saved routes have no generation and require a fresh proof.
-    #[serde(default)]
     pub(crate) host_trust_gen: u64,
     pub connection: crate::cluster::ConnRef,
     pub room: String,
@@ -857,20 +855,6 @@ impl RecoveryStore {
             db, policy, principal, account, genesis, room,
         )
         .await
-    }
-
-    pub(super) async fn allows_outcome_delivery(
-        &self, db: &mut sqlx::PgConnection, policy: Option<&PolicyCheckpoint>,
-        owner: &str, account: &str, genesis: &str, room: &str,
-    ) -> Result<bool, sqlx::Error> {
-        let Some(origin) = self.delegated_origin.get() else { return Ok(false) };
-        let Some(policy) = policy else {
-            return Ok(!crate::account_identity::built_in_station(origin));
-        };
-        // The current room must be served, and this registration's owner
-        // must still be entitled to its list after any ownership transfer.
-        Ok(Self::route_service(db, Some(policy), owner, account, genesis, room).await?.allows_relay()
-            && verifier_reports::portal_allows(db, &policy.binding, owner, account, genesis).await?)
     }
 
     pub fn disabled() -> Arc<Self> {

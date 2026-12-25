@@ -6,7 +6,7 @@ host operations are in Atem's `designs/e2e-encryption.md` ("K rotation v2
 [the remote API](../docs/remote-api.md) ("Account states") and
 [device enrollment](protocol/mobile-device-enrollment.md) ("Account states the
 Station keeps"). There is no v1 path: `encryptionMode`, `keyRequest`,
-`keyGrant`, `encryptionMigrationComplete` and `relayEncryptionSet` are gone.
+`keyGrant` and `encryptionMigrationComplete` are gone.
 
 ## R9 Pairing Integration
 

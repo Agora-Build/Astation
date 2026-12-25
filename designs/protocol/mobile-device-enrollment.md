@@ -632,10 +632,9 @@ host) stay under older kids. Those fields stay on Station, unread, counted in
 write in flight can't slip past a finishing `On`. After a `PUT` moves the
 replica, each verified Astation of the account gets `{"type":
 "relayEncryptionChanged", "data_account", "mode", "kid"}`.
-`relayEncryptionGet` and its `relayEncryptionState` answer are unchanged.
-`relayEncryptionSet` is gone: the relay drops it without an answer and never
-forwards it. Off is only the replica's state before any key. Accounts never
-leave On, and there is no Disabling.
+`relayEncryptionGet` is answered with `relayEncryptionState`. Off is only the
+replica's state before any key. Accounts never leave On, and there is no
+Disabling.
 
 A manager signs a state only under K rotation v2's rules, and stores it at the
 Station before any host sees it. It signs `enabling` only for the first kid of
