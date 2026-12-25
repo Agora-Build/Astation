@@ -634,16 +634,20 @@ final class AtemKeyControllerTests: XCTestCase {
         book.failure = "The Station is unavailable."
         XCTAssertEqual(AtemKeyStatus.read(log: try log(12), book: book, hosts: ["host-a"], due: true),
             .rotationFailed("The Station is unavailable."))
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).text, "Changing to key 7a3c9e10. 1 of 3 hosts use it so far.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13).text,
-            "Changing to key 7a3c9e10. 1 of 3 hosts use it so far. 13 rows can't move to the new key: no host knows their project.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13, leavingRows: true).text,
-            "Changing to key 7a3c9e10. 1 of 3 hosts use it so far. The rows no host could move are being left behind.")
-        // The Encryption tab also says how many hosts use a settled key.
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 2), "On. Key 7a3c9e10, used by all 2 hosts.")
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 1), "On. Key 7a3c9e10, used by your host.")
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 0), "On. Key 7a3c9e10. No hosts are paired yet.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 0, hosts: 1).line(hosts: 1), "Changing to key 7a3c9e10. 0 of 1 host uses it so far.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).detail(hosts: 3), "Changing to 7a3c9e10. 1 of 3 hosts use it so far.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13).detail(hosts: 3),
+            "Changing to 7a3c9e10. 1 of 3 hosts use it so far. 13 rows can't move to the new key: no host knows their project.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13, leavingRows: true).detail(hosts: 3),
+            "Changing to 7a3c9e10. 1 of 3 hosts use it so far. The rows no host could move are being left behind.")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 2), "Key 7a3c9e10, used by all 2 hosts")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 1), "Key 7a3c9e10, used by your host")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 0), "Key 7a3c9e10. No hosts are paired yet.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 0, hosts: 1).detail(hosts: 1), "Changing to 7a3c9e10. 0 of 1 host uses it so far.")
+        // Astation makes the next key by itself, unless it waits for something or failed.
+        let states: [AtemKeyStatus] = [.on(kid: kid2), .rotating(kid: kid2, hostsOn: 0, hosts: 1), .rotationDue, .rotationWaitsForKeys,
+            .rotationFailed("The Station is unavailable."), .noKey]
+        XCTAssertEqual(states.map(\.changing), [false, true, true, false, false, false])
+        XCTAssertEqual(states.map(\.kid), [kid2, kid2, nil, nil, nil, nil])
     }
 
     func testOnlyAShownRecoveryKeyForAnOlderKidIsOutOfDate() {
@@ -694,7 +698,7 @@ final class AtemKeyControllerTests: XCTestCase {
         keys.rotationStopped(AstationKeyRotationError.keysMissing)
         let waiting = keys.status(log: try log(), hosts: ["host-a"], due: true)
         XCTAssertEqual(waiting, .rotationWaitsForKeys)
-        XCTAssertEqual(waiting.text, "The key change waits for this Mac to receive every account key.")
+        XCTAssertEqual(waiting.detail(hosts: 1), "The key change waits for this Mac to receive every account key.")
         keys.rotationStopped(AstationKeyRotationError.superseded)
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: true),
             .rotationFailed("Another manager changed the key first."))

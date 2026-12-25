@@ -117,7 +117,7 @@ enum ManagerPromotionError: LocalizedError {
     case backupIncomplete
 
     var errorDescription: String? {
-        "This Mac hasn't finished backing up its account keys. In Settings, under Account Recovery, click Show Recovery Kit to finish. Then have the device request manager access again."
+        "This Mac hasn't finished backing up its account keys. In Settings, open Devices and Security > Recovery and click Show… beside Recovery Kit to finish. Then have the device request manager access again."
     }
 }
 

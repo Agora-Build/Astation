@@ -53,8 +53,9 @@ final class ProjectListFixture {
         try append(String(decoding: JSONSerialization.data(withJSONObject: action), as: UTF8.self))
     }
 
-    func append(_ action: String) throws {
-        let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs,
+    /// `earlier`: how many milliseconds before now it was signed.
+    func append(_ action: String, earlier: UInt64 = 0) throws {
+        let body = try JSONSerialization.jsonObject(with: Data(log.draftEntry(signer: "mgr-1", signedAt: now.wallMs - earlier,
             actionJson: action).utf8))
         func entry(_ signature: Data) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: ["body": body, "sig": Self.base64URL(signature)]), as: UTF8.self)
@@ -162,6 +163,20 @@ final class AccountProjectsTests: XCTestCase {
         list.events = []
         try await projects.saving.refresh()
         XCTAssertEqual(list.events, [])
+    }
+
+    func testAProjectWasCreatedWhenItWasFirstSaved() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        let web = try created("Web", hosts: ["truck"]).project, first = list.now.wallMs - 60_000
+        func entry(_ name: String, signedAt: UInt64) throws -> String {
+            try RemoteMessagingProjectChange.set(ProjectInfo(id: web.id, name: name, address: name, hosts: ["truck"], messaging: false,
+                reposHash: nil)).action(in: list.log, signedAt: signedAt)
+        }
+        try list.append(entry("Web", signedAt: first), earlier: 60_000)
+        try list.append(entry("Site", signedAt: list.now.wallMs))
+        await projects.refresh()
+        XCTAssertEqual(projects.projects.map(\.name), ["Site"])
+        XCTAssertEqual(projects.created, [web.id: Date(timeIntervalSince1970: Double(first) / 1_000)], "a rename keeps the date")
     }
 
     func testASaveSignsEachMissingKeyThenTheProjectAndTheOwnerConfirmsItsReasonForEach() async throws {

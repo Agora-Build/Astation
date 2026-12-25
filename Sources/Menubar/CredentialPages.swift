@@ -66,8 +66,8 @@ struct ProjectsPane: View {
     var showConnections: () -> Void = {}
 
     var body: some View {
-        ProjectsPage(hubManager: hubManager, projects: projects.projects, hostKeys: projects.hostKeys, unread: projects.unread,
-            saving: projects.saving,
+        ProjectsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, projects: projects.projects, created: projects.created,
+            hostKeys: projects.hostKeys, unread: projects.unread, saving: projects.saving,
             connections: hubManager.accountConnections(saved: pages.saved), items: pages.credentials,
             showAgents: showAgents, showConnections: showConnections)
             // As this Mac last committed the list, then again once the credentials have read it from the Station.

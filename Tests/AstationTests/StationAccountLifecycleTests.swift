@@ -835,13 +835,44 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(menu(rows[1]), ["Make Manager…", "Change Access…", "Remove Device…"], "each device renames only itself")
 
         let views = descendants(settings.deviceRowView(rows[1]))
-        XCTAssertEqual(views.compactMap { ($0 as? NSTextField)?.stringValue }, ["Wraith", "Online", "Can control agents"])
+        XCTAssertEqual(views.compactMap { ($0 as? NSTextField)?.stringValue }, ["Wraith", "Can control agents", "Online"])
         XCTAssertEqual(views.compactMap { ($0 as? NSButton)?.accessibilityLabel() }, ["More for Wraith"])
-        let waiting = AccountDeviceRow(id: "tablet", name: "iPad", thisMac: false, role: .view, presence: "Last seen 2 hr. ago",
+        XCTAssertEqual(descendants(settings.deviceRowView(rows[0])).compactMap { ($0 as? NSTextField)?.stringValue },
+            ["Truck", "This Mac", "Manager", "Online"])
+        let waiting = AccountDeviceRow(id: "tablet", name: "iPad", thisMac: false, role: .view, online: false, presence: "Last seen 2 hours ago",
             note: "Removing this device didn't finish.", actions: [])
         XCTAssertEqual(descendants(settings.deviceRowView(waiting)).compactMap { ($0 as? NSTextField)?.stringValue },
-            ["iPad", "Last seen 2 hr. ago · Removing this device didn't finish.", "View only"])
+            ["iPad", "Removing this device didn't finish.", "View only", "Last seen 2 hours ago"])
         XCTAssertTrue(descendants(settings.deviceRowView(waiting)).allSatisfy { !($0 is NSButton) }, "nothing to choose, so no menu")
+    }
+
+    func testMakingAManagerIsAskedAboutTheOneDeviceByName() throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = NSApplication.shared
+        func shown(_ window: NSWindowController) throws -> [String] {
+            let content = try XCTUnwrap(window.window?.contentView)
+            return descendants(content).filter { !$0.isHiddenOrHasHiddenAncestor }
+                .compactMap { ($0 as? NSButton)?.title ?? ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }
+        }
+        let offer = ManagerOfferWindowController(hub: fixture.hub)
+        offer.device = "tablet"
+        offer.render(.none, offerable: true)
+        XCTAssertEqual(try shown(offer), ["Make tablet a manager?",
+            "It will be able to pair hosts, add or remove devices, change projects and unlock credentials. "
+                + "You confirm here, then accept on tablet.", "Cancel", "Continue with Touch ID"])
+        offer.render(.none)
+        XCTAssertEqual(try shown(offer), ["Can’t make tablet a manager",
+            "It’s a manager already, or it’s no longer on your device list.", "Refresh", "Close"])
+        offer.render(.declined("tablet"))
+        XCTAssertEqual(try shown(offer), ["Offer declined", "tablet declined the offer.", "Refresh", "Close"])
+
+        let request = ManagerAccessWindowController(hub: fixture.hub)
+        request.showReview(name: "iPad", expires: Date(timeIntervalSince1970: 0), choice: false)
+        let review = try shown(request)
+        XCTAssertEqual(review.first, "Make iPad a manager?")
+        XCTAssertTrue(review.contains("iPad asked for this. Type the six-digit code it shows, so you know it’s the device in front of you."))
+        XCTAssertEqual(review.suffix(2), ["Deny", "Approve with Touch ID"])
+        XCTAssertFalse(review.contains("Refresh"), "nothing to look for while one asks")
     }
 
     func testDevicesAndSecurityHasFourTabsAndShowsOneAtATime() throws {
@@ -860,9 +891,20 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(panes.map(\.isHidden), [false, true, true, true])
         XCTAssertEqual(titles(panes[0]), ["Add Phone or Tablet…"], "no Refresh, and each device's actions are in its own menu")
         XCTAssertEqual(titles(panes[1]), ["Change Key…"], "Leave Rows Behind shows only when a key change is stuck")
-        XCTAssertEqual(titles(panes[2]),
-            ["Set Up Account Security…", "Show Recovery Key…", "Restore Account…", "Restore Encryption Key…"])
+        XCTAssertEqual(titles(panes[2]), ["Set Up Account Security…", "Show…", "Restore…", "Restore…"])
+        XCTAssertEqual(descendants(panes[2]).compactMap { $0 as? NSButton }.dropFirst().compactMap { $0.accessibilityLabel() },
+            ["Show Encryption Recovery Key", "Restore an Account", "Restore the Encryption Key"])
         XCTAssertEqual(titles(panes[3]), ["Rename…"], "a repair shows only when it is needed")
+        // A pane that isn't the one shown is hidden itself.
+        func hidden(_ view: NSView, in pane: NSView) -> Bool {
+            view !== pane && (view.isHidden || view.superview.map { hidden($0, in: pane) } == true)
+        }
+        func states(_ pane: NSView) -> [String] {
+            descendants(pane).compactMap { $0 as? NSTextField }.filter { !hidden($0, in: pane) }.map(\.stringValue)
+                .filter { ["On", "Changing…", "Saved", "Verified", "Always"].contains($0) }
+        }
+        XCTAssertEqual(panes.map(states), [[], [], [], ["Always"]],
+            "with no key, no kit and no answer from Station, nothing says it is on, saved or verified")
 
         tabs.selectedSegment = 2
         XCTAssertTrue(tabs.sendAction(tabs.action, to: tabs.target))
@@ -880,7 +922,9 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(reviews(), [])
         fixture.hub.managerRequests = [ManagerRequestNotice(id: "request-a", name: "Wraith", device: "phone")]
         try await waitUntil { reviews() == ["Review Wraith’s manager request"] }
-        XCTAssertTrue(descendants(page).contains { ($0 as? NSTextField)?.stringValue == "Wraith asks to be a manager." })
+        XCTAssertTrue(descendants(page).contains {
+            ($0 as? NSTextField)?.stringValue == "Wraith asks to be a manager. Enter the code it shows to approve it."
+        })
         fixture.hub.managerRequests = []
         try await waitUntil { reviews().isEmpty }
     }
