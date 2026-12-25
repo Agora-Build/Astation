@@ -377,13 +377,15 @@ abstract class AstationGateway {
     String genesis,
     String kid,
   );
+
+  /// Leaves [device] viewing agents, and controlling them with [control]:
+  /// one signed change, which takes manager access away.
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  );
+    TrustedDevice device, {
+    required bool control,
+  });
   Future<void> removeTrustedDevice(
     String context,
     String account,
@@ -1213,17 +1215,15 @@ class NativeGateway implements AstationGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) => _invoke<void>('changeDeviceRole', {
+    TrustedDevice device, {
+    required bool control,
+  }) => _invoke<void>('changeDeviceRole', {
     'context': context,
     'account': account,
     'genesis': device.genesis,
     'head': device.head,
     'device': device.device,
-    'role': role.name,
-    'allow': allow,
+    'allow': control,
   });
   @override
   Future<ManagerOfferProgress> offerManagerAccess(

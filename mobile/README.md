@@ -178,8 +178,7 @@ tap **Accept manager access** and accept within five minutes. Keep the offer scr
 until it says **Manager added**. Until the offer ends, the device's row says it's
 waiting to be accepted and this phone makes no other device-list change;
 **Withdraw offer** ends it. Saving another choice for a manager
-removes manager access after you confirm. Each save is one signed change, so a
-manager goes to **Can control agents** first and then to **View only**.
+removes manager access after you confirm.
 
 A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
@@ -188,8 +187,8 @@ opened and every ten seconds while it is in front. Until the keys arrive,
 sends them when it approves, and again when its **Review Manager Requests**
 opens. The first time, outside that screen, the phone asks for Face ID, a
 fingerprint or the passcode by itself, once each time the app is opened.
-To revoke the device's access entirely, tap the device, choose **Remove device**
-and confirm on the managing phone. Each Atem enforces removal when it
+To revoke the device's access entirely, tap the device, choose **Remove device**,
+then **Remove with Face ID** or **Remove with fingerprint**, and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired

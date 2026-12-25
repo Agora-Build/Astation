@@ -214,6 +214,27 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         XCTAssertThrowsError(try body(["manage", "view"], .manage, device: "laptop"))
     }
 
+    func testTakingManageAwaySetsControlInTheSameEntry() throws {
+        let f = try PhoneManagerFixture()
+        try f.add("laptop", roles: ["control", "manage", "view"])
+        try f.add("desktop", roles: ["manage", "view"])
+        func body(_ roles: [String], _ role: RemotePhoneTrustedDevice.Role, device: String) throws -> String {
+            try RemotePhoneMemberDecision.setRoles(device: device, roles: roles, changing: role)
+                .body(in: f.log, manager: f.phone, signedAt: f.clock.wallMs, now: f.clock)
+        }
+        for device in ["laptop", "desktop"] {
+            for roles in [["view"], ["control", "view"]] {
+                let fields = try JSONSerialization.jsonObject(with: Data(body(roles, .manage, device: device).utf8)) as? [String: Any]
+                XCTAssertEqual(fields?["action"] as? String, "set_roles")
+                XCTAssertEqual(fields?["roles"] as? [String], roles, device)
+            }
+            XCTAssertThrowsError(try body([], .manage, device: device), "view stays")
+        }
+        // Only as a change of manager access.
+        XCTAssertThrowsError(try body(["view"], .control, device: "laptop"))
+        XCTAssertThrowsError(try body(["control", "view"], .control, device: "desktop"))
+    }
+
     func testDenialPostsOnlyTheDecision() async throws {
         let f = try PhoneManagerFixture()
         let (http, state, review, _) = try setUp(f)

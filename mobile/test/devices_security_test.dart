@@ -78,10 +78,9 @@ class _Gateway extends ManagerGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) => _change('role ${role.name} $allow');
+    TrustedDevice device, {
+    required bool control,
+  }) => _change('control $control');
   @override
   Future<void> reviewManagerRequests(
     String context,
@@ -237,7 +236,7 @@ void main() {
     await _tapIn(tester, 'View only');
     expect(gateway.calls, isEmpty);
     await _noted(tester, 'Save access', 'Truck: view only.');
-    expect(gateway.calls, ['role control false']);
+    expect(gateway.calls, ['control false']);
     await gateway.dispose();
   });
 
@@ -250,46 +249,79 @@ void main() {
     await _open(tester);
     await _tapIn(tester, 'Can control agents');
     await _tapIn(tester, 'Save access');
-    expect(gateway.calls, ['role control true']);
+    expect(gateway.calls, ['control true']);
     expect(_in(_sheet, 'Device access change cancelled.'), findsOneWidget);
     // Only there, not on the page too.
     expect(controllerOf(tester).error, isNull);
 
     gateway.refuse = null;
-    await _noted(tester, 'Remove device', 'Truck removed.');
-    expect(gateway.calls, ['role control true', 'remove $_mac']);
+    await _noted(tester, 'Save access', 'Truck: can control agents.');
+    expect(gateway.calls, ['control true', 'control true']);
     await gateway.dispose();
   });
 
-  testWidgets('a manager is offered only the access one signed change gives', (
+  testWidgets('a manager is set to either lesser access with one save', (
     tester,
   ) async {
     final gateway = _Gateway();
     await launch(tester, gateway, 'account');
     await openSecurity(tester);
-    for (final (roles, kept, left, call) in [
-      (
-        ['control', 'manage'],
-        'Can control agents',
-        'View only',
-        'role manage false',
-      ),
-      (['manage'], 'View only', 'Can control agents', 'role manage false'),
+    for (final roles in [
+      ['control', 'manage'],
+      ['manage'],
     ]) {
-      gateway
-        ..calls.clear()
-        ..devices = [_listed(roles)]
-        ..emit();
-      await tester.pumpAndSettle();
-      expect(_in(_row, 'Manager'), findsOneWidget);
-      await _open(tester);
-      expect(_in(_sheet, left), findsNothing);
-      await _tapIn(tester, kept);
-      await _noted(tester, 'Save access', 'Truck: ${kept.toLowerCase()}.');
-      expect(gateway.calls, [call]);
+      for (final (access, call) in [
+        ('View only', 'control false'),
+        ('Can control agents', 'control true'),
+      ]) {
+        gateway
+          ..calls.clear()
+          ..devices = [_listed(roles)]
+          ..emit();
+        await tester.pumpAndSettle();
+        expect(_in(_row, 'Manager'), findsOneWidget);
+        await _open(tester);
+        await _tapIn(tester, access);
+        await _noted(tester, 'Save access', 'Truck: ${access.toLowerCase()}.');
+        expect(gateway.calls, [call]);
+      }
     }
     await gateway.dispose();
   });
+
+  for (final (platform, button) in [
+    (TargetPlatform.android, 'Remove with fingerprint'),
+    (TargetPlatform.iOS, 'Remove with Face ID'),
+  ]) {
+    testWidgets('removing a device asks first ($platform)', (tester) async {
+      final gateway = _Gateway()
+        ..devices = [
+          _listed(['control']),
+        ];
+      await launch(tester, gateway, 'account');
+      await openSecurity(tester);
+      Future<void> ask() async {
+        await _open(tester);
+        await _tapIn(tester, 'Remove device');
+        expect(_in(_sheet, 'Remove Truck?'), findsOneWidget);
+        expect(_in(_sheet, 'Save access'), findsNothing);
+      }
+
+      await ask();
+      await _tapIn(tester, 'Cancel');
+      expect(_sheet, findsNothing);
+      expect(gateway.calls, isEmpty);
+
+      await ask();
+      gateway.refuse = 'Device access change cancelled.';
+      await _tapIn(tester, button);
+      expect(_in(_sheet, 'Device access change cancelled.'), findsOneWidget);
+      gateway.refuse = null;
+      await _noted(tester, button, 'Truck removed.');
+      expect(gateway.calls, ['remove $_mac', 'remove $_mac']);
+      await gateway.dispose();
+    }, variant: TargetPlatformVariant.only(platform));
+  }
 
   testWidgets('a device changed elsewhere closes its sheet unsaved', (
     tester,

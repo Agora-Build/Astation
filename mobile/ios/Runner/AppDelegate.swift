@@ -1232,19 +1232,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
           }
         } else if call.method == "changeDeviceRole" {
-          // Manage is granted only through an offer the device accepts.
-          guard let roleName = args["role"] as? String, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
-                role != .manage || !allow,
-                let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
+          guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) else { throw RemoteRecoveryError.requiresReview }
-          try await device.changeDeviceRole(role, on: row, allow: allow, current: current) {
-            let reason: String
-            switch role {
-            case .manage: reason = "Remove manager access from \(id)?"
-            case .control: reason = allow ? "Allow \(id) to control agents and answer their approval requests?"
+          try await device.changeDeviceRole(on: row, control: allow, current: current) {
+            let reason = row.roles.contains("manage") ? "Remove manager access from \(id) and let it "
+              + (allow ? "control agents and answer their approval requests?" : "only view agents?")
+              : allow ? "Allow \(id) to control agents and answer their approval requests?"
               : "Remove \(id)'s permission to control agents and answer their approval requests?"
-            }
             return await self.confirmManagerAction(reason, current: current)
           }
         } else {

@@ -1847,14 +1847,13 @@ public final class RemotePhoneEnrollment {
         return RemotePhoneTrustedDevice.active(in: log, excluding: deviceID)
     }
 
-    /// Grants or removes control, or removes manage. A device becomes a manager only by accepting an offer
-    /// (`offerManagerAccess`) or through its own approved request.
-    public func changeDeviceRole(_ role: RemotePhoneTrustedDevice.Role, on row: RemotePhoneTrustedDevice, allow: Bool,
+    /// Leaves the device viewing agents, and with `control` controlling them. It takes manage away: a device becomes a
+    /// manager only by accepting an offer (`offerManagerAccess`) or through its own approved request.
+    public func changeDeviceRole(on row: RemotePhoneTrustedDevice, control: Bool,
         current: () -> Bool, confirm: () async -> Bool) async throws {
-        guard row.roles.contains(role.rawValue) != allow, role != .manage || !allow else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        let roles = allow ? (row.roles + [role.rawValue]).sorted() : row.roles.filter { $0 != role.rawValue }
+        let roles = control ? ["control", "view"] : ["view"]
+        guard row.roles != roles else { throw RemoteRecoveryError.requiresReview }
+        let role: RemotePhoneTrustedDevice.Role = row.roles.contains("manage") ? .manage : .control
         try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
             head: row.head, current: current) { _ in await confirm() }
         if role == .manage { await rotateKey(current: current) }

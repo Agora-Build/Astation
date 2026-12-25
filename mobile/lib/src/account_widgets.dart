@@ -361,6 +361,36 @@ mixin SheetSaving<T extends StatefulWidget> on State<T> {
   }
 }
 
+/// A sheet with nothing to fill in: what the change does, and its button.
+class ConfirmSheet extends StatefulWidget {
+  const ConfirmSheet({
+    super.key,
+    required this.title,
+    required this.text,
+    required this.button,
+    required this.onSave,
+    this.destructive = false,
+  });
+  final String title, text, button;
+  final bool destructive;
+  final Future<String?> Function() onSave;
+
+  @override
+  State<ConfirmSheet> createState() => _ConfirmSheetState();
+}
+
+class _ConfirmSheetState extends State<ConfirmSheet> with SheetSaving {
+  @override
+  Widget build(BuildContext context) => AccountSheet(
+    title: widget.title,
+    text: widget.text,
+    problem: problem,
+    button: widget.button,
+    destructive: widget.destructive,
+    onSave: saving ? null : () => run(widget.onSave),
+  );
+}
+
 Widget sheetLabel(String text) => Padding(
   padding: const EdgeInsets.only(top: 16),
   child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600)),
