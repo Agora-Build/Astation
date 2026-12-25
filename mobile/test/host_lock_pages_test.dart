@@ -151,8 +151,11 @@ void main() {
     await _tap(tester, 'sheet-save');
     expect(
       [for (final row in gateway.lockChanges) (row.host, row.reason)],
-      [(_genie, null), (_studio, null)],
-      reason: 'neither gives access back, so neither asks the owner',
+      [
+        (_genie, 'Stop unlocking Genie by itself after a restart'),
+        (_studio, null),
+      ],
+      reason: 'the check’s text goes along in case the core asks for one',
     );
     await _close(tester, gateway);
   });

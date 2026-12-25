@@ -470,8 +470,12 @@ void main() {
       );
       expect(HostLockPage.automaticButton(false), 'Turn on');
       expect(
-        HostLockPage.automaticReason('Truck'),
+        HostLockPage.automaticReason('Truck', true),
         'Unlock Truck by itself after a restart',
+      );
+      expect(
+        HostLockPage.automaticReason('Truck', false),
+        'Stop unlocking Truck by itself after a restart',
       );
       expect(
         HostLockPage.didSetAutomatic('Truck', true),
@@ -1093,14 +1097,18 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('Unlock automatically is turned off with no check, and on with '
-      'one', (tester) async {
+  testWidgets('Unlock automatically is turned off and on, each with the '
+      'check’s text', (tester) async {
     final gateway = _gateway({_truck: _unlocked});
     await _show(tester, gateway);
     await _options(tester, _truck);
     await _noted(tester, _key('host-automatic-change'));
     expect(gateway.lockChanges, [
-      (host: _truck, change: 'automatic off', reason: null),
+      (
+        host: _truck,
+        change: 'automatic off',
+        reason: 'Stop unlocking Truck by itself after a restart',
+      ),
     ]);
     expect(find.text('Truck asks you after every restart.'), findsOneWidget);
     await tester.pumpAndSettle();

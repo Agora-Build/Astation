@@ -222,12 +222,18 @@ abstract class AstationGateway {
     String revision,
   );
 
-  /// Every credential, fact or vault on the account, in every scope.
-  Future<List<ScopedItem>> scopedItems(
+  /// Every credential, fact or vault on the account, in every scope. For
+  /// credentials, `unfinished` says a change to the hosts or projects hasn't
+  /// fully reached them.
+  Future<ScopedItemsAnswer> scopedItems(
     String context,
     String account,
     ScopedKind kind,
   );
+
+  /// Finishes what `unfinished` says: new keys, and hosts' access. The
+  /// device's check may come first.
+  Future<void> finishCredentials(String context, String account);
 
   /// One change to the scoped lists. A credential's is made once the device's
   /// check showing [reason] passes. A fact's or a vault's has no reason and
@@ -327,15 +333,15 @@ abstract class AstationGateway {
   /// End now: [host] stops serving the sessions it was unlocked for.
   Future<void> endHostSessions(String context, String account, String host);
 
-  /// Unlock automatically, for [host]. Turning it on is made once the
-  /// device's check showing [reason] passes. Turning it off has no reason and
-  /// no check.
+  /// Unlock automatically, for [host]. The device's check showing [reason]
+  /// comes first when the shared core asks for one: always to turn it on, and
+  /// rarely to turn it off.
   Future<void> setAutomaticUnlock(
     String context,
     String account,
     String host,
     bool on,
-    String? reason,
+    String reason,
   );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
@@ -739,7 +745,7 @@ class NativeGateway implements AstationGateway {
   });
 
   @override
-  Future<List<ScopedItem>> scopedItems(
+  Future<ScopedItemsAnswer> scopedItems(
     String context,
     String account,
     ScopedKind kind,
@@ -752,11 +758,21 @@ class NativeGateway implements AstationGateway {
     if (data == null) {
       throw const GatewayFailure('context_changed', 'Open the page again.');
     }
-    return [
-      for (final row in (data['items'] as List).cast<Map>())
-        ScopedItem.fromJson(Map<String, Object?>.from(row)),
-    ];
+    return (
+      items: [
+        for (final row in (data['items'] as List).cast<Map>())
+          ScopedItem.fromJson(Map<String, Object?>.from(row)),
+      ],
+      unfinished: data['unfinished'] == true,
+    );
   }
+
+  @override
+  Future<void> finishCredentials(String context, String account) =>
+      _invoke<void>('finishCredentials', {
+        'context': context,
+        'account': account,
+      });
 
   @override
   Future<void> saveScopedItem(
@@ -962,13 +978,13 @@ class NativeGateway implements AstationGateway {
     String account,
     String host,
     bool on,
-    String? reason,
+    String reason,
   ) => _invoke<void>('setAutomaticUnlock', {
     'context': context,
     'account': account,
     'host': host,
     'on': on,
-    'reason': ?reason,
+    'reason': reason,
   });
 
   @override

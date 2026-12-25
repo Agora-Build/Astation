@@ -134,8 +134,9 @@ class HostLocks extends ChangeNotifier {
         controller.gateway.endHostSessions(context, account, host.id),
   );
 
-  /// Turning Unlock automatically on is confirmed on the device, and turning
-  /// it off isn't.
+  /// Turning Unlock automatically on is confirmed on the device. Turning it
+  /// off is only when the lock was set by a device that no longer manages the
+  /// account.
   Future<void> setAutomatic(HostSummary host, bool on) => _change(
     host,
     (context, account) => controller.gateway.setAutomaticUnlock(
@@ -143,7 +144,7 @@ class HostLocks extends ChangeNotifier {
       account,
       host.id,
       on,
-      on ? HostLockPage.automaticReason(name(host)) : null,
+      HostLockPage.automaticReason(name(host), on),
     ),
   );
 

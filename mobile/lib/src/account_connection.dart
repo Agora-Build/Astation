@@ -405,13 +405,7 @@ bool sameService(String one, String other) =>
 /// see has no entry.
 @immutable
 class ConnectionNames {
-  /// Only places that still exist are listed: [projects] are the live ones
-  /// and [hosts] the paired ones, by ID.
-  factory ConnectionNames(
-    List<AccountConnection> connections, {
-    required List<AccountProject> projects,
-    required Map<String, String> hosts,
-  }) {
+  factory ConnectionNames(List<AccountConnection> connections) {
     final entries = <Map<String, Object?>>[];
     final defaults = <Map<String, Object?>>[];
     for (final connection in connections) {
@@ -421,22 +415,17 @@ class ConnectionNames {
           'ref': ref,
           'description': ConnectionDescription.listed(item.description),
           // Where agents can use it: one row of its key for each.
-          'scopes': [
-            for (final place in item.places)
-              if (ConnectionRules.live(place, projects, hosts)) place.toJson(),
-          ],
+          'scopes': [for (final place in item.places) place.toJson()],
         });
         if (item.isDefault) {
           defaults.add({'service': connection.service, 'ref': ref});
         }
         for (final project in item.defaultIn) {
-          if (projects.any((row) => row.id == project)) {
-            defaults.add({
-              'service': connection.service,
-              'ref': ref,
-              'project_id': project,
-            });
-          }
+          defaults.add({
+            'service': connection.service,
+            'ref': ref,
+            'project_id': project,
+          });
         }
       }
     }
@@ -473,8 +462,7 @@ abstract final class ConnectionRules {
       projects.where((project) => project.id == id).firstOrNull;
 
   /// The item's places by scope: Git repos, projects, hosts, then every
-  /// host. One whose project was deleted or whose host is no longer paired
-  /// is left out.
+  /// host. One whose project or host this phone doesn't list isn't shown.
   static List<ConnectionPlace> places(
     ConnectionItem item,
     List<AccountProject> projects,
@@ -490,19 +478,6 @@ abstract final class ConnectionRules {
             })
           place,
   ];
-
-  /// Whether a place still exists: a live project, a paired host, a repo of
-  /// a live project, or every host.
-  static bool live(
-    ConnectionPlace place,
-    List<AccountProject> projects,
-    Map<String, String> hosts,
-  ) => switch (place.scope) {
-    'project' => _project(place.id!, projects) != null,
-    'host' => hosts.containsKey(place.id),
-    'repo' => projects.any((project) => project.repos.contains(place.id)),
-    _ => true,
-  };
 
   /// "agora-build/astation", "truck-genie", "Genie", "Every host"
   static String placeName(
@@ -743,7 +718,8 @@ class ConnectionAccess {
     AccountConnection connection,
     List<AccountProject> projects,
     Map<String, String> hosts,
-  ) : title = 'Access for ${connection.fullName(item)}',
+  ) : _places = item.places,
+      title = 'Access for ${connection.fullName(item)}',
       reason = 'Change where agents can use ${connection.fullName(item)}',
       groups = [
         (
@@ -798,6 +774,7 @@ class ConnectionAccess {
   static const most = 64;
   static const tooMany = 'Tick up to 64 places, or Every host.';
 
+  final List<ConnectionPlace> _places;
   final String title;
 
   /// What the device's check shows.
@@ -830,14 +807,16 @@ class ConnectionAccess {
   String? refusal(Set<ConnectionPlace> ticked) =>
       places(ticked).length > most ? tooMany : null;
 
-  /// What to save, in the list's order. Every host covers the rest, so it is
-  /// saved alone.
+  /// What to save, in the list's order, with the places the list doesn't
+  /// offer as they are. Every host covers the rest, so it is saved alone.
   List<ConnectionPlace> places(Set<ConnectionPlace> ticked) =>
       ticked.contains(ConnectionPlace.global)
       ? const [ConnectionPlace.global]
       : [
           for (final place in _offered)
             if (ticked.contains(place)) place,
+          for (final place in _places)
+            if (!_offered.contains(place)) place,
         ];
 }
 

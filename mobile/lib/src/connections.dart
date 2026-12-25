@@ -152,7 +152,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         reviewed.context,
         reviewed.account!.id,
         next,
-        ConnectionNames(next, projects: loaded.projects, hosts: _hosts),
+        ConnectionNames(next),
         reason,
         loaded.revision,
       );

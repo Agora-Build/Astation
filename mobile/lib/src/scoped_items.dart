@@ -277,6 +277,10 @@ class _ScopedItemsState extends State<ScopedItems> {
   List<ScopedItem>? _items;
   List<AccountConnection> _connections = const [];
 
+  /// A change to the hosts or projects hasn't fully reached the credentials.
+  /// Only the account's own list says so.
+  bool _unfinished = false;
+
   /// Why the newest read failed. It shows over the rows of the read before,
   /// and nothing is changed until a read succeeds.
   String? _problem;
@@ -306,7 +310,7 @@ class _ScopedItemsState extends State<ScopedItems> {
     final account = widget.reviewed.account!.id;
     final read = ++_reads;
     try {
-      final items = await gateway.scopedItems(context, account, kind);
+      final answer = await gateway.scopedItems(context, account, kind);
       var connections = const <AccountConnection>[];
       if (kind == ScopedKind.credential) {
         try {
@@ -320,7 +324,8 @@ class _ScopedItemsState extends State<ScopedItems> {
       }
       if (!_current || read != _reads) return;
       setState(() {
-        _items = items;
+        _items = answer.items;
+        _unfinished = answer.unfinished && widget.project == null;
         _connections = connections;
         _problem = null;
       });
@@ -371,6 +376,28 @@ class _ScopedItemsState extends State<ScopedItems> {
       problem: failure != null,
       below: widget.title,
     );
+  }
+
+  /// Update: the line goes with the read that follows.
+  Future<void> _finish() async {
+    setState(() => _busy = true);
+    String? failure;
+    try {
+      await widget.controller.gateway.finishCredentials(
+        widget.reviewed.context,
+        widget.reviewed.account!.id,
+      );
+      await _load();
+    } catch (error) {
+      failure = error is GatewayFailure
+          ? error.message
+          : 'The change wasn’t saved. Try again.';
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (failure != null) {
+      showNote(context, failure, problem: true, below: widget.title);
+    }
   }
 
   /// Add, Change scope or Copy to.
@@ -538,6 +565,18 @@ class _ScopedItemsState extends State<ScopedItems> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ...problem,
+        if (_unfinished) ...[
+          const SizedBox(height: 14),
+          const Text(ScopedList.unfinished, style: mutedText),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('finish-credentials'),
+              onPressed: _idle ? _finish : null,
+              child: const Text('Update'),
+            ),
+          ),
+        ],
         if (connected.isNotEmpty) ...[
           const _Heading(
             title: ScopedList.fromConnections,

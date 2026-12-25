@@ -10,7 +10,7 @@ import 'reveal.dart';
 /// What a page says while this phone hasn't been allowed to use
 /// Agora.Build's Portal, over its [continueToPortal] button.
 const portalConsent =
-    'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.';
+    'Allow Astation to read and approve your integrations, to read your Agora projects and their certificates in Agora.Build Portal, and to connect to this Station.';
 const continueToPortal = 'Continue to Agora.Build';
 
 class IntegrationsPage extends StatefulWidget {

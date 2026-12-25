@@ -306,17 +306,33 @@ class PreviewGateway implements AstationGateway {
   String? scopedReadFailure;
 
   @override
-  Future<List<ScopedItem>> scopedItems(
+  Future<ScopedItemsAnswer> scopedItems(
     String context,
     String account,
     ScopedKind kind,
   ) async {
     final failure = scopedReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
-    return [
-      for (final item in scoped)
-        if (item.kind == kind) item,
-    ];
+    return (
+      items: [
+        for (final item in scoped)
+          if (item.kind == kind) item,
+      ],
+      unfinished: unfinished && kind == ScopedKind.credential,
+    );
+  }
+
+  /// A change to the hosts or projects hasn't fully reached the credentials.
+  bool unfinished = false;
+
+  /// What finishing it fails with, as a declined check does.
+  String? finishFailure;
+
+  @override
+  Future<void> finishCredentials(String context, String account) async {
+    final failure = finishFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    unfinished = false;
   }
 
   @override
@@ -632,7 +648,7 @@ class PreviewGateway implements AstationGateway {
     String account,
     String host,
     bool on,
-    String? reason,
+    String reason,
   ) async => _lockChange(
     host,
     'automatic ${on ? 'on' : 'off'}',

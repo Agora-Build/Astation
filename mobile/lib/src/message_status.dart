@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'account_project.dart';
+
 /// A task asks for a result, a message doesn't. The names are the wire's.
 enum MessageKind {
   message('Message'),
@@ -195,14 +197,11 @@ class ActivityEntry {
       kind == listed.kind &&
       (n != listed.n ? n > listed.n : status.index > listed.status.index);
 
-  /// The host a decision is sent to: the target when it is online, else the
-  /// sending host, which passes it on. Null when the entry names neither.
-  String? sendTo(bool Function(String host) online) {
-    final sender = fromHost, target = host;
-    return target != null && (sender == null || online(target))
-        ? target
-        : sender;
-  }
+  /// The host a decision is sent to: of the item's two hosts the one this
+  /// phone is connected to, and the target when it is both. The sending host
+  /// passes it on.
+  String? sendTo(bool Function(String host) connected) =>
+      [?host, ?fromHost].where(connected).firstOrNull;
 
   /// An entry as the gateway hands it over. `createdAt` is in milliseconds.
   factory ActivityEntry.fromJson(Map<String, Object?> json) {
@@ -256,6 +255,10 @@ class ActivityList {
   static const messagingOff =
       'Enable messaging to let these hosts talk to each other.';
   static const unread = 'Couldn’t read this project’s messages and tasks.';
+
+  /// The project's [hosts] whose items this phone can't read now.
+  static String notShown(List<String> hosts) =>
+      'Not shown: ${ProjectRules.names(hosts)}. This phone isn’t connected to ${hosts.length == 1 ? 'it' : 'them'}.';
   static const notSent = 'The request wasn’t sent. Try again.';
 
   /// `stale_target`: `after` is beyond the host's last `seq`, so the read

@@ -1313,6 +1313,35 @@ void main() {
     await none.dispose();
   });
 
+  testWidgets('Credentials offers to finish a change that didn’t reach them', (
+    tester,
+  ) async {
+    final gateway = _gateway()..unfinished = true;
+    await _openCredentials(tester, gateway);
+    expect(find.text(ScopedList.unfinished), findsOneWidget);
+
+    gateway.finishFailure = 'Nothing was signed.';
+    final update = _key('finish-credentials');
+    await _noted(tester, update);
+    expect(_in(_key('note'), 'Nothing was signed.'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text(ScopedList.unfinished), findsOneWidget);
+
+    gateway.finishFailure = null;
+    await _tap(tester, update);
+    expect(find.text(ScopedList.unfinished), findsNothing);
+    expect(update, findsNothing);
+    await gateway.dispose();
+
+    // A project's own tab doesn't say it.
+    final project = _gateway()..unfinished = true;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _openProject(tester, project, 'Credentials');
+    expect(_key('scoped-c2'), findsOneWidget);
+    expect(find.text(ScopedList.unfinished), findsNothing);
+    await project.dispose();
+  });
+
   testWidgets('Credentials lists the named values when the connections '
       'can’t be read', (tester) async {
     // A phone not yet allowed to use Agora.Build, then one it didn't answer.
