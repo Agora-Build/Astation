@@ -4076,7 +4076,7 @@ class AstationHubManager: ObservableObject {
         return recovery
     }
 
-    private static let shownRecoveryKidKey = "encryptionRecoveryShownKid."
+    static let shownRecoveryKidKey = "encryptionRecoveryShownKid."
 
     /// A rotation, automatic ones included, leaves the AEK1 key the owner last saved unable to open new data.
     @MainActor var encryptionRecoveryKeyStale: Bool {
