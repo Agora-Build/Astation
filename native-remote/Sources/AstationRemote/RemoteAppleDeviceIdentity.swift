@@ -351,6 +351,22 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(input, material: material))
     }
 
+    static let credentialLabels: Set<String> = ["atem-cred-row-v1", "atem-cred-manifest-v1", "atem-scope-directory-v1",
+        "atem-cred-grant-v1"]
+
+    /// A statement of a write to Atem's credentials the shared core built, by this device as a current manager of
+    /// `log`. `credentials`: the caller has just confirmed the write with the owner. `credentialsRoutine`: a commit
+    /// the core says needs no confirmation, never a grant; it never prompts.
+    func signCredentialStatement(_ request: SignRequest, log: MembershipLog) throws -> Data {
+        let fresh = request.purpose == .credentials && request.freshConfirmation
+        let routine = request.purpose == .credentialsRoutine && !request.freshConfirmation && request.label != "atem-cred-grant-v1"
+        guard fresh || routine, request.keyId == publicIdentity.deviceID, Self.credentialLabels.contains(request.label),
+              request.bodyJson == nil else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try requireManager(log)
+        return try RemoteP256Signature.normalize(fresh ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material))
+    }
+
     /// The routine signature of a manager presence or seen report (`RemoteManagerReport` inputs only). Never prompts.
     func signManagerReport(_ input: Data) throws -> Data {
         guard RemoteManagerReport.isReportInput(input) else { throw RemoteChannelError.invalidInput }

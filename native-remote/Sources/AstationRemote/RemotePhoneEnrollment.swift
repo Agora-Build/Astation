@@ -69,6 +69,10 @@ public final class RemotePhoneEnrollment {
     /// This phone's credential keys (`RemoteCredentialCustodian.handing`), sealed into every manager handoff it
     /// sends; a handoff is sealed again once they change. Nil, or a nil answer, hands none.
     public var credentialKeys: (@MainActor (MembershipLog) async throws -> RemoteCredentialHanding?)?
+    /// What the app gives this phone's credentials client (`useCredentials`), and the client: one for a list while
+    /// this enrollment lives, as its keystore has one.
+    private var credentialApp: (current: @MainActor @Sendable () -> Bool, confirm: @MainActor @Sendable (String) async -> Bool)?
+    private var credentialClient: (genesis: String, custodian: RemoteCredentialCustodian)?
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
@@ -2518,6 +2522,67 @@ public final class RemotePhoneEnrollment {
         guard !busy else { throw RemoteRecoveryError.busy }
         let log = try localMembership()
         try decisionPublisher(genesis: log.genesisHash()).cancelHostRemoval(host, in: log)
+    }
+
+    // MARK: Atem credentials
+
+    /// Lets this phone, while it is a manager, keep the account's Atem credentials: its credential keys go into
+    /// every manager handoff it sends. `confirm` is the owner's device check for a change, shown the change's summary.
+    public func useCredentials(current: @escaping @MainActor @Sendable () -> Bool,
+        confirm: @escaping @MainActor @Sendable (String) async -> Bool) {
+        credentialApp = (current, confirm)
+        credentialKeys = { [weak self] _ in await (try? self?.credentials())?.handing() }
+    }
+
+    /// This manager phone's client for the account's Atem credentials. A phone that isn't a manager of its list
+    /// gets none.
+    public func credentials() throws -> RemoteCredentialCustodian {
+        try credentials(station: transport.credentialStation())
+    }
+
+    func credentials(station: @autoclosure () throws -> RemoteCredentialStation) throws -> RemoteCredentialCustodian {
+        let log = try localMembership()
+        try requireHomeManager(in: log)
+        let account = log.accountId(), genesis = log.genesisHash(), device = deviceID
+        if let held = credentialClient, held.genesis == genesis { return held.custodian }
+        guard let app = credentialApp else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let signer = RemotePhoneCredentialSigner(confirm: app.confirm) { [weak self] request in
+            guard let self, app.current() else { throw AccountLoginError.changed }
+            return try self.identity.signCredentialStatement(request, log: self.localMembership())
+        }
+        let custodian = RemoteCredentialCustodian(account: account, genesis: genesis, signer: device, keyID: device,
+            station: try station(),
+            storage: try RemotePhoneCredentialKeychain(account: account, genesis: genesis, device: device),
+            membership: { @MainActor [weak self] in
+                guard let self, app.current() else { throw AccountLoginError.changed }
+                let log = try await self.currentMembership(current: app.current, waitForPreviousRefresh: true)
+                guard log.accountId() == account, log.genesisHash() == genesis else { throw AccountLoginError.changed }
+                try self.requireHomeManager(in: log)
+                return log.snapshot()
+            }, signing: signer,
+            handedKeys: { @MainActor [weak self] log in try self?.handedCredentialKeys(in: log) ?? [] },
+            keysChanged: { [weak self] in
+                Task { @MainActor in
+                    // Only a phone that holds the account keys can seal a handoff.
+                    guard let self, (try? self.hasManagerSetup()) == true else { return }
+                    _ = try? await self.sendMissingManagerHandoffs(current: app.current)
+                }
+            })
+        credentialClient = (genesis, custodian)
+        return custodian
+    }
+
+    /// One read or save of the Credentials page. A phone that waits for another manager's credential keys first
+    /// reads the handoff the Station holds for it now, then tries once more. A first handoff isn't accepted here:
+    /// the owner confirms its signer where manager access is taken.
+    public func withCredentials<T>(current: () -> Bool,
+        _ work: (RemoteCredentialStore) async throws -> T) async throws -> T {
+        let store = RemoteCredentialStore(try credentials())
+        do { return try await work(store) }
+        catch RemoteCredentialError.waitingForKeys {
+            if (try? await activateManager(current: current) { _ in false }) == .ready { custody?.receiveBridge() }
+            return try await work(store)
+        }
     }
 
     public func localMembership() throws -> MembershipLog {

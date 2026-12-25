@@ -79,7 +79,7 @@ public final class RemoteRecoveryStore {
             appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
     }
 
-    private static func backend(_ name: String) -> RecoveryCheckpointBackend {
+    static func backend(_ name: String) -> RecoveryCheckpointBackend {
         testStorage?.backend(name) ?? KeychainCheckpointBackend(account: name)
     }
 
