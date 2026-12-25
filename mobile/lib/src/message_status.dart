@@ -119,10 +119,12 @@ class ActivityEntry {
   bool get waiting => status == MessageStatus.paused || reason != null;
 
   /// "Truck → Genie". [hosts] is every paired host's name by its ID; a host
-  /// without one shows its ID, and any other sender its principal.
+  /// without one shows its ID. An item from one of the account's own devices is
+  /// from the owner, in Astation.
   String route(Map<String, String> hosts) {
     final sender = fromHost, target = host;
-    return '${sender == null ? from : hosts[sender] ?? sender} → '
+    final person = from.startsWith('member:') ? 'Astation' : from;
+    return '${sender == null ? person : hosts[sender] ?? sender} → '
         '${target == null ? 'Astation' : hosts[target] ?? target}';
   }
 

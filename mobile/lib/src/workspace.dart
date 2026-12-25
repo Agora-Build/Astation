@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'account_widgets.dart' show hostTitle;
 import 'agent_auth.dart';
 import 'chat.dart';
 import 'connections.dart';
@@ -2196,8 +2197,9 @@ class _AccountHomeState extends State<AccountHome> {
   /// The same for Projects.
   WorkspaceSnapshot? _projects;
 
-  /// The same for Connections.
+  /// The same for Connections, and the item it opened on, if any.
   WorkspaceSnapshot? _connections;
+  ({String connection, String item})? _connection;
 
   @override
   Widget build(BuildContext context) {
@@ -2215,7 +2217,8 @@ class _AccountHomeState extends State<AccountHome> {
         controller: controller,
         reviewed: reviewed,
         onBack: () => setState(() => _projects = null),
-        onConnection: (_, _) => setState(() {
+        onConnection: (connection, item) => setState(() {
+          _connection = (connection: connection, item: item);
           _projects = null;
           _connections = reviewed;
         }),
@@ -2226,8 +2229,9 @@ class _AccountHomeState extends State<AccountHome> {
         controller: controller,
         reviewed: reviewed,
         onBack: () => setState(() => _credentials = null),
-        // A connection's row opens Connections, where its access is changed.
-        onConnection: (_, _) => setState(() {
+        // A connection's row opens its page, where its access is changed.
+        onConnection: (connection, item) => setState(() {
+          _connection = (connection: connection, item: item);
           _credentials = null;
           _connections = reviewed;
         }),
@@ -2237,7 +2241,8 @@ class _AccountHomeState extends State<AccountHome> {
       return ConnectionsPage(
         controller: controller,
         reviewed: reviewed,
-        onBack: () => setState(() => _connections = null),
+        open: _connection,
+        onBack: () => setState(() => _connections = _connection = null),
       );
     }
     final requests = state.managesDeviceList ? state.managerRequests.length : 0;
@@ -2348,8 +2353,19 @@ class _AccountHomeState extends State<AccountHome> {
                 child: ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   initiallyExpanded: landing == OpenTarget.pairedHosts,
-                  leading: const Icon(Icons.dns_outlined),
-                  title: const Text('Paired hosts'),
+                  leading: const Icon(
+                    Icons.dns_outlined,
+                    size: 20,
+                    color: AppColors.muted,
+                  ),
+                  title: const Text(
+                    'Paired hosts',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  subtitle: Text(
+                    '${state.hosts.length} ${state.hosts.length == 1 ? 'host' : 'hosts'}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
                   children: [
                     // Children build only while the tile is open.
                     HostListWatch(
@@ -2358,7 +2374,7 @@ class _AccountHomeState extends State<AccountHome> {
                     ),
                     for (final host in state.hosts)
                       ListTile(
-                        title: Text(host.displayName),
+                        title: Text(hostTitle(host, state.hosts)),
                         subtitle: Row(
                           key: ValueKey('paired-host-status-${host.id}'),
                           children: [
@@ -2378,7 +2394,8 @@ class _AccountHomeState extends State<AccountHome> {
                                 reviewedContext: state.context,
                               ),
                         trailing: PopupMenuButton<String>(
-                          tooltip: 'Options for ${host.displayName}',
+                          tooltip:
+                              'Options for ${hostTitle(host, state.hosts)}',
                           enabled:
                               !controller.busy &&
                               controller.canReviewPairedHost(state, host),

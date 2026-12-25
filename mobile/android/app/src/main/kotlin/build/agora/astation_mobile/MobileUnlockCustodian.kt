@@ -69,6 +69,8 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
         fun present(prompt: Prompt, decide: (Decision) -> Unit): () -> Unit
         fun send(path: Path, unlockId: String, body: UnlockAnswerBody)
         fun revoke(host: String, generation: ULong)
+        /** [host] opened its storage with the key this custodian sent. */
+        fun accepted(host: String) {}
         fun notify(notice: Notice)
         fun after(delayMs: Long, work: () -> Unit)
         /** A monotonic clock, ms. */
@@ -101,6 +103,9 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
 
     fun isPrompting(unlockId: String) = unlocks[unlockId]?.phase is Phase.Prompting
     fun knows(unlockId: String) = unlockId in unlocks
+    fun host(unlockId: String) = unlocks[unlockId]?.host
+    /** An unlock of [host] waits for this custodian's answer. */
+    fun isOpen(host: String) = unlocks.values.any { it.host == host && it.isOpen }
 
     /** A host's request, on either path. A second path joins the first prompt; a resend after the answer gets the same answer. */
     fun request(unlockId: String, statement: ByteArray, signature: ByteArray, path: Path) {
@@ -150,7 +155,9 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
         when (outcome) {
             UnlockOutcome.REFUSED -> env.notify(Notice.GrantRefused(host))
             UnlockOutcome.ENDED -> close(unlock)
-            UnlockOutcome.ACCEPTED, UnlockOutcome.RECORDED -> {}
+            // An accepted denial opened nothing.
+            UnlockOutcome.ACCEPTED -> if ((unlock.phase as? Phase.Answered)?.body is UnlockAnswerBody.Grant) env.accepted(host)
+            UnlockOutcome.RECORDED -> {}
         }
     }
 

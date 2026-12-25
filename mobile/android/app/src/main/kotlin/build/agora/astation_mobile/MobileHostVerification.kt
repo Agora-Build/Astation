@@ -51,6 +51,8 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
         private val unlock: ByteArray
         private val channel: ByteArray
         private val binding: JSONObject
+        /** Outside the commitment and the safety code; copied unchanged into the host's `add_host`. */
+        private val machine: JSONObject?
         private val hostNonce: ByteArray
 
         init {
@@ -58,7 +60,9 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             val envelope = JSONObject(canonicalJson(raw))
             require(envelope.get("type") == "verifyReveal")
             val data = envelope.getJSONObject("data")
-            require(data.namesSet() == setOf("device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce", "host_enc_key"))
+            require(data.namesSet() - "machine" ==
+                setOf("device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce", "host_enc_key"))
+            machine = if (data.has("machine")) machineProof(data.getJSONObject("machine")) else null
             device = readBase64(data, "device_pub")
             signing = readBase64(data, "device_sign_pub")
             unlock = readBase64(data, "unlock_auth_pub")
@@ -87,7 +91,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
 
         fun addHost() = JSONObject().put("action", "add_host").put("host", JSONObject().put("host_id", host)
             .put("host_trust_gen", generation.toLong()).put("host_key", JSONObject().put("alg", "ed25519")
-                .put("pub", MobileDeviceEnrollment.text(channel))))
+                .put("pub", MobileDeviceEnrollment.text(channel))).putOpt("machine", machine))
 
         fun requireSigner(auth: ByteArray, encryption: ByteArray) {
             require(auth.contentEquals(managerKey) && encryption.contentEquals(managerEncryption))
@@ -154,6 +158,22 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
     }
 
     companion object {
+        /** The machine proof a host may reveal (Atem's projects.md, section 1). Only its form is checked. */
+        private fun machineProof(proof: JSONObject): JSONObject {
+            when (proof.get("kind")) {
+                "secure_enclave", "tpm2" -> {
+                    require(proof.namesSet() == setOf("kind", "key"))
+                    val key = proof.getJSONObject("key")
+                    require(key.namesSet() == setOf("alg", "pub") && key.get("alg") == "p256")
+                    checkPublicKey(PublicKeyData(KeyAlg.P256, MobileDeviceEnrollment.bytes(key.get("pub") as String, 65)))
+                }
+                "fingerprint" -> require(proof.namesSet() == setOf("kind", "value") &&
+                    MobileDeviceEnrollment.hash(proof.get("value") as String))
+                else -> throw IllegalArgumentException("unknown machine proof")
+            }
+            return proof
+        }
+
         fun frame(type: String, data: JSONObject): JSONObject = JSONObject().put("type", type).put("data", data)
         private fun number(value: Long) = ByteBuffer.allocate(8).putLong(value).array()
         private fun hexBytes(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()

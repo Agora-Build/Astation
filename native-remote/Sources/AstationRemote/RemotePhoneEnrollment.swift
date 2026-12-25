@@ -2039,16 +2039,16 @@ public final class RemotePhoneEnrollment {
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
     /// `hostAuthenticated` names each host this link has authenticated. A host
     /// ends its agent channels when it answers, so open those after.
-    /// `deviceNames` gets Station's names for the account's devices, by device ID, to show only.
+    /// `accountDevices` gets Station's word on the account's devices, by device ID, to show only.
     public func serveHome(label: String, current: @escaping () -> Bool,
-        deviceNames: ([String: String]) -> Void = { _ in },
+        accountDevices: ([String: RemoteStationDevice]) -> Void = { _ in },
         hostAuthenticated: @escaping (String) -> Void = { _ in }) async throws {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
         let authority = try authority(for: membership)
         let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label,
-            knownHost: authority.hasPin(host:), deviceNames: deviceNames) {
+            knownHost: authority.hasPin(host:), accountDevices: accountDevices) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }

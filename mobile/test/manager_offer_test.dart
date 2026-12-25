@@ -109,12 +109,19 @@ final waiting = ManagerOfferProgress(
   expires: OfferGateway.expires,
 );
 
-Finder switchFor(String label) =>
-    find.widgetWithText(SwitchListTile, label).first;
+final sheet = find.byType(BottomSheet);
+
+/// Picks [access] on the open device's sheet and saves it.
+Future<void> saveAccess(WidgetTester tester, String access) async {
+  for (final text in [access, 'Save access']) {
+    await tester.tap(find.descendant(of: sheet, matching: find.text(text)));
+    await tester.pumpAndSettle();
+  }
+}
 
 final offerRow = find.byKey(const ValueKey('open-manager-offer'));
 
-/// Opens Devices and the access of [name].
+/// Opens Devices and the sheet of [name].
 Future<void> openDevice(WidgetTester tester, [String name = device]) async {
   await openSecurity(tester);
   await tester.tap(find.byKey(ValueKey('device-$name')));
@@ -202,7 +209,7 @@ void main() {
     );
   });
 
-  testWidgets('turning manage on offers it, then waits for the device', (
+  testWidgets('choosing Manager offers it, then waits for the device', (
     tester,
   ) async {
     final gateway = OfferGateway()
@@ -213,8 +220,7 @@ void main() {
       ]);
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     expect(gateway.calls, ['offer $device']);
     expect(find.text('Waiting for $device'), findsOneWidget);
     expect(find.textContaining('Keep this screen open'), findsOneWidget);
@@ -244,8 +250,7 @@ void main() {
       ]);
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     await tester.tap(find.byKey(const ValueKey('withdraw-manager-offer')));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['offer $device', 'withdraw']);
@@ -262,8 +267,7 @@ void main() {
       );
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     expect(find.text('Offer not sent'), findsOneWidget);
     expect(find.text("The offer wasn't confirmed."), findsOneWidget);
     await gateway.dispose();
@@ -275,8 +279,7 @@ void main() {
       ..steps.add(waiting);
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     expect(gateway.calls, ['offer $device', 'check']);
     expect(find.text('Waiting for $device'), findsOneWidget);
     expect(find.text('Offer not sent'), findsNothing);
@@ -295,9 +298,7 @@ void main() {
       'manager_offer_failed',
       "Couldn't check the offer. Check the connection and try again.",
     );
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pump();
-    await tester.pump();
+    await saveAccess(tester, 'Manager');
     expect(gateway.calls, ['offer $device', 'check']);
     gateway.refuse = null;
     await tester.pump(const Duration(seconds: 5));
@@ -320,14 +321,7 @@ void main() {
     expect(gateway.calls, ['check']);
     await openDevice(tester);
     expect(offerRow, findsNothing);
-    expect(
-      tester
-          .widget<SwitchListTile>(
-            switchFor('Manage devices and account access'),
-          )
-          .onChanged,
-      isNotNull,
-    );
+    expect(sheet, findsOneWidget);
     await gateway.dispose();
   });
 
@@ -347,8 +341,7 @@ void main() {
       ]);
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     expect(gateway.calls, ['offer $device']);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
@@ -369,8 +362,7 @@ void main() {
       ]);
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Manage devices and account access'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'Manager');
     expect(gateway.calls, ['offer $device']);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -490,19 +482,17 @@ void main() {
     await launch(tester, gateway, 'account');
     await openDevice(tester, other);
     expect(offerRow, findsOneWidget);
-    expect(find.text('Waiting for the device to accept.'), findsOneWidget);
-    for (final label in [
-      'Control agents',
-      'Manage devices and account access',
-    ]) {
-      expect(tester.widget<SwitchListTile>(switchFor(label)).onChanged, isNull);
+    expect(find.text('Waiting for you to accept on it.'), findsOneWidget);
+    for (final access in ['Can control agents', 'Manager']) {
+      await saveAccess(tester, access);
+      expect(find.textContaining('Withdraw the offer or wait'), findsOneWidget);
     }
-    expect(
-      tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Remove device'))
-          .onPressed,
-      isNull,
-    );
+    await tester.tap(find.byKey(const ValueKey('remove-device')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Withdraw the offer or wait'), findsOneWidget);
+    expect(gateway.calls, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('sheet-cancel')));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(offerRow);
     await tester.pumpAndSettle();
     await tester.tap(offerRow);
@@ -547,9 +537,9 @@ void main() {
     final gateway = OfferGateway();
     await launch(tester, gateway, 'account');
     await openDevice(tester);
-    await tester.tap(switchFor('Control agents'));
-    await tester.pumpAndSettle();
+    await saveAccess(tester, 'View only');
     expect(gateway.calls, ['role control false']);
+    await tester.pumpAndSettle(const Duration(seconds: 3));
     final controller = controllerOf(tester);
     final state = controller.snapshot!;
     await controller.changeDeviceRole(

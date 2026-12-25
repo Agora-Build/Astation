@@ -465,6 +465,82 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertEqual(AstationR9Connection.failureKind(held), .error)
     }
 
+    /// A session op this build doesn't read is left out, and the channel stays open; anything else unreadable ends it.
+    @MainActor
+    func testASessionOpThisBuildDoesntReadLeavesTheChannelOpen() {
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
+            account: "account-a", device: "host-a", pairingSession: "pairing-a")
+        var failures: [String] = []
+        let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
+            welcomed: { _ in }, receive: { _ in XCTFail("An op this build doesn't read was passed on") },
+            failed: { message, _ in failures.append(message) }, refreshMembership: { _ in })
+        let json = #"{"type":"session","data":{"v":1,"op":"cred_changed","id":"22222222-2222-4222-8222-222222222222","#
+            + #""cred":{"state":"locked","cause":"start"}}}"#
+        channel.observe(.update(.family(family: "session", op: "cred_changed", json: json)))
+        XCTAssertEqual(failures, [])
+        XCTAssertFalse(channel.isClosed)
+        channel.observe(.update(.family(family: "terminal", op: nil, json: #"{"type":"terminal","data":{}}"#)))
+        XCTAssertEqual(failures, ["Atem sent an invalid r9 application message."])
+        XCTAssertTrue(channel.isClosed)
+    }
+
+    /// Only what the host itself says is its lock: one that can't be read is none, and the channel stays open.
+    @MainActor
+    func testTheHostsOwnReportOfItsLockIsKeptWhileItsChannelIsOpen() {
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
+            account: "account-a", device: "host-a", pairingSession: "pairing-a")
+        var changes = 0
+        let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
+            welcomed: { _ in }, receive: { _ in XCTFail("A lock report was passed on") },
+            failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in }, credChanged: { changes += 1 })
+        func report(_ cred: String) {
+            channel.observe(.update(.family(family: "session", op: "cred_changed",
+                json: #"{"type":"session","data":{"v":1,"op":"cred_changed","id":"22222222-2222-4222-8222-222222222222","cred":\#(cred)}}"#)))
+        }
+        report(#"{"state":"locked","since":1793264100000,"cause":"command","lock":3,"defaults":[]}"#)
+        XCTAssertEqual(channel.hostCred?.state, .locked)
+        XCTAssertEqual(channel.hostCred?.cause, .command)
+        XCTAssertEqual(channel.hostCred?.lock, 3)
+        report(#"{"state":"locked","since":1793264100000,"cause":"command","lock":3,"defaults":[]}"#)
+        XCTAssertEqual(changes, 1, "the same report changes nothing")
+        report(#"{"state":"asleep","since":1793264100001,"cause":"command","lock":3,"defaults":[]}"#)
+        XCTAssertNil(channel.hostCred)
+        XCTAssertEqual(changes, 2)
+        XCTAssertFalse(channel.isClosed)
+
+        report(#"{"state":"unlocked","since":1793264100002,"cause":"grant","by":"manager-a","lock":3,"defaults":[]}"#)
+        XCTAssertEqual(channel.hostCred?.by, "manager-a")
+        channel.disconnect()
+        XCTAssertNil(channel.hostCred, "a host without a channel says nothing")
+        XCTAssertEqual(changes, 4)
+    }
+
+    @MainActor
+    func testTheWelcomeCarriesTheHostsLock() async throws {
+        let f = try NativeChannelFixture()
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
+            account: "account-a", device: "host-a", pairingSession: "pairing-a")
+        for (cred, state) in [(#"{"state":"unlocked","since":1,"cause":"grant","by":"manager-a","lock":0,"defaults":[]}"#, RemoteHostCred.State.unlocked),
+                              (#"{"state":"locked"}"#, nil)] {
+            var changes = 0
+            let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
+                welcomed: { _ in }, receive: { _ in }, failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in },
+                credChanged: { changes += 1 }, generation: f.generation)
+            try channel.start(identity: ClientIdentity(kind: .native, deviceId: "manager-a", keyId: "manager-a", grantJson: nil),
+                log: f.log, signer: AstationChannelSigner(identity: f.identity, keyID: "manager-a", active: { true }, confirm: { true }))
+            channel.observe(.ready(WelcomeInfo(principal: "member:manager-a", clientKind: "native", permissions: ["view", "control"],
+                revision: 9, features: ["host.creds"], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
+                attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
+                authorizationMsLeft: 1_000, serverTime: 1_792_400_000_000, head: f.log.head(),
+                pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifierInventory(), displayName: nil,
+                json: #"{"type":"session","data":{"v":1,"op":"welcome","cred":\#(cred)}}"#)))
+            XCTAssertEqual(channel.hostCred?.state, state)
+            XCTAssertEqual(changes, state == nil ? 0 : 1)
+            XCTAssertFalse(channel.isClosed)
+            channel.disconnect()
+        }
+    }
+
     /// A channel that was open when the hold began: the host says why and closes, and nothing asks it again.
     @MainActor
     func testAHostHeldAtAChangeItsAtemDoesntKnowEndsItsChannelWithTheUpdateSentence() {

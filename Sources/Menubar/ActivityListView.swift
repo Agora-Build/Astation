@@ -1,4 +1,40 @@
+import Combine
 import SwiftUI
+
+/// How a project's Activity tab reads its hosts, and which of them it can reach.
+struct ActivitySource {
+    let reading: ActivityReading
+    let reached: Set<String>
+    let changes: AnyPublisher<(entry: ActivityEntry, host: String), Never>
+}
+
+/// A project's Activity tab. It reads on when one of the project's hosts connects, and takes what they push.
+struct ProjectActivityView: View {
+    @StateObject private var model: ActivityModel
+    private let source: ActivitySource
+    private let names: [String: String]
+    private let messaging: Bool
+
+    init(project: AccountProject, hosts: [ProjectHost], source: ActivitySource) {
+        _model = StateObject(wrappedValue: ActivityModel(project: project.id, hosts: project.hosts, reading: source.reading))
+        self.source = source
+        names = Dictionary(hosts.map { ("host:" + $0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        messaging = project.messaging
+    }
+
+    var body: some View {
+        ActivityListView(model: model, name: { Self.name($0, names: names) }, messaging: messaging)
+            .onReceive(source.changes) { model.take($0.entry, from: $0.host) }
+            .onChange(of: source.reached.intersection(model.hosts)) { _ in Task { await model.load() } }
+    }
+
+    /// A host's name. An item from one of the account's own devices is from the owner, in Astation.
+    static func name(_ principal: String, names: [String: String]) -> String {
+        if let name = names[principal] { return name }
+        if principal.hasPrefix("member:") { return "Astation" }
+        return principal.hasPrefix("host:") ? String(principal.dropFirst("host:".count)) : principal
+    }
+}
 
 /// A project's Activity: its messages and tasks, newest first, each with its status bar and the decisions that
 /// apply.
@@ -28,8 +64,14 @@ struct ActivityListView: View {
                                 .padding(.vertical, 8).padding(.horizontal, 4)
                         }
                     }
-                } else if model.read || model.unread {
-                    Text(model.unread ? ActivityModel.unread : messaging ? Self.none : Self.messagingOff)
+                } else if model.unread {
+                    VStack(spacing: 8) {
+                        Text(ActivityModel.unread).foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await model.load() } }.controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                } else if model.read {
+                    Text(messaging ? Self.none : Self.messagingOff)
                         .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 12)

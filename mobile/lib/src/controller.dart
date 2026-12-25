@@ -444,11 +444,13 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  static const notNow = 'Try again in a moment.';
+
   /// Names this phone; an empty [name] restores the phone's own. Answers
   /// the reason when the name was refused, for the rename dialog alone.
   Future<String?> renameDevice(String name) async {
     final state = snapshot;
-    if (!foreground || busy || state == null) return 'Try again in a moment.';
+    if (!foreground || busy || state == null) return notNow;
     try {
       await gateway.renameDevice(state.context, name);
       _accept(await gateway.readState());
@@ -585,7 +587,8 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.inviteDevice(state.context, owner));
   }
 
-  Future<void> changeDeviceRole(
+  /// Null once changed, else why not.
+  Future<String?> changeDeviceRole(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
     TrustedDeviceRole role,
@@ -594,9 +597,9 @@ class WorkspaceController extends ChangeNotifier {
     // Manager access is offered instead (ManagerOfferScreen); the device accepts.
     if (device.roles.contains(role.name) == allow ||
         (role == TrustedDeviceRole.manage && allow)) {
-      return;
+      return notNow;
     }
-    await _changeTrustedDevice(
+    return _changeTrustedDevice(
       reviewed,
       device,
       (context, account) =>
@@ -604,7 +607,8 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  Future<void> removeTrustedDevice(
+  /// Null once removed, else why not.
+  Future<String?> removeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
   ) => _changeTrustedDevice(
@@ -652,18 +656,17 @@ class WorkspaceController extends ChangeNotifier {
 
   /// Whether [device] can be offered manager access from [reviewed] now: the
   /// row is current, the device doesn't manage, and no offer is open.
-  bool canOfferManagerAccess(WorkspaceSnapshot reviewed, TrustedDevice device) {
-    final state = snapshot;
-    return !busy &&
-        !device.roles.contains(TrustedDeviceRole.manage.name) &&
-        _trustedDeviceCurrent(state, reviewed, device);
-  }
-
-  bool _trustedDeviceCurrent(
-    WorkspaceSnapshot? state,
+  bool canOfferManagerAccess(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
-  ) {
+  ) =>
+      !busy &&
+      !device.roles.contains(TrustedDeviceRole.manage.name) &&
+      trustedDeviceCurrent(reviewed, device);
+
+  /// Whether [device] is still what [reviewed] showed, and no offer is open.
+  bool trustedDeviceCurrent(WorkspaceSnapshot reviewed, TrustedDevice device) {
+    final state = snapshot;
     final account = reviewed.account?.id;
     return foreground &&
         account != null &&
@@ -688,22 +691,18 @@ class WorkspaceController extends ChangeNotifier {
         );
   }
 
-  Future<void> _changeTrustedDevice(
+  Future<String?> _changeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
     Future<void> Function(String, String) change,
   ) async {
-    final state = snapshot;
-    final account = reviewed.account?.id;
-    if (busy ||
-        account == null ||
-        !_trustedDeviceCurrent(state, reviewed, device)) {
-      return;
-    }
+    if (busy || !trustedDeviceCurrent(reviewed, device)) return notNow;
+    String? problem;
     await _perform(() async {
-      await change(state!.context, account);
+      await change(reviewed.context, reviewed.account!.id);
       _accept(await gateway.readState());
-    });
+    }, onFailure: (message) => problem = message);
+    return problem;
   }
 
   /// Switches to the open target's tab once signed in; a new context resets
@@ -2090,9 +2089,11 @@ class WorkspaceController extends ChangeNotifier {
     return generation == _generation ? result : null;
   }
 
+  /// A failure shows on the page as [error], unless [onFailure] takes it.
   Future<void> _perform(
     Future<void> Function() operation, {
     bool supersede = false,
+    void Function(String message)? onFailure,
   }) async {
     if ((busy && !supersede) || _disposed) return;
     final ticket = ++_operation;
@@ -2102,7 +2103,11 @@ class WorkspaceController extends ChangeNotifier {
     try {
       await operation();
     } catch (failure) {
-      if (!_disposed && ticket == _operation) error = _message(failure);
+      if (onFailure != null) {
+        onFailure(_message(failure));
+      } else if (!_disposed && ticket == _operation) {
+        error = _message(failure);
+      }
     } finally {
       if (!_disposed && ticket == _operation) {
         busy = false;

@@ -501,7 +501,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
 /// The kid whose encryption recovery key the owner last opened, per data account. After a rotation the saved key is
 /// out of date until it is shown again.
 enum EncryptionRecoveryShown {
-  private static func name(_ account: String) -> String { "encryptionRecoveryShownKid." + account }
+  private static func name(_ account: String) -> String { RemotePhoneFreshStart.shownRecoveryKidKey + account }
   static func kid(account: String) -> String? { UserDefaults.standard.string(forKey: name(account)) }
   static func record(kid: String, account: String) { UserDefaults.standard.set(kid, forKey: name(account)) }
 }

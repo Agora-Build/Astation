@@ -81,9 +81,11 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
     class KeyStoreUnavailable : Exception("This phone's key store is unavailable.")
     class StorageUncertain : Exception("This phone could not save its custody record.")
 
-    /** [bridged] names the handing manager when [copy] came in its handoff (sealed to it, not to this device). */
+    /** [bridged] names the handing manager when [copy] came in its handoff (sealed to it, not to this device).
+     * [lockCounter] is the highest of the host's lock statements this phone has seen. */
     private data class Host(val floor: CustodyFloor? = null, val copy: String? = null,
-        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList(), val bridged: String? = null)
+        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList(), val bridged: String? = null,
+        val lockCounter: ULong = 0uL)
 
     private var highWater = 0uL
     private var hosts = mapOf<String, Host>()
@@ -309,6 +311,16 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
 
     @Synchronized fun floor(host: String): CustodyFloor? = hosts[host]?.floor
 
+    // The host lock
+
+    @Synchronized fun lockCounter(host: String): ULong = hosts[host]?.lockCounter ?: 0uL
+
+    /** A lock statement of [host] that checked: its counter only rises, and is stored before the caller uses it. */
+    @Synchronized fun sawLock(host: String, counter: ULong) {
+        val saved = hosts[host] ?: Host()
+        if (counter > saved.lockCounter) save(changed = mapOf(host to saved.copy(lockCounter = counter)))
+    }
+
     private fun save(highWater: ULong = this.highWater, changed: Map<String, Host> = emptyMap()) {
         if (storageUncertain) throw StorageUncertain()
         val next = hosts + changed
@@ -328,6 +340,7 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
             .put("body_hash", it.bodyHash)) }
         host.copy?.let { row.put("copy", it) }
         host.bridged?.let { row.put("bridged", it) }
+        if (host.lockCounter > 0uL) row.put("lock_counter", host.lockCounter.toLong())
         row.put("releases", JSONArray(host.releases.map {
             JSONObject().put("host_trust_gen", it.hostTrustGen.toLong()).put("epoch", it.epoch.toLong()).put("storage_kid", it.storageKid)
                 .put("created_at", it.createdAt.toLong()).put("released_at", it.releasedAt.toLong())
@@ -348,7 +361,8 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         val alarmed = row.getJSONArray("alarmed").let { list -> (0 until list.length()).map(list::getString) }
         if (releases.size > MAXIMUM_RELEASES || alarmed.size > MAXIMUM_RELEASES) throw StorageUncertain()
         return Host(floor, row.optString("copy").takeIf { row.has("copy") }, releases, alarmed,
-            row.optString("bridged").takeIf { row.has("bridged") })
+            row.optString("bridged").takeIf { row.has("bridged") },
+            if (row.has("lock_counter")) row.getLong("lock_counter").toULong() else 0uL)
     }
 
     companion object {

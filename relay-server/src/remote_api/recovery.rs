@@ -67,6 +67,9 @@ pub(crate) mod host_link;
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;
 
+#[path = "removed_host.rs"]
+pub(crate) mod removed_host;
+
 #[path = "delegated_http.rs"]
 pub(crate) mod delegated_http;
 
@@ -158,6 +161,8 @@ impl Root {
 #[derive(Debug)]
 pub(crate) enum HostRouteError {
     Refused(Value),
+    /// Refused as well; what the removed host may still read on that link.
+    Removed(Value, removed_host::Removal),
     Suspended(Value),
     Unavailable,
 }
@@ -234,8 +239,6 @@ pub struct RecoveryStore {
     verifier_replicas: OnceLock<verifier_replicas::ReplicaRegistry>,
     pub(crate) signing_ceilings: OnceLock<crate::service_signing_ceilings::SigningCeilings>,
     delegated_changes: tokio::sync::watch::Sender<u64>,
-    /// How a host's lock statement is checked; tests set a fake.
-    host_lock_check: OnceLock<host_lock::Check>,
     #[cfg(test)]
     directories: std::sync::Mutex<HashMap<String, (String, crate::scopes::Directory)>>,
 }
@@ -576,6 +579,11 @@ impl RecoveryStore {
         if reply.0 != StatusCode::OK {
             return Err(if reply.0 == StatusCode::FORBIDDEN && reply.1.0["code"] == "service_suspended" {
                 HostRouteError::Suspended(reply.1.0)
+            } else if reply.0 == StatusCode::GONE {
+                match removed_host::Removal::from_json(&reply.1.0["entries"]) {
+                    Some(removal) => HostRouteError::Removed(reply.1.0["refusal"].clone(), removal),
+                    None => HostRouteError::Unavailable,
+                }
             } else if reply.0 == StatusCode::SERVICE_UNAVAILABLE {
                 HostRouteError::Unavailable
             } else {
@@ -878,7 +886,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })
@@ -902,7 +909,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })
@@ -963,7 +969,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })
@@ -1348,8 +1353,16 @@ fn apply(
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
         Operation::HostRoute { text, nonce, room, atem_id, connection, delegated_origin } => {
-            let route = verify_host_route_message(&log, text.as_bytes(), &nonce, &room, &atem_id)
-                .map_err(|refusal| (StatusCode::BAD_REQUEST, Json(RelayReply::refused(&refusal).to_json())))?;
+            let route = verify_host_route_message(&log, text.as_bytes(), &nonce, &room, &atem_id).map_err(|refusal| {
+                let refused = RelayReply::refused(&refusal).to_json();
+                // Only a Station that answers `membership_fetch` at all answers a removed host's.
+                let removal = (refusal == HostRouteRefusal::UnknownHost && delegated_origin.is_some())
+                    .then(|| removed_host::Removal::of(&log, &text, &nonce, &room, &atem_id)).flatten();
+                match removal {
+                    Some(removal) => (StatusCode::GONE, Json(json!({"refusal":refused,"entries":removal.to_json()}))),
+                    None => (StatusCode::BAD_REQUEST, Json(refused)),
+                }
+            })?;
             let delegated_feed = delegated_origin.as_deref()
                 .map(|origin| delegated::proved_feed(&mut root, origin, &log))
                 .transpose().map_err(|_| unavailable())?;

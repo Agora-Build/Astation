@@ -562,7 +562,7 @@ void main() {
       expect(_entry('t', from: 'host:wraith').route(_hosts), 'wraith → Genie');
       expect(
         _entry('t', from: 'member:mac-1').route(_hosts),
-        'member:mac-1 → Genie',
+        'Astation → Genie',
       );
       expect(_entry('t').fromHost, _truck);
       expect(_entry('t', from: 'member:mac-1').fromHost, isNull);

@@ -17,8 +17,7 @@ and long device labels wrap within the card instead of widening the window.
 The authentication panel reserves space for unavailable-Touch-ID guidance so
 the layout remains stable during evaluation.
 
-Unlike the [storage-key unlock prompt](atem-unlock-ui.md), verification must
-not start Touch ID automatically. An incidental biometric match before code
+Verification must not start Touch ID automatically. An incidental biometric match before code
 comparison must never approve a device.
 
 ## Lifecycle and Security

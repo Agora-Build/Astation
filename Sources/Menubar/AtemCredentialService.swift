@@ -141,24 +141,41 @@ final class AtemCredentialService {
         let relayURL: String
     }
 
-    static let keystoreService = "build.agora.astation.atem-credentials-v2"
+    /// The repos of the document `hash` names, of a project in the list. Throws when it can't be read.
+    typealias Repos = @MainActor (_ project: String, _ hash: String, MembershipLog) async throws -> [String]
+
+    /// The title over what says a change signed on this Mac was saved and its credentials change failed.
+    static let notUpdatedTitle = "Credentials Weren’t Fully Updated"
+
+    nonisolated static let keystoreService = "build.agora.astation.atem-credentials-v2"
 
     private let identity: AtemE2EIdentity
     private let managerID: String
     private let context: @MainActor () throws -> (Context, AstationRecoveryCoordinator)
     private let accessToken: @MainActor (String) -> @Sendable () async throws -> String
+    private let repos: Repos
+    private let storage: (String) -> RemoteCredentialKeystoreStorage
     private let authenticate: LocalCredentialActions.Authenticate
     private var cached: (context: Context, custodian: RemoteCredentialCustodian)?
     private var listWork: Task<Void, Never>?
+    /// The last entry signed on this Mac that the credentials didn't follow: its list, and its place there.
+    private var missed: (genesis: String, seq: UInt64)?
+    /// Handoffs waiting for this Mac's credential keys.
+    private var handing = 0
 
     init(identity: AtemE2EIdentity, managerID: String,
         context: @escaping @MainActor () throws -> (Context, AstationRecoveryCoordinator),
-        accessToken: @escaping @MainActor (String) -> @Sendable () async throws -> String,
+        accessToken: @escaping @MainActor (String) -> @Sendable () async throws -> String, repos: @escaping Repos,
+        storage: @escaping (_ account: String) -> RemoteCredentialKeystoreStorage = {
+            AtemCredentialKeychainItem(service: AtemCredentialService.keystoreService, account: $0)
+        },
         authenticate: @escaping LocalCredentialActions.Authenticate = LocalCredentialActions.deviceOwner) {
         self.identity = identity
         self.managerID = managerID
         self.context = context
         self.accessToken = accessToken
+        self.repos = repos
+        self.storage = storage
         self.authenticate = authenticate
     }
 
@@ -172,8 +189,9 @@ final class AtemCredentialService {
         let station = try RemoteCredentialHTTP(relayURL: context.relayURL, accessToken: accessToken(context.relayURL))
         let custodian = RemoteCredentialCustodian(account: context.account, genesis: context.genesis, signer: managerID,
             keyID: managerID, station: station,
-            storage: AtemCredentialKeychainItem(service: Self.keystoreService, account: context.account + "/" + context.genesis),
+            storage: storage(context.account + "/" + context.genesis),
             membership: { @MainActor [weak self] in
+                try await self?.listTurn()
                 guard let self, let current = try? self.context(), current.0 == context else {
                     throw AtemCredentialServiceError.unavailable("The account or Station changed. Try again.")
                 }
@@ -181,6 +199,12 @@ final class AtemCredentialService {
                 catch RemoteRecoveryError.requiresReview { throw AtemCredentialServiceError.notManager }
                 catch RemoteRecoveryError.enrollmentPending { throw AtemCredentialServiceError.notManager }
                 catch RemoteRecoveryError.notCommitted { throw AtemCredentialServiceError.noDeviceList }
+            },
+            listView: { @MainActor [weak self] log in
+                guard let self, let current = try? self.context(), current.0 == context else {
+                    throw AtemCredentialServiceError.unavailable("The account or Station changed. Try again.")
+                }
+                return try await Self.listView(log, repos: self.repos)
             },
             signing: AtemCredentialSigner(identity: identity, keyID: managerID, publicKey: publicKey, authenticate: authenticate),
             handedKeys: { @MainActor [weak self] log in
@@ -204,20 +228,71 @@ final class AtemCredentialService {
     func keysToHand(at log: MembershipLog) async -> RemoteCredentialKeySet? {
         guard let (context, custodian) = try? client(), context.account == log.accountId(),
               context.genesis == log.genesisHash() else { return nil }
+        handing += 1; defer { handing -= 1 }
         return await custodian.handing()?.keys
     }
 
+    /// Waits while another change holds the account lock the list is read under, as the account key's rotation does
+    /// after a revoke. Not while a manager handoff asks for the keys: it holds the lock until it has them.
+    private func listTurn() async throws {
+        let deadline = AstationRecoveryCoordinator.clock().monoMs + 30_000
+        while handing == 0, AstationRecoveryCoordinator.clock().monoMs < deadline, try context().1.isBusy {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// Who holds which key, by the device list: its hosts, and its projects with their hosts and the repos of their
+    /// documents.
+    static func listView(_ log: MembershipLog, repos: Repos) async throws -> CredListView {
+        var projects: [CredLiveProject] = []
+        for project in log.projects() {
+            var held: [String] = []
+            if let hash = project.reposHash { held = try await repos(project.id, hash, log) }
+            projects.append(CredLiveProject(projectId: project.id, hosts: project.hosts, repos: held))
+        }
+        return CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: projects)
+    }
+
+    /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac.
+    nonisolated static func signedHere(_ log: MembershipLog, manager: String) -> Bool {
+        guard let entry = log.entries().last, let body = try? signedObjectInfo(json: entry).bodyJcs,
+              let fields = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return false }
+        return fields["signer"] as? String == manager
+    }
+
     /// Gives the credentials client one device-list entry this Mac applied, in the order they were applied: a
-    /// host that left gets no further key, and a grant that is due is sent. It may ask the owner to confirm.
+    /// host that left gets no further key, and a grant that is due is sent. For an entry the owner confirmed on
+    /// this Mac it may ask them again. One signed on another device is applied with nobody asked: what needs the
+    /// owner is left out.
     func listEntryApplied(before: MembershipLog, after: MembershipLog) {
         guard let (context, custodian) = try? client(), context.account == after.accountId(),
               context.genesis == after.genesisHash() else { return }
+        follow(after) { try await custodian.listChanged(before: before, after: after, routineOnly: $0) }
+    }
+
+    /// Runs `change`, the credentials change of the entry `list` ends with, after the ones before it. `quiet`: nobody
+    /// is asked.
+    func follow(_ list: MembershipLog, change: @escaping @MainActor (_ quiet: Bool) async throws -> Void) {
+        let quiet = !Self.signedHere(list, manager: managerID)
+        let entry = (genesis: list.genesisHash(), seq: list.head().seq)
         let earlier = listWork
         listWork = Task { @MainActor in
             await earlier?.value
-            do { try await custodian.listChanged(before: before, after: after) }
-            catch { Log.warn("[Credentials] A device-list change wasn't applied to the credentials: \(error.localizedDescription)") }
+            do { try await change(quiet) } catch where quiet {
+                Log.info("[Credentials] A device-list change signed on another device wasn't applied to the credentials here: \(error.localizedDescription)")
+            } catch {
+                missed = entry
+                Log.warn("[Credentials] A device-list change wasn't applied to the credentials: \(error.localizedDescription)")
+            }
         }
+    }
+
+    /// Waits for the credentials changes of the entries applied so far, and says whether they followed each entry
+    /// signed on this Mac after `list`.
+    func followed(since list: MembershipLog) async -> Bool {
+        await listWork?.value
+        guard let missed, missed.genesis == list.genesisHash() else { return true }
+        return missed.seq <= list.head().seq
     }
 
     /// Gives the Station the certificates this Mac keeps that it lacks, as the Credentials and Connections pages ask

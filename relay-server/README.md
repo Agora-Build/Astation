@@ -139,6 +139,14 @@ authenticator. Astation sends a v2 challenge, verifies the Atem HMAC proof, and
 only then returns `authenticated`. The relay does not derive bindings from that
 traffic. See [`SECURITY.md`](SECURITY.md) for the security status.
 
+A host the device list doesn't name as current gets `host_route_refused` with
+`unknown_host`. When the shared core says the proof is a removed host's, its
+link stays open for 60 seconds and answers `membership_fetch` up to and
+including the entry that removed the host; every other frame is ignored. The
+link is no route: rooms, presence and the host's recorded network know nothing
+of it. It counts toward `RELAY_WS_MAX_PER_IP`. While the room's Astation is
+connected the relay sends a host no refusal, so there is no such link.
+
 ### Astation relay identity + session bindings
 Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
 "Extension: Astation proof-of-possession + durable pairing". All frames are
@@ -329,8 +337,8 @@ of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
 keeps its statement and takes no new one until its id is a current host again.
 The host reads the same `lock` member in `GET /api/cred/v1/device`.
 
-The statement is checked by the shared core's `verify_host_lock`. Until the SDK
-pin that brings it, every `PUT` is `503 lock_unavailable` and nothing is stored.
+The statement is checked by the shared core's `verify_host_lock`, with the
+counter Station holds for the host.
 
 The report answers `400 invalid_custody_request`, `403 custody_read_refused`,
 `404 host_not_found`, `409 host_not_connected` (no link now, or Station can't

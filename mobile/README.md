@@ -120,8 +120,8 @@ the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
 returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
 first host. You can also open pairing later from Chats or Agents.
-Later, use **Account → Devices and Security → Recovery → Show Recovery Kit** on the phone that created the list
-or restored it from that kit. Confirm with the phone's device authentication.
+Later, use **Account → Devices and Security → Recovery** and tap **Show** beside **Recovery Kit**, on the phone that
+created the list or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before
 showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
@@ -129,11 +129,11 @@ device receives the full current set.
 
 On a manager phone, **Account → Devices and Security → Encryption** shows where the account data key stands: on,
 rotating to a new key (with how many hosts are on it), rotation due, waiting
-for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show encryption recovery key** and confirm
+for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show** beside **Encryption recovery key** and confirm
 with your device credential to see the current `AEK1` key or save it to a file.
 The Mac can import this key to recover encrypted Atem data. After the key
 changes, Account shows **Save new key** beside Devices and Security until you show it again. The
-separate **Show Recovery Kit** action recovers the signed device list.
+separate **Recovery Kit** recovers the signed device list.
 
 The key changes on its own, with no prompt, after a manager removes a device or
 a host, or takes manager access away. A manager phone does this right after the
@@ -166,19 +166,20 @@ expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
-To change an enrolled native device's access, open **Account → Devices and Security** and tap
-the device. Match its ID to the one under **This Phone** on the other device. Turn
-**Control agents** on to let it send prompts and answer agent approvals, or off
-to return it to viewing agents. Confirm the change on the managing phone.
-Refresh Account on the other device to read its new permissions.
+To change an enrolled native device's access, open **Account → Devices and Security**,
+tap the device, choose **View only** or **Can control agents** and tap **Save
+access**. Confirm the change on the managing phone. Refresh Account on the other
+device to read its new permissions. The line under a device's name says whether it
+was online, or when it was last seen, when this phone last connected to Station.
 
-Turning **Manage devices and account access** on offers that device manager
-access. Confirm on the managing phone, then on the other device open **Account → Devices and Security**,
+Choosing **Manager** offers that device manager access. Confirm on the managing phone,
+then on the other device open **Account → Devices and Security**,
 tap **Accept manager access** and accept within five minutes. Keep the offer screen open
 until it says **Manager added**. Until the offer ends, the device's row says it's
 waiting to be accepted and this phone makes no other device-list change;
-**Withdraw offer** ends it. Turning the switch off
-removes manager access after you confirm.
+**Withdraw offer** ends it. Saving another choice for a manager
+removes manager access after you confirm. Each save is one signed change, so a
+manager goes to **Can control agents** first and then to **View only**.
 
 A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
@@ -364,7 +365,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`9a651cb443c578343dcaeb5c2d89978621945537`** on both platforms.
+- Atem SDK **`6b20a853ff72f68abf408fc467e2dcdde62d0944`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license

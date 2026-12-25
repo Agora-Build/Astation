@@ -33,6 +33,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
     private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
+    /// Opens the Agents window, for the Projects page.
+    var showAgents: (() -> Void)?
     private var portalUrlField = NSTextField()
     private var accountServerStatus = NSTextField(wrappingLabelWithString: "")
     private var stationUrlField: NSTextField!
@@ -148,7 +150,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.label = "Account"
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
-        let (connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages)
+        let (projects, connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
+            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?() })
+        tabs.addTabViewItem(projects)
         tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
@@ -1683,20 +1687,29 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     // MARK: - NSWindowDelegate
 
-    /// Settings › Connections and Settings › Credentials. Each has a way to the other.
-    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages)
-        -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
+    /// Settings › Projects, Connections and Credentials, on the same projects. Each has a way to the ones it names.
+    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages, projects: AccountProjects,
+        showAgents: @escaping () -> Void = {}) -> (projects: NSTabViewItem, connections: NSTabViewItem, credentials: NSTabViewItem) {
+        let projectsItem = NSTabViewItem(identifier: "projects")
         let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
+        projectsItem.label = "Projects"
         connections.label = "Connections"
         credentials.label = "Credentials"
         func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
+        projectsItem.viewController = MainActor.assumeIsolated {
+            // The Agents window opens on its hosts: it has no way to be opened on one of them.
+            NSHostingController(rootView: ProjectsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showAgents: { _ in showAgents() }, showConnections: show(connections)))
+        }
         connections.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, showCredentials: show(credentials)))
+            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showCredentials: show(credentials)))
         }
         credentials.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, showConnections: show(connections)))
+            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showConnections: show(connections)))
         }
-        return (connections, credentials)
+        return (projectsItem, connections, credentials)
     }
 
     static func audioTabItems(recording: AudioRecordingViewController, transcription: TranscriptionViewController) -> [NSTabViewItem] {
@@ -1779,6 +1792,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         switch pane {
         case "general": return "gearshape"
         case "account": return "person.crop.circle"
+        case "projects": return "folder"
         case "connections": return "powerplug"
         case "integrations": return "point.3.connected.trianglepath.dotted"
         case "about": return "info.circle"

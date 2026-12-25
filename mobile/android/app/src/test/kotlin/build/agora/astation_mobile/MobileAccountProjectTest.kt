@@ -218,10 +218,6 @@ class MobileAccountProjectTest {
             "offer_pending" to MobileManagerOfferMade.PENDING,
             "enrollment_unavailable" to "This Station has not enabled host messaging enrollment.",
             "unconfirmed_hosts" to "Check that every paired host is online and supports this change.",
-            "process_unanswered" to "Open the reviewed device processes and retry the change.",
-            "process_conflict" to "A different process answered. Review this member's reported conflicts.",
-            "station_sign_in_required" to "Open Account, review Station servers and sign in to each listed Station.",
-            "service_custody_expired" to "An expired service needs its ownership confirmed by the Portal.",
             "missing_key" to "The change wasn’t saved. Try again.",
         )) assertEquals(reason, "projects_unavailable" to sentence, saving(MobileDeviceIdentityFailure(reason)))
         for ((reason, sentence) in mapOf(
@@ -231,6 +227,12 @@ class MobileAccountProjectTest {
             "refused" to "The Station didn’t save the project’s repos. Try again.",
             "invalid_response" to "The Station didn’t save the project’s repos. Try again.",
         )) assertEquals(reason, "projects_unavailable" to sentence, saving(MobileProjectReposFailure(reason)))
+        // The device check's sentence, with the name the app shows for what holds the save.
+        val blocked = MobileDeviceCheckBlocked(MobileDeviceCheckBlocked.Reason.HOST_SILENT, mac)
+        assertEquals("projects_unavailable" to "Studio hasn’t confirmed it can read this change. Start Atem on it, or remove it from the account.",
+            MobileProjectsPage.failure(blocked, saving = true) { it.sentence("Studio") })
+        assertEquals("projects_unavailable" to "The Station didn’t answer. Try again.",
+            saving(MobileDeviceCheckBlocked(MobileDeviceCheckBlocked.Reason.STATION)))
         assertEquals("projects_unavailable" to "The change wasn’t saved. Try again.", saving(IllegalArgumentException()))
         assertEquals("projects_unavailable" to "Projects didn’t load.",
             MobileProjectsPage.failure(IllegalArgumentException(), saving = false))

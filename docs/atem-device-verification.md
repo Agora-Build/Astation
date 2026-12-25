@@ -111,19 +111,20 @@ push arrives. The request is then fetched with
 hosts it has a channel to; a hint for another host waits until one opens.
 A host advertises this with `host.unlock`.
 
-Each `unlock_id` gets its own window, and several can be open at once; they
-are shown one at a time. The window shows the host, the request time, when
-the key was made, the last release by this Mac and the boot ID. **Approve**,
-then Touch ID or **Use Mac Password...**, is the owner's fresh confirmation for
-this exact grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
-than 7 days also needs **Release Old Key** after the warning text. The grant
-goes out only after the release is logged. **Deny** answers `owner_denied`.
-**Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
-host from the account (`remove_host`) after its own confirmation; the removal
-is the revocation, since other custodians release only to listed hosts.
-**Revoke Host from Account…**, on a host's page in the Agents window, publishes
-the same removal for a host the owner picks, at the generation the committed
-list holds. Host
+Each `unlock_id` is one request, and several can be open at once. A new one
+brings up the Agents window with its sheet, one at a time; closing the sheet
+leaves the request open, and **Review Request…** on the host's page shows it
+again. **Approve with Touch ID** (or the Mac password) is the owner's fresh
+confirmation for this exact grant (`atem-unlock-grant-v2`, signed only with its
+`body_json`). A copy older than 7 days also needs **Release Old Key** after the
+warning text. If the host was locked by hand, the same confirmation signs the
+lock statement that clears it, and the Station must store that before the grant
+is signed. The grant goes out only after the release is logged. **Deny** answers
+`owner_denied`, and the host stays locked.
+**Revoke Host from Account…**, in that sheet and on a host's page in the Agents
+window, removes the host from the account (`remove_host`) after its own
+confirmation, at the generation the committed list holds; the removal is the
+revocation, since other custodians release only to listed hosts. Host
 pins on this Mac follow the committed device list rather than any one removal:
 after each committed list and account operation, and when Astation starts, a
 pin whose host the list no longer holds goes, whoever removed it and however
@@ -152,13 +153,14 @@ request's `unlock_id`. If a later copy shows that this Mac released an older
 key after a newer one was made, Astation warns to reset the host and rotate
 its key.
 
-Touch ID starts only after **Approve**, so touching the sensor as the window
-opens releases nothing. After Approve, **Use Mac Password...** opens macOS's
-authentication dialog instead, and the window explains unavailable Touch ID, so a closed lid with an external display
-or a remote desktop session still works. Switching methods cancels the
-previous attempt; stale replies, a dismissed window or an unlock that ended
-elsewhere cannot approve. See [the unlock UI design](../designs/atem-unlock-ui.md)
-for the embedded-authentication invariants.
+A host says itself whether it is locked (`cred` in its channel's welcome, then
+`cred_changed`); its page shows only that. **Lock Host…**, **End Now** and
+turning **Unlock Automatically** off sign the host's lock statement
+(`atem-host-lock-v1`) with no confirmation, and turning it on asks Touch ID.
+Each statement goes to the Station, then to the host over an open channel; a
+host without one reads it when it is back. Astation also locks a host by itself
+when the Station says a second copy of it is connected, and after an
+`atem cred lock` in a terminal. An approved pairing clears a lock its host had.
 
 When this Mac hands manager access to another device, the handoff also
 carries this Mac's copy of each host and the key it opened (the bridge), so

@@ -43,6 +43,11 @@ internal class MobileKeyController(private val env: Environment, private val wor
         fun writeBook(scope: MobileCustody.Scope, book: MobileKeyBook)
         /** Runs [block] with this phone's routine signer (Android opens its identity per operation). */
         suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T): T
+        /**
+         * Before this phone signs the `on` of [kid], the current key: every live project's repos document stored again
+         * under it (projects.md, section 3). Throws when one isn't.
+         */
+        suspend fun resealProjects(scope: MobileCustody.Scope, kid: String)
         fun station(scope: MobileCustody.Scope): MobileKeyStation
         /** Opens the sealed part of a hint (this phone's `enc` key), under [encKeyId]; usable only inside [withHintKeys]. */
         suspend fun hintKeys(scope: MobileCustody.Scope): AppKeyProvider
@@ -356,7 +361,13 @@ internal class MobileKeyController(private val env: Environment, private val wor
             }
             val answer = entry.exchange.next(custodian.answer(info, host, head))
             if (answer !is MobileKeyCustodian.Answer.Put) return
-            val put = env.withSigner(session.scope) { signer -> custodian.put(answer, info, log, signer) } ?: return
+            val plan = answer.state
+            // An `on` whose repos aren't sealed again yet waits: the grants go alone, and the host is asked again later.
+            val early = plan is MobileKeyCustodian.StatePlan.Sign && plan.mode == KeyModeKind.ON && !resealed(plan.kid, session)
+            if (early) entry.retryAt = env.wall() + RETRY_DELAY
+            if (!live(session, host, entry)) return
+            val given = if (early) answer.copy(state = null) else answer
+            val put = env.withSigner(session.scope) { signer -> custodian.put(given, info, log, signer) } ?: return
             if (!live(session, host, entry)) return
             val known = put.known
             if (put.signed && known != null) {
@@ -461,6 +472,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
                 ?: if (current in book.on) null else book.own(KeyModeKind.ENABLING, current, device)
             if (state == null && book.committed == current && current !in book.on) {
                 val mode = if (listed.size == 1) KeyModeKind.ON else KeyModeKind.ENABLING
+                if (mode == KeyModeKind.ON && !resealed(current, session)) return
                 val made = env.withSigner(session.scope) { signer -> keyStateRequest(log, device, mode, current).use(signer::sign) }
                 if (made !is KeySigned.State || this.session !== session) return
                 val known = MobileKeyCustodian.KnownState.read(made.state)
@@ -478,6 +490,11 @@ internal class MobileKeyController(private val env: Environment, private val wor
         catch (_: Exception) {}
         finally { session.announcing = false }
     }
+
+    /** Whether every live project's repos are sealed under [kid], the current key, so its `on` may be signed. */
+    private suspend fun resealed(kid: String, session: Session): Boolean =
+        try { env.resealProjects(session.scope, kid); true }
+        catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
 
     /** Stores this phone's [state] at the Station, recording it; null when the Station couldn't be reached. */
     private suspend fun store(state: MobileKeyCustodian.KnownState, session: Session): MobileKeyStateStore? = try {

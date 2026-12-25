@@ -53,9 +53,10 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
     }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [cred] hears each
+ * message of the host that may carry its lock's state. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
-    private val current: () -> Boolean, private val changed: () -> Unit) {
+    private val current: () -> Boolean, private val cred: (String) -> Unit, private val changed: () -> Unit) {
     var head: String? = null
         private set
     var notice: String? = "Connecting to host..."
@@ -95,7 +96,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun now() = SystemClock.elapsedRealtime()
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        sign: suspend (SignRequest) -> ByteArray) {
+        welcomed: (WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -103,10 +104,11 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         client.use {
             core = client
             try {
-                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, sign)
+                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, welcomed, sign)
                 require("view" in info.permissions)
                 authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
+                cred(info.json)
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
                 requestList()
@@ -181,6 +183,12 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 requireNotNull(socket).frame(requireNotNull(core).sendJson(json, now().toULong()))
             }
         } catch (_: Exception) { socket?.close() }
+    }
+
+    /** A `host_lock` message. A host this channel can't give it to reads the lock from the Station. */
+    fun sendHostLock(message: String) {
+        if (!online || welcome?.features?.contains("host.creds") != true) return
+        try { requireNotNull(socket).frame(requireNotNull(core).sendJson(message, now().toULong())) } catch (_: Exception) { socket?.close() }
     }
 
     fun checkLaunch(id: String): Map<String, Any> =
@@ -312,6 +320,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             }
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
+                event.family == "session" && event.op == "cred_changed" -> cred(event.json)
                 event.family == "session" && event.op == "host_work_result" -> {
                     if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
                         launchProfiles?.receive(event.json) == true) update = true

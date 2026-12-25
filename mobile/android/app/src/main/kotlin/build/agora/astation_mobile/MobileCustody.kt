@@ -2,6 +2,7 @@ package build.agora.astation_mobile
 
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,6 +47,8 @@ internal interface MobileUnlockChannel {
     /** The `unlock_get`'s operation id, or null when it wasn't sent. */
     fun sendUnlockGet(unlockId: String, hinted: UnlockPlain): String?
     fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean
+    /** A `host_lock` message, to a host that lists `host.creds`. */
+    fun sendHostLock(message: String): Boolean = false
     fun close()
 }
 
@@ -60,7 +63,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     data class Scope(val owner: String, val genesis: String, val device: String, val station: String)
 
     sealed class ChannelEvent {
-        class Ready(val name: String?, val features: List<String>) : ChannelEvent()
+        /** [welcome] is the whole message. */
+        class Ready(val name: String?, val features: List<String>, val welcome: String = "") : ChannelEvent()
         class Update(val op: String, val json: String) : ChannelEvent()
         /** An `error` answering the operation [re]. */
         class Refused(val re: String, val code: String? = null) : ChannelEvent()
@@ -115,6 +119,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         fun keyBook(scope: Scope): Store? = null
         /** Runs [block] with this phone's routine K rotation v2 signer. */
         suspend fun <T> withKeySigner(scope: Scope, block: (MobileKeySigner) -> T): T = throw MobileDeviceIdentityFailure("context_changed")
+        /** [MobileKeyController.Environment.resealProjects]. */
+        suspend fun resealProjects(scope: Scope, kid: String) { throw MobileDeviceIdentityFailure("context_changed") }
         fun keyStation(scope: Scope): MobileKeyStation =
             station(scope) as? MobileKeyStation ?: throw MobileDeviceIdentityFailure("context_changed")
         /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
@@ -124,6 +130,13 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
          * when the next poll may try again at once (it committed, or another was running).
          */
         suspend fun rotateKeys(): Boolean = false
+        /** Nothing about a host's lock is signed while the app isn't in front. */
+        fun inFront(): Boolean = true
+        /** The `auth_key` signature of a host lock statement ([MobileHostLocks.Environment.sign]). */
+        suspend fun signHostLock(scope: Scope, request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray =
+            throw MobileDeviceIdentityFailure("context_changed")
+        /** Sends a `host_lock` over the agent channel, when that is open to [host]. */
+        fun sendHostLock(host: String, message: String) {}
         /** A verified, opened hint of an agent's message to the people in Astation. */
         fun messageHinted(message: MobileAstationMessage) {}
         fun changed()
@@ -147,16 +160,20 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
 
     data class Notice(val id: String, val title: String, val text: String)
 
-    private class Entry(val request: Request, val decide: (MobileUnlockCustodian.Decision) -> Unit)
+    private class Entry(val request: Request, val decide: (MobileUnlockCustodian.Decision) -> Unit) {
+        /** True once its key was released, false when it ended without that. */
+        val released = CompletableDeferred<Boolean>()
+    }
 
     private class Waiting(val hinted: UnlockPlain, val expires: Long)
 
     private class Channel {
         var channel: MobileUnlockChannel? = null
         var ready = false
-        /** The host lists `host.unlock`, and `host.keys`. */
+        /** The host lists `host.unlock`, `host.keys` and `host.creds`. */
         var unlocks = false
         var keys = false
+        var creds = false
         var name: String? = null
         var job: Job? = null
         /** Unlocks already fetched on this channel, with their `unlock_get`'s id. */
@@ -172,6 +189,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val hints = MobileUnlockHints(scope.device, MobileCustodyKeys.ENC, keys)
         val messages = MobileAstationMessages(scope.device, MobileCustodyKeys.ENC, keys)
         lateinit var flow: MobileUnlockCustodian
+        lateinit var locks: MobileHostLocks
+        /** Hosts this phone sent a grant to that hasn't been reported, until when it may still be accepted. */
+        val granted = mutableMapOf<String, Long>()
+        /** The hosts the Station last saw a second copy of. */
+        var copies = emptySet<String>()
         /** Home links with an unlock on them, by link key. */
         val links = mutableMapOf<String, String>()
         val channels = mutableMapOf<String, Channel>()
@@ -364,23 +386,45 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val entry = queue.firstOrNull() ?: return
         val request = entry.request
         if (request.prompt.unlockId != unlockId || request.stage != Stage.REVIEW || request.authenticating) return
-        request.authenticating = true
+        try { approve(entry, "Release " + label(request.prompt.hostId, request.hostName) + "'s storage key.") }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { notify(MobileUnlockCustodian.Notice.Failed(request.prompt.hostId, MobileHostLocks.UNCHANGED)) }
+    }
+
+    /** False when the owner declined, or the unlock ended first. */
+    private suspend fun approve(entry: Entry, reason: String): Boolean = authenticating(entry) {
+        if (!env.authenticate(reason) || entry !in queue) return@authenticating false
+        if (entry.request.prompt.staleKey != null) entry.request.stage = Stage.RELEASE_OLD_KEY else release(entry)
+        true
+    }
+
+    private suspend fun <T> authenticating(entry: Entry, block: suspend () -> T): T {
+        entry.request.authenticating = true
         env.changed()
-        val accepted = try { env.authenticate("Release " + label(request.prompt.hostId, request.hostName) + "'s storage key.") }
-            finally { request.authenticating = false }
-        if (entry !in queue) return
-        if (!accepted) { env.changed(); return }
-        if (request.prompt.staleKey != null) {
-            request.stage = Stage.RELEASE_OLD_KEY
-            env.changed()
-        } else finish(entry, MobileUnlockCustodian.Decision.Approve(request.prompt.confirmations))
+        try { return block() } finally {
+            entry.request.authenticating = false
+            if (entry in queue) env.changed()
+        }
     }
 
     /** The stale-key confirmation, after the fresh one. */
     fun releaseOldKey(unlockId: String) {
         val entry = queue.firstOrNull { it.request.prompt.unlockId == unlockId } ?: return
-        if (entry.request.stage != Stage.RELEASE_OLD_KEY) return
-        finish(entry, MobileUnlockCustodian.Decision.Approve(entry.request.prompt.confirmations))
+        if (entry.request.stage != Stage.RELEASE_OLD_KEY || entry.request.authenticating) return
+        work.launch {
+            try { authenticating(entry) { release(entry) } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { notify(MobileUnlockCustodian.Notice.Failed(entry.request.prompt.hostId, MobileHostLocks.UNCHANGED)) }
+        }
+    }
+
+    /** After the owner's confirmations. A lock that can't be cleared stops the release: the request waits for a new approval. */
+    private suspend fun release(entry: Entry) {
+        val session = session ?: return
+        entry.request.stage = Stage.REVIEW
+        session.locks.unlock(entry.request.prompt.hostId) {
+            if (entry in queue) finish(entry, MobileUnlockCustodian.Decision.Approve(entry.request.prompt.confirmations))
+        }
     }
 
     fun deny(unlockId: String, revoke: Boolean = false) {
@@ -391,6 +435,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private fun finish(entry: Entry, decision: MobileUnlockCustodian.Decision) {
         queue.remove(entry)
         env.changed()
+        entry.released.complete(decision is MobileUnlockCustodian.Decision.Approve)
         entry.decide(decision)
     }
 
@@ -399,8 +444,108 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         queue += entry
         env.changed()
         return {
+            entry.released.complete(false)
             if (queue.remove(entry)) env.changed()
         }
+    }
+
+    // A host's lock, on its page
+
+    /** What the page shows, as Dart's `HostLock.fromJson` reads it. */
+    suspend fun hostLock(host: String): Map<String, Any> {
+        val session = current() ?: throw MobileDeviceIdentityFailure("context_changed")
+        val newest = session.locks.newest(host)
+        val page = mutableMapOf<String, Any>()
+        session.locks.cred(host)?.let { cred ->
+            page["state"] = mapOf("state" to cred.state, "since" to cred.since, "cause" to cred.cause,
+                "sessions" to cred.sessions.map { mapOf("id" to it, "name" to "An agent") })
+        }
+        if (newest.signed != null) page["automatic"] = newest.auto
+        entry(host)?.request?.prompt?.let { prompt ->
+            // The request doesn't say who asks yet, so nothing else about it could be checked.
+            page["request"] = mapOf("id" to prompt.unlockId, "by" to "auto", "change" to when {
+                prompt.staleKey != null -> "oldKey"
+                host in session.copies -> "copy"
+                else -> "unchecked"
+            })
+        }
+        return page
+    }
+
+    /** An offline host locks when it is back. */
+    suspend fun lockHost(host: String) = locks().lock(host)
+
+    /** [confirm] is the owner's fresh confirmation, asked only to switch it on. */
+    suspend fun setAutomaticUnlock(host: String, on: Boolean, confirm: suspend () -> Boolean) = locks().setAutomatic(host, on, confirm)
+
+    /** Approves the host's open request with the page's [reason]. A copy older than W then asks for Release Old Key in its
+     * prompt, which only the first in line shows. */
+    suspend fun unlockHost(host: String, reason: String) {
+        val entry = entry(host) ?: throw MobileHostLocks.unsupported()
+        if (entry.request.authenticating) throw MobileDeviceIdentityFailure("busy")
+        queue.remove(entry)
+        queue.add(0, entry)
+        if (entry.request.stage == Stage.REVIEW && !approve(entry, reason)) throw MobileDeviceIdentityFailure("confirmation_required")
+        if (!entry.released.await()) throw MobileHostLocks.ended()
+    }
+
+    fun denyHostUnlock(host: String, unlockId: String) {
+        if (queue.none { it.request.prompt.hostId == host && it.request.prompt.unlockId == unlockId }) throw MobileHostLocks.ended()
+        deny(unlockId)
+    }
+
+    private suspend fun locks() = (current() ?: throw MobileDeviceIdentityFailure("context_changed")).locks
+
+    private fun entry(host: String) = queue.firstOrNull { it.request.prompt.hostId == host }
+
+    /** A welcome or `cred_changed` of [host] on the app's agent channel. */
+    suspend fun credReported(host: String, message: String) { current()?.let { credReported(host, message, it) } }
+
+    private fun credReported(host: String, message: String, session: Session) {
+        val cred = session.locks.heard(host, message) ?: return
+        // A grant over the home link has no answer of its own.
+        if (cred.open && cred.by == session.scope.device) accepted(host, session)
+        if (cred.cause != "command" || unlocking(host, session)) return
+        // Locked in a terminal: kept outside the host, unless a newer statement is on its way there or someone unlocks it.
+        lockByItself(host, session) { it.counter == cred.lock && !unlocking(host, session) }
+    }
+
+    /** An unlock of [host] is under way on this phone. */
+    private fun unlocking(host: String, session: Session) = entry(host) != null || session.flow.isOpen(host) ||
+        session.waiting[host]?.isEmpty() == false || (session.granted[host] ?: 0) > env.elapsed()
+
+    /** The hosts the Station sees a second copy of: each is locked until its owner unlocks it. */
+    suspend fun secondCopies(hosts: Set<String>) {
+        val session = current() ?: return
+        session.copies = hosts
+        for (host in hosts) lockByItself(host, session, "Another machine says it is this host.") { true }
+    }
+
+    private fun lockByItself(host: String, session: Session, why: String? = null, allowed: (MobileHostLocks.Newest) -> Boolean) {
+        work.launch {
+            // One that fails is tried again when the host or the Station next says the same.
+            val locked = try { session.locks.lockByItself(host) { this@MobileCustody.session === session && allowed(it) } }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+            // It doesn't say the host is locked: only the host's own report does.
+            if (locked && why != null && this@MobileCustody.session === session) post(label(host), why)
+        }
+    }
+
+    /** [host] opened its storage with this phone's grant: reported once, whichever way the phone hears it. */
+    private fun accepted(host: String, session: Session) {
+        if ((session.granted.remove(host) ?: return) > env.elapsed()) work.launch { session.locks.report(host) }
+    }
+
+    /** Under a pairing's approval, while the caller holds the identity that [sign] uses. */
+    suspend fun clearPairedLock(host: String, log: MembershipLog, sign: suspend (SignRequest, MembershipLog, Boolean) -> ByteArray) {
+        // The caller holds the identity: a session isn't opened here.
+        val session = session?.takeIf { env.scope() == it.scope && log.genesisHash() == it.scope.genesis } ?: return
+        session.locks.paired(host, log, sign)
+    }
+
+    /** The owner just paired [host], which leaves it unlocked: reported once its link is up. */
+    fun hostPaired(host: String) {
+        work.launch { current()?.locks?.report(host, MobileHostLocks.PAIRED_REPORTS) }
     }
 
     // Deny and Revoke
@@ -610,6 +755,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         when (event) {
             is ChannelEvent.Ready -> {
                 entry.name = event.name
+                entry.creds = "host.creds" in event.features
+                credReported(host, event.welcome, session)
                 entry.unlocks = unlockAllowed(event.features)
                 entry.keys = keysAllowed(event.features)
                 if (!entry.unlocks) session.waiting.remove(host)
@@ -638,6 +785,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                     if (result.outcome != UnlockOutcome.REFUSED) session.waiting[host]?.remove(result.unlockId)
                     closeIdleChannel(host, session)
                 }
+                "cred_changed" -> credReported(host, event.json, session)
                 "key_info", "key_put_result" -> {
                     val reply = try { MobileKeyCustodian.Reply.read(event.op, event.json) } catch (_: Exception) { null } ?: return
                     keyController.channelReply(host, reply)
@@ -715,6 +863,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                 if (env.scope() != scope) return@withLock null
                 val made = Session(scope, keys, custodian, env.station(scope))
                 made.flow = MobileUnlockCustodian(custodian, flowEnvironment(made), work)
+                made.locks = MobileHostLocks(scope, made.station, custodian, lockEnvironment(made))
                 session = made
                 offered = scope
                 takeBridge(made)
@@ -735,6 +884,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         override fun writeBook(scope: Scope, book: MobileKeyBook) =
             (env.keyBook(scope) ?: throw MobileDeviceIdentityFailure("context_changed")).write(book.json().toByteArray(Charsets.UTF_8))
         override suspend fun <T> withSigner(scope: Scope, block: (MobileKeySigner) -> T) = env.withKeySigner(scope, block)
+        override suspend fun resealProjects(scope: Scope, kid: String) = env.resealProjects(scope, kid)
         override fun station(scope: Scope) = env.keyStation(scope)
         override suspend fun hintKeys(scope: Scope): AppKeyProvider = env.keys(scope)
         override suspend fun <T> withHintKeys(keys: AppKeyProvider, block: () -> T) = env.withKeys(keys as MobileCustodyKeys, block)
@@ -753,6 +903,27 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         override fun reach(host: String) { session?.let { reachKeys(host, it) } }
         override fun settled(host: String) { session?.let { closeIdleChannel(host, it) } }
         override fun changed() = env.changed()
+        override fun wall() = env.wall()
+    }
+
+    private fun lockEnvironment(session: Session) = object : MobileHostLocks.Environment {
+        override suspend fun log() = env.log()
+        private fun front() { if (!env.inFront()) throw MobileDeviceIdentityFailure("context_changed") }
+        override suspend fun sign(request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray {
+            front()
+            return env.signHostLock(session.scope, request, log, confirmed)
+        }
+        override fun send(host: String, message: String) {
+            val entry = session.channels[host]?.takeIf { it.ready && it.creds }
+            if (entry?.channel?.sendHostLock(message) != true) env.sendHostLock(host, message)
+        }
+        override suspend fun reportUnlocked(host: String) {
+            val scope = session.scope
+            front()
+            MobileCustodyRead.unlocked(session.station, scope.genesis, host, scope.device) { input ->
+                env.withKeys(session.keys) { session.keys.signRead(input) }
+            }
+        }
         override fun wall() = env.wall()
     }
 
@@ -778,12 +949,16 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             if (this@MobileCustody.session !== session) ({}) else present(prompt, hostName(prompt.hostId), decide)
         override fun send(path: MobileUnlockCustodian.Path, unlockId: String, body: UnlockAnswerBody) {
             if (this@MobileCustody.session !== session) return
+            if (body is UnlockAnswerBody.Grant) session.flow.host(unlockId)?.let {
+                session.granted[it] = env.elapsed() + MobileUnlockCustodian.WINDOW_MS
+            }
             when (path) {
                 is MobileUnlockCustodian.Path.Link -> env.sendLink(path.id, unlockId, body)
                 is MobileUnlockCustodian.Path.Channel -> session.channels[path.host]?.channel?.sendUnlockAnswer(unlockId, body)
             }
         }
         override fun revoke(host: String, generation: ULong) = removeHost(host, generation, session.scope)
+        override fun accepted(host: String) = accepted(host, session)
         override fun notify(notice: MobileUnlockCustodian.Notice) {
             if (this@MobileCustody.session === session) this@MobileCustody.notify(notice)
         }
@@ -965,6 +1140,11 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
 
     override fun sendKeyPut(state: KeySignedState?, grants: List<KeyGrantWire>) =
         send { client.sendKeyPut(state, grants, elapsed().toULong()) }
+
+    override fun sendHostLock(message: String): Boolean {
+        if (closed || relay.ended) return false
+        return try { relay.frame(client.sendJson(message, elapsed().toULong())); true } catch (_: Exception) { false }
+    }
 
     private fun send(operation: () -> Outgoing): String? {
         if (closed || relay.ended) return null

@@ -19,7 +19,7 @@ void main() {
   }
 
   Future<void> rename(WidgetTester tester, String name) async {
-    await tester.tap(find.byTooltip('Rename this device'));
+    await tester.tap(find.text('Rename'));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('device-name-field')),

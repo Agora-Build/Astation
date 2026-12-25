@@ -47,6 +47,7 @@ import uniffi.atem_client_ffi.VerifierReportRequest
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.custodyReadLabel
 import uniffi.atem_client_ffi.hashFields
+import uniffi.atem_client_ffi.hostUnlockedLabel
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.RecoveryKitHandle
 import uniffi.atem_client_ffi.signedObjectInfo
@@ -88,6 +89,10 @@ internal class MobileDeviceIdentity private constructor(
     val encryptionPublicKey: ByteArray get() = encryptionPublic.copyOf()
 
     companion object {
+        /** Everything sealed per list: manager checkpoints, saved chats, credential keys, host certificates. */
+        const val PREFERENCES = "mobile.home-manager.v1"
+        const val RECEIPTS = "agent-receipts"
+
         fun open(context: Context, issuer: String, accountId: String, existingOnly: Boolean = false): MobileDeviceIdentity {
             val origin = URI(issuer)
             if (origin.scheme != "https" || origin.host.isNullOrEmpty() || origin.rawPath != "" || origin.rawQuery != null ||
@@ -309,17 +314,18 @@ internal class MobileDeviceIdentity private constructor(
         return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
     }
 
+    /** [deviceCheck] is the device check an entry that waits for it must pass again as it is signed. */
     @Synchronized
     fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
-        expected: String, evidence: MobileHostGrantEvidence? = null, beforeSign: () -> Unit): AppKeyProvider {
+        expected: String, deviceCheck: (() -> Unit)? = null, beforeSign: () -> Unit): AppKeyProvider {
         checkStorage()
         val member = requireNotNull(log.member(deviceId))
         require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
             member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
         val required = uniffi.atem_client_ffi.membershipRequiredVersion(expected)
-        require((required == null) == (evidence == null))
+        require((required == null) == (deviceCheck == null))
         return reviewedSigner(expected, review.purpose) {
-            evidence?.requireSupport(expected, log)
+            deviceCheck?.invoke()
             beforeSign()
         }
     }
@@ -368,7 +374,7 @@ internal class MobileDeviceIdentity private constructor(
         checkStorage()
         require(log.host(host)?.hostTrustGen == trust.toULong())
         val fields = listOf("astation-phone-prompts-v1", scope, deviceId, station, log.accountId(), log.genesisHash(), host, trust.toString())
-        return MobilePromptJournal.open(File(context.noBackupFilesDir, "agent-receipts"),
+        return MobilePromptJournal.open(File(context.noBackupFilesDir, RECEIPTS),
             hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
     }
 
@@ -401,7 +407,7 @@ internal class MobileDeviceIdentity private constructor(
     fun discardJoinRequest(station: String, request: String) {
         val state = requireNotNull(homeCheckpoint(station))
         require(state.has("join_invitation") && state.get("join_request") == request)
-        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val slot = homeSlot(station)
         if (!storage.edit().remove(slot).commit() || storage.contains(slot)) {
             uncertain = true
@@ -410,19 +416,9 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
-
-    @Synchronized
-    fun verifierOrigins(genesis: String, station: String, retain: Boolean = false): Set<String> {
-        require(MobileDeviceEnrollment.hash(genesis))
-        val slot = hashFields(listOf("astation-phone-verifier-origins-v1", scope, deviceId, genesis).map { it.toByteArray() })
-        val previous = checkpoint(slot, null)?.let { MobileDeviceEnrollment.strings(it.getJSONArray("origins")) }.orEmpty()
-        require(previous == previous.distinct().sorted())
-        val origins = (previous + station).toSortedSet()
-        require(origins.size <= 64 && origins.all(MobileOAuthConfig::validOrigin))
-        if (retain && station !in previous) checkpoint(slot, JSONObject().put("origins", JSONArray(origins.toList())))
-        return origins
-    }
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? =
+        // What the removed review pages saved: a read leaves it out, so the next save drops it.
+        checkpoint(homeSlot(station), next)?.apply { listOf("process_rosters", "process_report_history", "station_servers").forEach(::remove) }
 
     /**
      * Where this device keeps its credential keys for [genesis]'s account: sealed as the manager checkpoint is, in a
@@ -461,7 +457,7 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
         checkStorage()
-        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (next != null) {
             cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
@@ -499,11 +495,11 @@ internal class MobileDeviceIdentity private constructor(
     override fun custodyBridgeKey(station: String, host: String, copy: String): ByteArray? =
         homeCheckpoint(station)?.let { MobileCustodyBridgeKeys.key(it, host, copy) }
 
-    /** The routine signature of a custody read (`astation-custody-read-v1` inputs only). */
+    /** The routine signature of a custody read, or of the report that a host accepted an unlock (`astation-custody-read-v1`
+     * and `astation-host-unlocked-v1` inputs only). */
     @Synchronized
     override fun signCustodyRead(input: ByteArray): ByteArray {
-        val prefix = custodyReadPrefix
-        if (input.size > 4096 || input.size < prefix.size || !input.copyOf(prefix.size).contentEquals(prefix))
+        if (input.size > 4096 || listOf(custodyReadLabel(), hostUnlockedLabel()).none { labelled(input, it) })
             throw MobileDeviceIdentityFailure("invalid_input")
         checkStorage()
         return sign(input)
@@ -643,9 +639,20 @@ internal class MobileDeviceIdentity private constructor(
         return sign(request.input)
     }
 
-    private val custodyReadPrefix: ByteArray get() {
-        val label = custodyReadLabel().toByteArray(Charsets.UTF_8)
-        return java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
+    /** The next statement of a host's lock, as the shared core built it. [confirmed]: the owner just confirmed it; without
+     * that only one the core calls routine is signed. */
+    @Synchronized
+    fun signHostLock(request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray {
+        MobileCredentialSigner.validateHostLock(request, deviceId, confirmed)
+        checkStorage()
+        requireManager(log)
+        return sign(request.input)
+    }
+
+    private fun labelled(input: ByteArray, name: String): Boolean {
+        val label = name.toByteArray(Charsets.UTF_8)
+        val prefix = java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
+        return input.size >= prefix.size && input.copyOf(prefix.size).contentEquals(prefix)
     }
 
     @Synchronized

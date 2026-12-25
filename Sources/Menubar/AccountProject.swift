@@ -69,12 +69,12 @@ enum ProjectMemory: Equatable, CaseIterable {
     }
 }
 
-/// How a project is saved: each call is one signed device-list change, confirmed with one Touch ID that
-/// shows `reason`. A call the owner doesn't confirm throws `CancellationError`, and one whose project changed
+/// How a project is saved: each call is a signed device-list change, confirmed with Touch ID that shows
+/// `reason`. A call the owner doesn't confirm throws `CancellationError`, and one whose project changed
 /// since its `revision` throws `StaleRevision`.
 struct ProjectSaving {
-    /// `project_set`: a new project, or the live one with the same ID replaced. The hosts' missing
-    /// messaging keys go into the same change when messaging is on.
+    /// `project_set`: a new project, or the live one with the same ID replaced. When messaging is on, each
+    /// host's missing messaging key is signed before it, as an entry of its own with its own confirmation.
     var set: (_ project: AccountProject, _ reason: String) async throws -> Void
     /// `project_remove`. Memory and vaults to keep are moved to Global before it is signed.
     var remove: (_ project: AccountProject, _ memory: ProjectMemory, _ reason: String) async throws -> Void

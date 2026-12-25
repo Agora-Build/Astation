@@ -14,6 +14,16 @@ struct HostLockBadgeView: View {
     }
 }
 
+/// The host's badge, once something says whether it is locked.
+struct HostLockStatusView: View {
+    @ObservedObject var locks: HostLocks
+    let host: ProjectHost
+
+    var body: some View {
+        if let badge = locks.badge(host) { HostLockBadgeView(badge: badge) }
+    }
+}
+
 /// The bar above a locked host's agents. Nothing while the host is unlocked.
 struct HostLockBarView: View {
     @ObservedObject var locks: HostLocks
@@ -78,6 +88,20 @@ struct HostLockMenuItems: View {
                 set: { on in Task { await locks.setAutomatic(host, on) } }))
         }
         .disabled(locks.busy)
+    }
+}
+
+/// The Agents window's lock sheets: the ones its host pages open, and each unlock that waits for the owner in turn.
+struct HostLockWindow: ViewModifier {
+    let hubManager: AstationHubManager
+    @ObservedObject var locks: HostLocks
+    @State private var revoking: HostRevokePrompt.Host?
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(HostLockSheets(locks: locks, revoke: { revoking = .init(id: $0.id, name: $0.name) }))
+            .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
+            .onChange(of: locks.sheet == nil && !locks.busy) { _, free in if free { hubManager.reviewNextUnlock() } }
     }
 }
 

@@ -29,6 +29,10 @@ public final class RemoteKeyController {
         /// A hinted host with no ready channel: open one if that needs no owner prompt.
         public var reach: @MainActor (_ host: String) -> Void
         public var changed: @MainActor () -> Void
+        /// Seals every live project's repos document of the list again under the account key of that kid and stores it,
+        /// before this phone signs that key's first `on`. It throws when one can't be stored, and `on` isn't signed.
+        /// None: `on` is signed without it.
+        public var resealRepos: (@MainActor (Scope, MembershipLog, _ kid: String) async throws -> Void)?
         public var wall: () -> UInt64
 
         public init(scope: @escaping @MainActor () -> Scope?, log: @escaping @MainActor () throws -> MembershipLog,
@@ -41,10 +45,12 @@ public final class RemoteKeyController {
             send: @escaping @MainActor (String, RemoteAgentOperation) -> String?,
             ready: @escaping @MainActor () -> [String], reach: @escaping @MainActor (String) -> Void = { _ in },
             changed: @escaping @MainActor () -> Void = {},
+            resealRepos: (@MainActor (Scope, MembershipLog, _ kid: String) async throws -> Void)? = nil,
             wall: @escaping () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970 * 1000)) }) {
             self.scope = scope; self.log = log; self.keys = keys; self.readBook = readBook; self.writeBook = writeBook
             self.signer = signer; self.station = station; self.hintKeys = hintKeys; self.encKeyID = encKeyID
-            self.send = send; self.ready = ready; self.reach = reach; self.changed = changed; self.wall = wall
+            self.send = send; self.ready = ready; self.reach = reach; self.changed = changed
+            self.resealRepos = resealRepos; self.wall = wall
         }
     }
 
@@ -70,6 +76,8 @@ public final class RemoteKeyController {
         var announcing = false
         /// The Station's copies were read once this session.
         var synced = false
+        /// Kids the projects' repos were sealed again under. A list with that key makes no document under an older one.
+        var resealed: Set<String> = []
 
         init(scope: Scope, hints: RemoteKeyHints) { self.scope = scope; self.hints = hints }
     }
@@ -269,9 +277,8 @@ public final class RemoteKeyController {
     }
 
     private func received(_ info: KeyInfoMessage, host: String, session: Session) {
-        guard var entry = session.hosts[host], entry.get == info.re else { return }
-        entry.get = nil
-        session.hosts[host] = entry
+        guard session.hosts[host]?.get == info.re else { return }
+        session.hosts[host]?.get = nil
         do {
             let log = try env.log()
             var book = try self.book(session)
@@ -293,21 +300,62 @@ public final class RemoteKeyController {
                 try env.writeBook(session.scope, book)
                 env.changed()
             }
-            let answer = entry.exchange.next(custodian.answer(info, host: host, head: head))
-            session.hosts[host] = entry
-            guard case .put = answer else { return }
-            guard let put = try custodian.put(answer, info: info, log: log, signer: env.signer(session.scope)) else { return }
-            if put.signed, let known = put.known {
-                book.keep(known, listed: keyListedKids(log: log))
-                try env.writeBook(session.scope, book)
-            }
-            if let known = put.known, known.signer == session.scope.device, !book.stored.contains(known.stateHash) {
-                session.hosts[host]?.storing = true
-                Task { [weak self] in await self?.storeThenPut(put, known: known, host: host, session: session) }
-            } else {
-                send(put, host: host, session: session)
-            }
+            try answer(info, host: host, session: session)
         } catch {
+            session.hosts[host]?.retryAt = env.wall() + Self.retryDelay
+        }
+    }
+
+    /// Puts to `host` what its `key_info` calls for. Before this phone signs the `on` of a new key, the projects' repos
+    /// are sealed again under it. While that fails (`on` false) the grants go alone.
+    private func answer(_ info: KeyInfoMessage, host: String, session: Session, on: Bool = true) throws {
+        let log = try env.log()
+        var book = try self.book(session)
+        let custodian = try custodian(session, book: book)
+        var answer = custodian.answer(info, host: host, head: custodian.head(log, host: host))
+        if case .put(.sign(.on, let kid)?, let grants) = answer, needsReseal(kid, book: book, session: session) {
+            if on {
+                session.hosts[host]?.storing = true
+                Task { [weak self] in await self?.resealThenAnswer(info, kid: kid, log: log, host: host, session: session) }
+                return
+            }
+            answer = grants.isEmpty ? .nothing(.waiting) : .put(state: nil, grants: grants)
+        }
+        guard var entry = session.hosts[host] else { return }
+        answer = entry.exchange.next(answer)
+        session.hosts[host] = entry
+        guard case .put = answer else { return }
+        guard let put = try custodian.put(answer, info: info, log: log, signer: env.signer(session.scope)) else { return }
+        if put.signed, let known = put.known {
+            book.keep(known, listed: keyListedKids(log: log))
+            try env.writeBook(session.scope, book)
+        }
+        if let known = put.known, known.signer == session.scope.device, !book.stored.contains(known.stateHash) {
+            session.hosts[host]?.storing = true
+            Task { [weak self] in await self?.storeThenPut(put, known: known, host: host, session: session) }
+        } else {
+            send(put, host: host, session: session)
+        }
+    }
+
+    /// `kid` has no verified `on` yet and the projects' repos weren't sealed again under it this session.
+    private func needsReseal(_ kid: String, book: RemoteKeyBook, session: Session) -> Bool {
+        env.resealRepos != nil && !book.on.contains(kid) && !session.resealed.contains(kid)
+    }
+
+    private func reseal(_ kid: String, log: MembershipLog, session: Session) async -> Bool {
+        do { try await env.resealRepos?(session.scope, log, kid) } catch { return false }
+        session.resealed.insert(kid)
+        return true
+    }
+
+    private func resealThenAnswer(_ info: KeyInfoMessage, kid: String, log: MembershipLog, host: String,
+                                  session: Session) async {
+        let resealed = await reseal(kid, log: log, session: session)
+        session.hosts[host]?.storing = false
+        guard self.session === session else { return }
+        if !resealed { session.hosts[host]?.retryAt = env.wall() + Self.retryDelay }
+        do { try answer(info, host: host, session: session, on: resealed) } catch {
             session.hosts[host]?.retryAt = env.wall() + Self.retryDelay
         }
     }
@@ -375,6 +423,16 @@ public final class RemoteKeyController {
             ?? (book.on.contains(current) ? nil : book.own(.enabling, kid: current, device: device))
         if state == nil, book.committed == current, !book.on.contains(current) {
             let mode: KeyModeKind = listed.count == 1 ? .on : .enabling
+            if mode == .on, needsReseal(current, book: book, session: session) {
+                session.announcing = true
+                Task { [weak self] in
+                    guard let self else { return }
+                    let resealed = await self.reseal(current, log: log, session: session)
+                    session.announcing = false
+                    if resealed, self.session === session { self.announce(session) }
+                }
+                return
+            }
             do {
                 guard case .state(let signed) = try env.signer(session.scope).sign(keyStateRequest(log: log,
                     signer: device, mode: mode, kid: current)) else { return }

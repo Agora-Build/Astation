@@ -52,6 +52,8 @@ struct HostUnlockRequest: Equatable, Identifiable {
         case person
         /// A session that needs a credential.
         case session(HostLockSession)
+        /// The host, while Atem doesn't say who asks. Only what Astation knows by itself has changed.
+        case host(Change?)
     }
 
     /// The condition of an automatic unlock that failed.
@@ -103,13 +105,16 @@ struct HostUnlockRequest: Equatable, Identifiable {
         case .auto: return "Atem on this host, after a restart"
         case .person: return "Someone in a terminal on this host"
         case .session(let session): return session.name + (session.project.map { ", project \($0)" } ?? "")
+        case .host: return "Atem on this host"
         }
     }
 
     /// What the bar says of it.
     var asks: String {
-        if case .auto(let change) = by { return change.sentence }
-        return askedBy + " asks."
+        switch by {
+        case .auto(let change), .host(let change?): return change.sentence
+        case .person, .session, .host: return askedBy + " asks."
+        }
     }
 }
 
@@ -121,6 +126,8 @@ struct HostLock: Equatable {
     var statement: HostLockStatement?
     /// The unlock that waits for the owner.
     var request: HostUnlockRequest?
+    /// Station says another link claims to be this host.
+    var copied = false
 
     /// nil while nothing says. A host that asks to be unlocked is locked.
     var isLocked: Bool? {
@@ -134,7 +141,7 @@ struct HostLock: Equatable {
 
 /// How a host's lock is read and changed. Unlocking, and turning Unlock Automatically on, are confirmed with one
 /// Touch ID that shows `reason`, and one the owner doesn't confirm throws `CancellationError`. The rest need none: a
-/// manager signs `locked` set or `auto` clear with no confirmation.
+/// manager signs `locked` set, or `auto` clear, with no confirmation.
 struct HostLockStore {
     /// The host's own report, its newest lock statement and the unlock that waits for the owner.
     var read: (_ host: String) async throws -> HostLock
@@ -146,8 +153,8 @@ struct HostLockStore {
     var deny: (_ host: String, _ request: HostUnlockRequest) async throws -> Void
     /// End Now: the host stops serving the sessions it was unlocked for.
     var endSessions: (_ host: String) async throws -> Void
-    /// Unlock Automatically. Turning it on has the Touch ID's `reason`, and turning it off has none.
-    var setAutomatic: (_ host: String, _ on: Bool, _ reason: String?) async throws -> Void
+    /// Unlock Automatically. Turning it off asks Touch ID only over a statement of a manager since removed.
+    var setAutomatic: (_ host: String, _ on: Bool, _ reason: String) async throws -> Void
 }
 
 /// How the lock's times read: "at 21:12" today, else "on Dec 21".
@@ -234,6 +241,7 @@ enum HostLockPage {
         let why: String
         switch (denied, lock.state?.cause) {
         case (true, _): why = "You denied the request, so " + stays
+        case _ where lock.copied: why = HostUnlockRequest.Change.copy.text + ", so " + stays
         case (_, .manager?): why = "You locked it, so " + stays
         case (_, .command?): why = "It was locked with atem cred lock, so " + stays
         default: why = "It stays locked until you unlock it."
@@ -265,8 +273,10 @@ enum HostLockPage {
         "unlock \(host.name)" + (session.map { " for \($0.name)" } ?? "")
     }
 
-    /// What Touch ID shows for turning Unlock Automatically on.
-    static func automaticReason(_ host: ProjectHost) -> String { "unlock \(host.name) by itself after a restart" }
+    /// What Touch ID shows for Unlock Automatically.
+    static func automaticReason(_ host: ProjectHost, _ on: Bool) -> String {
+        "\(on ? "unlock" : "stop unlocking") \(host.name) by itself after a restart"
+    }
 
     static func didLock(_ host: ProjectHost) -> String {
         host.status == .offline ? "\(host.name) locks when it’s back online" : "\(host.name) locked"
@@ -313,13 +323,14 @@ struct HostUnlockReview: Equatable {
     var offersRevoke: Bool { session == nil }
 
     init(_ request: HostUnlockRequest, state: HostLockState?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) {
-        var why = request.why.map { "“\($0)”" }, changed = "Nothing", session: HostLockSession?
+        var why = request.why.map { "“\($0)”" }, changed: String? = "Nothing", session: HostLockSession?
         switch request.by {
         case .auto(let change):
             why = "To open its keys again"
             changed = change.text
         case .person: break
         case .session(let asking): session = asking
+        case .host(let change): changed = change?.text
         }
         title = "Unlock \(host.name)?"
         // A request with no reason has no Why, and Locked needs the host's report.
@@ -410,7 +421,7 @@ final class HostLocks: ObservableObject {
 
     func setAutomatic(_ host: ProjectHost, _ on: Bool) async {
         await change(host, HostLockPage.didSetAutomatic(host, on)) {
-            try await self.store.setAutomatic(host.id, on, on ? HostLockPage.automaticReason(host) : nil)
+            try await self.store.setAutomatic(host.id, on, HostLockPage.automaticReason(host, on))
         }
     }
 

@@ -81,14 +81,21 @@ internal class MobileHostPresence(private val read: suspend () -> Set<String>, p
         changed()
     }
 
+    /** [copies]: hosts the Station saw a second link claim to be, until the owner next unlocks them. */
+    data class Answer(val connected: Set<String>, val copies: Set<String>)
+
     companion object {
         const val POLL_MS = 15_000L
         const val ANSWER_MS = 60_000L
 
-        /** A 200 body: exactly `{"connected":[...]}`, sorted by UTF-8 bytes without duplicates. */
-        fun parse(body: JSONObject): Set<String> {
-            require(body.length() == 1 && body.has("connected"))
-            val rows = body.get("connected") as JSONArray
+        /** A 200 body: exactly `{"connected":[...],"copies":[...]}`, each sorted by UTF-8 bytes without duplicates. */
+        fun parse(body: JSONObject): Answer {
+            require(body.keys().asSequence().toSet() == setOf("connected", "copies"))
+            return Answer(hosts(body, "connected"), hosts(body, "copies"))
+        }
+
+        private fun hosts(body: JSONObject, name: String): Set<String> {
+            val rows = body.get(name) as JSONArray
             val hosts = (0 until rows.length()).map { rows.get(it) as String }
             require(hosts.all { it.toByteArray(Charsets.UTF_8).size in 1..128 })
             require(hosts.zipWithNext().all { (a, b) -> before(a, b) })

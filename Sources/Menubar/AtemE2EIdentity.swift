@@ -38,13 +38,14 @@ protocol AtemIdentityStorage {
 }
 
 struct AtemIdentityKeychainStorage: AtemIdentityStorage {
+    static let service = "build.agora.astation.atem-e2e-v1"
     let astationId: String
 
     private var query: [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "build.agora.astation.atem-e2e-v1",
+         kSecAttrService as String: Self.service,
          kSecAttrAccount as String: astationId,
          kSecUseDataProtectionKeychain as String: true,
          kSecUseAuthenticationContext as String: context]
@@ -419,6 +420,22 @@ final class AtemE2EIdentity {
         return try crypto.sign(request.input, material: record.material)
     }
 
+    /// A host lock statement the shared core built. `hostLock`, which gives access back, only when the caller has just
+    /// confirmed this change with the owner; `hostLockRoutine` asks nobody.
+    func signHostLock(_ request: SignRequest, keyID: String, expectedPublicKey: Data, confirmed: Bool) throws -> Data {
+        let fresh = request.purpose == .hostLock && request.freshConfirmation && confirmed
+        let routine = request.purpose == .hostLockRoutine && !request.freshConfirmation
+        guard fresh || routine, request.keyId == keyID, request.label == "atem-host-lock-v1", request.bodyJson == nil else {
+            throw AtemIdentityError.invalidState
+        }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try crypto.sign(request.input, material: record.material)
+    }
+
     /// K rotation v2's states and grants: routine, as `signChannel` is (owner decision: no Touch ID).
     func signKeyStatement(_ request: SignRequest, keyID: String, signer: String, expectedPublicKey: Data) throws -> Data {
         try RemoteKeySigner.validate(request, keyID: keyID, signer: signer)
@@ -471,14 +488,15 @@ final class AtemE2EIdentity {
         return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: record.material)
     }
 
-    static let custodyReadPrefix: Data = {
-        let label = Data(custodyReadLabel().utf8)
+    static let custodyCallPrefixes: [Data] = [custodyReadLabel(), hostUnlockedLabel()].map {
+        let label = Data($0.utf8)
         return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
-    }()
+    }
 
-    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    /// The routine signature of a custody read or of an unlock's report (`astation-custody-read-v1` and
+    /// `astation-host-unlocked-v1` inputs only).
     func signCustodyRead(_ input: Data, expectedPublicKey: Data) throws -> Data {
-        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw AtemIdentityError.invalidState }
+        guard input.count <= 4096, Self.custodyCallPrefixes.contains(where: input.starts(with:)) else { throw AtemIdentityError.invalidState }
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }

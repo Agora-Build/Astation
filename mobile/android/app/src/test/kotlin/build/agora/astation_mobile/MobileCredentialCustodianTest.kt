@@ -833,6 +833,33 @@ class MobileCredentialCustodianTest {
         assertEquals(value("global"), custodian.content(global, "TOKEN"))
     }
 
+    @Test fun anEntryTheCredentialsCannotFollowIsRefused() = run {
+        val station = certified()
+        val held = CredentialMemoryStorage()
+        custodian(station, held).save("TOKEN", "one")
+        val directory = station.directory
+        val view = CredListView(listOf("dev-1"), emptyList())
+        core.calls = CredKeyChanges(true, listOf(global), emptyList())
+
+        // This phone's keys are lost, and nobody can hand them over.
+        assertEquals("mgr-1", failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { custodian(station).listChanged(view, view) }.signer)
+        // Another manager can.
+        core.members["mgr-2"] = CredentialStandIn.member("mgr-2")
+        failure(MobileCredentialFailure.WAITING_FOR_KEYS) { custodian(station).listChanged(view, view) }
+
+        // Who holds which key can't be told: no key is made on a guess.
+        val unread = custodian(station, held, view = { throw MobileProjectReposFailure("unavailable") })
+        assertEquals("unavailable", assertThrows(MobileProjectReposFailure::class.java) { runBlocking { unread.listChanged(log, log) } }.reason)
+        assertEquals(1, station.commitBodies.size)
+        assertSame(directory, station.directory)
+        // A page that only shows names and rows doesn't ask.
+        assertEquals(listOf(listOf("TOKEN")), references(unread.overview(holders = false)))
+
+        // Nothing is asked of the list while the account has no credentials.
+        val empty = custodian(CredentialMemoryStation(core), view = { throw AssertionError("asked") })
+        assertEquals(CredKeyChanges(false, emptyList(), emptyList()), empty.listChanged(log, log))
+    }
+
     // Scopes
 
     @Test fun aRepoScopeComesOnlyFromTheRepoKeyRule() {
@@ -845,9 +872,7 @@ class MobileCredentialCustodianTest {
         assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused("local:scratch"))
         assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused(" Local:scratch"))
         assertEquals(MobileCredentialFailure.INVALID_PROJECT, refused("not a remote"))
-        // A remote whose key keeps a user name or token gives no key to write in the list of names.
-        core.repoKeys["user:TOKEN@github.com/org/repo.git"] = "user:TOKEN@github.com/org/repo"
-        core.repoKeys["https://github.com/org/repo.git?token=TOKEN"] = "github.com/org/repo?token=TOKEN"
+        // A remote whose key would keep a user name or token gives no key to write in the list of names.
         for (remote in listOf("user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN")) {
             assertEquals(remote, MobileCredentialFailure.INVALID_PROJECT, refused(remote))
         }

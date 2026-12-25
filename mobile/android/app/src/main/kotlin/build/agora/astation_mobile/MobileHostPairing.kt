@@ -33,6 +33,7 @@ internal object MobilePairingCode {
 
 internal class MobileHostPairing(private val auth: MobileAccountAuth, private val owner: String,
     private val identity: MobileDeviceIdentity, private val manager: MobileHomeManager, private val keyItems: MobileKeyItems,
+    private val credentials: MobileCredentialFollow, private val clearLock: suspend (host: String) -> Unit,
     private val current: () -> Boolean) {
     private data class Introduction(val host: String, val attempt: String)
     private data class Request(val connection: String, val name: String)
@@ -177,15 +178,21 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 expected = "verifyReveal"
                 room.send(route(target.host, request.connection, attempt.keys()))
                 val review = attempt.Reveal(verification.receive())
-                val certificate = manager.completeHost(target.host, review, keyItems, current) { safety, grantsKey -> compare(request.name, target.host, safety, grantsKey) }
+                val certificate = manager.completeHost(target.host, review, keyItems, current, credentials) { safety, grantsKey ->
+                    compare(request.name, target.host, safety, grantsKey)
+                }
                 // The home relay takes the next receive.
                 reader.cancelAndJoin()
+                check()
+                // Before the certificate: a verified host reads its lock and would close again.
+                clearLock(target.host)
                 check()
                 room.send(route(target.host, request.connection, certificate))
                 verified = true
             }
             // The Station's copy, for the host's credentials. The host is verified with or without it.
             manager.uploadHostCertificate(target.host, current)
+            manager.followPairing(target.host, credentials, current)
             MobileHomeRelay.Peer(target.host, request.connection, session)
         } finally {
             reader.cancel()

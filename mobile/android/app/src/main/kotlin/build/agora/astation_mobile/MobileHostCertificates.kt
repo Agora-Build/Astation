@@ -30,7 +30,7 @@ internal class MobileHostCertificates(private val read: () -> JSONObject?, priva
     suspend fun offer(custodian: MobileCredentialCustodian) = quietly {
         val held = all()
         if (held.isEmpty()) return@quietly
-        for (host in custodian.overview().hosts) {
+        for (host in custodian.overview(holders = false).hosts) {
             if (host.state.devicePub != null || host.state == MobileCredentialHostState.Removed) continue
             val certificate = held[host.id] ?: continue
             quietly { custodian.uploadCertificate(host.id, certificate) }

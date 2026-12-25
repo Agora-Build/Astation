@@ -117,7 +117,9 @@ internal class MobileRecoveryKeyShown(private val read: (String) -> String?, pri
 
     fun stale(owner: String, current: String?): Boolean = MobileKeyRotation.recoveryKeyStale(read(name(owner)), current)
 
-    private fun name(owner: String) = "encryptionRecoveryShownKid.$owner"
+    private fun name(owner: String) = PREFIX + owner
+
+    companion object { const val PREFIX = "encryptionRecoveryShownKid." }
 }
 
 /**

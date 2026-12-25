@@ -699,9 +699,9 @@ waits for it: the Account screen says so, and every path tries again after a
 minute. A custody poll tries at once, then not again for a minute after an
 attempt that didn't rotate.
 
-After a rotation, the Account screen says the saved encryption recovery key is
-out of date until the owner opens **Show encryption recovery key** again and
-closes it with Done. A key never shown is never out of date. A Kit opening the
+After a rotation, Account and its Recovery tab say the saved encryption recovery
+key is out of date until the owner shows it again and closes it with Done. A key
+never shown is never out of date. A Kit opening the
 newest `k_backup` must find its current key under its own kid, even when a
 rotation left none of the phone's own keys listed.
 

@@ -74,8 +74,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeLink = UUID()
   /// Hosts the running home link has authenticated (`homeSettled`).
   private var homeHosts: Set<String> = []
-  /// Station's names for the account's devices, by device ID, from the last home link. Shown only.
-  private var deviceNames: [String: String] = [:]
+  /// Station's word on the account's devices, by device ID, from the last home link. Shown only.
+  private var stationDevices: [String: RemoteStationDevice] = [:]
   private var custody: RemotePhoneCustody?
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
   /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
@@ -98,8 +98,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var hostListShown = false
   private var presence: (login: MobileAccountLogin, owner: String, genesis: String, poller: RemoteHostPresence)?
 
+  /// False when an earlier list's state would not go: no list is then read or set up.
+  private var listEraBegun = false
   private var enrollmentAvailable: Bool {
-    developmentBuild && environment == "development" && accountLogin?.subject != nil
+    listEraBegun && developmentBuild && environment == "development" && accountLogin?.subject != nil
   }
 
   init(messenger: FlutterBinaryMessenger) {
@@ -112,6 +114,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     environment = "production"
     #endif
     super.init()
+    // Before anything reads what is stored of a device list. A locked phone can't tell what is there.
+    if UIApplication.shared.isProtectedDataAvailable, (try? RemotePhoneFreshStart.app().run()) != nil { listEraBegun = true }
+    else { notice = "Astation could not finish updating. Close it, then open it again." }
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -224,7 +229,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           canInvite = try device.canInviteDevice()
           trustedDevices = try device.trustedDevices()?.map {
             var row: [String: Any] = ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
-            row["name"] = deviceNames[$0.device]
+            let said = stationDevices[$0.device]
+            row["name"] = said?.name
+            row["online"] = said?.online
+            row["lastSeen"] = said?.lastSeen
             return row
           }
           recoveries = try device.recoveryRequests().map {
@@ -399,7 +407,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       suspendHome()
       homeApplicant = nil
       homeOwner = nil
-      deviceNames = [:]
+      stationDevices = [:]
       custodySigner = nil
       custody?.reset()
       contextID = UUID().uuidString
@@ -482,9 +490,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // A new home link challenges every host again.
           self?.homeHosts = []
           do {
-            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, deviceNames: { names in
-              guard current(), self?.deviceNames != names else { return }
-              self?.deviceNames = names
+            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, accountDevices: { devices in
+              guard current(), self?.stationDevices != devices else { return }
+              self?.stationDevices = devices
               self?.publish()
             }, hostAuthenticated: { [weak self] host in
               if current() { self?.homeHosts.insert(host) }
@@ -1527,7 +1535,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
     case "scopedItems", "saveScopedItem":
-      guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+      guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
@@ -1595,7 +1603,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
     case "accountConnections", "saveAccountConnections":
-      guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+      guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
@@ -1852,7 +1860,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func named(_ error: Error) -> Error {
     guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
     let hosts = HostNameCache()
-    return blocker.named { hosts.name(for: $0).map(HostDisplayName.isolated) ?? self.deviceNames[$0] }
+    return blocker.named { hosts.name(for: $0).map(HostDisplayName.isolated) ?? self.stationDevices[$0]?.name }
   }
 
   @discardableResult

@@ -24,12 +24,13 @@ Station keeps the newest statement of each host id of a list, as the bytes it wa
 **Store.** `PUT /logs/{genesis_hash}/hosts/{host_id}/lock`, body exactly
 `{"statement":"…","signature":"…"}`, a credential statement's form on the wire.
 
-Station checks it with the core's `verify_host_lock`, at its head of the list:
+Station checks it at its head of the list. Two checks are its own, and the rest is the core's
+`verify_host_lock(list, statement, signature, held_counter)`:
 
-- It is an `atem-host-lock-v1` statement of this list's account, and its `host_id` is the path's.
-- `host_id` is a current host.
-- The signer is a current manager with a P-256 `auth_key`, and the signature verifies. The core says
-  whether the signer is `current` or `former`, and Station takes only `current`.
+- Station: the statement's `host_id` is the path's, and it is a current host. The core asks neither.
+- It is an `atem-host-lock-v1` statement of this list's account.
+- The signer is a current manager with a P-256 `auth_key`, and the signature verifies. The core
+  refuses any other signer, and every signer while the list is frozen.
 - `counter` is one above the stored statement's, or 1 when there is none.
 
 `200 {"counter":<n>}`. The stored bytes sent again are `200` too, so a retry is safe.
@@ -37,7 +38,7 @@ Station checks it with the core's `verify_host_lock`, at its head of the list:
 | Status | `code` | When |
 |---|---|---|
 | 400 | `invalid_lock` | Malformed, or another account's or another host's statement |
-| 403 | `lock_refused` | The signer isn't a current P-256 manager, or the signature doesn't verify |
+| 403 | `lock_refused` | The signer isn't a current P-256 manager, the signature doesn't verify, or the list is frozen |
 | 404 | `host_not_found` | `host_id` isn't a current host |
 | 409 | `lock_conflict` | The counter isn't one above the stored one. The reply also carries `"lock"`, the stored statement, so the app signs the next one |
 | 503 | `lock_unavailable` | Storage unavailable. Retry |
@@ -65,8 +66,10 @@ that the host's Station link comes from. Station stores a keyed hash of it, not 
 
 **A second copy.** When a link proves to be a host while an earlier link of that host still
 answers Station's ping, Station marks the host. An ordinary reconnect doesn't mark it: the earlier
-link is gone or silent. The mark stays until Station stores a later lock statement of the host with
-`locked` clear, which a manager signs only under the owner's confirmation.
+link is gone or silent. The mark stays until Station stores a lock statement of the host that clears
+`locked` after one that set it, which a manager signs only under the owner's confirmation. A
+statement with `locked` clear after one with it clear can be routine (turning `auto` off), so it
+leaves the mark.
 
 **Read.** `GET /logs/{genesis_hash}/hosts/{host_id}/link`
 
@@ -154,9 +157,11 @@ except that it can hold back a newer lock statement from a custodian that hasn't
 
 Atem's answers of 2026-12-24 (Agora-Build/Atem #320):
 
-1. **The core's check** is `verify_host_lock(log, statement)`. It gives back `host_id`, `counter`,
-   `locked`, `auto`, `time` and the signer with its standing, `current` or `former`. Station
-   compares `host_id` with the path and the counter with the stored one itself.
+1. **The core's check** is `verify_host_lock(list, statement, signature, held_counter)`, as
+   published in `atem-client-sdk-6b20a853ff72`. It gives back `account`, `signer`, `host_id`,
+   `counter`, `locked`, `auto` and `time`, takes only a current manager as the signer, and checks
+   the counter itself. Station compares `host_id` with the path and checks that it is a current
+   host.
 2. **A statement whose signer was later removed** reads as "can't be checked" to a custodian.
    Automatic unlock asks a person, and that person's approval signs a new statement with the same
    flags and the next counter, under the same confirmation.

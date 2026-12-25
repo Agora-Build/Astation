@@ -173,7 +173,10 @@ class PreviewGateway implements AstationGateway {
       path = path.replaceAll(RegExp(r'^/+|/+$'), '');
       if (path.endsWith('.git')) path = path.substring(0, path.length - 4);
     }
-    return host.isEmpty || path.isEmpty ? null : '$host/$path';
+    final key = '$host/$path';
+    // A key never holds `@`, `:`, `?` or `#`.
+    final held = key.contains(RegExp('[@:?#]'));
+    return host.isEmpty || path.isEmpty || held ? null : key;
   }
 
   @override

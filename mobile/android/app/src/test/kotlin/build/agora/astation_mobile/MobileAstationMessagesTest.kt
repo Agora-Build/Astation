@@ -32,6 +32,10 @@ class MobileAstationMessagesTest {
             throw UnsupportedOperationException()
         override suspend fun unlockHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun keyHints(genesis: String, device: String) = throw UnsupportedOperationException()
+        override suspend fun hostLock(genesis: String, host: String) = throw UnsupportedOperationException()
+        override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned) = throw UnsupportedOperationException()
+        override suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) =
+            throw UnsupportedOperationException()
         override suspend fun messageHints(genesis: String, device: String): List<String> {
             asked += genesis to device
             failure?.let { throw it }

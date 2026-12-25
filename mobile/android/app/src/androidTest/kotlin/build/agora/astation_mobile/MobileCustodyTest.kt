@@ -20,8 +20,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.CustodyFloor
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.HostLockRequest
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.UnlockAnswerBody
 import uniffi.atem_client_ffi.UnlockConfirmation
@@ -34,6 +38,7 @@ import uniffi.atem_client_ffi.UnlockOutcome
 import uniffi.atem_client_ffi.UnlockPlain
 import uniffi.atem_client_ffi.UnlockVerdict
 import uniffi.atem_client_ffi.custodyParse
+import uniffi.atem_client_ffi.hostLockParse
 import uniffi.atem_client_ffi.signUnlockGrant
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 import uniffi.atem_client_ffi.unlockCheckGrant
@@ -64,6 +69,8 @@ class MobileCustodyTest {
     private var connectError: Exception? = null
     private val authentications = mutableListOf<String>()
     private var authenticates = true
+    private var front = true
+    private val hostLocks = mutableListOf<String>()
     private val revoked = mutableListOf<Pair<String, ULong>>()
     private val revokeErrors = ArrayDeque<Exception>()
     private var pending: Pair<String, ULong>? = null
@@ -105,6 +112,20 @@ class MobileCustodyTest {
             copyError?.let { throw it }
             reads += host
             return copies[host]
+        }
+        var lock: MobileCredentialSigned? = null
+        var lockError: Exception? = null
+        val reports = mutableListOf<String>()
+        override suspend fun hostLock(genesis: String, host: String) = lock
+        override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
+            lockError?.let { throw it }
+            val counter = hostLockParse(lock.statement).counter
+            if (counter != (this.lock?.let { hostLockParse(it.statement).counter } ?: 0uL) + 1uL) return MobileHostLockStore.Conflict(this.lock)
+            this.lock = lock
+            return MobileHostLockStore.Stored(counter)
+        }
+        override suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) {
+            reports += host
         }
         override suspend fun messageHints(genesis: String, device: String) = emptyList<String>()
         override suspend fun keyHints(genesis: String, device: String) = emptyList<String>()
@@ -185,6 +206,13 @@ class MobileCustodyTest {
             }
             override fun hostName(host: String) = names[host]
             override suspend fun authenticate(reason: String): Boolean { authentications += reason; return authenticates }
+            override fun inFront() = front
+            override suspend fun signHostLock(scope: MobileCustody.Scope, request: SignRequest, log: MembershipLog,
+                confirmed: Boolean): ByteArray {
+                MobileCredentialSigner.validateHostLock(request, scope.device, confirmed)
+                return keys.signRaw(request.input)
+            }
+            override fun sendHostLock(host: String, message: String) { hostLocks += message }
             override suspend fun revoke(host: String, generation: ULong): Boolean {
                 revoked += host to generation
                 // As the app: no scope, no removal.
@@ -515,6 +543,132 @@ class MobileCustodyTest {
         settle { linkSent.isNotEmpty() }
         assertTrue("a grant after both confirmations", linkSent.first().third is UnlockAnswerBody.Grant)
         assertTrue(custody.requests.isEmpty())
+    }
+
+    // The host lock, through the packaged core
+
+    @Test fun theCoresHostLockAnswersItsVectors() {
+        val vectors = context.assets.open("host-lock/credentials-host-lock-v1.json").bufferedReader().use { JSONObject(it.readText()) }
+        val list = context.assets.open("credentials-device-list-v1.json").bufferedReader().use { JSONObject(it.readText()) }
+        val clock = list.getJSONObject("now")
+        val log = MembershipLog.verify(list.getString("account_id"), list.getString("genesis_hash"), list.getJSONArray("entries").let { entries ->
+            (0 until entries.length()).map { CustodyVectors.json(entries.get(it)) }
+        }, HostClock(clock.getLong("wall_ms").toULong(), clock.getLong("mono_ms").toULong(), clock.getString("boot_id")))
+        fun signed(row: JSONObject) = CredSigned(CustodyVectors.hex(row.getString("statement")), CustodyVectors.hex(row.getString("signature")))
+        fun rows(name: String) = vectors.getJSONArray(name).let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
+            .filterNot { it.getBoolean("frozen") }
+        val core = MobileHostLocks.Core()
+        fun answer(row: JSONObject, work: () -> String) = assertEquals(row.getString("name"),
+            row.getJSONObject("expect").let { if (it.has("class")) it.getString("class") else it.optString("confirmation", "accepted") },
+            try { work() } catch (refused: AtemException.Credential) { refused.code })
+        for (row in rows("verify_for_custodian")) answer(row) {
+            core.verify(log, signed(row), row.getString("highest_seen").toULong())
+            "accepted"
+        }
+        for (row in rows("requests")) answer(row) {
+            val request = core.next(log, row.getString("signer"), row.getString("host_id"), row.getBoolean("locked"), row.getBoolean("auto"),
+                row.getString("time").toULong(), if (row.isNull("previous")) null else signed(row.getJSONObject("previous")))
+            MobileCredentialSigner.validateHostLock(request.signRequest(), row.getString("signer"), confirmed = true)
+            request.confirmation().name.lowercase()
+        }
+    }
+
+    private fun lock(locked: Boolean, auto: Boolean = true) {
+        val request = HostLockRequest(vectors.log(head, now), "dev-phone", "host-a", locked, auto, now.toULong(), station.lock?.cred, "dev-phone")
+        station.lock = MobileCredentialSigned(request.statementBytes(), request.finish(keys.signRaw(request.input())))
+    }
+
+    private fun HostLockRequest.input() = signRequest().input
+
+    private fun held() = hostLockParse(requireNotNull(station.lock).statement).let { Triple(it.counter.toInt(), it.locked, it.auto) }
+
+    private fun cred(state: String, cause: String, lock: Int, by: String? = null) = JSONObject().put("type", "session").put("data",
+        JSONObject().put("v", 1).put("op", "cred_changed").put("id", "c").put("cred", JSONObject().put("state", state).put("since", 1)
+            .put("cause", cause).put("by", by).put("lock", lock).put("defaults", JSONArray()))).toString()
+
+    @Test fun aLockIsClearedUnderTheSameConfirmationBeforeTheGrant() = runBlocking<Unit> {
+        lock(locked = true, auto = false)
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+
+        station.lockError = IOException("offline")
+        custody.approve(first)
+        assertTrue("nothing is granted over a lock that stays", linkSent.isEmpty())
+        assertEquals(MobileCustody.Stage.REVIEW, custody.requests.single().stage)
+        assertFalse(custody.requests.single().authenticating)
+        assertEquals("The lock wasn’t changed. Try again.", custody.notices.single().text)
+
+        station.lockError = null
+        custody.approve(first)
+        assertEquals("one confirmation each time", 2, authentications.size)
+        assertEquals(Triple(2, false, false), held())
+        settle { linkSent.size == 1 }
+        assertTrue(linkSent.single().third is UnlockAnswerBody.Grant)
+        assertTrue("reported only once the host says so", station.reports.isEmpty())
+        custody.credReported("host-a", cred("unlocked", "grant", 2, by = "dev-phone"))
+        settle { station.reports.isNotEmpty() }
+        custody.credReported("host-a", cred("unlocked", "grant", 2, by = "dev-phone"))
+        assertEquals(listOf("host-a"), station.reports)
+    }
+
+    @Test fun aLockFromATerminalIsKeptUnlessAnUnlockIsUnderWay() = runBlocking<Unit> {
+        lock(locked = false)
+        val custody = subject()
+        custody.credReported("host-a", cred("locked", "command", 0))
+        repeat(50) { yield() }
+        assertEquals("a newer statement is on its way to the host", Triple(1, false, true), held())
+
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        custody.credReported("host-a", cred("locked", "command", 1))
+        repeat(50) { yield() }
+        assertEquals(1, held().first)
+
+        custody.deny(first)
+        front = false
+        custody.credReported("host-a", cred("locked", "command", 1))
+        repeat(50) { yield() }
+        assertEquals("nothing is signed from the background", 1, held().first)
+        front = true
+        custody.credReported("host-a", cred("locked", "command", 1))
+        settle { held() == Triple(2, true, true) }
+        assertEquals("the host hears of it over the open channel", 1, hostLocks.size)
+        assertTrue(authentications.isEmpty())
+    }
+
+    @Test fun aSecondCopyLocksTheHostAndSaysWhy() = runBlocking<Unit> {
+        val custody = subject()
+        custody.secondCopies(setOf("host-a"))
+        settle { station.lock != null && custody.notices.isNotEmpty() }
+        assertEquals("Another machine says it is this host.", custody.notices.single().text)
+        custody.secondCopies(setOf("host-a"))
+        repeat(50) { yield() }
+        assertEquals("once", Triple(1, true, true), held())
+    }
+
+    @Test fun aHostsPageReadsItsLockAndAnswersItsOpenRequest() = runBlocking<Unit> {
+        val custody = subject()
+        assertEquals("nothing says anything yet", emptyMap<String, Any>(), custody.hostLock("host-a"))
+        assertEquals("Atem doesn’t support this yet.",
+            runCatching { custody.unlockHost("host-a", "Unlock Studio") }.exceptionOrNull()?.message)
+        custody.lockHost("host-a")
+        custody.credReported("host-a", cred("locked", "manager", 1, by = "dev-phone"))
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        val page = custody.hostLock("host-a")
+        assertEquals("locked", (page["state"] as Map<*, *>)["state"])
+        assertEquals(true, page["automatic"])
+        assertEquals(mapOf("id" to first, "by" to "auto", "change" to "unchecked"), page["request"])
+
+        assertEquals("This request has ended.", runCatching { custody.denyHostUnlock("host-a", second) }.exceptionOrNull()?.message)
+        custody.unlockHost("host-a", "Unlock Studio")
+        assertEquals(listOf("Unlock Studio"), authentications)
+        assertEquals(Triple(2, false, true), held())
+        settle { linkSent.size == 1 }
     }
 
     @Test fun aLostLinkClosesItsPromptsUnanswered() = runBlocking<Unit> {

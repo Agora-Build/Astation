@@ -390,8 +390,8 @@ name (the owner, 2026-12-23: "we want to use connections to bring more capabilit
   on that host only, with no approval from Astation. The closest one wins.
 - **Each has a description,** so agents can pick the right one. It comes from the backend when there is one, and
   **Edit Description…** changes it.
-- **Agora fills itself in.** Every project in Agora Console shows up in Astation by itself, hidden from Atem until you tick it. If you ticked the whole
-  connection, new projects are ticked too. Either way there's no access until you give it.
+- **Agora fills itself in.** Every project in Agora Console shows up in Astation by itself, hidden from Atem until you tick it.
+  Ticking the whole connection ticks what is in it then; a project added later waits for its own tick (the owner, 2026-12-25).
 - **Agora stays up to date by itself.** Astation always tries to get the latest certificate from Agora.Build, and saves a changed one for the same
   hosts with no Touch ID. Hosts sign tokens with the last one if Agora.Build is down (the owner, 2026-12-23).
 - **Locked or Unlocked is a status of each host,** beside its connection status, and Astation controls it automatically (the owner,

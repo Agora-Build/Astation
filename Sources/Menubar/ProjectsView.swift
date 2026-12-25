@@ -7,6 +7,8 @@ struct ProjectsPage: View {
     let projects: [AccountProject]
     /// Hosts whose messaging key is on the device list.
     let hostKeys: Set<String>
+    /// Why the projects can't be read.
+    var unread: String?
     let saving: ProjectSaving
     /// What the Connections page lists, for the Credentials tab.
     var connections: [AccountConnection] = []
@@ -27,7 +29,9 @@ struct ProjectsPage: View {
     }
 
     var body: some View {
-        ProjectsView(projects: projects, hosts: hosts, saving: saving, connections: connections, items: items,
+        ProjectsView(projects: projects, hosts: hosts, unread: unread, saving: saving, connections: connections, items: items,
+            activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
+                changes: hubManager.activityChanges.eraseToAnyPublisher()),
             showAgents: showAgents, showConnections: showConnections, revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
     }
@@ -80,11 +84,13 @@ struct ProjectsView: View {
     let projects: [AccountProject]
     /// Every paired host.
     let hosts: [ProjectHost]
+    var unread: String?
     /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
     var repoSeen: [String: [String]] = [:]
     let saving: ProjectSaving
     var connections: [AccountConnection] = []
     let items: ScopedItemStore
+    let activity: ActivitySource
     /// Opens the Agents window, at a host when one is given.
     var showAgents: (String?) -> Void = { _ in }
     var showConnections: () -> Void = {}
@@ -101,18 +107,21 @@ struct ProjectsView: View {
     @State private var sheet: Sheet?
     @State private var busy = false
     @State private var failure: String?
+    /// The change `failure` is about was saved, and its credentials change failed.
+    @State private var saved = false
     /// Every credential on the account, for what the sheets say of a project's own. nil while they can't be read.
     @State private var credentials: [ScopedItem]?
 
     private enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview", credentials = "Credentials", memory = "Memory", vault = "Vault"
+        case activity = "Activity"
 
         var id: Self { self }
 
-        /// What the tab lists. Overview has the hosts, messaging and repos.
+        /// What the tab lists by scope. Overview has the hosts, messaging and repos.
         var kind: ScopedItem.Kind? {
             switch self {
-            case .overview: return nil
+            case .overview, .activity: return nil
             case .credentials: return .credential
             case .memory: return .fact
             case .vault: return .vault
@@ -164,7 +173,8 @@ struct ProjectsView: View {
             do { credentials = try await items.read(.credential) } catch is CancellationError {} catch { credentials = nil }
         }
         .sheet(item: $sheet, content: sheetView)
-        .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        .alert(saved ? AtemCredentialService.notUpdatedTitle : "Couldn’t Save the Change",
+            isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(failure ?? "") }
     }
@@ -181,7 +191,7 @@ struct ProjectsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if projects.isEmpty {
-                        Text(ProjectPage.noProjects).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        Text(unread ?? ProjectPage.noProjects).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
                     }
                     ForEach(projects) { item in
                         Button { selected = item.id; closeRepoField() } label: {
@@ -227,6 +237,10 @@ struct ProjectsView: View {
                     ScopedItemsView(kind: kind, project: project, projects: projects, hosts: hosts, connections: connections,
                         store: items, showConnections: showConnections)
                         .id(project.id + tab.rawValue)
+                } else if tab == .activity {
+                    ProjectActivityView(project: project, hosts: hosts, source: activity)
+                        // The list is of one project and its saved hosts.
+                        .id(project.hosts.reduce(project.id) { $0 + " " + $1 })
                 } else {
                     hostsSection(project, ticked)
                     section("Messaging") { messagingBox(project, ticked) }
@@ -552,6 +566,7 @@ struct ProjectsView: View {
     private func run(_ work: @escaping @MainActor () async throws -> Void) {
         sheet = nil
         busy = true
+        saved = false
         Task { @MainActor in
             defer { busy = false }
             do { try await work() } catch is CancellationError {} catch is StaleRevision {
@@ -559,7 +574,10 @@ struct ProjectsView: View {
                     try await saving.refresh()
                     failure = StaleRevision.text
                 } catch { failure = error.localizedDescription }
-            } catch { failure = error.localizedDescription }
+            } catch {
+                saved = error as? AccountProjectsError == .credentialsNotUpdated
+                failure = error.localizedDescription
+            }
         }
     }
 }

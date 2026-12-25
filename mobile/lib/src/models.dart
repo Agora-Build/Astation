@@ -1283,13 +1283,22 @@ class TrustedDevice {
     this.device,
     this.roles, {
     this.name = '',
+    this.online = false,
+    this.lastSeen,
   });
   final String genesis, head, device;
   final List<String> roles;
 
-  /// Station's name for the device, or empty. Shown only: Station isn't
-  /// trusted for identity, so every action uses [device].
+  /// Station's name for the device, or empty. Shown only, as [online] and
+  /// [lastSeen] are: Station isn't trusted for identity, so every action uses
+  /// [device].
   final String name;
+
+  /// What Station said of the device when this phone last connected to it.
+  final bool online;
+
+  /// Null when Station didn't say.
+  final DateTime? lastSeen;
 
   factory TrustedDevice.fromJson(Map<String, Object?> json) {
     final genesis = _string(json, 'genesis');
@@ -1307,12 +1316,18 @@ class TrustedDevice {
       throw const FormatException('Invalid trusted device.');
     }
     final name = json['name'];
+    final seen = json['lastSeen'];
     return TrustedDevice(
       genesis,
       head,
       _string(json, 'device'),
       List.unmodifiable(roles.cast<String>()),
       name: name is String && name.length <= 128 ? name : '',
+      online: json['online'] == true,
+      // Unix seconds, up to the year 9999.
+      lastSeen: seen is int && seen > 0 && seen < 253402300800
+          ? DateTime.fromMillisecondsSinceEpoch(seen * 1000, isUtc: true)
+          : null,
     );
   }
 }
@@ -1799,15 +1814,25 @@ class KeyStatus {
       'No key yet. Astation makes one when it backs up your account keys.',
     KeyStatusState.on => 'On. Key $kid.',
     KeyStatusState.rotating =>
-      'Rotating to key $kid. $hostsOn of $hosts '
-          '${hosts == 1 ? 'host is' : 'hosts are'} on it.$_rowsNote',
-    KeyStatusState.rotationDue =>
-      'Rotation due. A device or host was removed, so the key needs to change.',
+      'Changing to key $kid. $hostsOn of $hosts '
+          '${hosts == 1 ? 'host uses' : 'hosts use'} it so far.$_rowsNote',
+    KeyStatusState.rotationDue => 'A device or host was removed, so the key needs to change. Astation does it by itself.',
     KeyStatusState.waitingForKeys =>
-      'Rotation waits for this phone to receive every account key.',
-    KeyStatusState.failed => 'Rotation failed. $reason Astation tries again.',
+      'The key change waits for this phone to receive every account key.',
+    KeyStatusState.failed =>
+      'The key change failed. $reason Astation tries again.',
     KeyStatusState.unavailable => 'The key status is unavailable.',
   };
+
+  /// The Encryption tab's line: for a settled key, also how many of the
+  /// account's [paired] hosts use it, which is all of them.
+  String line(int paired) => state != KeyStatusState.on
+      ? text
+      : switch (paired) {
+          0 => 'On. Key $kid. No hosts are paired yet.',
+          1 => 'On. Key $kid, used by your host.',
+          _ => 'On. Key $kid, used by all $paired hosts.',
+        };
 
   factory KeyStatus.fromJson(Map<String, Object?> json) {
     final state = _enum(json, 'state', KeyStatusState.values);

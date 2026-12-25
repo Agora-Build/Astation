@@ -788,7 +788,8 @@ final class AstationRecoveryCoordinator {
                 let key = host?["host_key"] as? [String: Any]
                 guard host?["host_id"] as? String == commit.context.hostID,
                       (host?["host_trust_gen"] as? NSNumber)?.uint64Value == commit.hostTrustGeneration,
-                      key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString() else {
+                      key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString(),
+                      reveal.machineMatches(host) else {
                     throw RemoteRecoveryError.requiresReview
                 }
                 return request
@@ -798,7 +799,8 @@ final class AstationRecoveryCoordinator {
         let publisher = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in try self.persist { $0.publication = bytes } })
         publication = publisher
         let body = try publisher.prepareHost(commit: commit,
-            hostChannelKey: PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPublicKey), signer: managerID, signedAt: now().wallMs)
+            hostChannelKey: PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPublicKey), machine: reveal.machine,
+            signer: managerID, signedAt: now().wallMs)
         try persist { $0.hostBody = body }
         return try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
     }
@@ -950,8 +952,10 @@ final class AstationRecoveryCoordinator {
         }
     }
 
+    /// `confirm` asks the owner in place of this account's own prompt, for a page that names the change itself.
     func approveHostMessaging(_ change: HostMessagingChange, expected: LogHead, collect: CollectMembershipCheck,
-        review: (SignRequest) -> Bool, current: @escaping () -> Bool) async throws {
+        review: (SignRequest) -> Bool, current: @escaping () -> Bool,
+        confirm: ((SignRequest) async -> Bool)? = nil) async throws {
         try begin(); defer { busy = false }
         try requireNoPendingRemoval()
         guard current(), let kit = try currentKit(),
@@ -968,7 +972,7 @@ final class AstationRecoveryCoordinator {
         // Only a change the core holds for the device check collects its answers; a host key isn't one.
         let before = try membershipRequiredVersion(bodyJson: body) == nil ? nil : try await collect(request, log)
         try before?.check(request, log)
-        guard current(), review(request), current(), await confirmOwner(request), current(), !Task.isCancelled else {
+        guard current(), review(request), current(), await (confirm ?? confirmOwner)(request), current(), !Task.isCancelled else {
             throw RemoteRecoveryError.confirmationRequired
         }
         let confirmedAt = Self.clock().monoMs

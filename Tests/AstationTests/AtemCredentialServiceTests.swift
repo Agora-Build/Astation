@@ -84,6 +84,100 @@ final class AtemCredentialServiceTests: XCTestCase {
         }
     }
 
+    @MainActor func testTheCredentialsReadTheListsProjectsWithTheirHostsAndRepos() async throws {
+        let list = try ProjectListFixture()
+        let repos: AtemCredentialService.Repos = { _, hash, _ in
+            if let unreachable = list.unreachable { throw unreachable }
+            return try XCTUnwrap(list.documents[hash])
+        }
+        func view() async throws -> CredListView { try await AtemCredentialService.listView(list.log, repos: repos) }
+        func scopes(_ view: CredListView) throws -> [String: Set<CredScope>] {
+            let called = try credKeysCalledFor(view: view, scopes: [.global, .project(id), .repo(repo)])
+            return Dictionary(called.map { ($0.hostId, Set($0.scopes)) }, uniquingKeysWith: { first, _ in first })
+        }
+        let id = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
+        let repo = "github.com/agora-build/astation"
+        var seen = try await view()
+        XCTAssertEqual(seen, CredListView(hosts: ["dev-1", "genie", "truck"], projects: []))
+
+        for (project, hosts) in [(id, ["dev-1", "truck"]), (other, ["genie"])] {
+            let hash = project == id ? try projectReposBuild(projectId: project, repos: [repo]).reposHash : nil
+            if let hash { list.documents[hash] = [repo] }
+            try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: project, name: project == id ? "Web" : "Api",
+                address: project == id ? "Web" : "Api", hosts: hosts, messaging: false, reposHash: hash))
+                .action(in: list.log, signedAt: list.now.wallMs))
+        }
+        seen = try await view()
+        XCTAssertEqual(seen.projects.first { $0.projectId == id },
+            CredLiveProject(projectId: id, hosts: ["dev-1", "truck"], repos: [repo]))
+        XCTAssertEqual(seen.projects.first { $0.projectId == other }, CredLiveProject(projectId: other, hosts: ["genie"], repos: []))
+        // A project's key and its repo's go to the project's hosts.
+        var called = try scopes(seen)
+        XCTAssertEqual(called["dev-1"], [.global, .project(id), .repo(repo)])
+        XCTAssertEqual(called["truck"], [.global, .project(id), .repo(repo)])
+        XCTAssertEqual(called["genie"], [.global])
+
+        // A host that left the list is in no project's view.
+        try list.append(["action": "remove_host", "host_id": "truck"])
+        seen = try await view()
+        XCTAssertEqual(seen.hosts, ["dev-1", "genie"])
+        called = try scopes(seen)
+        XCTAssertEqual(called["dev-1"], [.global, .project(id), .repo(repo)])
+        XCTAssertNil(called["truck"])
+
+        // Repos that can't be read are never taken for none.
+        list.unreachable = ProjectListFixture.Unreachable()
+        do {
+            _ = try await view()
+            XCTFail("read a list without its repos")
+        } catch { XCTAssertTrue(error is ProjectListFixture.Unreachable, "\(error)") }
+    }
+
+    @MainActor private func service(manager: String = "mgr-1",
+        context: @escaping @MainActor () throws -> (AtemCredentialService.Context, AstationRecoveryCoordinator)
+            = { throw AtemCredentialServiceError.signedOut }) throws -> AtemCredentialService {
+        AtemCredentialService(identity: try identity().0, managerID: manager, context: context,
+            accessToken: { _ in { throw AtemCredentialServiceError.signedOut } }, repos: { _, _, _ in [] },
+            authenticate: { _, _ in XCTFail("asked the owner"); return {} })
+    }
+
+    @MainActor func testAChangeOfThisMacsEntryThatFailsIsToldAndOneOfAnotherDevicesIsNot() async throws {
+        let list = try ProjectListFixture(), start = list.log.snapshot(), service = try service()
+        var quiet: [Bool] = []
+        func follow(_ service: AtemCredentialService, fails: Bool) async -> Bool {
+            service.follow(list.log.snapshot()) {
+                quiet.append($0)
+                if fails { throw RemoteCredentialError.cancelled }
+            }
+            return await service.followed(since: start)
+        }
+        var followed = await service.followed(since: start)
+        XCTAssertTrue(followed)
+
+        try list.append(["action": "remove_host", "host_id": "genie"])
+        followed = await follow(service, fails: true)
+        XCTAssertFalse(followed)
+        // A later entry's own change says nothing of the one before it, and that one stays told.
+        let removed = list.log.snapshot()
+        try list.append(["action": "remove_host", "host_id": "truck"])
+        followed = await follow(service, fails: false)
+        XCTAssertFalse(followed)
+        followed = await service.followed(since: removed)
+        XCTAssertTrue(followed)
+
+        // The same entry signed on another device: nobody here is asked, or told.
+        let elsewhere = try self.service(manager: "mgr-ed")
+        followed = await follow(elsewhere, fails: true)
+        XCTAssertTrue(followed)
+        XCTAssertEqual(quiet, [false, false, true])
+    }
+
+    @MainActor func testOnlyAnEntryThisMacsManagerSignedMayAskTheOwner() throws {
+        let list = try ProjectListFixture()
+        XCTAssertTrue(AtemCredentialService.signedHere(list.log, manager: "mgr-1"))
+        XCTAssertFalse(AtemCredentialService.signedHere(list.log, manager: "mgr-ed"), "the entry was signed on another device")
+    }
+
     func testOneConfirmationNamingTheChangeComesBeforeAnySignature() async throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

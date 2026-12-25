@@ -124,7 +124,7 @@ Future<void> expectCollapsed(WidgetTester tester) async {
   }
   expect(securityRow, findsOneWidget);
   expect(find.text('Paired hosts'), findsOneWidget);
-  expect(find.byTooltip('Options for studio-preview'), findsNothing);
+  expect(find.byTooltip('Options for Studio'), findsNothing);
 }
 
 final securityRow = find.byKey(const ValueKey('open-devices-security'));
@@ -220,7 +220,7 @@ void main() {
     expect(find.text('Devices and Security'), findsOneWidget);
     expect(controllerOf(tester).securityTab, SecurityTab.devices);
     expect(onScreen(tester, find.text('phone-device-1')), isTrue);
-    expect(find.text('Control agents'), findsNothing);
+    expect(find.text('Save access'), findsNothing);
     expect(controllerOf(tester).openTarget, isNull);
     await gateway.dispose();
   });
@@ -229,7 +229,7 @@ void main() {
     final gateway = ManagerGateway();
     await launch(tester, gateway, 'paired-hosts');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+    expect(find.byTooltip('Options for Studio'), findsOneWidget);
     expect(controllerOf(tester).securityTab, isNull);
     expect(onScreen(tester, find.text('Paired hosts')), isTrue);
     await gateway.dispose();
@@ -241,7 +241,7 @@ void main() {
     expect(selectedTab(tester), WorkspaceTab.account.index);
     expect(find.text('Paired hosts'), findsNothing);
     await loadList(tester, gateway);
-    expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+    expect(find.byTooltip('Options for Studio'), findsOneWidget);
     await gateway.dispose();
   });
 
@@ -392,7 +392,7 @@ void main() {
     expect(selectedTab(tester), WorkspaceTab.chats.index);
     expect(find.byType(BottomSheet), findsNothing);
     await expectCollapsed(tester);
-    expect(find.byTooltip('Options for studio-preview'), findsNothing);
+    expect(find.byTooltip('Options for Studio'), findsNothing);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
   });
@@ -404,7 +404,7 @@ void main() {
       final gateway = ManagerGateway()..managerRequest = true;
       await launch(tester, gateway, 'paired-hosts', size: size, scale: 1.6);
       expect(selectedTab(tester), WorkspaceTab.account.index);
-      expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+      expect(find.byTooltip('Options for Studio'), findsOneWidget);
       expect(onScreen(tester, find.text('Paired hosts')), isTrue);
       await gateway.dispose();
     });

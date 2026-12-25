@@ -134,7 +134,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     /// The caller owns the authenticated socket after registration and closes it on context loss.
     @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
-        knownHost: (String) throws -> Bool = { _ in false }, deviceNames: ([String: String]) -> Void = { _ in },
+        knownHost: (String) throws -> Bool = { _ in false }, accountDevices: ([String: RemoteStationDevice]) -> Void = { _ in },
         check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
         guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
             throw RemoteRecoveryTransportError.insecureURL
@@ -162,7 +162,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
                         } else if frame.string("relay_event") == "disconnected", connected[host] == id {
                             connected.removeValue(forKey: host)
                         }
-                    }, deviceNames: deviceNames,
+                    }, accountDevices: accountDevices,
                     receive: {
                         guard case .string(let text) = try await socket.receive() else {
                             throw RemoteRecoveryTransportError.invalidResponse
@@ -362,8 +362,9 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     /// The atem_device_ids on `genesisHash`'s current head that a channel opened now would reach. Any reply but a
-    /// 200 with exactly `{"connected":[...]}`, sorted and without duplicates, throws.
-    public func hostPresence(genesisHash: String) async throws -> Set<String> {
+    /// 200 with exactly `{"connected":[...],"copies":[...]}`, each sorted and without duplicates, throws. `copies` are
+    /// the hosts with a second copy connected.
+    public func hostPresence(genesisHash: String) async throws -> (connected: Set<String>, copies: Set<String>) {
         guard RemoteRecoveryKit.validHash(genesisHash), let origin = URL(string: stationOrigin),
               var url = URLComponents(url: origin.appendingPathComponent("api/remote/v1/hosts/presence"),
                 resolvingAgainstBaseURL: false) else { throw RemoteChannelError.invalidInput }
@@ -371,12 +372,15 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard let endpoint = url.url else { throw RemoteChannelError.invalidInput }
         let (_, data) = try await perform(url: endpoint, method: "GET")
         let object = try Self.dictionary(data)
-        guard Set(object.keys) == ["connected"], let rows = object["connected"] as? [Any],
-              let hosts = rows as? [String], hosts.count == rows.count,
+        guard Set(object.keys) == ["connected", "copies"], let connected = Self.hostList(object["connected"]),
+              let copies = Self.hostList(object["copies"]) else { throw RemoteRecoveryTransportError.invalidResponse }
+        return (connected, copies)
+    }
+
+    private static func hostList(_ value: Any?) -> Set<String>? {
+        guard let rows = value as? [Any], let hosts = rows as? [String], hosts.count == rows.count,
               hosts.allSatisfy({ (1...128).contains($0.utf8.count) }),
-              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else {
-            throw RemoteRecoveryTransportError.invalidResponse
-        }
+              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else { return nil }
         return Set(hosts)
     }
 
