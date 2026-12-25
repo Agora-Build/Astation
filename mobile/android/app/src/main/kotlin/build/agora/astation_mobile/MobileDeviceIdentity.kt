@@ -88,6 +88,10 @@ internal class MobileDeviceIdentity private constructor(
     val encryptionPublicKey: ByteArray get() = encryptionPublic.copyOf()
 
     companion object {
+        /** Everything sealed per list: manager checkpoints, saved chats, credential keys, host certificates. */
+        const val PREFERENCES = "mobile.home-manager.v1"
+        const val RECEIPTS = "agent-receipts"
+
         fun open(context: Context, issuer: String, accountId: String, existingOnly: Boolean = false): MobileDeviceIdentity {
             val origin = URI(issuer)
             if (origin.scheme != "https" || origin.host.isNullOrEmpty() || origin.rawPath != "" || origin.rawQuery != null ||
@@ -369,7 +373,7 @@ internal class MobileDeviceIdentity private constructor(
         checkStorage()
         require(log.host(host)?.hostTrustGen == trust.toULong())
         val fields = listOf("astation-phone-prompts-v1", scope, deviceId, station, log.accountId(), log.genesisHash(), host, trust.toString())
-        return MobilePromptJournal.open(File(context.noBackupFilesDir, "agent-receipts"),
+        return MobilePromptJournal.open(File(context.noBackupFilesDir, RECEIPTS),
             hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
     }
 
@@ -402,7 +406,7 @@ internal class MobileDeviceIdentity private constructor(
     fun discardJoinRequest(station: String, request: String) {
         val state = requireNotNull(homeCheckpoint(station))
         require(state.has("join_invitation") && state.get("join_request") == request)
-        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val slot = homeSlot(station)
         if (!storage.edit().remove(slot).commit() || storage.contains(slot)) {
             uncertain = true
@@ -452,7 +456,7 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
         checkStorage()
-        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (next != null) {
             cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
