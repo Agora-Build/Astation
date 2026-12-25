@@ -404,6 +404,14 @@ void main() {
       });
       expect(ScopedChange.makeDefault(_vault).toJson()['op'], 'makeDefault');
       expect(ScopedChange.delete(_vault).toJson()['op'], 'delete');
+
+      final changed = ScopedChange.changeValue(_credentials[2], 'new-secret');
+      expect(changed.toJson(), {
+        'op': 'changeValue',
+        'item': _credentials[2].toJson(),
+        'value': 'new-secret',
+      });
+      expect('$changed', isNot(contains('new-secret')));
     });
   });
 
@@ -1209,6 +1217,35 @@ void main() {
     });
   });
 
+  test('a new value gives one change to confirm, or says why not', () {
+    final key = _credentials[2];
+    const lines = 'line 1\nline 2\n';
+    final edit = ValueChange.edit(key, lines);
+    expect(
+      edit,
+      ScopedEdit.save(
+        ScopedChange.changeValue(key, lines),
+        'Change the value of FISH_AUDIO_API_KEY',
+      ),
+    );
+    // Its scope, name, description, service and default go as they are.
+    expect(edit.change!.item, key);
+    expect('$edit', isNot(contains('line 1')));
+    expect(
+      ValueChange.text(key),
+      'FISH_AUDIO_API_KEY. The new value takes the place of the old one.',
+    );
+
+    // The same refusals as for a new credential's value.
+    expect(
+      ValueChange.edit(key, ''),
+      const ScopedEdit.refused(ScopePick.badValue),
+    );
+    expect(ValueChange.edit(key, 'a\u0000b').refusal, ScopePick.badValue);
+    expect(ValueChange.edit(key, 'a' * 65503).refusal, isNull);
+    expect(ValueChange.edit(key, 'a' * 65504).refusal, ScopePick.longValue);
+  });
+
   testWidgets('Credentials lists every credential by scope, under the '
       'connections', (tester) async {
     final gateway = _gateway();
@@ -1436,6 +1473,86 @@ void main() {
     await _save(tester);
     expect(gateway.scopedChanges.single.value, key);
     await tester.pumpAndSettle();
+    await gateway.dispose();
+  });
+
+  testWidgets('Change value saves a credential’s new value where it is', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _openCredentials(tester, gateway);
+    await _tap(tester, _key('scoped-c8'));
+    expect(find.text('Change value'), findsOneWidget);
+    await _tap(tester, _key('item-changeValue'));
+    expect(find.text('Change value'), findsOneWidget);
+    expect(
+      find.text(
+        'FISH_AUDIO_API_KEY. The new value takes the place of the old one.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Save with fingerprint'), findsOneWidget);
+    final field = _key('scoped-value');
+    expect(tester.widget<TextField>(field).decoration!.hintText, 'New value');
+    // Only the value: no name, and no scope to pick.
+    expect(_key('scoped-name'), findsNothing);
+    expect(find.byType(RadioGroup<String>), findsNothing);
+
+    await _tap(tester, _saveButton);
+    expect(_problem(tester), ScopePick.badValue);
+    expect(gateway.scopedChanges, isEmpty);
+
+    // A value with several lines, as the Add sheet takes one.
+    const key = '-----BEGIN KEY-----\nMIIB\n-----END KEY-----\n';
+    await tester.enterText(field, key);
+    await tester.pump();
+    expect(_key('scoped-value-shown'), findsOneWidget);
+    gateway.scopedFailure = 'Nothing was saved.';
+    await _tap(tester, _saveButton);
+    expect(_problem(tester), 'Nothing was saved.');
+
+    gateway.scopedFailure = null;
+    await _save(tester);
+    expect(gateway.scopedReasons, ['Change the value of FISH_AUDIO_API_KEY']);
+    expect(
+      gateway.scopedChanges.single,
+      ScopedChange.changeValue(_credentials[2], key),
+    );
+    expect(find.text('Value changed.'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(_saveButton, findsNothing);
+    // The credential is otherwise as it was.
+    expect(gateway.scoped, [..._credentials, ..._facts, _vault]);
+    expect(_in(_key('scoped-c8'), 'Default Fish Audio'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('only a credential offers Change value', (tester) async {
+    final gateway = _gateway();
+    await _openProject(tester, gateway, 'Credentials');
+    Future<void> close() async {
+      await tester.tapAt(const Offset(195, 40));
+      await tester.pumpAndSettle();
+    }
+
+    await _tap(tester, _key('scoped-c2'));
+    expect(_key('item-changeValue'), findsOneWidget);
+    await close();
+    // A connection's row has no sheet of its own.
+    await _tap(tester, _key('connected-agora-a1'));
+    expect(_key('item-about'), findsNothing);
+    expect(_key('item-changeValue'), findsNothing);
+
+    await _tap(tester, find.text('Memory'));
+    await _tap(tester, _key('scoped-m3'));
+    expect(_key('item-move'), findsOneWidget);
+    expect(_key('item-changeValue'), findsNothing);
+    await close();
+
+    await _tap(tester, find.text('Vault'));
+    await _tap(tester, _key('scoped-v1'));
+    expect(_key('item-move'), findsOneWidget);
+    expect(_key('item-changeValue'), findsNothing);
     await gateway.dispose();
   });
 

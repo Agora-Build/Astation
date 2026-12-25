@@ -1022,7 +1022,7 @@ void main() {
             id: 'agora',
             source: 'Agora Console',
             service: 'Agora',
-            only: null,
+            only: {'k1'},
             items: [key],
           ),
         ]

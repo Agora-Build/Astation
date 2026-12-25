@@ -312,6 +312,8 @@ class PreviewGateway implements AstationGateway {
     final item = change.item, added = 'new-${scopedChanges.length}';
     scoped = switch (change.op) {
       ScopedOp.add => [...scoped, item.copyWith(id: added)],
+      // Only its value changes, which the list doesn't hold.
+      ScopedOp.changeValue => scoped,
       ScopedOp.move => [
         for (final row in scoped)
           row.id == item.id ? row.copyWith(scope: change.to) : row,

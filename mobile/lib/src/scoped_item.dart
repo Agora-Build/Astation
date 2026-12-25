@@ -142,7 +142,7 @@ class ScopedItem {
   String toString() => 'ScopedItem(${toJson()})';
 }
 
-enum ScopedOp { add, move, copy, makeDefault, delete }
+enum ScopedOp { add, changeValue, move, copy, makeDefault, delete }
 
 /// One change to the scoped lists.
 @immutable
@@ -150,6 +150,12 @@ class ScopedChange {
   /// A new item, with a credential's value.
   const ScopedChange.add(this.item, {this.value})
     : op = ScopedOp.add,
+      to = null;
+
+  /// Change value: the credential's new value takes the place of the old
+  /// one. Its scope, name, description, service and default stay.
+  const ScopedChange.changeValue(this.item, String this.value)
+    : op = ScopedOp.changeValue,
       to = null;
 
   /// Change scope: the item leaves its scope for another.
@@ -578,6 +584,14 @@ class ScopePick {
   /// Atem's bound for a sealed value, the wrapping around it included.
   static const maxSealed = 65536;
 
+  /// Why a credential's value can't be saved, or null when it can.
+  static String? valueRefusal(String value) =>
+      value.isEmpty || value.contains('\u0000')
+      ? badValue
+      : sealedBytes(value) > maxSealed
+      ? longValue
+      : null;
+
   /// The bytes of a named value as it is sealed.
   static int sealedBytes(String value) =>
       utf8.encode(jsonEncode({'v': 1, 'kind': 'value', 'value': value})).length;
@@ -710,11 +724,8 @@ class ScopePick {
       if (named.toLowerCase() == reservedName) {
         return const ScopedEdit.refused(nameReserved);
       }
-      if (value.isEmpty || value.contains('\u0000')) {
-        return const ScopedEdit.refused(badValue);
-      }
-      if (sealedBytes(value) > maxSealed) {
-        return const ScopedEdit.refused(longValue);
+      if (valueRefusal(value) case final refusal?) {
+        return ScopedEdit.refused(refusal);
       }
       final group = service.trim();
       if (group.isNotEmpty && !_service.hasMatch(group)) {
@@ -766,5 +777,26 @@ class ScopePick {
       ScopedChange.copy(item, to),
       checked ? 'Copy ${item.name}' : null,
     );
+  }
+}
+
+/// Change value: a credential's new value, saved where the credential is.
+abstract final class ValueChange {
+  static const title = 'Change value';
+  static const hint = 'New value';
+  static const saved = 'Value changed.';
+
+  static String text(ScopedItem item) =>
+      '${item.name}. The new value takes the place of the old one.';
+
+  /// The change, with the sentence the device's check shows; or why not.
+  static ScopedEdit edit(ScopedItem item, String value) {
+    final refusal = ScopePick.valueRefusal(value);
+    return refusal != null
+        ? ScopedEdit.refused(refusal)
+        : ScopedEdit.save(
+            ScopedChange.changeValue(item, value),
+            'Change the value of ${item.name}',
+          );
   }
 }
