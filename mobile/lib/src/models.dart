@@ -62,8 +62,6 @@ extension HostReach on HostStatus? {
   bool get reachable => this != null && this != HostStatus.offline;
 }
 
-enum TrustedDeviceRole { control, manage }
-
 enum StationOwnershipAction { bind, transfer, unbind, retry }
 
 class StationOwnershipReceipt {

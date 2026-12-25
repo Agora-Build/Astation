@@ -587,25 +587,18 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.inviteDevice(state.context, owner));
   }
 
-  /// Null once changed, else why not.
+  /// Null once changed, else why not. Manager access is offered instead
+  /// (ManagerOfferScreen); the device accepts.
   Future<String?> changeDeviceRole(
     WorkspaceSnapshot reviewed,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) async {
-    // Manager access is offered instead (ManagerOfferScreen); the device accepts.
-    if (device.roles.contains(role.name) == allow ||
-        (role == TrustedDeviceRole.manage && allow)) {
-      return notNow;
-    }
-    return _changeTrustedDevice(
-      reviewed,
-      device,
-      (context, account) =>
-          gateway.changeDeviceRole(context, account, device, role, allow),
-    );
-  }
+    TrustedDevice device, {
+    required bool control,
+  }) => _changeTrustedDevice(
+    reviewed,
+    device,
+    (context, account) =>
+        gateway.changeDeviceRole(context, account, device, control: control),
+  );
 
   /// Null once removed, else why not.
   Future<String?> removeTrustedDevice(
@@ -661,7 +654,7 @@ class WorkspaceController extends ChangeNotifier {
     TrustedDevice device,
   ) =>
       !busy &&
-      !device.roles.contains(TrustedDeviceRole.manage.name) &&
+      !device.roles.contains('manage') &&
       trustedDeviceCurrent(reviewed, device);
 
   /// Whether [device] is still what [reviewed] showed, and no offer is open.

@@ -1100,10 +1100,9 @@ class PreviewGateway implements AstationGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) async => throw const GatewayFailure(
+    TrustedDevice device, {
+    required bool control,
+  }) async => throw const GatewayFailure(
     'preview',
     'Changing device access requires a trusted manager.',
   );
