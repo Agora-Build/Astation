@@ -62,7 +62,7 @@ class MobileDelegatedProtocolTest {
 
     @Test fun publishedMembershipRequirementsUseTheActualClassifier() {
         val cases = fixture("r9-vectors-required-verifier").getJSONArray("cases").objects()
-        assertEquals(56, cases.size)
+        assertEquals(58, cases.size)
         for (item in cases) vector(item.getString("label")) {
             val body = item.getString("body_json")
             if (item.optBoolean("reject")) {
@@ -103,7 +103,7 @@ class MobileDelegatedProtocolTest {
 
     @Test fun publishedCallsRoundTripThroughActualAndroidReadersAndBuilders() {
         val calls = fixture("r9-vectors-station-calls").getJSONArray("calls").objects()
-        assertEquals(27, calls.size)
+        assertEquals(25, calls.size)
         for (item in calls) vector(item.getString("name")) {
             val text = wire(item)
             val rebuilt = if (item.getString("direction") == "to_station") {
@@ -152,7 +152,7 @@ class MobileDelegatedProtocolTest {
         val vectors = fixture("r9-vectors-station-calls")
         assertEquals(262144, vectors.getInt("max_message_bytes"))
         val invalid = vectors.getJSONArray("invalid").objects()
-        assertEquals(124, invalid.size)
+        assertEquals(122, invalid.size)
         for (item in invalid) vector(item.getString("name")) {
             refuses(item.getString("code")) {
                 if (item.getString("reader") == "to_station") relayDecodeToStation(wire(item))
