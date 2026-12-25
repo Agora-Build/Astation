@@ -425,7 +425,8 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         var confirmations = 0
         func save(_ revision: String) async throws {
             try await phone.setAccountProject(page(project, repos: repos.reversed()), revision: revision,
-                station: station(state), current: { true }, confirm: { confirmations += 1; return true })
+                station: station(state), current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }),
+                confirm: { confirmations += 1; return true })
         }
 
         do {
@@ -462,7 +463,8 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         let calls = verifiers.seen.count
         let renamed = ProjectInfo(id: projectID, name: "Lab", address: "lab", hosts: [], messaging: false, reposHash: nil)
         try await phone.setAccountProject(page(renamed, repos: []), revision: f.station.log().head().hash,
-            station: station(state), current: { true }, confirm: { confirmations += 1; return true })
+            station: station(state), current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }),
+            confirm: { confirmations += 1; return true })
         saved = try XCTUnwrap(f.station.log().project(projectId: projectID))
         XCTAssertEqual(saved.name, "Lab")
         XCTAssertEqual(verifiers.seen.dropFirst(calls), ["GET verifiers"])
@@ -471,5 +473,75 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         XCTAssertEqual(run.member, f.phoneID)
         await phone.deviceRound?.value
         XCTAssertEqual(verifiers.seen.count, calls + 1)
+    }
+
+    /// A host leaves a project: the one confirmation of the save also covers the new keys of the project and its repos.
+    /// When the credentials can't be changed the project stays saved, and the page is told so.
+    func testTheCredentialsFollowASavedProjectUnderItsConfirmation() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        for host in ["host-a", "host-b"] {
+            try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1, "host_key": ["alg": "ed25519",
+                "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
+        }
+        let state = ReposStation(), verifiers = VerifierStation(), built = try projectReposBuild(projectId: projectID, repos: repos)
+        state.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
+        func project(_ hosts: [String]) -> ProjectInfo {
+            ProjectInfo(id: projectID, name: "Site", address: "site", hosts: hosts, messaging: false, reposHash: built.reposHash)
+        }
+        try f.list.append(fields(projectSetAction(project: project(["host-a", "host-b"]), signedAt: f.list.now.wallMs)))
+        f.station.entries = f.list.log.entries()
+        verifiers.install(f)
+        verifiers.open()
+        let phone = f.phone(), check = CredOwnerCheck(), cred = CredMemoryStation(log: f.list.log)
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        // Both hosts said in an earlier welcome that they can read the change.
+        let scope = hashFields(fields: ["https://auth.dev.agora.build", "account-a", f.list.kit.accountID, f.list.kit.genesisHash,
+            f.phoneID, "device-check"].map { Data($0.utf8) })
+        let answers = RemoteDeviceCheck(account: f.list.kit.accountID, genesis: f.list.kit.genesisHash,
+            read: { try RemoteRecoveryStore(accountID: scope, operation: "phone-device-check").read() },
+            write: { try RemoteRecoveryStore(accountID: scope, operation: "phone-device-check").write($0) },
+            wall: { f.list.now.wallMs })
+        for host in ["host-a", "host-b"] {
+            answers.remember(DeviceCheckTestSupport.welcome(host, in: f.list.log), in: f.list.log)
+        }
+        phone.useCredentials(current: { true }, confirm: { check.ask($0) })
+        let custodian = try phone.credentials(station: cred, repos: station(state))
+        try await custodian.save("GLOBAL_TOKEN", "test-value")
+        try await custodian.save("PROJECT_TOKEN", "test-value", in: .project(projectID))
+        try await custodian.save("REPO_TOKEN", "test-value", in: .repo(repos[0]))
+        try await f.settle()
+        func kids() throws -> Set<String> { Set(try XCTUnwrap(cred.directoryStatement).entries.map(\.kid)) }
+        let before = try kids(), asked = check.shown.count
+        var confirmations = 0
+        func save(_ hosts: [String]) async throws -> RemotePhoneCredentialFollow {
+            let credentials = RemotePhoneCredentialFollow(current: { true })
+            try await phone.setAccountProject(page(project(hosts), repos: repos), revision: f.station.log().head().hash,
+                station: station(state), current: { true }, credentials: credentials,
+                confirm: { confirmations += 1; return true })
+            return credentials
+        }
+
+        let followed = try await save(["host-a"])
+        XCTAssertEqual(try f.station.log().project(projectId: projectID)?.hosts, ["host-a"])
+        XCTAssertFalse(followed.missed)
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(check.shown.count, asked, "no second prompt")
+        let after = try kids()
+        XCTAssertEqual(after.count, 3)
+        XCTAssertEqual(after.intersection(before).count, 1, "host-b still holds Global's")
+
+        cred.faults = [.loseBeforeApply]
+        try await f.settle()
+        let missed = try await save([])
+        XCTAssertEqual(try f.station.log().project(projectId: projectID)?.hosts, [])
+        XCTAssertTrue(missed.missed)
+        XCTAssertEqual(try kids(), after)
+        XCTAssertThrowsError(try missed.check("The project was saved.")) {
+            let failure = RemotePhoneProjectPage.failure($0)
+            XCTAssertEqual(failure.code, "credentials_unchanged")
+            XCTAssertEqual(failure.message, "The project was saved. The credentials weren’t changed.")
+        }
+        try await f.settle()
     }
 }

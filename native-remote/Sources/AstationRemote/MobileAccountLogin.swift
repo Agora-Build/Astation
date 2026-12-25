@@ -62,6 +62,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     /// The owner's device check for a change to Atem credentials, shown the change's summary. Without one, no
     /// change that needs confirming is signed.
     public var confirmCredentialChange: (@MainActor @Sendable (String) async -> Bool)?
+    /// Hears of a host this phone paired whose credentials weren't changed.
+    public var pairedWithoutCredentials: (@MainActor @Sendable (_ host: String) -> Void)?
 
     public static func builtInStation(development: Bool) -> String {
         development ? "https://station-dev.agora.build" : "https://station.agora.build"
@@ -202,7 +204,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         let device = try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
             station: configuration.resource, transport: http, existingOnly: existingOnly, custodyPortal: portal)
         device.useCredentials(current: { [weak self] in self?.generation == epoch && self?.subject == owner },
-            confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false })
+            confirm: { [weak self] summary in await self?.confirmCredentialChange?(summary) ?? false },
+            pairedWithout: { [weak self] host in self?.pairedWithoutCredentials?(host) })
         return device
     }
 

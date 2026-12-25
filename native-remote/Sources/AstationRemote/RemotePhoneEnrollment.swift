@@ -70,8 +70,11 @@ public final class RemotePhoneEnrollment {
     public var credentialKeys: (@MainActor (MembershipLog) async throws -> RemoteCredentialHanding?)?
     /// What the app gives this phone's credentials client (`useCredentials`), and the client: one for a list while
     /// this enrollment lives, as its keystore has one.
-    private var credentialApp: (current: @MainActor @Sendable () -> Bool, confirm: @MainActor @Sendable (String) async -> Bool)?
+    private var credentialApp: (current: @MainActor @Sendable () -> Bool, confirm: @MainActor @Sendable (String) async -> Bool,
+        pairedWithout: @MainActor @Sendable (String) -> Void)?
     private var credentialClient: (genesis: String, custodian: RemoteCredentialCustodian)?
+    /// Opened repos documents by project and digest: a digest never names another text.
+    private var openedRepos: [String: [String]] = [:]
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
     /// be answered quietly.
@@ -403,6 +406,27 @@ public final class RemotePhoneEnrollment {
 
     public func custodyKeyStation() throws -> RemoteKeyStation { try transport.custodyStation() }
 
+    /// Before the `on` of the new account key `kid`: every live project's repos document in `log`, stored again under it.
+    public func custodyResealRepos(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String) async throws {
+        try await resealRepos(scope, in: log, under: kid, station: transport.projectRepos())
+    }
+
+    func resealRepos(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String,
+        station: @autoclosure () throws -> RemoteProjectReposHTTP) async throws {
+        try requireScope(scope)
+        try await station().resealAll(in: log, keys: heldKeys(in: log), under: kid, device: deviceID,
+            time: { [now] in now().wallMs }, sign: rowsSigner())
+    }
+
+    /// Signs a manager's write of an account row. A Station call signs off the main actor; the identity lives on it.
+    private func rowsSigner() -> (Data) throws -> Data {
+        { [identity] input in
+            let signature: @MainActor () throws -> Data = { try identity.signRowsRequest(input) }
+            return try Thread.isMainThread ? MainActor.assumeIsolated(signature)
+                : DispatchQueue.main.sync { try MainActor.assumeIsolated(signature) }
+        }
+    }
+
     /// What a pairing at `log` (after the new host's `add_host`) hands `host`: v2 grants of every listed key, and
     /// this phone's stored `on` when the newest `k_backup` names one kid.
     private func pairingKeyItems(log: MembershipLog, host: KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire]) {
@@ -648,9 +672,11 @@ public final class RemotePhoneEnrollment {
     }
 
     /// The credential keys handed to this phone. One that became a manager later reads its saved handoff. One that
-    /// set up the account keeps none, so it opens the one the Station holds for it now, as the Mac does.
+    /// set up the account keeps none, and one its Recovery Kit restored may not have taken one yet, so those open the
+    /// one the Station holds for them now, as the Mac does.
     func credentialKeysHanded(in log: MembershipLog) async throws -> [RemoteCredentialKeySet] {
-        guard try !promotedCheckpoint() else { return try handedCredentialKeys(in: log) }
+        let keepsNone = try !promotedCheckpoint() || (restoredCheckpoint() && promotedAuthority(in: log) == nil)
+        guard keepsNone else { return try handedCredentialKeys(in: log) }
         return try await Self.stationCredentialKeys(in: log, identity: identity.publicIdentity,
             read: { try await self.transport.managerHandoff(log: log, target: self.deviceID) },
             decrypt: { try self.identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3) })
@@ -1601,13 +1627,15 @@ public final class RemotePhoneEnrollment {
     /// host's first `host_enc_key`. `confirm` asks the owner before this phone reaches the host and, unless
     /// `reusing` still covers it, before the signature.
     func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
-        reusing confirmation: @autoclosure () -> HostClock?, confirm: @escaping () async -> Bool) async throws {
+        reusing confirmation: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow,
+        confirm: @escaping () async -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
         if let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
-            try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current) { _ in false }
+            try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current,
+                credentials: credentials) { _ in false }
             return
         }
         guard log.head().hash == head, log.host(hostId: host) != nil, log.hostEncKey(hostId: host) == nil,
@@ -1620,7 +1648,7 @@ public final class RemotePhoneEnrollment {
             let key = try await target.messagingKey()
             guard key.hostID == host else { throw RemoteRecoveryError.requiresReview }
             try await publishDecision(.hostKey(key), genesis: genesis, head: head, current: current,
-                reusing: confirmation(), confirm: { _ in await confirm() })
+                reusing: confirmation(), credentials: credentials, confirm: { _ in await confirm() })
         }
     }
 
@@ -1647,23 +1675,17 @@ public final class RemotePhoneEnrollment {
     /// Account › Projects' save of the page's `project`, based on its read at `revision` (designs/projects §4.1):
     /// the messaging key of each of the project's hosts that has none on the list, then the project with its
     /// repos. `confirm` asks the owner once: it covers the save's host channels and each entry signed within 25
-    /// seconds of it, and is asked again only for one signed later.
+    /// seconds of it, and is asked again only for one signed later. `credentials` follow the entries.
     public func setAccountProject(_ project: Any?, revision: String, current: @escaping () -> Bool,
-        confirm: @escaping () async -> Bool) async throws {
+        credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
         try await setAccountProject(project, revision: revision, station: transport.projectRepos(), current: current,
-            confirm: confirm)
+            credentials: credentials, confirm: confirm)
     }
 
     func setAccountProject(_ project: Any?, revision: String, station: @autoclosure () throws -> RemoteProjectReposHTTP,
-        current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws {
+        current: @escaping () -> Bool, credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
         let (project, repos) = try RemotePhoneProjectPage.project(project)
-        let genesis = try localMembership().genesisHash(), station = try station(), device = deviceID
-        // A Station call signs off the main actor; the identity lives on it.
-        let sign: (Data) throws -> Data = { [identity] input in
-            let signature: @MainActor () throws -> Data = { try identity.signRowsRequest(input) }
-            return try Thread.isMainThread ? MainActor.assumeIsolated(signature)
-                : DispatchQueue.main.sync { try MainActor.assumeIsolated(signature) }
-        }
+        let genesis = try localMembership().genesisHash(), station = try station(), device = deviceID, sign = rowsSigner()
         var confirmed: HostClock?
         let ask: () async -> Bool = { [self] in
             if let confirmed, RemotePhoneDecisionPublisher.covers(confirmed, now: now()) { return true }
@@ -1677,7 +1699,7 @@ public final class RemotePhoneEnrollment {
             return log
         }, hostKey: { [self] host, head in
             try await confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
-                reusing: confirmed, confirm: ask)
+                reusing: confirmed, credentials: credentials, confirm: ask)
         }, document: { [self] project, log in
             let keys = heldKeys(in: log)
             let signed = try decisionPublisher(genesis: genesis).pendingProject(in: log)
@@ -1697,7 +1719,7 @@ public final class RemotePhoneEnrollment {
                 deviceCheck: { [self] need, log in
                     guard try await transport.offersHostMessagingEnrollment() else { throw StationIntegrationError.hostWorkNotEnabled }
                     return try await check(need, log)
-                }, reusing: confirmed, confirm: { _ in await ask() })
+                }, reusing: confirmed, credentials: credentials, confirm: { _ in await ask() })
         })
     }
 
@@ -1797,8 +1819,10 @@ public final class RemotePhoneEnrollment {
     }
 
     public func decideRecovery(genesis: String, head: String, target: String, allow: Bool,
-        current: () -> Bool, confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
-        try await publishDecision(.recovery(target: target, allow: allow), genesis: genesis, head: head, current: current) { log in
+        current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil,
+        confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
+        try await publishDecision(.recovery(target: target, allow: allow), genesis: genesis, head: head, current: current,
+            credentials: credentials) { log in
             guard let row = try RemotePhoneRecoveryRequest.pending(in: log, now: self.now()).first(where: { $0.target == target }) else {
                 throw RemoteRecoveryError.requiresReview
             }
@@ -1850,12 +1874,12 @@ public final class RemotePhoneEnrollment {
     /// Leaves the device viewing agents, and with `control` controlling them. It takes manage away: a device becomes a
     /// manager only by accepting an offer (`offerManagerAccess`) or through its own approved request.
     public func changeDeviceRole(on row: RemotePhoneTrustedDevice, control: Bool,
-        current: () -> Bool, confirm: () async -> Bool) async throws {
+        current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil, confirm: () async -> Bool) async throws {
         let roles = control ? ["control", "view"] : ["view"]
         guard row.roles != roles else { throw RemoteRecoveryError.requiresReview }
         let role: RemotePhoneTrustedDevice.Role = row.roles.contains("manage") ? .manage : .control
         try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
-            head: row.head, current: current) { _ in await confirm() }
+            head: row.head, current: current, credentials: credentials) { _ in await confirm() }
         if role == .manage { await rotateKey(current: current) }
     }
 
@@ -1871,18 +1895,21 @@ public final class RemotePhoneEnrollment {
     }
 
     public func removeTrustedDevice(genesis: String, head: String, device: String,
-        current: () -> Bool, confirm: () async -> Bool) async throws {
+        current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil, confirm: () async -> Bool) async throws {
         try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
-            current: current) { _ in await confirm() }
+            current: current, credentials: credentials) { _ in await confirm() }
         await rotateKey(current: current)
     }
 
     public func removeHost(genesis: String, head: String, host: String, generation: UInt64,
-        current: () -> Bool, confirm: () async -> Bool) async throws {
-        try await publishDecision(.removeHost(host), genesis: genesis, head: head, current: current) { log in
+        current: () -> Bool, credentials: RemotePhoneCredentialFollow, confirm: () async -> Bool) async throws {
+        try await publishDecision(.removeHost(host), genesis: genesis, head: head, current: current,
+            credentials: credentials) { log in
             guard log.host(hostId: host)?.hostTrustGen == generation else { throw RemoteRecoveryError.requiresReview }
             return await confirm()
         }
+        // New credential keys are being handed to the other managers.
+        try? await waitForListTurn(current: current)
         await rotateKey(current: current)
     }
 
@@ -1900,7 +1927,17 @@ public final class RemotePhoneEnrollment {
 
     private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
         current: () -> Bool, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck? = nil,
-        reusing confirmation: @autoclosure () -> HostClock? = nil, confirm: (MembershipLog) async throws -> Bool) async throws {
+        reusing confirmation: @autoclosure () -> HostClock? = nil, credentials: RemotePhoneCredentialFollow? = nil,
+        confirm: (MembershipLog) async throws -> Bool) async throws {
+        try await appendDecision(change, genesis: genesis, head: head, current: current, deviceCheck: deviceCheck,
+            reusing: confirmation(), credentials: credentials, confirm: confirm)
+        if let credentials { await follow(credentials) }
+    }
+
+    private func appendDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
+        current: () -> Bool, deviceCheck: RemotePhoneDecisionPublisher.DeviceCheck?,
+        reusing confirmation: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow?,
+        confirm: (MembershipLog) async throws -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -1957,7 +1994,7 @@ public final class RemotePhoneEnrollment {
             }
         } else {
             try await decision.publish(head: head, decision: change, verified: verified, check: check,
-                deviceCheck: deviceCheck, reusing: confirmation(), confirm: confirm)
+                deviceCheck: deviceCheck, reusing: confirmation(), credentials: credentials, confirm: confirm)
         }
     }
 
@@ -1995,8 +2032,8 @@ public final class RemotePhoneEnrollment {
             }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
-            }, verified: { [weak self] host, certificate in
-                self?.hostVerified(host, certificate, account: account, genesis: genesis)
+            }, verified: { [weak self] host, certificate, confirmed in
+                self?.hostVerified(host, certificate, confirmed: confirmed, account: account, genesis: genesis)
             })
         hostAuthority = authority
         return authority
@@ -2177,12 +2214,22 @@ public final class RemotePhoneEnrollment {
 
     /// Deny and Revoke: `remove_host` for `host` at `generation`, after the owner's own confirmation. True once
     /// the list no longer holds the host; false when it was paired again.
-    public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, confirm: () async -> Bool) async throws -> Bool {
+    public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, credentials: RemotePhoneCredentialFollow,
+        confirm: () async -> Bool) async throws -> Bool {
         let log = try await currentMembership(current: current)
-        guard let listed = log.host(hostId: host) else { return true }
+        guard let listed = log.host(hostId: host) else {
+            // Gone by this phone's own entry whose answer was lost: the credentials still follow it.
+            await credentials.attempt {
+                if let own = try decisionPublisher(genesis: log.genesisHash()).landedEarlier(in: log) {
+                    credentials.landed(own.entry, own.decision)
+                }
+            }
+            await follow(credentials)
+            return true
+        }
         guard listed.hostTrustGen == generation else { return false }
         try await removeHost(genesis: log.genesisHash(), head: log.head().hash, host: host, generation: generation,
-            current: current, confirm: confirm)
+            current: current, credentials: credentials, confirm: confirm)
         return try localMembership().host(hostId: host) == nil
     }
 
@@ -2203,9 +2250,11 @@ public final class RemotePhoneEnrollment {
 
     /// Lets this phone, while it is a manager, keep the account's Atem credentials: its credential keys go into
     /// every manager handoff it sends. `confirm` is the owner's device check for a change, shown the change's summary.
+    /// `pairedWithout` hears of a host this phone paired whose credentials weren't changed.
     public func useCredentials(current: @escaping @MainActor @Sendable () -> Bool,
-        confirm: @escaping @MainActor @Sendable (String) async -> Bool) {
-        credentialApp = (current, confirm)
+        confirm: @escaping @MainActor @Sendable (String) async -> Bool,
+        pairedWithout: @escaping @MainActor @Sendable (_ host: String) -> Void = { _ in }) {
+        credentialApp = (current, confirm, pairedWithout)
         credentialKeys = { [weak self] _ in await (try? self?.credentials())?.handing() }
     }
 
@@ -2215,13 +2264,18 @@ public final class RemotePhoneEnrollment {
         try credentials(station: transport.credentialStation())
     }
 
-    func credentials(station: @autoclosure () throws -> RemoteCredentialStation) throws -> RemoteCredentialCustodian {
+    func credentials(station: @autoclosure () throws -> RemoteCredentialStation, repos: RemoteProjectReposHTTP? = nil) throws
+        -> RemoteCredentialCustodian {
         let log = try localMembership()
         try requireHomeManager(in: log)
         let account = log.accountId(), genesis = log.genesisHash(), device = deviceID
         if let held = credentialClient, held.genesis == genesis { return held.custodian }
         guard let app = credentialApp else { throw RemoteDeviceEnrollmentError.wrongContext }
-        let signer = RemotePhoneCredentialSigner(confirm: app.confirm) { [weak self] request in
+        let documents = try repos ?? transport.projectRepos()
+        let signer = RemotePhoneCredentialSigner(confirm: { [weak self] summary in
+            guard let self, let change = RemotePhoneCredentialFollow.running else { return await app.confirm(summary) }
+            return await change.confirm(summary, now: self.now, ask: app.confirm)
+        }) { [weak self] request in
             guard let self, app.current() else { throw AccountLoginError.changed }
             return try self.identity.signCredentialStatement(request, log: self.localMembership())
         }
@@ -2230,10 +2284,14 @@ public final class RemotePhoneEnrollment {
             storage: try RemotePhoneCredentialKeychain(account: account, genesis: genesis, device: device),
             membership: { @MainActor [weak self] in
                 guard let self, app.current() else { throw AccountLoginError.changed }
+                try await self.waitForListTurn(current: app.current)
                 let log = try await self.currentMembership(current: app.current, waitForPreviousRefresh: true)
                 guard log.accountId() == account, log.genesisHash() == genesis else { throw AccountLoginError.changed }
                 try self.requireHomeManager(in: log)
                 return log.snapshot()
+            }, listView: { @MainActor [weak self] log in
+                guard let self, app.current() else { throw AccountLoginError.changed }
+                return try await RemotePhoneCredentialFollow.view(log) { try await self.liveRepos($0, $1, from: documents) }
             }, signing: signer,
             handedKeys: { @MainActor [weak self] log in try await self?.credentialKeysHanded(in: log) ?? [] },
             keysChanged: { [weak self] in
@@ -2260,19 +2318,77 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    /// Keeps a newly paired host's certificate and gives it to the Station. Neither undoes the pairing: one the
-    /// Station didn't take is offered when the Credentials page reads.
+    /// Waits for another use of this phone's list to end, a key rotation after a removal say.
+    private func waitForListTurn(current: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while busy, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    /// The repos of a project's document at `hash`; nil when the Station keeps no copy.
+    private func liveRepos(_ project: String, _ hash: String, from station: RemoteProjectReposHTTP) async throws -> [String]? {
+        let id = project + "/" + hash
+        if let opened = openedRepos[id] { return opened }
+        let log = try localMembership()
+        let repos = try await station.read(projectID: project, reposHash: hash, keys: heldKeys(in: log),
+            genesis: log.genesisHash(), device: deviceID)
+        openedRepos[id] = repos
+        return repos
+    }
+
+    /// Makes the credentials change each entry of `credentials` calls for (`RemoteCredentialCustodian.listChanged`),
+    /// under the confirmation the entry was signed with while that covers it.
+    private func follow(_ credentials: RemotePhoneCredentialFollow) async {
+        for entry in credentials.takeLanded() {
+            await credentials.attempt { try await follow(credentials, from: Int(entry.expected.seq)) }
+        }
+    }
+
+    /// The change that the one entry after the list's first `count` calls for.
+    private func follow(_ credentials: RemotePhoneCredentialFollow, from count: Int) async throws {
+        let log = try localMembership(), entries = log.entries()
+        func list(_ count: Int) throws -> MembershipLog {
+            let list = try MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
+                entries: Array(entries.prefix(count)), now: now())
+            guard list.head().seq == UInt64(count) else { throw RemoteRecoveryError.requiresReview }
+            return list
+        }
+        let before = try list(count), after = try list(count + 1), custodian = try self.credentials()
+        try await RemotePhoneCredentialFollow.$running.withValue(credentials) {
+            _ = try await withCredentials(current: credentials.current) { _ in
+                try await custodian.listChanged(before: before, after: after)
+            }
+        }
+    }
+
+    /// Keeps a newly paired host's certificate and gives it to the Station, then makes the credentials change its
+    /// pairing calls for under the pairing's own confirmation: keys are sealed to that certificate. None of it undoes
+    /// the pairing. A certificate the Station didn't take is offered when the Credentials page reads.
     @discardableResult
-    func hostVerified(_ host: String, _ certificate: RemoteCredentialCertificate, account: String, genesis: String)
-        -> Task<Void, Never> {
+    func hostVerified(_ host: String, _ certificate: RemoteCredentialCertificate, confirmed: HostClock, account: String,
+        genesis: String) -> Task<Void, Never> {
         try? RemotePhoneHostCertificates(account: account, genesis: genesis, device: deviceID).keep(certificate, host: host)
         custody?.paired(host, account: account, genesis: genesis)
         return Task {
-            guard let custodian = try? self.credentials(), custodian.account == account, custodian.genesis == genesis else {
-                return
+            guard let app = self.credentialApp, let custodian = try? self.credentials(), custodian.account == account,
+                  custodian.genesis == genesis else { return }
+            let credentials = RemotePhoneCredentialFollow(current: app.current)
+            credentials.confirmed(at: confirmed)
+            await credentials.attempt {
+                try await custodian.uploadCertificate(device: host, certificate: certificate)
+                let added = try self.localMembership().entries().lastIndex { try Self.adds(host, entry: $0) }
+                guard let added else { throw RemoteRecoveryError.notCommitted }
+                try await self.follow(credentials, from: added)
             }
-            try? await custodian.uploadCertificate(device: host, certificate: certificate)
+            if credentials.missed { app.pairedWithout(host) }
         }
+    }
+
+    private static func adds(_ host: String, entry: String) throws -> Bool {
+        let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
+        return body?["action"] as? String == "add_host" && (body?["host"] as? [String: Any])?["host_id"] as? String == host
     }
 
     /// Gives the Station the certificate of each host this phone paired that it lacks: for the Credentials page,

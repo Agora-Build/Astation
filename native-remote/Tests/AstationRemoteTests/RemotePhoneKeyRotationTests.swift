@@ -177,6 +177,15 @@ final class RotatingPhoneFixture {
         try? FileManager.default.removeItem(at: stores)
     }
 
+    /// Waits until no more keys are handed to the other managers in the background.
+    func settle() async throws {
+        var sent = -1
+        while sent != station.handoffs.count {
+            sent = station.handoffs.count
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
     func phone() -> RemotePhoneEnrollment {
         RemotePhoneEnrollment(issuer: "https://auth.dev.agora.build", owner: "account-a", station: origin, transport: http,
             identity: identity, read: { [unowned self] in checkpoint }, write: { [unowned self] in checkpoint = $0 },

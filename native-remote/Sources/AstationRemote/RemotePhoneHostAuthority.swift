@@ -51,8 +51,8 @@ final class RemotePhoneHostAuthority {
     /// K rotation v2's items for a new host at the committed list after its `add_host`.
     private let keyItems: (MembershipLog, KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire])
     private let canSignMembership: (MembershipLog) throws -> Void
-    /// A host verified: its certificate and ceremony values, for the credentials Station.
-    private let verified: (_ host: String, RemoteCredentialCertificate) -> Void
+    /// A host verified: its certificate and ceremony values, for the credentials Station, and the owner's confirmation.
+    private let verified: (_ host: String, RemoteCredentialCertificate, _ confirmed: HostClock) -> Void
     private var publishing = false
 
     init(identity: RemoteAppleDeviceIdentity, account: String, genesis: String,
@@ -62,7 +62,7 @@ final class RemotePhoneHostAuthority {
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
         localMembership: @escaping () throws -> MembershipLog,
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog,
-        verified: @escaping (String, RemoteCredentialCertificate) -> Void = { _, _ in }) {
+        verified: @escaping (String, RemoteCredentialCertificate, HostClock) -> Void = { _, _, _ in }) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
@@ -301,7 +301,9 @@ final class RemotePhoneHostAuthority {
                 unlockKey: review.reveal.unlockAuthPublicKey, channelKey: review.reveal.hostChannelPublicKey)
             if review.publication != nil { $0.publication = nil }
         }
-        verified(review.commit.context.hostID, paired.certificate)
+        let time = now()
+        verified(review.commit.context.hostID, paired.certificate,
+            HostClock(wallMs: time.wallMs, monoMs: confirmedAt, bootId: time.bootId))
         return paired.wire
     }
 

@@ -79,6 +79,7 @@ public enum RemotePhoneProjectPage {
     public nonisolated static func failure(_ error: Error) -> (code: String, message: String) {
         switch error {
         case is Stale: return ("stale", "This changed on another device. Check it and try again.")
+        case is RemotePhoneCredentialFollow.Unchanged: return ("credentials_unchanged", error.localizedDescription)
         case AccountLoginError.changed: return ("context_changed", "Open the page again.")
         case RemoteRecoveryError.busy: return ("account_error", "Another change is in progress. Try again in a moment.")
         case RemoteRecoveryError.requiresReview:

@@ -150,7 +150,8 @@ final class RoutingMatrixLiveTests: XCTestCase {
         let host = try XCTUnwrap(phone.savedHosts().first)
         rig.log("removing host \(host.atem_device_id) gen \(host.host_trust_gen) at head \(log.head().seq)")
         try await phone.removeHost(genesis: log.genesisHash(), head: log.head().hash, host: host.atem_device_id,
-            generation: host.host_trust_gen, current: { true }, confirm: { true })
+            generation: host.host_trust_gen, current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }),
+            confirm: { true })
         let after = try await phone.refreshCustodyMembership(current: { true })
         rig.log("host removed: head \(after.head().seq); hosts now \(try RemotePhoneEnrollment.hosts(in: after).map(\.atem_device_id))")
     }

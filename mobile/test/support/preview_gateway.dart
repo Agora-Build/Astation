@@ -111,6 +111,9 @@ class PreviewGateway implements AstationGateway {
   /// What the next project change fails with, as a declined check does.
   String? projectFailure;
 
+  /// The next projects are saved while their credentials aren't changed.
+  bool projectCredentialsUnchanged = false;
+
   /// What a read of the projects fails with.
   String? projectReadFailure;
 
@@ -193,6 +196,12 @@ class PreviewGateway implements AstationGateway {
       for (final (at, row) in projects.indexed) at == index ? project : row,
       if (index < 0) project,
     ];
+    if (projectCredentialsUnchanged) {
+      throw const GatewayFailure(
+        GatewayFailure.credentialsUnchanged,
+        'The project was saved. The credentials weren’t changed.',
+      );
+    }
   }
 
   @override

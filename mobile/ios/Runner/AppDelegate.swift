@@ -609,6 +609,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
       keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
       keyStation: { [weak self] _ in try Self.custodyApplicant(self).custodyKeyStation() },
+      resealRepos: { [weak self] scope, log, kid in
+        try await Self.custodyApplicant(self).custodyResealRepos(scope, in: log, under: kid)
+      },
       rotateIfDue: { [weak self] in
         guard let self, let applicant = custodyApplicant() else { return }
         let generation = homeGeneration
@@ -635,9 +638,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       revoke: { [weak self] host, trust in
         let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
         let current = { [weak self] in self?.homeGeneration == generation }
-        return try await applicant.revokeHost(host, generation: trust, current: current, confirm: { [weak self] in
+        let credentials = RemotePhoneCredentialFollow(current: current)
+        let removed = try await applicant.revokeHost(host, generation: trust, current: current, credentials: credentials, confirm: { [weak self] in
           await self?.confirmManagerAction("Remove " + host + " from your account.", current: current) ?? false
         })
+        // The custodian publishes once this ends.
+        if credentials.missed { self?.notice = "The host was removed. " + RemotePhoneCredentialFollow.unchanged }
+        return removed
       },
       pendingRemoval: { [weak self] in self?.custodyApplicant()?.pendingHostRemoval() },
       cancelRemoval: { [weak self] host in try Self.custodyApplicant(self).cancelHostRemoval(host) },
@@ -750,6 +757,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard let self, let login else { return false }
         return self.contextID == epoch && self.accountLogin === login && UIApplication.shared.isProtectedDataAvailable
       })
+    }
+    login.pairedWithoutCredentials = { [weak self, weak login] host in
+      guard let self, let login, accountLogin === login else { return }
+      notice = "Verification sent to " + host + ". Finish confirmation in Atem. " + RemotePhoneCredentialFollow.unchanged
+      publish()
     }
   }
 
@@ -1274,25 +1286,26 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let credentials = RemotePhoneCredentialFollow(current: current)
         if call.method == "removeHost" {
           guard let id = args["host"] as? String, let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
             throw RemoteRecoveryError.requiresReview
           }
-          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current) {
+          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current, credentials: credentials) {
             await self.confirmManagerAction("Remove " + id + " from this device list and all its messaging projects?", current: current)
           }
         } else if removing {
           guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) == true else { throw RemoteRecoveryError.requiresReview }
-          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
+          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current, credentials: credentials) {
             await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
           }
         } else if call.method == "changeDeviceRole" {
           guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) else { throw RemoteRecoveryError.requiresReview }
-          try await device.changeDeviceRole(on: row, control: allow, current: current) {
+          try await device.changeDeviceRole(on: row, control: allow, current: current, credentials: credentials) {
             let reason = row.roles.contains("manage") ? "Remove manager access from \(id) and let it "
               + (allow ? "control agents and answer their approval requests?" : "only view agents?")
               : allow ? "Allow \(id) to control agents and answer their approval requests?"
@@ -1301,12 +1314,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
         } else {
           guard let target = args["target"] as? String else { throw RemoteRecoveryError.requiresReview }
-          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
+          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current,
+            credentials: credentials) { row in
             let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
               : "Decline recovery for \(row.device)?"
             return await self.confirmManagerAction(reason, current: current)
           }
         }
+        try credentials.check("The device list was changed.")
         return nil
       }
     case "pairHost":
@@ -1643,8 +1658,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             }
             // Signing moves the list's head, also when the save then stops: the other pages read it again.
             defer { if self.accountLogin === login { self.publish() } }
+            let credentials = RemotePhoneCredentialFollow(current: current)
             try await device.setAccountProject(args["project"], revision: revision, current: current,
-              confirm: { await self.confirmManagerAction(reason, current: current) })
+              credentials: credentials, confirm: { await self.confirmManagerAction(reason, current: current) })
+            try credentials.check("The project was saved.")
           } else {
             answer = try await device.accountProjects(current: current)
           }

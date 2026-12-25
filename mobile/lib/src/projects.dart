@@ -107,7 +107,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   /// One signed change based on the last read, then the projects read again.
-  /// Null once saved, else why not.
+  /// Null once saved, else why not. [changedElsewhere] closes a sheet: the
+  /// page has read the projects again and said why.
   Future<String?> _save(
     Future<void> Function(String context, String account, String revision)
     change,
@@ -120,11 +121,18 @@ class _ProjectsPageState extends State<ProjectsPage> {
       await _load();
       return null;
     } catch (error) {
-      if (error is GatewayFailure && error.code == GatewayFailure.stale) {
+      final note = switch (error) {
+        GatewayFailure(code: GatewayFailure.stale) => changedElsewhere,
+        GatewayFailure(
+          code: GatewayFailure.credentialsUnchanged,
+          :final message,
+        ) =>
+          message,
+        _ => null,
+      };
+      if (note != null) {
         await _load();
-        if (mounted) {
-          showNote(context, changedElsewhere, problem: true, below: _title);
-        }
+        if (mounted) showNote(context, note, problem: true, below: _title);
         return changedElsewhere;
       }
       return error is GatewayFailure
