@@ -1798,6 +1798,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         do {
           guard let self else { throw AccountLoginError.changed }
           let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          // A host paired here whose certificate the Station lacks gets it before the list is read.
+          if call.method == "scopedItems", args["kind"] as? String == "credential" { await device.offerHostCertificates() }
           // The signer shows its own summary of the change, so the page's `reason` isn't used.
           let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
             if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }

@@ -2160,7 +2160,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> saving && current() && foreground && confirmOwner("Change Atem credentials", summary) },
-                            keysChanged = ::handOnCredentialKeys) { custodian ->
+                            keysChanged = ::handOnCredentialKeys,
+                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { custodian ->
                             val page = MobileConnectionsPage(MobileCredentialStore(custodian), active.agoraPortal(owner, ::current))
                             if (saving) {
                                 page.save(connections.orEmpty().filterNotNull(), requireNotNull(names), requireNotNull(revision))
