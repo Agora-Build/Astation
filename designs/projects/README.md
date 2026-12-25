@@ -174,6 +174,10 @@ moves the item. Copy To leaves it where it is and makes a separate copy in the s
 Git repo, project, host or Global. Changing one later doesn't change the other. For a credential, either one
 needs Touch ID.
 
+**Change Value.** A credential's ⋯ menu also has **Change Value…**, which replaces the value where it is, for
+example after a key was rotated. It needs Touch ID. A value can have several lines, such as a PEM key or a JSON
+key file (the owner, 2026-12-25).
+
 **One repo in two projects.** A session belongs to one project. If the host and repo match only one, Atem
 picks it. If they match several, a launch from Astation names the project, and in a terminal Atem asks
 for `--project` instead of guessing.
@@ -730,7 +734,7 @@ upgrade to the unified version", to keep the architecture clean.
   - The Connections page, choosing what Atem sees, a description for each credential, and requests from agents, on the Mac and the phones (sections 2.2 and 3.4).
   - Locking and unlocking hosts: by itself after a restart, by hand, and for one session when an agent asks (section 3.4).
   - Showing the defaults that hosts set for themselves.
-  - Change Scope and Copy To.
+  - Change Scope, Copy To and Change Value.
   - The scopes in Credentials, and new Memory and Vault screens (Astation has neither today).
   - Credential access that follows project membership, under the same Touch ID.
   - Everything marked "New" for the phones in section 3.5: Projects, Credentials, Memory and Vault, and

@@ -301,7 +301,7 @@ see the rest.
 
 - **Where:** **Choose What Atem Sees…** on the Connections page, on the Mac or a phone. One sheet lists each connection with its resources, such as Agora Console with your
   Agora projects. One Touch ID saves it all.
-- **Ticking a whole connection** ticks everything in it, and new projects later. **Ticking only some** keeps new ones hidden until you tick them.
+- **Ticking a whole connection** ticks everything in it now. A project added later stays hidden until you tick it, however many were ticked before (the owner, 2026-12-25).
 - **A new connection starts with nothing ticked** (proposed), so nothing is shared by accident.
 - **Unticking takes away access too** (proposed). Astation first says who loses it, hosts delete the key, and tokens already given out work until they end. If it was the default,
   you pick a new one.
