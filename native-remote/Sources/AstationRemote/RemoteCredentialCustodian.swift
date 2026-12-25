@@ -538,8 +538,10 @@ public actor RemoteCredentialCustodian {
     /// `after` the list after it. A scope that lost a holder gets a new key and a removed
     /// project's or host's scope is deleted, in one commit; then every grant due is sent.
     /// `indexKey` in the answer asks for a new index key, which this core doesn't build yet.
+    /// `routineOnly` is for an entry applied with nobody there to confirm it: a commit that asks
+    /// the owner throws with nothing changed, and no grant is sent.
     @discardableResult
-    public func listChanged(before: CredListView, after: CredListView) async throws -> CredKeyChanges {
+    public func listChanged(before: CredListView, after: CredListView, routineOnly: Bool = false) async throws -> CredKeyChanges {
         await enter()
         defer { leave() }
         let loaded = try await load()
@@ -553,15 +555,15 @@ public actor RemoteCredentialCustodian {
             let without = Self.removing(calls.deleted, from: list)
             if without != list { changes.append(.names(without)) }
         }
-        if !changes.isEmpty { try await write(changes) }
-        _ = try await sendGrants()
+        if !changes.isEmpty { try await write(changes, routineOnly: routineOnly) }
+        if !routineOnly { _ = try await sendGrants() }
         return calls
     }
 
     /// The same for the lists themselves, read through this client's `listView`.
     @discardableResult
-    public func listChanged(before: MembershipLog, after: MembershipLog) async throws -> CredKeyChanges {
-        try await listChanged(before: listView(before), after: listView(after))
+    public func listChanged(before: MembershipLog, after: MembershipLog, routineOnly: Bool = false) async throws -> CredKeyChanges {
+        try await listChanged(before: listView(before), after: listView(after), routineOnly: routineOnly)
     }
 
     /// The list without the deleted scopes: an entry left with no scope goes, and so does a
