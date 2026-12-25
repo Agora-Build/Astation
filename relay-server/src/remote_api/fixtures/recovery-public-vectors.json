@@ -144,9 +144,6 @@
               "interrupt",
               "prompt",
               "view"
-            ],
-            "projects": [
-              "h1.b982533d.abababababababababababababababababababababababababababababababab"
             ]
           }
         },
@@ -157,7 +154,7 @@
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "y_DQsbGlIpfBs0B6P7US_rnHmp3eD57EUV8FtmJq6FwTGW10FJq5Rvd1rq1yiUUQJRDh408dEfKdpwSeKGI04Q"
+      "sig": "q0609L8pyQ-FbOtju7v_oqsJbXNTojIxFInsXUT6Phx4QTBvKRWTnAPKvjzVc5sP8flxa9JpIqRrqphh4iaOXg"
     },
     "E6": {
       "body": {
@@ -165,14 +162,14 @@
         "action": "remove",
         "device_id": "dev-ipad",
         "genesis_hash": "93501542f5f9f4a7ce3d08f79e267d4d80df3f8e35ae852f47216e3cc559cd89",
-        "prev_hash": "54c0f64f7fd1a3677a91650d40079ebffd03a6da8d78b91278c421d862337cf9",
+        "prev_hash": "7175cc8e36fa9a23e0fa77eca2a2d67b8835afe1e871979d8d6658a0c8999d6f",
         "seq": 6,
         "signed_at": 1792400005000,
         "signer": "dev-mac",
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "n855P1SB0hla2L6NPbGrO_NKNRvIBVtpmj5ijREJW00zgPVe1vIdIOHcptzm5oA8Idb0cdreG3z6KW777KiWpQ"
+      "sig": "PcTVyD5q1wxpKpTto6wnUaCd5mSJZCzddbyjpDrqwFNXu11m11h4Zvm6HwtgpBnmjjDCKyb0shcmnRETLgyn-g"
     },
     "C6_ipad": {
       "body": {
@@ -196,14 +193,14 @@
             "view"
           ]
         },
-        "prev_hash": "54c0f64f7fd1a3677a91650d40079ebffd03a6da8d78b91278c421d862337cf9",
+        "prev_hash": "7175cc8e36fa9a23e0fa77eca2a2d67b8835afe1e871979d8d6658a0c8999d6f",
         "seq": 6,
         "signed_at": 1792400005500,
         "signer": "dev-ipad",
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "svM3VGqTUOHLb0D2uMH7U-wUF7vanBIGwuHZ3LRxM-w-L21rwJKAvCvMKeFdtazWxbX091v1zMOPdEkH5G3phQ"
+      "sig": "cxa-HfCI_CvGTdVOIgv5gfJCeQkI_UAGVSscBQUlnSNuXCRKZmL9Hn9z2coVYBh_kldMHHsptbl7I3onX0EA-Q"
     },
     "C6_mac": {
       "body": {
@@ -211,7 +208,7 @@
         "action": "set_roles",
         "device_id": "dev-phone",
         "genesis_hash": "93501542f5f9f4a7ce3d08f79e267d4d80df3f8e35ae852f47216e3cc559cd89",
-        "prev_hash": "54c0f64f7fd1a3677a91650d40079ebffd03a6da8d78b91278c421d862337cf9",
+        "prev_hash": "7175cc8e36fa9a23e0fa77eca2a2d67b8835afe1e871979d8d6658a0c8999d6f",
         "roles": [
           "control",
           "view"
@@ -222,7 +219,7 @@
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "iRQex46xpknBm5ANu4Z5stken4o4vrzb40-fruH3Twlkt5n03RYU-bH57jxIdj6R3MWfJOLLMAcDaiYJ_5XVwQ"
+      "sig": "2CqIRdCBSuve0ML7UWyixsQfFyZ88F3sQtjs11H-ssJQilwCeOzvKrCg_ROeyivpZ0emntp-egV82fQHRHdbfg"
     },
     "X7_ipad": {
       "body": {
@@ -246,14 +243,14 @@
             "view"
           ]
         },
-        "prev_hash": "beb18469b583c1aa981b09da8ed461538ea6171693d345f63105c5ab5d0aea79",
+        "prev_hash": "c1d106a27493e7132ec6378de222b1622e6eab24a752a14207f3471c1f4fa3a5",
         "seq": 7,
         "signed_at": 1792400006500,
         "signer": "dev-ipad",
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "TXHoGocJbnLSzdKzzgLVxbuklSVJdek61B0vFk9k_Ot-UQkN3gHYeCIfZQllPHyDruuUa4wMxlHqKSdkD-7Blw"
+      "sig": "Ohy-CpcUOwjf5bdYmBUYBOVUqm5riD_jYGJgFIz4sgRwHdD5bT5BzaPuaT2Usvy0kZER5mS4VoAv4Wajv1Ngyw"
     },
     "KB7": {
       "body": {
@@ -272,14 +269,14 @@
             "pub": "mHZ8mI_wz3J66ZF4EenE7WO3-0hgjUwyaI23ny7ZQ2A"
           }
         },
-        "prev_hash": "beb18469b583c1aa981b09da8ed461538ea6171693d345f63105c5ab5d0aea79",
+        "prev_hash": "c1d106a27493e7132ec6378de222b1622e6eab24a752a14207f3471c1f4fa3a5",
         "seq": 7,
         "signed_at": 1793264100007,
         "signer": "dev-mac",
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "sck_FnABq5RM1EsYy5wYoSXQ3lIETTCtB6liX6M1x895N3vXNML-TzasqfDVEoW_QjqPGtqCIDnagmvDMpZNdA"
+      "sig": "Zd_GyqHw2RdHMmzDtfHj8pl7KtnqERpI8EXaCwrAazAXNZqq0VJ5DeU7vcauM7DpGeAcbD8bkeb-M91XtLGckA"
     },
     "KB8": {
       "body": {
@@ -299,14 +296,14 @@
             "pub": "mHZ8mI_wz3J66ZF4EenE7WO3-0hgjUwyaI23ny7ZQ2A"
           }
         },
-        "prev_hash": "2b16779221ada27ca00e1a484a5076df1ac7ef6050496dbf4b227b391ced2ded",
+        "prev_hash": "257d67555d6587600826e5e465ce627459722830a34a6db77447afd9e095b2a3",
         "seq": 8,
         "signed_at": 1793264100008,
         "signer": "dev-mac",
         "type": "atem-membership-entry",
         "v": 1
       },
-      "sig": "YVndDQuYehtskUriB86gLq0KKaREg1wMjahv_PjD34kwEQNvOgN7rdAHp91nS-U3GhCegqv19k746NbjySgsZQ"
+      "sig": "aQ_dszAJgpSUsa7FHMUArurg_zgx-FUFPI7j6DqaQCg0bAW4rEWqdT6pd_1vEZ_aIiCXngpQil1MFbdPo6TAPw"
     }
   },
   "backup": {

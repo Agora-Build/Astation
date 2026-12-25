@@ -5,7 +5,7 @@ use super::super::Binding;
 use super::{canonical_uuid, invalid, signer_reports, source_hash, stops, Prepared};
 use atem_client::{
     channel::HeadRelation,
-    control::{principal_key_of, verify_control, ControlCheck, ControlPrincipal, ControlRecord, RefusalReason},
+    control::{principal_key_of, verify_control, ControlCheck, ControlRecord, RefusalReason},
     membership::{Action, MemberKind, Membership},
     Hash32,
 };
@@ -197,9 +197,7 @@ pub(super) async fn inspection(
         for ((value, review), old) in values.iter().zip(reviews).zip(old_reviews) {
             let record = ControlRecord::parse(&serde_json::to_vec(value).map_err(|_| invalid())?)
                 .map_err(|_| invalid())?;
-            if let Some((_, id)) = record.feed() {
-                retained_feed_ids.insert(id.to_owned());
-            }
+            retained_feed_ids.insert(record.feed().1.to_owned());
             let principal = review["principal"].as_str().ok_or_else(invalid)?;
             if review["signer"] == principal && (old["verification"] == "valid" || review["verification"] == "valid") {
                 let service = principal.strip_prefix("service:").ok_or_else(invalid)?;
@@ -273,9 +271,8 @@ pub(super) async fn inspection(
             "candidate_feed_id": checkpoint.candidate_feed_id, "source_hash": checkpoint.source_hash,
         });
         let components = super::service_components::visit(connection, &checkpoint, &binding.origin, &heads, |record| {
-            let ControlPrincipal::Service(service) = record.principal() else { return Err(invalid()); };
-            let key = record.principal_key().ok_or_else(invalid)?.to_hex();
-            let highest = service_keys.entry((service.clone(), key)).or_default();
+            let key = record.principal_key().to_hex();
+            let highest = service_keys.entry((record.principal().id().to_owned(), key)).or_default();
             *highest = Some(highest.map_or(record.issued_at(), |v| v.max(record.issued_at())));
             let lower = lower_bounds.entry(record.principal().name()).or_default();
             *lower = (*lower).max(record.issued_at());

@@ -179,14 +179,12 @@ async fn postgres_delegated_recovery_rejects_lost_stops_reservations_and_stale_r
         &ControlBody {
             account_id: f.log.account_id().into(),
             genesis_hash: f.log.genesis_hash(),
-            feed: Some(ControlFeed {
+            feed: ControlFeed {
                 origin: ORIGIN.into(),
                 feed_id: feed.feed_id.clone(),
-            }),
-            principal: ControlPrincipal::Service("svc-test".into()),
-            principal_key: Some(
-                principal_key_of(&f.keys.public_key(&KeyId::new("service")).unwrap()).unwrap(),
-            ),
+            },
+            principal: ControlPrincipal::service("svc-test").unwrap(),
+            principal_key: principal_key_of(&f.keys.public_key(&KeyId::new("service")).unwrap()).unwrap(),
             signer: ControlSigner::Member("phone".into()),
             action: ControlAction::Revoke {
                 interrupt_running: true,
@@ -194,7 +192,7 @@ async fn postgres_delegated_recovery_rejects_lost_stops_reservations_and_stale_r
             record_id: uuid::Uuid::new_v4().to_string(),
             issued_at: f.created + 1,
             about: ControlAbout {
-                integration_id: Some("i-01234567890123456789012345".into()),
+                integration_id: "i-01234567890123456789012345".into(),
                 by: "owner".into(),
             },
         },

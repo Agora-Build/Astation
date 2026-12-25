@@ -51,7 +51,7 @@ async fn two_hosts(store: &RecoveryStore) -> (Fixture, String) {
     let mut f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
     let key = KeyId::new("host-b");
     f.keys.insert_ed25519(key.clone(), &[9; 32]);
-    let host = HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key: f.keys.public_key(&key).unwrap() };
+    let host = HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key: f.keys.public_key(&key).unwrap(), machine: None };
     f.append("manager", "phone", Action::AddHost { host });
     let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
     f.publish_for(store, &owner).await;

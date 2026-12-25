@@ -2,8 +2,8 @@
 use super::{checkpoint, invalid, review_evidence, source_hash, Binding, Prepared};
 use atem_client::{
     control::{
-        check_resigned_copy, check_snapshot_consistency, verify_control, ControlAction, ControlCheck, ControlPrincipal,
-        ControlRecord, RefusalReason, SnapshotConsistency, SnapshotInput,
+        check_resigned_copy, check_snapshot_consistency, verify_control, ControlAction, ControlCheck, ControlRecord,
+        RefusalReason, SnapshotConsistency, SnapshotInput,
     },
     membership::Membership,
 };
@@ -29,7 +29,7 @@ impl StopSources {
                 .map_err(|_| invalid())?;
             if !matches!(
                 original.action(),
-                ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+                ControlAction::Revoke { .. } | ControlAction::InterruptRunning
             ) {
                 continue;
             }
@@ -111,7 +111,7 @@ impl StopSources {
                         == Some(key)
             });
             if !removed {
-                covered.insert(ControlPrincipal::Service(id.clone()).name());
+                covered.insert(format!("service:{id}"));
             }
         }
         let mut ids = BTreeMap::new();
@@ -127,11 +127,9 @@ impl StopSources {
             if ids.len() > super::history::MAX_RECORDS {
                 return Err(invalid());
             }
-            if let (ControlPrincipal::Service(id), ControlAction::Revoke { .. }) =
-                (record.principal(), record.action())
-            {
-                let key = record.principal_key().ok_or_else(invalid)?.to_hex();
-                if provisioned.get(id) == Some(&key) {
+            if let ControlAction::Revoke { .. } = record.action() {
+                let key = record.principal_key().to_hex();
+                if provisioned.get(record.principal().id()) == Some(&key) {
                     covered.remove(&record.principal().name());
                 }
             }
@@ -145,7 +143,7 @@ impl StopSources {
             snapshot: &snapshot,
             marks,
             covered: &covered,
-            provisioned: &provisioned.keys().map(|id| ControlPrincipal::Service(id.clone()).name()).collect(),
+            provisioned: &provisioned.keys().map(|id| format!("service:{id}")).collect(),
         };
         if check_snapshot_consistency(&input).map_err(|_| invalid())?
             != SnapshotConsistency::Consistent
@@ -185,12 +183,10 @@ pub(super) async fn staged_service_revokes(
             return Err(invalid());
         }
         for record in records {
-            if let (ControlPrincipal::Service(id), ControlAction::Revoke { .. }) =
-                (record.principal(), record.action())
-            {
-                let fingerprint = record.principal_key().ok_or_else(invalid)?.to_hex();
+            if let ControlAction::Revoke { .. } = record.action() {
+                let fingerprint = record.principal_key().to_hex();
                 revokes
-                    .entry((id.clone(), fingerprint))
+                    .entry((record.principal().id().to_owned(), fingerprint))
                     .or_insert_with(|| record.record_id().to_owned());
             }
         }
