@@ -22,11 +22,12 @@ use std::collections::BTreeMap;
 
 /// The sealed part: 32 account keys, an 8 KiB account state and one bridged
 /// custody copy (at most 2,048 bytes as encoded) for each of the list's 64
-/// hosts come to about 148 KB (Astation's `RemoteManagerHandoff.maximumPayloadBytes`).
-const MAX_PAYLOAD: usize = 160 * 1024;
+/// hosts come to about 148 KB; the credential keys of up to 1,024 scopes take
+/// the rest (Astation's `RemoteManagerHandoff.maximumPayloadBytes`).
+const MAX_PAYLOAD: usize = 512 * 1024;
 const MAX_CIPHERTEXT: usize = MAX_PAYLOAD + 16;
 /// The largest ciphertext's base64url and its context.
-const MAX_BODY: usize = 224 * 1024;
+const MAX_BODY: usize = 704 * 1024;
 const VERSION: u64 = 2;
 const LABEL: &[u8] = b"astation-manager-handoff-v2";
 
@@ -516,7 +517,14 @@ pub(super) mod tests {
             (0..32).map(|i| json!({ "k": b64u(&[i as u8; 32]), "kid": format!("{i:02}{}", "k".repeat(126)) })).collect();
         let state = json!({ "signature": b64u(&[1; 64]), "statement": b64u(&[0x5a; 8_192]) });
         let payload = jcs(&json!({ "custody": bridges, "keys": keys, "state": state })).unwrap().len();
-        assert!(payload > 140_000 && payload <= MAX_PAYLOAD, "{payload}");
+        assert!(payload > 140_000 && payload <= 160 * 1024, "{payload}");
+        // Beside them, the credential keys of 1,024 scopes with 200-byte ids.
+        let scopes: Vec<_> = (0..1_024)
+            .map(|i| json!({ "id": format!("{i:04}{}", "s".repeat(196)), "k": b64u(&[7; 32]), "kid": format!("{i:08x}"), "kind": "repo" }))
+            .collect();
+        let credentials = json!({ "index": { "k": b64u(&[8; 32]), "kid": "0badc0de" }, "kids": (0..2_048).map(|i| format!("{i:08x}")).collect::<Vec<_>>(), "scopes": scopes });
+        let payload = jcs(&json!({ "credentials": credentials, "custody": bridges, "keys": keys, "state": state })).unwrap().len();
+        assert!(payload > 400_000 && payload <= MAX_PAYLOAD, "{payload}");
         let f = promoted();
         let sealed = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &vec![9; payload + 16]);
         let mut store = BTreeMap::new();
