@@ -7,12 +7,11 @@ do not replace application authentication.
 ## Implemented controls
 
 - HTTPS/WSS is supported through the deployment reverse proxy.
-- Auth grant attempts and general API requests are rate limited by client IP.
+- API requests are rate limited by client IP.
 - Pairing rooms expire after 10 minutes when no Astation is connected.
 - Atem messages carry a stable, sanitized `atem_id` envelope.
 - Astations prove a per-installation P-256 key before they may own a keyed
   identity room or bind sessions (see "Astation relay identity" below).
-- Pairing/auth pages HTML-escape user-controlled values.
 - Vault and Atem Memory (knowledge) authorization resolve a session only
   through a durable binding pushed by a verified Astation (Postgres
   `session_bindings`, sliding 7-day expiry).
@@ -150,7 +149,7 @@ and the deployed configuration requires them.
 - Use `RUST_LOG=info` or stricter in production.
 - With several relay replicas, set `REDIS_URL` as a secret and keep Valkey on
   the private network with a password and no public port. It holds pairing
-  session ids (a pending one can authorize a WebSocket): restrict access like
+  room codes (whoever knows one can join the room): restrict access like
   the database. It holds only live state, so it needs no persistence or
   backups.
 

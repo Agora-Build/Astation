@@ -13,7 +13,7 @@ const image = process.env.WEBAPP_FAILOVER_IMAGE;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 120_000 });
 const routes = [
   '/api/agent/v1/replay-probe', '/api/skills/batch', '/api/memory/batch',
-  '/api/replay-probe', '/agora-build/replay-probe', '/auth/replay-probe', '/pair/replay-probe',
+  '/api/replay-probe', '/agora-build/replay-probe',
 ];
 
 test('accepted POSTs are not replayed when a relay loses its reply or returns busy',

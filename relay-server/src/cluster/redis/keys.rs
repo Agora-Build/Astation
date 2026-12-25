@@ -38,10 +38,6 @@ pub fn room_pending(code: &str) -> String {
     format!("relay:room:{}:pending", part(code))
 }
 
-pub fn session(id: &str) -> String {
-    format!("relay:session:{}", part(id))
-}
-
 pub fn rtc(id: &str) -> String {
     format!("relay:rtc:{}", part(id))
 }
@@ -69,9 +65,8 @@ mod tests {
         assert_eq!(room("ABCD-EFGH"), "relay:room:ABCD-EFGH");
         assert_eq!(room_atems("ABCD-EFGH"), "relay:room:ABCD-EFGH:atems");
         assert_eq!(room_pending("ABCD-EFGH"), "relay:room:ABCD-EFGH:pending");
-        assert_eq!(session("s-1"), "relay:session:s-1");
         assert_eq!(rtc("r-1"), "relay:rtc:r-1");
-        assert_eq!(rate("grant", "203.0.113.9", 28_333_333), "relay:rl:grant:203.0.113.9:28333333");
+        assert_eq!(rate("general", "203.0.113.9", 28_333_333), "relay:rl:general:203.0.113.9:28333333");
         assert_eq!(inbox_channel("a1b2"), "relay:inbox:a1b2");
         assert_eq!(BROADCAST_CHANNEL, "relay:broadcast");
         assert_eq!(REPLICA_PATTERN, "relay:replica:*");
@@ -80,7 +75,7 @@ mod tests {
     #[test]
     fn client_supplied_parts_cannot_reach_other_keys() {
         assert_eq!(room("X:atems"), "relay:room:X%3Aatems");
-        assert_eq!(session("x:reply"), "relay:session:x%3Areply");
+        assert_eq!(rtc("x:reply"), "relay:rtc:x%3Areply");
         assert_eq!(rate("general", "::1", 1), "relay:rl:general:%3A%3A1:1");
         for raw in ["plain", "a:b", "100%", "%3A", "a%25:b", "日本:語"] {
             assert_eq!(unpart(&part(raw)), raw);

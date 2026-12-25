@@ -17,9 +17,7 @@ mod knowledge_secrets;
 mod knowledge_store;
 mod relay;
 mod remote_api;
-mod routes;
 mod rtc_session;
-mod session_store;
 mod station_ai;
 mod service_keys;
 mod service_signing_ceilings;
@@ -29,7 +27,6 @@ mod project_repos;
 mod scopes;
 mod vault_store;
 mod vault_routes;
-mod web;
 
 #[cfg(test)]
 mod redis_multi_replica_tests;
@@ -42,10 +39,9 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_LIMIT_PER_MINUTE, GRANT_LIMIT_PER_MINUTE};
+use cluster::ratelimit::{shared_rate_limit, SharedLimit, GENERAL_LIMIT_PER_MINUTE};
 use relay::RelayHub;
 use rtc_session::RtcSessionStore;
-use session_store::SessionStore;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower_governor::{
@@ -59,7 +55,6 @@ use tower_http::cors::CorsLayer;
 /// Shared state accessible by all route handlers.
 #[derive(Clone)]
 pub struct AppState {
-    pub sessions: SessionStore,
     pub relay: RelayHub,
     pub rtc_sessions: RtcSessionStore,
     pub vault: Arc<dyn vault_store::VaultStore>,
@@ -274,30 +269,15 @@ async fn run_supervisor(
     exit(name);
 }
 
-/// The background sweeps every replica runs: every 60 s, expired pairing
-/// sessions, room upkeep and expired RTC sessions; every 1 s, the
-/// slow-client sweep (closes sockets stalled for 10 s). Shared by `main`
-/// (which supervises them for the life of the process) and the two-relay
-/// test harness (which aborts them).
+/// The background sweeps every replica runs: every 60 s, room upkeep and
+/// expired RTC sessions; every 1 s, the slow-client sweep (closes sockets
+/// stalled for 10 s). Shared by `main` (which supervises them for the life of
+/// the process) and the two-relay test harness (which aborts them).
 fn spawn_upkeep(
     relay: &RelayHub,
-    sessions: &SessionStore,
     rtc_sessions: &RtcSessionStore,
     accounts: &Arc<dyn account_store::AccountStore>,
 ) -> Vec<NamedTask> {
-    // Spawn background cleanup for expired sessions
-    let cleanup_sessions = sessions.clone();
-    let sessions_sweep = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
-        loop {
-            interval.tick().await;
-            if let Err(error) = cleanup_sessions.cleanup_expired().await {
-                tracing::debug!("Session sweep failed: {}", error);
-            }
-            tracing::debug!("Cleaned up expired sessions");
-        }
-    });
-
     // Room upkeep every 60 s (pre-flight 7). In-memory: sweep expired rooms.
     // Redis: rooms expire on their own (EXPIRE 600), so each replica
     // refreshes owner rooms and reconstructs presence for proved host routes.
@@ -373,7 +353,6 @@ fn spawn_upkeep(
         }
     });
     vec![
-        ("session sweep", sessions_sweep),
         ("room keep-alive", rooms_sweep),
         ("RTC session sweep", rtc_sweep),
         ("slow-client sweep", slow_sweep),
@@ -475,19 +454,7 @@ fn cors_layer_for(allowed_origin: &str, portal_origin: Option<&str>) -> CorsLaye
 /// The production router: every route, its body limits, rate limiting and
 /// CORS. Shared by `main` and the tests so they exercise the real stack.
 fn router(state: AppState) -> Router {
-    // Configure rate limiting
-    // OTP/grant endpoints: 60 requests per minute per IP (strict)
-    // General endpoints: 600 requests per minute per IP
-    let governor_conf_strict = Arc::new(
-        GovernorConfigBuilder::default()
-            .per_second(1) // 60 per minute
-            .burst_size(10)
-            .key_extractor(SmartIpKeyExtractor)
-            .use_headers()
-            .finish()
-            .unwrap(),
-    );
-
+    // API endpoints: 600 requests per minute per IP
     let governor_conf_general = Arc::new(
         GovernorConfigBuilder::default()
             .per_millisecond(100) // 10 per second / 600 per minute
@@ -498,41 +465,10 @@ fn router(state: AppState) -> Router {
             .unwrap(),
     );
 
-    // Build the router with rate limiting on sensitive endpoints
-    // Strict rate limiting for OTP validation (brute force protection)
-    let auth_routes = Router::new()
-        .route(
-            "/api/sessions/:id/grant",
-            post(routes::grant_session_handler),
-        )
-        .layer(GovernorLayer {
-            config: governor_conf_strict,
-        })
-        .layer(axum::middleware::from_fn_with_state(
-            SharedLimit {
-                hub: state.relay.clone(),
-                bucket: "grant",
-                limit: GRANT_LIMIT_PER_MINUTE,
-                burst: 10,
-            },
-            shared_rate_limit,
-        ));
-
-    // General rate limiting for other API endpoints
     let general_routes = Router::new()
         .merge(station_ai::routes())
         .merge(station_integrations::routes(state.clone()))
         .nest("/api/remote/v1", remote_api::routes())
-        // Auth API routes
-        .route("/api/sessions", post(routes::create_session_handler))
-        .route(
-            "/api/sessions/:id/status",
-            get(routes::get_session_status_handler),
-        )
-        .route(
-            "/api/sessions/:id/deny",
-            post(routes::deny_session_handler),
-        )
         // RTC Session API routes
         .route(
             "/api/rtc-sessions",
@@ -612,12 +548,10 @@ fn router(state: AppState) -> Router {
 
     // Combine all routes
     Router::new()
-        .merge(auth_routes)
         .merge(general_routes)
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
         .route("/ws", get(relay::ws_handler))
-        .route("/auth", get(routes::auth_page_handler))
         .layer(cors_layer())
         .with_state(state)
 }
@@ -809,12 +743,11 @@ async fn serve() {
         .expect("Failed to load Astation relay keys");
     tracing::info!("Loaded {} Astation relay key(s)", key_count);
 
-    // Rooms, pairing/RTC sessions and rate limits: Redis when
-    // REDIS_URL is set (several replicas), else in memory (one replica).
+    // Rooms, RTC sessions and rate limits: Redis when REDIS_URL is set (several replicas), else in memory (one replica).
     // Startup order in Redis mode: keys above → Redis connect (bounded
     // retries, then exit 1) → presence (one refresh, so peers are known) →
     // bus subscription + dispatcher → background sweeps below → listener.
-    let (relay, sessions, rtc_sessions, cluster_tasks) = match redis_url {
+    let (relay, rtc_sessions, cluster_tasks) = match redis_url {
         Some(url) => {
             tracing::info!("Connecting to Redis for shared relay state...");
             let auth_timeout = std::time::Duration::from_secs(relay::RELAY_AUTH_TIMEOUT_SECS);
@@ -831,7 +764,6 @@ async fn serve() {
             let tasks = cluster.take_tasks();
             (
                 cluster.relay,
-                cluster.sessions,
                 cluster.rtc_sessions,
                 tasks,
             )
@@ -842,13 +774,12 @@ async fn serve() {
                 std::process::exit(1);
             }
             tracing::warn!(
-                "REDIS_URL not set — rooms, pairing/RTC sessions and rate limits are \
+                "REDIS_URL not set — rooms, RTC sessions and rate limits are \
                  IN-MEMORY: run exactly ONE relay replica. Set REDIS_URL to run several."
             );
             let relay = RelayHub::from_keys(keys, ws_max_per_ip);
             (
                 relay,
-                SessionStore::new(),
                 RtcSessionStore::new(),
                 Vec::new(),
             )
@@ -922,7 +853,6 @@ async fn serve() {
     }
     background.extend(spawn_upkeep(
         &relay,
-        &sessions,
         &rtc_sessions,
         &accounts,
     ));
@@ -943,7 +873,6 @@ async fn serve() {
 
     let state = AppState {
         recovery,
-        sessions,
         relay,
         rtc_sessions,
         vault,
@@ -957,7 +886,6 @@ async fn serve() {
     let app = router(state);
 
     tracing::info!("Rate limiting configured:");
-    tracing::info!("  - OTP validation: 60 requests/min per IP (burst: 10)");
     tracing::info!("  - General API: 600 requests/min per IP (burst: 20)");
 
     // Read port from PORT env var (default 3000)
@@ -1008,7 +936,6 @@ mod tests {
     pub(crate) fn test_state() -> AppState {
         AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: Arc::new(vault_store::InMemoryVaultStore::new()),
@@ -1184,7 +1111,6 @@ mod tests {
             Arc::new(account_store::InMemoryAccountStore::default());
         let tasks = spawn_upkeep(
             &hub,
-            &SessionStore::new(),
             &RtcSessionStore::new(),
             &accounts,
         );

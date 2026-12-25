@@ -4,6 +4,18 @@ import Foundation
 import LocalAuthentication
 import Security
 
+enum LocalCredentialError: LocalizedError {
+    case corrupt, keychain(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .corrupt: return "The credential store is unreadable."
+        case .keychain(errSecMissingEntitlement): return "Run a provisioned Astation build to use protected credential storage."
+        case .keychain: return "Protected credential storage is unavailable. Unlock this Mac and retry."
+        }
+    }
+}
+
 /// One protected Keychain item (data-protection Keychain, this device only, never synced).
 struct AtemCredentialKeychainItem: RemoteCredentialKeystoreStorage {
     let service: String

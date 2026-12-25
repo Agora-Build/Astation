@@ -960,6 +960,28 @@ final class AccountOIDCTests: XCTestCase {
         }
     }
 
+    func testURLSessionBoundsUnknownLengthBodiesWhileStreaming() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RecoveryHTTPStub.self]
+        for (limit, http) in [(65_536, AccountURLSessionHTTP(configuration: configuration)),
+                              (262_144, AccountURLSessionHTTP(configuration: configuration, maximumResponseBytes: 262_144))] {
+            for size in [limit, limit + 1] {
+                let host = "bounds-" + UUID().uuidString.lowercased() + ".example"
+                RecoveryHTTPStub.install(host: host) { _ in (200, Data(repeating: 32, count: size)) }
+                defer { RecoveryHTTPStub.remove(host: host) }
+                do {
+                    let (data, status) = try await http.send(URLRequest(url: URL(string: "https://" + host)!))
+                    XCTAssertEqual(size, limit, "oversized chunked body accepted")
+                    XCTAssertEqual(data.count, size)
+                    XCTAssertEqual(status, 200)
+                } catch {
+                    XCTAssertEqual(size, limit + 1)
+                    XCTAssertEqual(error as? AccountLoginError, .invalidResponse)
+                }
+            }
+        }
+    }
+
     func testARefusedConnectionReportsAnUnsentSpend() async throws {
         let http = AccountURLSessionHTTP()
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(refusedLoopbackPort())/token")!)

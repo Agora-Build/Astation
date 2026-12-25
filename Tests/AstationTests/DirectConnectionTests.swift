@@ -145,7 +145,7 @@ final class DirectConnectionTests: XCTestCase {
         XCTAssertEqual(result, "error:Local authentication failed")
     }
 
-    func testUnauthenticatedSessionVerificationIsRejected() throws {
+    func testUnauthenticatedStatusUpdateIsRejected() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -156,10 +156,7 @@ final class DirectConnectionTests: XCTestCase {
             fixture: fixture,
             group: group,
             authMessage: { _ in
-                .statusUpdate(status: "session_verify_request", data: [
-                    "session_id": UUID().uuidString,
-                    "request_id": UUID().uuidString
-                ])
+                .statusUpdate(status: "hello", data: ["hostname": "test-mac"])
             }
         )
 
@@ -326,20 +323,19 @@ final class DirectConnectionTests: XCTestCase {
                     XCTAssertEqual(reply.code, "unsupported_version")
                     XCTAssertNil(reply.detail)
                     refused.fulfill()
-                case .pong:
+                case .videoToggle:
                     sent.fulfill()
                 default:
                     XCTFail("Unexpected application message on the outer socket")
                 }
             }
         }.wait()
-        let mark = AstationMessage.markTaskNotify(taskId: "old", status: "pending", description: "old mark")
+        let mark = AstationMessage.markTaskResult(taskId: "old", success: false, message: "old mark")
         socket.send(String(decoding: try JSONEncoder().encode(mark), as: UTF8.self))
         wait(for: [refused], timeout: 3)
         fixture.server.sendMessageToClient(.terminal(.list), clientId: clientID)
-        fixture.server.sendMessageToClient(.markTaskAssignment(taskId: "old", receivedAtMs: 1), clientId: clientID)
-        fixture.server.broadcastMessage(.agentListRequest)
-        fixture.server.sendMessageToClient(.pong(timestamp: Date()), clientId: clientID)
+        fixture.server.broadcastMessage(.session(AtemSessionMessage(op: "hello")))
+        fixture.server.sendMessageToClient(.videoToggle(active: true), clientId: clientID)
         wait(for: [sent], timeout: 3)
     }
 

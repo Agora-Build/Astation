@@ -558,7 +558,6 @@ mod tests {
         Router,
     };
     use crate::relay::RelayHub;
-    use crate::session_store::SessionStore;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -575,7 +574,6 @@ mod tests {
     fn create_test_app() -> Router {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -927,7 +925,6 @@ mod tests {
     async fn test_get_session_handler() {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -986,7 +983,6 @@ mod tests {
     async fn test_join_session_handler() {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -1054,7 +1050,6 @@ mod tests {
     async fn test_delete_session_handler() {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -1111,7 +1106,6 @@ mod tests {
     async fn test_full_lifecycle() {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -1238,7 +1232,6 @@ mod tests {
     async fn test_join_session_full_handler() {
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),

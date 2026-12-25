@@ -22,46 +22,14 @@ enum AstationMessage: Codable {
         return try decoder.decode(Self.self, from: data)
     }
 
-    case userCommand(command: String, context: [String: String])
-    case commandResponse(output: String, success: Bool, timestamp: Date)
-    
     case statusUpdate(status: String, data: [String: String])
-    case systemStatusRequest
-    case systemStatusResponse(status: SystemStatus, timestamp: Date)
-    
-    case claudeLaunchRequest(context: String?)
-    case claudeLaunchResponse(success: Bool, message: String, timestamp: Date)
-    
-    case authRequest(sessionId: String, hostname: String, otp: String, timestamp: Date)
-    case authResponse(sessionId: String, success: Bool, token: String?, timestamp: Date)
 
-    case voiceToggle(active: Bool)
     case videoToggle(active: Bool)
     case atemInstanceList(instances: [AtemInstanceInfo])
 
-    case heartbeat(timestamp: Date)
-    case pong(timestamp: Date)
-
-    // Voice command routing (Astation → Atem)
-    case voiceCommand(text: String, isFinal: Bool)
-
-    // Voice coding (relay-based: Astation → Atem → relay server)
-    case voiceRequest(sessionId: String, accumulatedText: String, relayUrl: String)
-    case voiceResponse(sessionId: String, success: Bool, message: String)
-
-    // Mark task routing (Chisel → Astation → Atem)
-    case markTaskNotify(taskId: String, status: String, description: String)
-    case markTaskAssignment(taskId: String, receivedAtMs: UInt64)
+    // Atem's answer to the retired markTaskAssignment, which this Mac refuses.
     case markTaskResult(taskId: String, success: Bool, message: String)
 
-    // Agent hub (Astation ↔ Atem)
-    case agentListRequest
-    // Retired. Still decoded so a stray one is ignored instead of ending the r9 link.
-    case agentListResponse
-    case credentialProjectListRequest
-    case credentialProjectListResponse(report: AtemProjectReportWire)
-    // Remote agent control (Astation → Atem): text or key input to the agent PTY.
-    case agentInput(agentId: String?, kind: String, text: String?, key: String?)
     case terminal(RemoteTerminalMessage)
     case session(AtemSessionMessage)
     case agentChat(AgentChatWire)
@@ -94,10 +62,7 @@ enum AstationMessage: Codable {
             var refusal = AtemSessionMessage(op: "error")
             refusal.code = "unsupported_version"
             return .session(refusal)
-        case .terminal, .agentChat, .userCommand, .commandResponse, .claudeLaunchRequest,
-             .claudeLaunchResponse, .voiceResponse, .agentInput, .voiceCommand,
-             .voiceToggle, .voiceRequest, .agentListRequest, .agentListResponse,
-             .markTaskNotify, .markTaskAssignment, .markTaskResult:
+        case .terminal, .agentChat, .markTaskResult:
             return nil
         default:
             return self
@@ -108,34 +73,13 @@ enum AstationMessage: Codable {
     private enum CodingKeys: String, CodingKey {
         case type
         case data
-        case timestamp
     }
     
     private enum MessageType: String, Codable {
-        case userCommand
-        case commandResponse
         case statusUpdate
-        case systemStatusRequest
-        case systemStatusResponse
-        case claudeLaunchRequest
-        case claudeLaunchResponse
-        case authRequest = "auth_request"
-        case authResponse = "auth_response"
-        case voiceToggle = "voice_toggle"
         case videoToggle = "video_toggle"
         case atemInstanceList = "atem_instance_list"
-        case heartbeat
-        case pong
-        case voiceCommand
-        case voiceRequest
-        case voiceResponse
-        case markTaskNotify
-        case markTaskAssignment
         case markTaskResult
-        case agentListRequest
-        case agentListResponse
-        case credentialProjectListRequest, credentialProjectListResponse
-        case agentInput
         case terminal
         case session
         case agentChat
@@ -147,70 +91,12 @@ enum AstationMessage: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         
         switch self {
-        case .userCommand(let command, let context):
-            try container.encode(MessageType.userCommand, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: UserCommandKeys.self, forKey: .data)
-            try dataContainer.encode(command, forKey: .command)
-            try dataContainer.encode(context, forKey: .context)
-            
-        case .commandResponse(let output, let success, let timestamp):
-            try container.encode(MessageType.commandResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: CommandResponseKeys.self, forKey: .data)
-            try dataContainer.encode(output, forKey: .output)
-            try dataContainer.encode(success, forKey: .success)
-            
         case .statusUpdate(let status, let data):
             try container.encode(MessageType.statusUpdate, forKey: .type)
             var dataContainer = container.nestedContainer(keyedBy: StatusUpdateKeys.self, forKey: .data)
             try dataContainer.encode(status, forKey: .status)
             try dataContainer.encode(data, forKey: .data)
             
-        case .systemStatusRequest:
-            try container.encode(MessageType.systemStatusRequest, forKey: .type)
-            
-        case .systemStatusResponse(let status, let timestamp):
-            try container.encode(MessageType.systemStatusResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: SystemStatusKeys.self, forKey: .data)
-            try dataContainer.encode(status.connectedClients, forKey: .connectedClients)
-            try dataContainer.encode(status.claudeRunning, forKey: .claudeRunning)
-            try dataContainer.encode(status.uptimeSeconds, forKey: .uptimeSeconds)
-            try dataContainer.encode(status.projects, forKey: .projects)
-            
-        case .claudeLaunchRequest(let context):
-            try container.encode(MessageType.claudeLaunchRequest, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: ClaudeLaunchKeys.self, forKey: .data)
-            try dataContainer.encodeIfPresent(context, forKey: .context)
-            
-        case .claudeLaunchResponse(let success, let message, let timestamp):
-            try container.encode(MessageType.claudeLaunchResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: ClaudeResponseKeys.self, forKey: .data)
-            try dataContainer.encode(success, forKey: .success)
-            try dataContainer.encode(message, forKey: .message)
-            
-        case .authRequest(let sessionId, let hostname, let otp, let timestamp):
-            try container.encode(MessageType.authRequest, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: AuthRequestKeys.self, forKey: .data)
-            try dataContainer.encode(sessionId, forKey: .sessionId)
-            try dataContainer.encode(hostname, forKey: .hostname)
-            try dataContainer.encode(otp, forKey: .otp)
-
-        case .authResponse(let sessionId, let success, let token, let timestamp):
-            try container.encode(MessageType.authResponse, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-            var dataContainer = container.nestedContainer(keyedBy: AuthResponseKeys.self, forKey: .data)
-            try dataContainer.encode(sessionId, forKey: .sessionId)
-            try dataContainer.encode(success, forKey: .success)
-            try dataContainer.encodeIfPresent(token, forKey: .token)
-
-        case .voiceToggle(let active):
-            try container.encode(MessageType.voiceToggle, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: VoiceToggleKeys.self, forKey: .data)
-            try dataContainer.encode(active, forKey: .active)
-
         case .videoToggle(let active):
             try container.encode(MessageType.videoToggle, forKey: .type)
             var dataContainer = container.nestedContainer(keyedBy: VideoToggleKeys.self, forKey: .data)
@@ -221,74 +107,12 @@ enum AstationMessage: Codable {
             var dataContainer = container.nestedContainer(keyedBy: AtemInstanceListKeys.self, forKey: .data)
             try dataContainer.encode(instances, forKey: .instances)
 
-        case .heartbeat(let timestamp):
-            try container.encode(MessageType.heartbeat, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-
-        case .pong(let timestamp):
-            try container.encode(MessageType.pong, forKey: .type)
-            try container.encode(timestamp, forKey: .timestamp)
-
-        case .voiceCommand(let text, let isFinal):
-            try container.encode(MessageType.voiceCommand, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: VoiceCommandKeys.self, forKey: .data)
-            try dataContainer.encode(text, forKey: .text)
-            try dataContainer.encode(isFinal, forKey: .isFinal)
-
-        case .voiceRequest(let sessionId, let accumulatedText, let relayUrl):
-            try container.encode(MessageType.voiceRequest, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: VoiceRequestKeys.self, forKey: .data)
-            try dataContainer.encode(sessionId, forKey: .sessionId)
-            try dataContainer.encode(accumulatedText, forKey: .accumulatedText)
-            try dataContainer.encode(relayUrl, forKey: .relayUrl)
-
-        case .voiceResponse(let sessionId, let success, let message):
-            try container.encode(MessageType.voiceResponse, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: VoiceResponseKeys.self, forKey: .data)
-            try dataContainer.encode(sessionId, forKey: .sessionId)
-            try dataContainer.encode(success, forKey: .success)
-            try dataContainer.encode(message, forKey: .message)
-
-        case .markTaskNotify(let taskId, let status, let description):
-            try container.encode(MessageType.markTaskNotify, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: MarkTaskNotifyKeys.self, forKey: .data)
-            try dataContainer.encode(taskId, forKey: .taskId)
-            try dataContainer.encode(status, forKey: .status)
-            try dataContainer.encode(description, forKey: .description)
-
-        case .markTaskAssignment(let taskId, let receivedAtMs):
-            try container.encode(MessageType.markTaskAssignment, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: MarkTaskAssignmentKeys.self, forKey: .data)
-            try dataContainer.encode(taskId, forKey: .taskId)
-            try dataContainer.encode(receivedAtMs, forKey: .receivedAtMs)
-
         case .markTaskResult(let taskId, let success, let message):
             try container.encode(MessageType.markTaskResult, forKey: .type)
             var dataContainer = container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
             try dataContainer.encode(taskId, forKey: .taskId)
             try dataContainer.encode(success, forKey: .success)
             try dataContainer.encode(message, forKey: .message)
-
-        case .agentListRequest:
-            try container.encode(MessageType.agentListRequest, forKey: .type)
-
-        case .credentialProjectListRequest:
-            try container.encode(MessageType.credentialProjectListRequest, forKey: .type)
-
-        case .credentialProjectListResponse(let report):
-            try container.encode(MessageType.credentialProjectListResponse, forKey: .type)
-            try container.encode(["report": report], forKey: .data)
-
-        case .agentListResponse:
-            try container.encode(MessageType.agentListResponse, forKey: .type)
-
-        case .agentInput(let agentId, let kind, let text, let key):
-            try container.encode(MessageType.agentInput, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: AgentInputKeys.self, forKey: .data)
-            try dc.encodeIfPresent(agentId, forKey: .agentId)
-            try dc.encode(kind, forKey: .kind)
-            try dc.encodeIfPresent(text, forKey: .text)
-            try dc.encodeIfPresent(key, forKey: .key)
 
         case .terminal(let message):
             try container.encode(MessageType.terminal, forKey: .type)
@@ -341,13 +165,6 @@ enum AstationMessage: Codable {
         }
     }
 
-    private enum AgentInputKeys: String, CodingKey {
-        case agentId
-        case kind
-        case text
-        case key
-    }
-
     private enum EncryptionKeys: String, CodingKey {
         case reason
     }
@@ -357,76 +174,12 @@ enum AstationMessage: Codable {
         let type = try container.decode(MessageType.self, forKey: .type)
         
         switch type {
-        case .userCommand:
-            let dataContainer = try container.nestedContainer(keyedBy: UserCommandKeys.self, forKey: .data)
-            let command = try dataContainer.decode(String.self, forKey: .command)
-            let context = try dataContainer.decode([String: String].self, forKey: .context)
-            self = .userCommand(command: command, context: context)
-            
-        case .commandResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: CommandResponseKeys.self, forKey: .data)
-            let output = try dataContainer.decode(String.self, forKey: .output)
-            let success = try dataContainer.decode(Bool.self, forKey: .success)
-            self = .commandResponse(output: output, success: success, timestamp: timestamp)
-            
         case .statusUpdate:
             let dataContainer = try container.nestedContainer(keyedBy: StatusUpdateKeys.self, forKey: .data)
             let status = try dataContainer.decode(String.self, forKey: .status)
             let data = try dataContainer.decode([String: String].self, forKey: .data)
             self = .statusUpdate(status: status, data: data)
             
-        case .systemStatusRequest:
-            self = .systemStatusRequest
-            
-        case .systemStatusResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: SystemStatusKeys.self, forKey: .data)
-            let connectedClients = try dataContainer.decode(Int.self, forKey: .connectedClients)
-            let claudeRunning = try dataContainer.decode(Bool.self, forKey: .claudeRunning)
-            let uptimeSeconds = try dataContainer.decode(UInt64.self, forKey: .uptimeSeconds)
-            let projects = try dataContainer.decode(Int.self, forKey: .projects)
-            let status = SystemStatus(
-                connectedClients: connectedClients,
-                claudeRunning: claudeRunning,
-                uptimeSeconds: uptimeSeconds,
-                projects: projects
-            )
-            self = .systemStatusResponse(status: status, timestamp: timestamp)
-            
-        case .claudeLaunchRequest:
-            let dataContainer = try container.nestedContainer(keyedBy: ClaudeLaunchKeys.self, forKey: .data)
-            let context = try dataContainer.decodeIfPresent(String.self, forKey: .context)
-            self = .claudeLaunchRequest(context: context)
-            
-        case .claudeLaunchResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: ClaudeResponseKeys.self, forKey: .data)
-            let success = try dataContainer.decode(Bool.self, forKey: .success)
-            let message = try dataContainer.decode(String.self, forKey: .message)
-            self = .claudeLaunchResponse(success: success, message: message, timestamp: timestamp)
-            
-        case .authRequest:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: AuthRequestKeys.self, forKey: .data)
-            let sessionId = try dataContainer.decode(String.self, forKey: .sessionId)
-            let hostname = try dataContainer.decode(String.self, forKey: .hostname)
-            let otp = try dataContainer.decode(String.self, forKey: .otp)
-            self = .authRequest(sessionId: sessionId, hostname: hostname, otp: otp, timestamp: timestamp)
-
-        case .authResponse:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            let dataContainer = try container.nestedContainer(keyedBy: AuthResponseKeys.self, forKey: .data)
-            let sessionId = try dataContainer.decode(String.self, forKey: .sessionId)
-            let success = try dataContainer.decode(Bool.self, forKey: .success)
-            let token = try dataContainer.decodeIfPresent(String.self, forKey: .token)
-            self = .authResponse(sessionId: sessionId, success: success, token: token, timestamp: timestamp)
-
-        case .voiceToggle:
-            let dataContainer = try container.nestedContainer(keyedBy: VoiceToggleKeys.self, forKey: .data)
-            let active = try dataContainer.decode(Bool.self, forKey: .active)
-            self = .voiceToggle(active: active)
-
         case .videoToggle:
             let dataContainer = try container.nestedContainer(keyedBy: VideoToggleKeys.self, forKey: .data)
             let active = try dataContainer.decode(Bool.self, forKey: .active)
@@ -437,75 +190,12 @@ enum AstationMessage: Codable {
             let instances = try dataContainer.decode([AtemInstanceInfo].self, forKey: .instances)
             self = .atemInstanceList(instances: instances)
 
-        case .heartbeat:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            self = .heartbeat(timestamp: timestamp)
-
-        case .pong:
-            let timestamp = try container.decode(Date.self, forKey: .timestamp)
-            self = .pong(timestamp: timestamp)
-
-        case .voiceCommand:
-            let dataContainer = try container.nestedContainer(keyedBy: VoiceCommandKeys.self, forKey: .data)
-            let text = try dataContainer.decode(String.self, forKey: .text)
-            let isFinal = try dataContainer.decodeIfPresent(Bool.self, forKey: .isFinal) ?? false
-            self = .voiceCommand(text: text, isFinal: isFinal)
-
-        case .voiceRequest:
-            let dataContainer = try container.nestedContainer(keyedBy: VoiceRequestKeys.self, forKey: .data)
-            let sessionId = try dataContainer.decode(String.self, forKey: .sessionId)
-            let accumulatedText = try dataContainer.decode(String.self, forKey: .accumulatedText)
-            let relayUrl = try dataContainer.decode(String.self, forKey: .relayUrl)
-            self = .voiceRequest(sessionId: sessionId, accumulatedText: accumulatedText, relayUrl: relayUrl)
-
-        case .voiceResponse:
-            let dataContainer = try container.nestedContainer(keyedBy: VoiceResponseKeys.self, forKey: .data)
-            let sessionId = try dataContainer.decode(String.self, forKey: .sessionId)
-            let success = try dataContainer.decode(Bool.self, forKey: .success)
-            let message = try dataContainer.decode(String.self, forKey: .message)
-            self = .voiceResponse(sessionId: sessionId, success: success, message: message)
-
-        case .markTaskNotify:
-            let dataContainer = try container.nestedContainer(keyedBy: MarkTaskNotifyKeys.self, forKey: .data)
-            let taskId = try dataContainer.decode(String.self, forKey: .taskId)
-            let status = try dataContainer.decode(String.self, forKey: .status)
-            let description = try dataContainer.decode(String.self, forKey: .description)
-            self = .markTaskNotify(taskId: taskId, status: status, description: description)
-
-        case .markTaskAssignment:
-            let dataContainer = try container.nestedContainer(keyedBy: MarkTaskAssignmentKeys.self, forKey: .data)
-            let taskId = try dataContainer.decode(String.self, forKey: .taskId)
-            let receivedAtMs = try dataContainer.decodeIfPresent(UInt64.self, forKey: .receivedAtMs) ?? 0
-            self = .markTaskAssignment(taskId: taskId, receivedAtMs: receivedAtMs)
-
         case .markTaskResult:
             let dataContainer = try container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
             let taskId = try dataContainer.decode(String.self, forKey: .taskId)
             let success = try dataContainer.decode(Bool.self, forKey: .success)
             let message = try dataContainer.decode(String.self, forKey: .message)
             self = .markTaskResult(taskId: taskId, success: success, message: message)
-
-        case .agentListRequest:
-            self = .agentListRequest
-
-        case .credentialProjectListRequest:
-            self = .credentialProjectListRequest
-
-        case .credentialProjectListResponse:
-            let data = try container.decode([String: AtemProjectReportWire].self, forKey: .data)
-            guard let report = data["report"] else { throw AtemIdentityError.invalidState }
-            self = .credentialProjectListResponse(report: report)
-
-        case .agentListResponse:
-            self = .agentListResponse
-
-        case .agentInput:
-            let dc = try container.nestedContainer(keyedBy: AgentInputKeys.self, forKey: .data)
-            let agentId = try dc.decodeIfPresent(String.self, forKey: .agentId)
-            let kind = try dc.decode(String.self, forKey: .kind)
-            let text = try dc.decodeIfPresent(String.self, forKey: .text)
-            let key = try dc.decodeIfPresent(String.self, forKey: .key)
-            self = .agentInput(agentId: agentId, kind: kind, text: text, key: key)
 
         case .terminal:
             self = .terminal(try container.decode(RemoteTerminalMessage.self, forKey: .data))
@@ -551,40 +241,8 @@ enum AstationMessage: Codable {
 
 // MARK: - Nested CodingKeys for different message types
 
-private enum UserCommandKeys: String, CodingKey {
-    case command, context
-}
-
-private enum CommandResponseKeys: String, CodingKey {
-    case output, success
-}
-
 private enum StatusUpdateKeys: String, CodingKey {
     case status, data
-}
-
-private enum SystemStatusKeys: String, CodingKey {
-    case connectedClients, claudeRunning, uptimeSeconds, projects
-}
-
-private enum ClaudeLaunchKeys: String, CodingKey {
-    case context
-}
-
-private enum ClaudeResponseKeys: String, CodingKey {
-    case success, message
-}
-
-private enum AuthRequestKeys: String, CodingKey {
-    case sessionId, hostname, otp
-}
-
-private enum AuthResponseKeys: String, CodingKey {
-    case sessionId, success, token
-}
-
-private enum VoiceToggleKeys: String, CodingKey {
-    case active
 }
 
 private enum VideoToggleKeys: String, CodingKey {
@@ -593,30 +251,6 @@ private enum VideoToggleKeys: String, CodingKey {
 
 private enum AtemInstanceListKeys: String, CodingKey {
     case instances
-}
-
-private enum VoiceCommandKeys: String, CodingKey {
-    case text
-    case isFinal = "is_final"
-}
-
-private enum VoiceRequestKeys: String, CodingKey {
-    case sessionId = "session_id"
-    case accumulatedText = "accumulated_text"
-    case relayUrl = "relay_url"
-}
-
-private enum VoiceResponseKeys: String, CodingKey {
-    case sessionId = "session_id"
-    case success, message
-}
-
-private enum MarkTaskNotifyKeys: String, CodingKey {
-    case taskId, status, description
-}
-
-private enum MarkTaskAssignmentKeys: String, CodingKey {
-    case taskId, receivedAtMs
 }
 
 private enum MarkTaskResultKeys: String, CodingKey {

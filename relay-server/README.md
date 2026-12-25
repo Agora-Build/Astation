@@ -2,8 +2,8 @@
 
 Secure relay and session management server for Astation ecosystem.
 
-**Services:** Auth Sessions, WebSocket Relay (Atem ↔ Astation), RTC Sessions (web screen sharing)
-**Security:** Rate limiting, input validation, CORS, XSS protection
+**Services:** WebSocket Relay (Atem ↔ Astation), RTC Sessions (web screen sharing)
+**Security:** Rate limiting, input validation, CORS
 **Status:** ✅ Production Ready | Test suite passing
 
 `GET /health` returns `200` when the relay and its configured Vault store are ready,
@@ -119,13 +119,6 @@ until the joint live release gate passes. See the
 [API contract](../designs/protocol/station-hosted-agent-api.md),
 [lifecycle](../designs/protocol/station-integration-lifecycle.md) and
 [operator setup](../DEPLOY.md#station-integrations).
-
-### Auth Sessions
-Deep link authentication for Astation app.
-
-- `POST /api/sessions {hostname}` → `{id, otp}` - Create auth session (5min expiry)
-- `GET /api/sessions/:id/status` → `{status, token?}` - Poll for grant/deny
-- `POST /api/sessions/:id/grant {otp}` → `{token}` - User grants access (60 req/min limit)
 
 ### WebSocket Relay (Pairing and Reconnect)
 Atem <-> Astation message relay via pairing codes and persistent identity rooms.
@@ -455,9 +448,8 @@ single-instance swap (no old and new relay running against one database).
 ## Astation Integration
 
 The Astation macOS app uses this relay server for:
-1. **Auth Sessions** - `AstationHubManager.swift` handles deep link auth flow
-2. **Pairing** - `AtemPairingManager.swift` connects WebSocket for Atem pairing
-3. **RTC Sessions** - `SessionLinkManager.swift` creates shareable screen sharing links
+1. **Pairing** - `AtemPairingManager.swift` connects WebSocket for Atem pairing
+2. **RTC Sessions** - `SessionLinkManager.swift` creates shareable screen sharing links
 
 Atem stores the relay base URL in `astation_relay_url` and the direct
 WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
@@ -472,7 +464,7 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `PUBLIC_BASE_URL` | _(unset)_ | Public base URL used for generated session links (recommended in production) |
 | `PORT` | `3000` | Server port |
 | `RUST_LOG` | `info` | Log level (error, warn, info, debug, trace) |
-| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, pairing/OTP and RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
+| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
 | `RELAY_WS_MAX_PER_IP` | `200` | Concurrent `/ws` connections allowed per client IP on each replica; over it the upgrade gets `429`. Raise it for load tests that open many sockets from one machine. Blank means unset (default `200`); any other value that isn't a positive integer exits 1 at startup. |
 | `RELAY_REPLICAS_EXPECTED` | `1` | How many relay replicas the deployment runs. Above 1 without `REDIS_URL`, the relay refuses to start (exit 1); a value that isn't a positive integer also exits 1. |
 | `DATABASE_URL` | _(unset)_ | Postgres connection string shared by **vault**, **knowledge sync (Atem Memory)**, **relay identity**, and optional Agora account grouping (e.g. `postgres://vault:vault@localhost:5432/vault`), one pool for all. When unset, all fall back to **in-memory** (non-durable: bindings, registered keys, and account groups are lost on restart) and log a warning. Migrations in `migrations/` run automatically at startup. |
@@ -644,10 +636,9 @@ rerun it before raising any limit.
 **See `SECURITY.md` for comprehensive security analysis.**
 
 **Key Points:**
-- ✅ Rate limiting (60/min for OTP, 600/min general)
+- ✅ Rate limiting (600/min per IP)
 - ✅ Input validation (max lengths enforced)
 - ✅ CORS policy (configurable whitelist)
-- ✅ XSS protection (HTML escaping)
 - ✅ Session expiry (auto-cleanup)
 - ✅ Production ready with Cloudflare Tunnel
 

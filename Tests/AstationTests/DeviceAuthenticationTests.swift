@@ -105,7 +105,6 @@ final class DeviceAuthenticationTests: XCTestCase {
     func testRejectsOversizedOrMalformedAuthenticationFields() {
         XCTAssertFalse(DeviceAuthentication.isValidAtemId(String(repeating: "a", count: 256)))
         XCTAssertFalse(DeviceAuthentication.isValidSessionId("session\nother"))
-        XCTAssertFalse(DeviceAuthentication.isValidRequestId(""))
         XCTAssertFalse(DeviceAuthentication.isValidPairingCode(String(repeating: "1", count: 33)))
         XCTAssertFalse(DeviceAuthentication.verify(
             proof: String(repeating: "z", count: 64),

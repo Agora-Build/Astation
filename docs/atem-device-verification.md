@@ -12,7 +12,7 @@ Atem `main` at `b73add8a11eb1bac3946787646f5337ef87055be` (PR #41),
 byte for byte. Live tests need an Atem with K rotation v2, including its
 running key agent.
 
-For the current pairing and project-picker steps, use the
+For the current pairing and credential steps, use the
 [credentials guide](credentials.md). Its Atem commands also work from another
 machine; Touch ID or Mac-password approval remains on the home Astation Mac.
 
@@ -240,8 +240,7 @@ is usable for provisioning. Keep the same team and bundle identity; renewing
 the profile does not require resetting app identities, pairings or Keychain
 items, or switching to an organization account.
 The command executes only the probe, bundled-resource check, and tests;
-it does not start Astation's UI or a relay connection. The local app does
-not register the production `astation` SSO callback URL scheme.
+it does not start Astation's UI or a relay connection.
 
 After rebuilding, quit an older development app before opening the exact
 `.build/Astation Local.app` produced by the command. Copies such as

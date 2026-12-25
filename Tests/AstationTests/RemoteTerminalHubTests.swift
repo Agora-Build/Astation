@@ -505,18 +505,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertNotNil(f.hub.sessionStatusByClientId[f.clientId], "a retry starts the session once the identity reads")
     }
 
-    func testRetiredAgentListIsReadAndIgnored() async throws {
-        let f = try TerminalHubFixture()
-        try await f.start()
-        try await f.authenticate()
-        let message = try AstationMessage.decodePacket(Data(
-            #"{"type":"agentListResponse","data":{"agents":[{"id":"agent","name":"Claude","kind":"ClaudeCode","status":"Idle"}]}}"#.utf8))
-        guard case .agentListResponse = message else { return XCTFail("A retired agent list must still decode") }
-        XCTAssertNil(f.hub.handleMessage(message, from: f.clientId, relayConnectionId: f.generation))
-        await f.drain()
-        XCTAssertTrue(f.hub.agentsByClientId[f.clientId]?.isEmpty != false)
-    }
-
     func testConnectionsAndTerminalShareOneR9ClientAndNeverSendPlaintextHello() async throws {
         let f = try TerminalHubFixture()
         try await f.start()
@@ -539,7 +527,7 @@ final class RemoteTerminalHubTests: XCTestCase {
         let send = try XCTUnwrap(f.hub.sendHandler)
         send(.session(AtemSessionMessage(op: "hello")), f.clientId)
         send(.agentChat(AgentChatWire(op: "open", conversationId: "conversation", agentId: "agent")), f.clientId)
-        send(.markTaskAssignment(taskId: "old-mark", receivedAtMs: 1), f.clientId)
+        send(.markTaskResult(taskId: "old-mark", success: true, message: "done"), f.clientId)
         XCTAssertEqual(f.socket.sent.count, before)
 
         var failure = AtemSessionMessage(op: "error")
@@ -573,21 +561,19 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertEqual(f.sockets.identity.count, 1, "Membership refresh must not replace the relay socket")
     }
 
-    func testRemovedCommandsReturnUnsupportedVersionAndConsoleNeverSends() async throws {
+    func testARetiredMarkResultReturnsUnsupportedVersionAndConsoleNeverSends() async throws {
         let f = try TerminalHubFixture()
         try await f.start(); try await f.authenticate()
         let before = f.socket.sent.count
         XCTAssertFalse(f.hub.sendCommandToClient("private command", action: "shell", clientId: f.clientId))
         XCTAssertEqual(f.socket.sent.count, before)
-        for removed in [AstationMessage.agentListRequest, .voiceCommand(text: "never dispatch", isFinal: true),
-                        .markTaskNotify(taskId: "old", status: "pending", description: "retired mark"),
-                        .userCommand(command: "never execute", context: ["action": "shell"])] {
-            guard case .session(let response) = f.hub.handleMessage(removed, from: f.clientId, relayConnectionId: f.generation) else {
-                return XCTFail("Removed op needs unsupported_version")
-            }
-            XCTAssertEqual(response.code, "unsupported_version")
-            XCTAssertNil(response.re)
+        guard case .session(let response) = f.hub.handleMessage(
+            .markTaskResult(taskId: "old", success: false, message: "retired mark"),
+            from: f.clientId, relayConnectionId: f.generation) else {
+            return XCTFail("A retired mark needs unsupported_version")
         }
+        XCTAssertEqual(response.code, "unsupported_version")
+        XCTAssertNil(response.re)
     }
 
     func testRestoredRelayConnectionRequestsProofWithoutHelloAndRacingHelloKeepsProofValid() async throws {
