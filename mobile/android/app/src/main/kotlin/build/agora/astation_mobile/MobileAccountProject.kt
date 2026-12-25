@@ -54,6 +54,8 @@ internal data class MobileProjectSet(override val genesis: String, override val 
     val project: ProjectInfo) : MobileMemberReview {
     override val purpose = SigningPurpose.PROJECT
 
+    override fun at(head: String) = copy(head = head)
+
     override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "project_set" &&
         read(fields) == project
 
@@ -84,6 +86,8 @@ internal data class MobileProjectRemoval(override val genesis: String, override 
     val project: String) : MobileMemberReview {
     override val purpose = SigningPurpose.PROJECT
 
+    override fun at(head: String) = copy(head = head)
+
     override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "project_remove" &&
         fields.opt("project_id") == project
 
@@ -100,10 +104,9 @@ internal data class MobileProjectRemoval(override val genesis: String, override 
 
 /**
  * What the Projects page needs of the device list: its head, its live projects and the hosts whose messaging key is
- * on it. [pending] is the project of a `project_set` this phone signed at that head that hasn't reached the Station.
+ * on it.
  */
-internal data class MobileProjectList(val head: String, val projects: List<ProjectInfo>, val keys: Set<String>,
-    val pending: ProjectInfo? = null)
+internal data class MobileProjectList(val head: String, val projects: List<ProjectInfo>, val keys: Set<String>)
 
 /**
  * `setAccountProject` in the design's order (designs/projects/README.md, 4.1): the messaging keys the project's hosts
@@ -124,28 +127,32 @@ internal class MobileProjectSaving(
     /** Signs and appends the `project_set`. */
     private val setProject: suspend (ProjectInfo) -> Unit,
 ) {
-    /** [revision] is the list head the page read the projects at. */
-    suspend fun save(project: MobileAccountProject, revision: String) {
+    /**
+     * [revision] is the list head the page read the projects at. False when the list holds the project as it is saved
+     * already, as after a save whose answer was lost: nothing is signed.
+     */
+    suspend fun save(project: MobileAccountProject, revision: String): Boolean {
         val before = list()
         if (before.head != revision) throw MobileProjectStale()
         if (project.messaging) {
             val lacking = project.hosts.filter { it !in before.keys }
             if (lacking.isNotEmpty()) askKeys(lacking).forEach { setKey(it) }
         }
-        val hash = reposHash(project, before)
+        val saved = project.info(reposHash(project, before))
         // The keys signed above moved the head; only a change to the projects ends the save.
         if (list().projects != before.projects) throw MobileProjectStale()
-        setProject(project.info(hash))
+        if (saved in before.projects) return false
+        setProject(saved)
+        return true
     }
 
     /**
      * The entry's `repos_hash`: none without repos. The document the list already names for this project is kept
-     * when it holds exactly these repos, and so is the one of a save that didn't reach the Station, so that save
-     * sent again signs the same entry. Anything else gets a new document.
+     * when it holds exactly these repos. Anything else gets a new document.
      */
     private suspend fun reposHash(project: MobileAccountProject, list: MobileProjectList): String? {
         if (project.repos.isEmpty()) return null
-        val named = (list.pending?.takeIf { it.id == project.id } ?: list.projects.firstOrNull { it.id == project.id })?.reposHash
+        val named = list.projects.firstOrNull { it.id == project.id }?.reposHash
         if (named != null && readRepos(project.id, named)?.sorted() == project.repos.sorted()) return named
         return saveRepos(project.id, project.repos)
     }
@@ -225,8 +232,7 @@ internal object MobileProjectsPage {
             }
             reason != null -> UNAVAILABLE to when (reason) {
                 "confirmation_required" -> "Confirmation cancelled."
-                "decision_pending" -> "Retry your previously confirmed decision before choosing another."
-                "approval_pending" -> "Finish the pending signed device-list change first."
+                "approval_pending" -> MobileDeviceInvitations.PENDING
                 "offer_pending" -> MobileManagerOfferMade.PENDING
                 "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
                 "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."

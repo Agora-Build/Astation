@@ -4,6 +4,7 @@ import java.security.SecureRandom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import uniffi.atem_client_ffi.AtemException
 import uniffi.atem_client_ffi.CredChange
 import uniffi.atem_client_ffi.CredCheckedDirectory
@@ -64,6 +65,7 @@ import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
 import uniffi.atem_client_ffi.displayNameCheck
 import uniffi.atem_client_ffi.repoKeyOfRemote
+import uniffi.atem_client_ffi.signedObjectInfo
 
 /** Signs a write's statements. The shared core says which confirmation a write asks. */
 internal interface MobileCredentialSigning {
@@ -118,6 +120,20 @@ internal open class MobileCredentialCore {
     open fun displayName(input: String): String? = displayNameCheck(input).displayName
 
     // The device list.
+    /** Runs [use] on the list's first [count] entries. */
+    open suspend fun <T> listAt(log: MembershipLog, count: Int, now: HostClock, use: suspend (MembershipLog) -> T): T =
+        MembershipLog.verify(log.accountId(), log.genesisHash(), log.entries().take(count), now).use { list ->
+            require(list.head().seq == count.toULong())
+            use(list)
+        }
+    /** Which of the list's entries from [from] to [until] [signer] signed that change who holds a key: how many come before each. */
+    open fun changes(log: MembershipLog, signer: String, from: Int, until: Int?): List<Int> {
+        val entries = log.entries()
+        return (from until (until ?: entries.size)).filter { place ->
+            val body = JSONObject(signedObjectInfo(entries[place]).bodyJcs)
+            body.opt("signer") == signer && MobileCredentialFollow.follows(body.opt("action"))
+        }
+    }
     open fun frozen(log: MembershipLog): Boolean = log.frozen() != null
     open fun member(log: MembershipLog, device: String): MemberInfo? = log.member(device)
     open fun members(log: MembershipLog): List<MemberInfo> = log.members()
@@ -142,12 +158,15 @@ internal object MobileCredentialScope {
         return scope
     }
 
-    /** `Global`, a repo's key, or a host's or project's id. */
-    fun plainName(scope: CredScope): String = when (scope.kind) {
-        CredScopeKind.GLOBAL -> "Global"
-        CredScopeKind.HOST -> "host ${scope.id.orEmpty()}"
-        CredScopeKind.PROJECT -> "project ${scope.id.orEmpty()}"
-        CredScopeKind.REPO -> scope.id.orEmpty()
+    /** `Global`, a repo's key, or a host or project by the [name] of its id, or by the id when it has none. */
+    fun plainName(scope: CredScope, name: (String) -> String?): String {
+        val id = scope.id.orEmpty()
+        return when (scope.kind) {
+            CredScopeKind.GLOBAL -> "Global"
+            CredScopeKind.HOST -> "host ${name(id) ?: id}"
+            CredScopeKind.PROJECT -> "project ${name(id) ?: id}"
+            CredScopeKind.REPO -> id
+        }
     }
 
     fun kindName(scope: CredScope): String = when (scope.kind) {
@@ -234,6 +253,8 @@ internal class MobileCredentialOverview(val status: Status, val directoryCounter
  * sets other managers handed to this phone, asked when a key of the Station's directory isn't here. [keysChanged] runs
  * after this phone's key set changed and was saved (a commit that made, replaced or deleted a key landed, or handed
  * keys were taken), so the app can hand the set on; it runs inside an operation, so it only starts that work.
+ * [certificates] are the hosts' that this phone keeps from their pairings, and [name] a host's or project's name by its
+ * id, for what the owner confirms.
  */
 internal class MobileCredentialCustodian(
     val account: String, val genesis: String, val signer: String, private val keyId: String,
@@ -245,6 +266,8 @@ internal class MobileCredentialCustodian(
     private val random: (Int) -> ByteArray = ::secureRandom,
     private val handedKeys: (suspend (MembershipLog) -> List<MobileCredentialKeySet>)? = null,
     private val keysChanged: (() -> Unit)? = null,
+    private val certificates: () -> Map<String, MobileCredentialCertificate> = { emptyMap() },
+    private val name: (String) -> String? = { null },
 ) {
     /** The operations that use the keystore run one at a time. */
     private val turn = Mutex()
@@ -351,7 +374,7 @@ internal class MobileCredentialCustodian(
         } catch (_: Exception) {
             false
         }
-        val keys = try { readKeystore().keySet() } catch (_: Exception) { null }
+        val keys = try { keystore().keySet() } catch (_: Exception) { null }
         keys?.let { MobileCredentialHanding(it, own) }
     }
 
@@ -373,53 +396,77 @@ internal class MobileCredentialCustodian(
     suspend fun uploadCertificate(device: String, certificate: MobileCredentialCertificate) =
         station.putDevice(genesis, device, certificate.uploadBody())
 
+    /**
+     * Uploads each certificate of [kept] that the Station lacks, or holds one of that doesn't bind the host: the Mac's
+     * rule (AtemCredentialService.offer). All are tried; the first that didn't go up is thrown.
+     */
+    suspend fun offer(kept: Map<String, MobileCredentialCertificate>) {
+        if (kept.isNotEmpty()) turn.withLock { offer(kept, load().log) }
+    }
+
+    private suspend fun offer(kept: Map<String, MobileCredentialCertificate>, log: MembershipLog) {
+        if (kept.isEmpty()) return
+        var failure: Exception? = null
+        for ((host, state) in hostStates(log)) {
+            val certificate = kept[host] ?: continue
+            if (state.devicePub != null || core.hostState(log, host, certificate, clock()).devicePub == null) continue
+            try {
+                uploadCertificate(host, certificate)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = failure ?: error
+            }
+        }
+        failure?.let { throw it }
+    }
+
     // Writing
 
     /**
      * The changes as one commit, built by the core from the verified state. The core says which confirmation it
-     * asks: a routine one is signed with no prompt, a fresh one asks the owner. A conflict whose directory moved
-     * re-reads, checks against the floor and builds again. [routineOnly] is for a change made with nobody there to
-     * confirm it: a commit that asks the owner throws instead, with nothing signed or written.
+     * asks: a routine one is signed with no prompt, a fresh one asks the owner. [read] is what the changes were made
+     * from: when another manager's change came between, [MobileCredentialStaleRevision] is thrown and nothing is
+     * written, as they would undo it. [routineOnly] is for a change made with nobody there to confirm it: a commit that
+     * asks the owner throws instead, with nothing signed or written.
      */
-    suspend fun apply(changes: List<MobileCredentialChange>, routineOnly: Boolean = false) =
-        turn.withLock { write(changes, routineOnly) }
-
-    private suspend fun write(changes: List<MobileCredentialChange>, routineOnly: Boolean = false) {
-        for (attempt in 0 until MAX_COMMIT_ATTEMPTS) {
+    suspend fun apply(changes: List<MobileCredentialChange>, read: MobileCredentialOverview? = null, routineOnly: Boolean = false) =
+        turn.withLock {
             val loaded = load()
-            val draft = build(changes, loaded, retry = attempt > 0)
-            val requests = draft.commit.signRequests()
-            var grants = emptyList<GrantDraft>()
-            val signatures = when (draft.commit.confirmation()) {
-                // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
-                CredConfirmation.ROUTINE -> signing.signRoutine(requests)
-                CredConfirmation.FRESH -> {
-                    if (routineOnly) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
-                        "This change needs the owner's confirmation. Nothing was changed.")
-                    grants = draft.grants
-                    signing.sign(requests + grants.map { it.request.signRequest() }, draft.summary)
-                }
-            }
-            if (signatures.size != requests.size + grants.size) throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
-            val signed = ask { draft.commit.finish(signatures.take(requests.size)) }
-            val body = draft.body(signed, grants.zip(signatures.drop(requests.size)).map { (grant, signature) -> grant.wire(signature) })
-            // Bytes the Station can never take are never kept to resend.
-            if (body.size > MobileCredentialWire.MAX_COMMIT) throw MobileCredentialStationFailure(MobileCredentialStationFailure.TOO_LARGE)
-            val pending = draft.pending(body, grants.map { it.issued })
-            val next = loaded.keystore.copy(usedKids = draft.usedKids, pending = pending)
-            save(next)
-            when (val sent = send(pending, next).first) {
-                Sent.Landed -> return
-                is Sent.Refused -> throw sent.failure
-                is Sent.Conflict -> {
-                    // Nothing moved, so building again would sign other bytes at the same counters: the caller's to decide.
-                    if (sent.state.directory?.let(::hashOf) == draft.base) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
-                        "The Station refused this change${if (sent.detail.isEmpty()) "" else " (${sent.detail})"}. " +
-                            "Its credentials are as they were; nothing was saved.")
-                }
+            if (read != null && read.directoryCounter != loaded.base.directoryCounter) throw MobileCredentialStaleRevision()
+            write(changes, loaded, routineOnly)
+        }
+
+    private suspend fun write(changes: List<MobileCredentialChange>, loaded: Loaded, routineOnly: Boolean = false) {
+        val draft = build(changes, loaded)
+        val requests = draft.commit.signRequests()
+        var grants = emptyList<GrantDraft>()
+        val signatures = when (draft.commit.confirmation()) {
+            // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
+            CredConfirmation.ROUTINE -> signing.signRoutine(requests)
+            CredConfirmation.FRESH -> {
+                if (routineOnly) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+                    "This change needs the owner's confirmation. Nothing was changed.")
+                grants = draft.grants
+                signing.sign(requests + grants.map { it.request.signRequest() }, draft.summary)
             }
         }
-        throw MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING)
+        if (signatures.size != requests.size + grants.size) throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
+        val signed = ask { draft.commit.finish(signatures.take(requests.size)) }
+        val body = draft.body(signed, grants.zip(signatures.drop(requests.size)).map { (grant, signature) -> grant.wire(signature) })
+        // Bytes the Station can never take are never kept to resend.
+        if (body.size > MobileCredentialWire.MAX_COMMIT) throw MobileCredentialStationFailure(MobileCredentialStationFailure.TOO_LARGE)
+        val pending = draft.pending(body, grants.map { it.issued })
+        val next = loaded.keystore.copy(usedKids = draft.usedKids, pending = pending)
+        save(next)
+        when (val sent = send(pending, next).first) {
+            Sent.Landed -> {}
+            is Sent.Refused -> throw sent.failure
+            is Sent.Conflict -> throw if (sent.state.directory?.let(::hashOf) != draft.base) MobileCredentialStaleRevision()
+                else MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+                    "The Station refused this change${if (sent.detail.isEmpty()) "" else " (${sent.detail})"}. " +
+                        "Its credentials are as they were; nothing was saved.")
+        }
     }
 
     private sealed class Sent {
@@ -502,55 +549,77 @@ internal class MobileCredentialCustodian(
         if (signatures.size != grants.size) throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
         val wires = grants.zip(signatures).map { (grant, signature) -> grant.wire(signature) }
         station.grants(genesis, MobileCredentialWire.encode(mapOf("v" to 1, "grants" to wires)))
-        save(readKeystore().record(grants.map { it.issued }))
+        save(keystore().record(grants.map { it.issued }))
         return grants.size
     }
 
     /**
-     * What one device-list entry calls for, by the core: [before] is the list before that entry, [after] the list
-     * after it. A scope that lost a holder gets a new key and a removed project's or host's scope is deleted, in one
-     * commit; then every grant due is sent. `indexKey` in the answer asks for a new index key, which this core
-     * doesn't build yet. Nothing is called for while the account has no credentials; ones whose keys this phone
-     * doesn't hold can't follow, so it throws.
+     * Makes the credentials follow the device-list entry this phone signed after the list's first [place] ones, and any
+     * they missed before it. It is owed until this succeeds ([MobileCredentialKeystore.behind]).
      */
-    suspend fun listChanged(before: CredListView, after: CredListView): CredKeyChanges = listChanged { before to after }
+    suspend fun follow(place: Int) = turn.withLock {
+        save(keystore().owing(place))
+        catchUp(place + 1)
+    }
 
-    /** The same for the lists themselves, read through [listView] once there are credentials. */
-    suspend fun listChanged(before: MembershipLog, after: MembershipLog): CredKeyChanges =
-        listChanged { listView(before) to listView(after) }
+    /** Whether the credentials haven't followed an entry this phone signed: [finish] makes up for it. */
+    suspend fun unfinished(): Boolean = turn.withLock { keystore().behind != null }
 
-    private suspend fun listChanged(views: suspend () -> Pair<CredListView, CredListView>): CredKeyChanges = turn.withLock {
-        val loaded = load()
-        when (val base = loaded.base) {
-            Base.Empty -> return@withLock CredKeyChanges(false, emptyList(), emptyList())
-            is Base.Mine -> {}
-            is Base.Waiting -> throw requireNotNull(base.waiting)
-            is Base.Foreign -> throw MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED, signer = base.signer)
+    /** Makes up for what the credentials missed, up to the list now. The scopes that went with it; null when nothing was owed. */
+    suspend fun finish(): List<CredScope>? = turn.withLock { if (keystore().behind == null) null else catchUp(null) }
+
+    /**
+     * What this phone's entries call for from where the credentials stopped following to the list's first [until] ones
+     * (null: all). The core is asked about each entry alone: over a range, a host removed and paired again would be in
+     * both lists and keep its keys. Another device's entries are its own to follow. A scope that lost a holder gets a new
+     * key and a removed project's or host's scope is deleted, in one commit; then every grant due is sent, once the
+     * Station has the certificates they are sealed to. A change by another manager meanwhile starts it over. The core may
+     * also ask for a new index key, which it doesn't build yet. Nothing is called for while the account has no
+     * credentials; ones whose keys this phone doesn't hold can't follow, so it throws.
+     */
+    private suspend fun catchUp(until: Int?): List<CredScope> {
+        repeat(MAX_COMMIT_ATTEMPTS) {
+            val loaded = load()
+            offer(certificates(), loaded.log)
+            loaded.base.waiting?.let { throw it }
+            (loaded.base as? Base.Foreign)?.let { throw MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED, signer = it.signer) }
+            val behind = loaded.keystore.behind ?: return emptyList()
+            val scopes = loaded.keystore.scopes.values.mapNotNull { it.scope }
+            val views = HashMap<Int, CredListView>()
+            suspend fun view(count: Int) = views.getOrPut(count) { core.listAt(loaded.log, count, clock()) { listView(it) } }
+            val calls = core.changes(loaded.log, signer, behind, until).map { place ->
+                val (before, after) = view(place) to view(place + 1)
+                ask { changeCallsFor(before, after, scopes) }
+            }
+            val deleted = calls.flatMap { it.deleted }.distinct()
+            val changes = mutableListOf<MobileCredentialChange>()
+            (calls.flatMap { it.newKeys }.distinct() - deleted.toSet()).mapTo(changes) { MobileCredentialChange.NewKey(it) }
+            deleted.mapTo(changes) { MobileCredentialChange.DeleteScope(it) }
+            if (deleted.isNotEmpty()) {
+                val list = names(loaded)
+                val without = removing(deleted, list)
+                if (without != list) changes += MobileCredentialChange.Names(without)
+            }
+            try {
+                if (changes.isNotEmpty()) write(changes, loaded)
+            } catch (_: MobileCredentialStaleRevision) { return@repeat }
+            sendGrants()
+            save(keystore().copy(behind = null))
+            return deleted
         }
-        val (before, after) = views()
-        val calls = ask { changeCallsFor(before, after, loaded.keystore.scopes.values.mapNotNull { it.scope }) }
-        val changes = mutableListOf<MobileCredentialChange>()
-        calls.newKeys.mapTo(changes) { MobileCredentialChange.NewKey(it) }
-        calls.deleted.mapTo(changes) { MobileCredentialChange.DeleteScope(it) }
-        if (calls.deleted.isNotEmpty()) {
-            val list = names(loaded)
-            val without = removing(calls.deleted, list)
-            if (without != list) changes += MobileCredentialChange.Names(without)
-        }
-        if (changes.isNotEmpty()) write(changes)
-        sendGrants()
-        calls
+        throw MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING)
     }
 
     /**
-     * The list without the deleted scopes: an entry left with no scope goes, and so does a default whose credential
-     * or project went.
+     * The list without the deleted scopes: a named value left with no scope goes, a connection stays with none, and a
+     * default goes with its credential or project.
      */
     fun removing(deleted: List<CredScope>, list: CredNamesList): CredNamesList {
         fun key(reference: String) = try { core.reference(reference).key } catch (_: AtemException) { reference }
         val entries = list.entries.mapNotNull { entry ->
             val scopes = entry.scopes.filter { it !in deleted }
-            if (scopes.size == entry.scopes.size || scopes.isNotEmpty()) entry.copy(scopes = scopes) else null
+            // A `:` makes a reference a connection's.
+            if (scopes.size == entry.scopes.size || scopes.isNotEmpty() || ':' in entry.reference) entry.copy(scopes = scopes) else null
         }
         val kept = entries.map { key(it.reference) }.toSet()
         val projects = deleted.filter { it.kind == CredScopeKind.PROJECT }.mapNotNull { it.id }.toSet()
@@ -590,7 +659,7 @@ internal class MobileCredentialCustodian(
     private suspend fun load(): Loaded {
         val log = membership()
         requireSigner(log)
-        var keystore = readKeystore()
+        var keystore = keystore()
         var state = station.state(genesis)
         keystore.pending?.let { pending ->
             val hash = state.directory?.let(::hashOf)
@@ -622,6 +691,8 @@ internal class MobileCredentialCustodian(
         // verified directory means its base is gone, so it can never land.
         val hash = state.directory?.let(::hashOf)
         if (keystore.pending != null && hash != null && keystore.directory?.hash == hash) keystore = keystore.copy(pending = null)
+        // No credentials: nothing follows the list.
+        if (classified.base == Base.Empty) keystore = keystore.copy(behind = null)
         save(keystore)
         if (adopted) keysChanged?.invoke()
         return Loaded(log, keystore, state, classified.base)
@@ -828,7 +899,7 @@ internal class MobileCredentialCustodian(
      * asks for, a new key for each scope added or given one, and the grants of the keys it makes to the hosts the
      * device list gives them to.
      */
-    private suspend fun build(changes: List<MobileCredentialChange>, loaded: Loaded, retry: Boolean): Draft {
+    private suspend fun build(changes: List<MobileCredentialChange>, loaded: Loaded): Draft {
         val used = loaded.keystore.usedKids.toMutableSet()
         val drawn = mutableListOf<String>()
         fun fresh(): MobileCredentialKey {
@@ -884,14 +955,14 @@ internal class MobileCredentialCustodian(
                     // The committed row lets the core see that only a connection's secret changed.
                     listed(scopeHmac, change.reference)?.let { states[scopeHmac]?.add(it) }
                     asked += CredChange.Put(change.scope, change.reference, change.content)
-                    lines += "Save ${change.reference} in ${MobileCredentialScope.plainName(change.scope)}."
+                    lines += "Save ${change.reference} in ${plainName(change.scope)}."
                     needsList = true
                 }
                 is MobileCredentialChange.Delete -> {
                     val scopeHmac = held(change.scope)
                     states.getOrPut(scopeHmac) { mutableSetOf() }
                     asked += CredChange.Delete(change.scope, change.reference)
-                    lines += "Delete ${change.reference} from ${MobileCredentialScope.plainName(change.scope)}."
+                    lines += "Delete ${change.reference} from ${plainName(change.scope)}."
                     needsList = true
                 }
                 is MobileCredentialChange.DeleteScope -> {
@@ -899,7 +970,7 @@ internal class MobileCredentialCustodian(
                     scopes.remove(scopeHmac)
                     states.remove(scopeHmac)
                     asked += CredChange.DeleteScope(change.scope)
-                    lines += "Delete ${MobileCredentialScope.plainName(change.scope)} and its credentials."
+                    lines += "Delete ${plainName(change.scope)} and its credentials."
                     needsList = true
                 }
                 is MobileCredentialChange.NewKey -> {
@@ -908,7 +979,7 @@ internal class MobileCredentialCustodian(
                     scopes[scopeHmac] = MobileCredentialScopeRecord(change.scope, key)
                     states[scopeHmac] = mine?.manifests?.get(scopeHmac)?.manifest?.entries.orEmpty().map { it.nameHmac }.toMutableSet()
                     asked += CredChange.NewKey(change.scope, key.cred)
-                    lines += "Give ${MobileCredentialScope.plainName(change.scope)} a new key and seal its credentials again."
+                    lines += "Give ${plainName(change.scope)} a new key and seal its credentials again."
                 }
                 is MobileCredentialChange.Names -> {
                     target(MobileCredentialScope.global)
@@ -921,7 +992,7 @@ internal class MobileCredentialCustodian(
                     val name = listed(scopeHmac, change.reference) ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
                     states.getOrPut(scopeHmac) { mutableSetOf() } += name
                     asked += CredChange.RemoveSessions(change.scope, change.reference, change.sessions)
-                    lines += "End ${change.sessions.size} session(s) of ${change.reference} on ${MobileCredentialScope.plainName(change.scope)}."
+                    lines += "End ${change.sessions.size} session(s) of ${change.reference} on ${plainName(change.scope)}."
                 }
             }
         }
@@ -964,10 +1035,8 @@ internal class MobileCredentialCustodian(
                 }
             }
         }
-        val details = (if (retry) listOf("The Station changed while saving; approve again.") else emptyList()) +
-            lines.drop(1) + grantDetails(grants)
         return Draft(commit, loaded.state.directory?.let(::hashOf), index, scopes, loaded.keystore.usedKids + drawn, grants,
-            MobileCredentialSummary(lines.firstOrNull() ?: "Change Atem credentials.", details))
+            MobileCredentialSummary(lines.firstOrNull() ?: "Change Atem credentials.", lines.drop(1) + grantDetails(grants)))
     }
 
     /** One key sealed to one host by the core, with its statement to sign. */
@@ -981,18 +1050,16 @@ internal class MobileCredentialCustodian(
     private fun grantDetails(grants: List<GrantDraft>): List<String> {
         val byHost = sortedMapOf<String, MutableList<String>>()
         for (grant in grants) {
-            byHost.getOrPut(grant.issued.device) { mutableListOf() } += grant.scope?.let(MobileCredentialScope::plainName) ?: "the credential index"
+            byHost.getOrPut(grant.issued.device) { mutableListOf() } += grant.scope?.let(::plainName) ?: "the credential index"
         }
-        return byHost.map { (host, keys) -> "Grants $host: ${keys.joinToString(", ")}." }
+        return byHost.map { (host, keys) -> "Grants ${name(host) ?: host}: ${keys.joinToString(", ")}." }
     }
+
+    private fun plainName(scope: CredScope) = MobileCredentialScope.plainName(scope, name)
 
     // The keystore
 
-    private fun readKeystore(): MobileCredentialKeystore {
-        val data = storage.read() ?: return MobileCredentialKeystore(account, genesis, signer)
-        val stored = MobileCredentialKeystore.decode(data) ?: throw MobileCredentialFailure(MobileCredentialFailure.KEYSTORE_UNREADABLE)
-        return stored.checked(account, genesis, signer)
-    }
+    private fun keystore() = storage.keystore(account, genesis, signer)
 
     private fun save(keystore: MobileCredentialKeystore) = storage.write(keystore.encode())
 

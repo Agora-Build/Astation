@@ -763,7 +763,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
-            "scopedItems", "saveScopedItem" -> scopedItems(call, result)
+            "scopedItems", "saveScopedItem", "finishCredentials" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
             "accountProjects", "setAccountProject", "removeAccountProject" -> accountProjects(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
@@ -1540,7 +1540,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
-                    "approval_pending" -> "Finish the pending signed device-list change, then reopen the invitation."
                     "offer_pending" -> MobileManagerOfferMade.PENDING
                     "confirmation_required" -> "Device approval cancelled."
                     else -> "Check the Station connection and reopen Add a trusted device to resume."
@@ -1884,7 +1883,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
                     reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
                     reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
-                    reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    reason == "approval_pending" -> MobileDeviceInvitations.PENDING
                     call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
                     call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
                     call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
@@ -2060,7 +2059,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
                     "confirmation_required" -> "Device access change cancelled."
-                    "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    "approval_pending" -> MobileDeviceInvitations.PENDING
                     "offer_pending" -> MobileManagerOfferMade.PENDING
                     else -> "Refresh the signed device list and check the request before retrying."
                 }
@@ -2076,22 +2075,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** How the credentials follow a device-list change made here: asked and handed on as the Credentials page's own. */
     private fun credentialFollow(current: () -> Boolean): MobileCredentialFollow = MobileCredentialFollow(
         inFront = { current() && foreground }, keysChanged = ::handOnCredentialKeys,
-        activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { summary ->
+        activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }, name = ::nameOf) { summary ->
         current() && foreground && confirmOwner("Change Atem credentials", summary)
     }
 
     /**
      * The Credentials, Memory and Vaults pages' lists and their changes, made by this phone as a manager. A credential's
      * change is signed after one device check that shows what changes ([MobileCredentialStore]); a fact's or a vault's
-     * is saved at once ([MobileRowsStore]).
+     * is saved at once ([MobileRowsStore]). `finishCredentials` makes the credentials follow what they missed of the
+     * hosts and projects.
      */
     private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
-        val saving = call.method == "saveScopedItem"
-        val change = if (saving) MobileScopedChange.parse(call.argument<Any>("change")) else null
-        val kind = if (saving) change?.item?.kind else MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
+        val finishing = call.method == "finishCredentials"
+        val saving = finishing || call.method == "saveScopedItem"
+        val change = if (saving && !finishing) MobileScopedChange.parse(call.argument<Any>("change")) else null
+        val kind = if (finishing) MobileScopedItem.Kind.CREDENTIAL else if (saving) change?.item?.kind
+            else MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
             !managerSetupAvailable || !managesList || managerAccess != "enrolled" || kind == null || (saving && managerJob != null)) {
             result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
@@ -2104,7 +2106,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     homeJob?.cancelAndJoin()
                     directoryJob?.cancelAndJoin()
                 }
-                val items = identityLock.withLock {
+                val answer = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
@@ -2112,22 +2114,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             if (change != null) {
                                 store.save(change)
                                 null
-                            } else store.items(kind, ::fetchTime).map { it.json() }
+                            } else mapOf("items" to store.items(kind, ::fetchTime).map { it.json() })
                         } else manager.withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },
                             keysChanged = ::handOnCredentialKeys, reading = !saving,
-                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { custodian ->
+                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } },
+                            name = ::nameOf) { custodian ->
                             val store = MobileCredentialStore(custodian)
-                            if (change != null) {
+                            if (finishing) {
+                                store.finish()
+                                null
+                            } else if (change != null) {
                                 store.save(change)
                                 null
-                            } else store.items(::fetchTime).map { it.json() }
+                            } else store.read(::fetchTime)
                         }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                result.success(items?.let { mapOf("items" to it) })
+                result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = if (kind == MobileScopedItem.Kind.CREDENTIAL) MobileCredentialStore.failure(error, saving)
                     else MobileRowsStore.failure(error, kind, saving)
@@ -2180,7 +2186,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             inFront = { current() && foreground },
                             confirm = { summary -> saving && current() && foreground && confirmOwner("Change Atem credentials", summary) },
                             keysChanged = ::handOnCredentialKeys,
-                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { custodian ->
+                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } },
+                            name = ::nameOf) { custodian ->
                             val page = MobileConnectionsPage(MobileCredentialStore(custodian), active.agoraPortal(owner, ::current))
                             if (saving) {
                                 page.save(connections.orEmpty().filterNotNull(), requireNotNull(names), requireNotNull(revision))
@@ -2396,7 +2403,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         when ((failure as? MobileManagerRequestFailure)?.reason ?: (failure as? MobileDeviceIdentityFailure)?.reason) {
             "confirmation_required" -> "The offer wasn't confirmed."
             "offer_pending" -> MobileManagerOfferMade.PENDING
-            "approval_pending", "decision_pending" -> "Finish the pending signed device-list change first."
+            "approval_pending" -> MobileDeviceInvitations.PENDING
             "context_changed" -> "Open Account again to review manager access."
             MobileManagerRequestFailure.REQUEST_OPEN ->
                 "This device asked for manager access. Review its request at the top of Devices instead."
@@ -2488,8 +2495,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (_: kotlinx.coroutines.CancellationException) {
                 result.success(null)
             } catch (failure: Exception) {
-                result.error("pairing_incomplete", if ((failure as? MobileDeviceIdentityFailure)?.reason == "offer_pending")
-                    MobileManagerOfferMade.PENDING else "Pairing did not finish. Check the code and the connection, then try again.", null)
+                result.error("pairing_incomplete", when ((failure as? MobileDeviceIdentityFailure)?.reason) {
+                    "offer_pending" -> MobileManagerOfferMade.PENDING
+                    "approval_pending" -> MobileDeviceInvitations.PENDING
+                    else -> "Pairing did not finish. Check the code and the connection, then try again."
+                }, null)
             } finally {
                 waiting?.dismiss()
                 managerJob = null

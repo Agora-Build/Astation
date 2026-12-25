@@ -12,7 +12,8 @@ import uniffi.atem_client_ffi.ProjectInfo
  * either way, so nothing here fails it.
  */
 internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChanged: () -> Unit, val activated: () -> Unit,
-    private val ask: suspend (String) -> Boolean) {
+    /** A host's name by its id. */
+    val name: (String) -> String?, private val ask: suspend (String) -> Boolean) {
     /** The page that made the change says so ([UNCHANGED]). */
     var missed = false
         private set
@@ -27,13 +28,13 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         return ask(summary).also { if (it) confirmed = now() }
     }
 
-    /** Makes [change]; a failure leaves it [missed]. */
+    /** Makes [change]; a failure leaves it [missed]. One that goes through made up for an earlier one too. */
     suspend fun attempt(change: suspend () -> Unit) {
-        try { change() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { missed = true }
+        missed = try { change(); false } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { true }
     }
 
     companion object {
-        const val UNCHANGED = "The credentials weren’t changed."
+        const val UNCHANGED = "The credentials weren’t changed. Open Credentials to finish."
 
         /** The entries that change which hosts hold which keys. */
         private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")

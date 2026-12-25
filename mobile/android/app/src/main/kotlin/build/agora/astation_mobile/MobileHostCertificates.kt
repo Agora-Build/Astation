@@ -23,20 +23,9 @@ internal class MobileHostCertificates(private val read: () -> JSONObject?, priva
     }
 
     /**
-     * Uploads the certificate of each host verified by this phone that the Station lacks, or holds one of that doesn't
-     * bind the host: the Mac's rule (AtemCredentialService.offer). The page that asks says itself why the credentials
-     * can't be read, so nothing here fails it.
+     * Uploads the certificates the Station lacks ([MobileCredentialCustodian.offer]). The page that asks says itself why
+     * the credentials can't be read, so nothing here fails it.
      */
-    suspend fun offer(custodian: MobileCredentialCustodian) = quietly {
-        val held = all()
-        if (held.isEmpty()) return@quietly
-        for (host in custodian.overview(holders = false).hosts) {
-            if (host.state.devicePub != null || host.state == MobileCredentialHostState.Removed) continue
-            val certificate = held[host.id] ?: continue
-            quietly { custodian.uploadCertificate(host.id, certificate) }
-        }
-    }
-
-    private suspend fun quietly(work: suspend () -> Unit) =
-        try { work() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
+    suspend fun offer(custodian: MobileCredentialCustodian) =
+        try { custodian.offer(all()) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
 }

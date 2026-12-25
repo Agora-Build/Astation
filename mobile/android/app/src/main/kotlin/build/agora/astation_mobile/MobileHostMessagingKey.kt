@@ -51,6 +51,8 @@ internal data class MobileHostKeyReview(override val genesis: String, override v
     val key: MobileHostMessagingKey) : MobileMemberReview {
     override val purpose = SigningPurpose.HOST_ENC_KEY
 
+    override fun at(head: String) = copy(head = head)
+
     override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "host_enc_key" &&
         !fields.has("retire_previous") && MobileHostMessagingKey.fields(fields) == key
 
