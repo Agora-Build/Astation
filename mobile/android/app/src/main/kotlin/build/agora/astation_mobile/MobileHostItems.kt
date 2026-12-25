@@ -88,11 +88,21 @@ internal class MobileHostItems(
     /** Sends `words` as a task to the session `target` names, to start within `deadline` ms. Its ID, once the host took it. */
     suspend fun send(target: JSONObject, words: String, deadline: Long): String {
         if (words.toByteArray().size > LONGEST_TASK) throw HostWorkRefused(TOO_LARGE)
-        val id = makeId()
         val at = now()
-        exchange(Request.Enqueue(JSONObject().put("task_id", id).put("workflow_id", makeId()).put("target", target)
-            .put("expires_at", at + minOf(deadline, LONGEST_DEADLINE)).put("prompt", words).put("context", JSONArray())))
-        tasks.sent(id, target.getString("session_id"), words, at)
+        val session = target.getString("session_id")
+        tasks.unanswered.values.removeAll { it.getLong("expires_at") <= at }
+        val task = tasks.unanswered.getOrPut(session to words) {
+            JSONObject().put("task_id", makeId()).put("workflow_id", makeId()).put("target", target)
+                .put("expires_at", at + minOf(deadline, LONGEST_DEADLINE)).put("prompt", words).put("context", JSONArray())
+        }
+        try { exchange(Request.Enqueue(task)) }
+        catch (refused: HostWorkRefused) {
+            if (refused.reason != "disconnected") tasks.unanswered -= session to words
+            throw refused
+        }
+        tasks.unanswered -= session to words
+        val id = task.getString("task_id")
+        tasks.sent(id, session, words, at)
         ask(id)
         changed()
         return id

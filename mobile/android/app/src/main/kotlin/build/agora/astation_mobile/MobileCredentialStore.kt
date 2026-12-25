@@ -164,6 +164,10 @@ internal data class MobileConnectionNames(val entries: List<Entry>, val defaults
     /** [projectId] is null for everywhere. */
     data class Default(val service: String, val ref: String, val projectId: String?)
 
+    /** The names without the places that are [gone]. */
+    fun without(gone: List<MobileConnectionPlace>) = MobileConnectionNames(entries.map { it.copy(scopes = it.scopes - gone.toSet()) },
+        defaults.filterNot { it.projectId != null && MobileConnectionPlace("project", it.projectId) in gone })
+
     companion object {
         /** The page's names, as `ConnectionNames.toJson` writes them. Null for another shape. */
         fun parse(value: Any?): MobileConnectionNames? {
@@ -243,9 +247,20 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
     /**
      * One change to a credential, as one commit. The core says whether the owner confirms it; one they don't confirm
-     * throws [MobileCredentialFailure.CANCELLED].
+     * throws [MobileCredentialFailure.CANCELLED]. What the credentials missed is made up for first: a new value is never
+     * sealed under a key that a removed host still holds.
      */
-    suspend fun save(change: MobileScopedChange) = custodian.apply(changes(change))
+    suspend fun save(change: MobileScopedChange) {
+        custodian.finish()
+        val overview = readable()
+        custodian.apply(changes(change, overview.names), read = overview)
+    }
+
+    /** `scopedItems` for the credentials: `{items}`, and `unfinished` while they haven't followed a change to the hosts or projects. */
+    suspend fun read(whenText: (Long) -> String): Map<String, Any> =
+        mapOf("items" to items(whenText).map { it.json() }) + if (custodian.unfinished()) mapOf("unfinished" to true) else emptyMap()
+
+    suspend fun finish() { custodian.finish() }
 
     /**
      * What a host's `credentials` launch mode refuses, refused before it is saved: a base URL or a key that it can't
@@ -263,11 +278,10 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     }
 
     /** One change as the rows it writes and the list of names that describes them. */
-    private suspend fun changes(change: MobileScopedChange): List<MobileCredentialChange> {
+    private suspend fun changes(change: MobileScopedChange, list: CredNamesList): List<MobileCredentialChange> {
         val item = change.item
         require(item.kind == MobileScopedItem.Kind.CREDENTIAL)
         val own = scope(item.scope)
-        val list = custodian.names()
         val entries = list.entries.toMutableList()
         var defaults = list.defaults
         /** Where the item's entry is in the list: a named value's one scope finds it. */
@@ -298,7 +312,9 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 val value = change.value ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_VALUE)
                 rows = listOf(put(value, own))
                 entries += CredListEntry(item.name, item.service, item.description, listOf(own))
-                if (item.isDefault && item.service != null) makeDefault(item.name, item.service)
+                // The page's list may be old: a default set meanwhile stays.
+                if (item.isDefault && item.service != null && defaults.none { it.projectId == null && sameService(it.service, item.service) })
+                    makeDefault(item.name, item.service)
             }
             MobileScopedChange.Op.CHANGE_VALUE -> {
                 val value = change.value ?: throw MobileCredentialFailure(MobileCredentialFailure.INVALID_VALUE)
@@ -391,13 +407,16 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
      * entry and defaults in the list of names. [connections] are the choices to keep, each item's `id` finding its key;
      * [names] is what hosts read of them, and [fetch] gets one project's App ID and certificate. [revision] is the read
      * that the save is based on: when the account's credentials changed since, it throws
-     * [MobileCredentialStaleRevision] and writes nothing.
+     * [MobileCredentialStaleRevision] and writes nothing. What the credentials missed is made up for first, as in the
+     * other save, and the places that went with it aren't saved again.
      */
     suspend fun save(connections: List<MobileAccountConnection>, names: MobileConnectionNames, revision: String?,
         fetch: suspend (id: String) -> MobileAgoraKey) {
-        val overview = readable()
-        if (revision != revision(overview)) throw MobileCredentialStaleRevision()
-        custodian.apply(changes(connections, names, overview.names, fetch))
+        val read = readable()
+        if (revision != revision(read)) throw MobileCredentialStaleRevision()
+        val gone = custodian.finish()?.mapNotNull(MobileConnectionPlace::of)
+        val overview = if (gone == null) read else readable()
+        custodian.apply(changes(connections, names.without(gone.orEmpty()), overview.names, fetch), read = overview)
     }
 
     /**
@@ -433,7 +452,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             }
             updated += 1
         }
-        if (rows.isNotEmpty()) custodian.apply(rows, routineOnly = true)
+        if (rows.isNotEmpty()) custodian.apply(rows, read = overview, routineOnly = true)
         return updated
     }
 

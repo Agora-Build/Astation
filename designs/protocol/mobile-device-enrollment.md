@@ -119,8 +119,10 @@ An existing device ID cannot be reused, including after removal. Changed
 context, head movement, expiry, invalid keys, denied confirmation and uncertain
 storage stop signing. A conflicting append requires a new review and fresh
 confirmation. A lost reply retries the exact durably saved append; it must not
-create a sibling entry. The manager reports completion only after its verified
-local log contains the exact accepted entry and matching active native member.
+create a sibling entry. On a phone the owner's next decision sends a saved
+entry first while it still fits the list's head, then builds on the new head.
+The manager reports completion only after its verified local log contains the
+exact accepted entry and matching active native member.
 
 The phone has its own completion boundary: verify the independently pinned
 root, exact recipient keys and granted roles, open the authenticated sealed
@@ -471,8 +473,9 @@ by name and ID, and finishes it only if the approval verifies at the current
 list head, or discards it. Once the role is on the list, the phone seals the
 handoff itself, so an account without a Mac manager can finish a promotion.
 
-The manager then seals the account keys and its custody copies (the bridge,
-below) to the target. Station keeps the latest copy for each target:
+The manager then seals the account keys, its custody copies (the bridge,
+below) and its credential keys to the target. Station keeps the latest copy
+for each target:
 
 - `GET /api/remote/v1/logs/{genesis}/manager-handoffs/{target}` returns it, or
   `404 manager_handoff_not_found`.
@@ -486,9 +489,9 @@ below) to the target. Station keeps the latest copy for each target:
   roles of its signer or target, or records a recovery decision. A device that
   is demoted and promoted again needs a new handoff. A target keeps using a
   copy it already opened (below).
-- Only `version: 2` is accepted or served. The ciphertext is at most 163,856
-  bytes (a 160 KiB plaintext and the tag), and the request body at most
-  224 KiB (`413 manager_handoff_too_large`).
+- Only `version: 2` is accepted or served. The ciphertext is at most 524,304
+  bytes (a 512 KiB plaintext and the tag), and the request body at most
+  704 KiB (`413 manager_handoff_too_large`).
 
 The wire object is `{context, enc, ciphertext, sig}`. `context` is
 `{version: 2, account, genesis, signer, target, seq, head}`. The signer signs
@@ -499,11 +502,18 @@ the target's enrolled `enc_key`, with:
 - info: `enc(["astation-manager-handoff-hpke-v2", account, genesis, signer, target])`
 - AAD: `JCS(context)`
 
-The plaintext is `{keys: [{kid, k}], custody: [{custody, storage_key}]}`. It
-holds up to 32 distinct keys, the current key first. No account state travels
-in a handoff: under K rotation v2 the target reads the managers' signed states
-from the Station. On opening the manager window, the Mac reseals to every other
-P-256 manager whose list head changed.
+The plaintext is `{keys: [{kid, k}], custody: [{custody, storage_key}],
+credentials}`. It holds up to 32 distinct keys, the current key first. No
+account state travels in a handoff: under K rotation v2 the target reads the
+managers' signed states from the Station. On opening the manager window, the
+Mac reseals to every other P-256 manager whose list head changed.
+
+`credentials` are the signer's keys for the account's credentials, left out
+when it holds none: `{index: {kid, key}, scopes: [{kind, id, kid, key}],
+used_kids: [kid]}`, with up to 1,024 scopes. A key is 32 bytes in unpadded
+base64url, a `kid` 8 hex digits, and a `global` scope has no `id`. The target
+takes them into its own credential keystore, so every manager can change every
+credential.
 
 A manager phone seals the same object with the keys it holds: its own first
 key or the keys of its own rotations, its Recovery Kit's, or a promoted phone's
@@ -515,11 +525,13 @@ and after its own credential keys changed, with nobody asked. A round that fails
 runs again at the next read:
 
 - A manager without a handoff at the Station gets one.
-- Another manager's handoff is never replaced, since a Mac's may carry custody
-  copies a phone can't.
-- The phone's own handoff is sealed again once its marker, the newest
-  `k_backup` hash, changes. A rotation is a new `k_backup`, so every other
-  manager gets the new key.
+- Another manager's handoff isn't replaced, since a Mac's may carry custody
+  copies a phone can't. The one exception is a phone that signed the
+  credentials as they are now: only it may hold their newest keys, so it seals
+  over another manager's handoff, once for each marker.
+- The phone's own handoff is sealed again once its marker changes: the newest
+  `k_backup` hash with the credential keys it holds. A rotation is a new
+  `k_backup`, so every other manager gets the new key.
 
 A phone includes its custody copies as the Mac does, read once per head for
 every target, and only when its custodian is running for that list. Its
@@ -533,7 +545,8 @@ own custody object, the exact text the Station served it, and `storage_key`
 the 32-byte key it opened, base64url. An entry is at most 2,048 bytes as the
 plaintext encodes it, escapes included (an honest one is about 1 KB). One
 handoff carries every host: 64 hosts at that limit and 32 keys come to about
-140 KB, and 20 typical hosts to about 20 KB.
+140 KB, and 20 typical hosts to about 20 KB. The rest of the plaintext is for
+the credential keys: 1,024 scopes with the longest IDs come to about 360 KB.
 
 Per handoff the Mac reads each current host's copy from the Station with a
 signed read and checks it with the core's `check_bridge` for the target. A

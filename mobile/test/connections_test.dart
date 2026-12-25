@@ -133,9 +133,6 @@ class _PageState extends State<_Page> {
   );
 }
 
-ConnectionNames _names(List<AccountConnection> connections) =>
-    ConnectionNames(connections, projects: _projects, hosts: _hosts);
-
 ManagerGateway _gateway({List<AccountConnection>? connections}) =>
     ManagerGateway()
       ..extraHosts = const [
@@ -259,7 +256,7 @@ void main() {
         ),
       );
       expect(connection.items[1], _playground);
-      expect(_names([connection]).defaults, [
+      expect(ConnectionNames([connection]).defaults, [
         {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
       ]);
     });
@@ -286,7 +283,7 @@ void main() {
           <String>[],
         ],
       );
-      expect(_names([connection]).defaults, [
+      expect(ConnectionNames([connection]).defaults, [
         {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p2'},
         {'service': 'Agora', 'ref': 'Agora:Astation dev', 'project_id': 'p1'},
         {'service': 'Agora', 'ref': 'Agora:Production'},
@@ -308,7 +305,7 @@ void main() {
           ConnectionPlace.repo(_atem),
         ],
       );
-      final names = _names([
+      final names = ConnectionNames([
         _agora(items: [_dev, everywhere, _production, _billing]),
       ]);
       // Billing isn't ticked, so it has no entry.
@@ -338,58 +335,45 @@ void main() {
           {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
         ],
       });
-      expect(_names([_agora(only: const {})]).toJson(), {
+      expect(ConnectionNames([_agora(only: const {})]).toJson(), {
         'entries': <Object?>[],
         'defaults': <Object?>[],
       });
     });
 
-    test('lists only the places and defaults that still exist', () {
+    test('lists every place and default, also ones this phone doesn’t', () {
       final item = _playground.copyWith(
         places: const [
           ConnectionPlace.project('p1'),
-          ConnectionPlace.project('deleted'),
-          ConnectionPlace.host(_genie),
+          ConnectionPlace.project('unlisted'),
           ConnectionPlace.host('Gone-0000'),
-          ConnectionPlace.repo(_atem),
-          // No live project has this repo.
           ConnectionPlace.repo('git.example.com/team/tool'),
-          ConnectionPlace.global,
         ],
         isDefault: true,
-        defaultIn: const ['deleted', 'p2'],
+        defaultIn: const ['unlisted', 'p2'],
       );
-      final names = _names([
+      final names = ConnectionNames([
         _agora(items: [item]),
       ]);
       expect(names.entries.single['scopes'], [
         {'scope': 'project', 'id': 'p1'},
-        {'scope': 'host', 'id': _genie},
-        {'scope': 'repo', 'id': _atem},
-        {'scope': 'global'},
+        {'scope': 'project', 'id': 'unlisted'},
+        {'scope': 'host', 'id': 'Gone-0000'},
+        {'scope': 'repo', 'id': 'git.example.com/team/tool'},
       ]);
       expect(names.defaults, [
         {'service': 'Agora', 'ref': 'Agora:Playground'},
+        {
+          'service': 'Agora',
+          'ref': 'Agora:Playground',
+          'project_id': 'unlisted',
+        },
         {'service': 'Agora', 'ref': 'Agora:Playground', 'project_id': 'p2'},
       ]);
-      // With its project gone, a repo is no place either.
-      expect(
-        ConnectionNames(
-          [
-            _agora(items: [item]),
-          ],
-          projects: const [_truckGenie],
-          hosts: const {},
-        ).entries.single['scopes'],
-        [
-          {'scope': 'project', 'id': 'p1'},
-          {'scope': 'global'},
-        ],
-      );
     });
 
     test('lists each description within Atem’s bounds', () {
-      final names = _names([
+      final names = ConnectionNames([
         _agora(
           only: _every,
           items: [
@@ -463,7 +447,7 @@ void main() {
       expect(next[2], router);
       expect(
         [
-          for (final row in _names(next).defaults)
+          for (final row in ConnectionNames(next).defaults)
             if (row['project_id'] == 'p2') row['ref'],
         ],
         ['Agora:Production'],
@@ -714,7 +698,7 @@ void main() {
       });
       expect(connection.sees(_billing), isFalse);
       expect(connection.hiddenLine, 'Hidden from Atem: Billing');
-      expect(_names([connection]).entries, hasLength(3));
+      expect(ConnectionNames([connection]).entries, hasLength(3));
       final next = ConnectionPick([connection]);
       expect(next.ticked(connection, _billing), isFalse);
       expect(next.all(connection), isNull);
@@ -846,6 +830,15 @@ void main() {
           'agora-build/atem',
         ],
       );
+      // What the list doesn't offer stays, unless Every host covers it.
+      expect(access.places({const ConnectionPlace.host(_genie)}), const [
+        ConnectionPlace.host(_genie),
+        ConnectionPlace.project('deleted'),
+        ConnectionPlace.host('Gone-0000'),
+      ]);
+      expect(access.places({ConnectionPlace.global}), const [
+        ConnectionPlace.global,
+      ]);
     });
 
     test('Change access saves what is ticked, and Every host alone', () {
@@ -876,7 +869,8 @@ void main() {
 
     test('Change access takes up to 64 places', () {
       final hosts = {for (var i = 0; i < 70; i++) 'host-$i': 'Host $i'};
-      final access = ConnectionAccess(_dev, _agora(), const [], hosts);
+      final item = _dev.copyWith(places: const []);
+      final access = ConnectionAccess(item, _agora(), const [], hosts);
       Set<ConnectionPlace> ticked(int count) => {
         for (var i = 0; i < count; i++) ConnectionPlace.host('host-$i'),
       };
@@ -1347,7 +1341,7 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('the saved list names only places that still exist', (
+  testWidgets('a save keeps the places this phone doesn’t list', (
     tester,
   ) async {
     final item = _dev.copyWith(
@@ -1358,6 +1352,7 @@ void main() {
         ConnectionPlace.host(_truck),
         ConnectionPlace.repo('git.example.com/team/tool'),
       ],
+      defaultIn: const ['unlisted'],
     );
     final gateway = _gateway(
       connections: [
@@ -1369,10 +1364,40 @@ void main() {
     await _tap(tester, _key('change-description'));
     await tester.enterText(_key('connection-description-field'), 'Live calls');
     await _save(tester);
-    final entries = gateway.connectionNames!['entries'] as List;
-    expect(entries.first['scopes'], [
+    List<Object?> scopes() =>
+        (gateway.connectionNames!['entries'] as List).first['scopes'] as List;
+    expect(scopes(), [
       {'scope': 'project', 'id': 'p1'},
+      {'scope': 'project', 'id': 'deleted'},
+      {'scope': 'host', 'id': 'Gone-0000'},
       {'scope': 'host', 'id': _truck},
+      {'scope': 'repo', 'id': 'git.example.com/team/tool'},
+    ]);
+    expect(
+      gateway.connectionNames!['defaults'],
+      contains(
+        equals({
+          'service': 'Agora',
+          'ref': 'Agora:Astation dev',
+          'project_id': 'unlisted',
+        }),
+      ),
+    );
+
+    // They aren't shown, and a change of access keeps them too.
+    await _tap(tester, _key('connections-back'));
+    await _tap(tester, _key('connection-agora-a1'));
+    expect(_key('place-project-p1'), findsOneWidget);
+    expect(_key('place-project-deleted'), findsNothing);
+    expect(_key('place-host-Gone-0000'), findsNothing);
+    await _tap(tester, _key('change-access'));
+    await _tap(tester, _key('access-project-p1'));
+    await _save(tester);
+    expect(scopes(), [
+      {'scope': 'host', 'id': _truck},
+      {'scope': 'repo', 'id': 'git.example.com/team/tool'},
+      {'scope': 'project', 'id': 'deleted'},
+      {'scope': 'host', 'id': 'Gone-0000'},
     ]);
     await tester.pumpAndSettle();
     await gateway.dispose();

@@ -30,10 +30,14 @@ internal interface MobileCustodyStationApi {
     suspend fun keyHints(genesis: String, device: String): List<String>
     /** [host]'s newest lock statement, unchecked; null when it has none (designs/projects/host-lock-station.md). */
     suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned?
+    /** Whether a second copy of [host] is connected, with its newest lock statement as [hostLock] gives it. */
+    suspend fun hostLink(genesis: String, host: String): MobileHostLink
     suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore
     /** Records the network of [host]'s link: this device's grant opened it, or this device just paired it. */
     suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray)
 }
+
+internal class MobileHostLink(val copies: Boolean, val lock: MobileCredentialSigned?)
 
 /** What the Station did with a host's lock statement. */
 internal sealed class MobileHostLockStore {
@@ -83,6 +87,11 @@ internal class MobileCustodyStation(private val station: String, private val tok
 
     override suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned? =
         lock(JSONObject(call(url(genesis, "hosts", host, "lock"), "GET", null, MAXIMUM_LOCK)), setOf("lock"))
+
+    override suspend fun hostLink(genesis: String, host: String): MobileHostLink {
+        val reply = JSONObject(call(url(genesis, "hosts", host, "link"), "GET", null, MAXIMUM_LOCK))
+        return MobileHostLink(reply.get("copies") as Boolean, lock(reply, setOf("connected", "network", "copies", "lock")))
+    }
 
     override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore = try {
         val reply = JSONObject(call(url(genesis, "hosts", host, "lock"), "PUT",

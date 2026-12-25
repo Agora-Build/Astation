@@ -35,6 +35,8 @@ internal sealed interface MobileMemberReview {
     val purpose: SigningPurpose
     fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String
     fun matches(fields: JSONObject, allow: Boolean): Boolean
+    /** The same review at another head of the list. [body] still checks there that what was reviewed didn't change. */
+    fun at(head: String): MobileMemberReview
 }
 
 internal sealed interface MobileDeviceReview : MobileMemberReview {
@@ -52,6 +54,8 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
     fun presentation(station: MobileStationDevice? = null): Map<String, Any> =
         mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles) + listOfNotNull(
             station?.name?.let { "name" to it }, station?.let { "online" to it.online }, station?.lastSeen?.let { "lastSeen" to it })
+
+    override fun at(head: String) = copy(head = head)
 
     private fun changedRoles(allow: Boolean) = if (allow) listOf("control", "view") else listOf("view")
 
@@ -84,6 +88,8 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
 internal data class MobileManagerPromotion(override val genesis: String, override val head: String, val device: String,
     val roles: List<String>) : MobileMemberReview {
     override val purpose = SigningPurpose.ROLES
+
+    override fun at(head: String) = copy(head = head)
 
     private val promoted get() = (roles + listOf("control", "manage", "view")).distinct().sorted()
 
@@ -119,6 +125,8 @@ internal data class MobileManagerPromotion(override val genesis: String, overrid
 internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileDeviceReview by reviewed {
     override val purpose = SigningPurpose.REMOVE
 
+    override fun at(head: String) = MobileDeviceRemoval(reviewed.at(head))
+
     override fun matches(fields: JSONObject, allow: Boolean) =
         allow && fields.optString("action") == "remove" && fields.optString("device_id") == device
 
@@ -133,6 +141,8 @@ internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileDe
 internal data class MobileHostRemoval(override val genesis: String, override val head: String,
     override val device: String, val trust: Long) : MobileDeviceReview {
     override val purpose = SigningPurpose.HOST
+
+    override fun at(head: String) = copy(head = head)
 
     override fun matches(fields: JSONObject, allow: Boolean) =
         allow && fields.opt("action") == "remove_host" && fields.opt("host_id") == device
@@ -150,6 +160,9 @@ internal data class MobileHostRemoval(override val genesis: String, override val
 internal data class MobileRecoveryRequest(override val genesis: String, override val head: String, val target: String,
     override val device: String, val roles: List<String>) : MobileDeviceReview {
     override val purpose = SigningPurpose.RECOVERY
+
+    override fun at(head: String) = copy(head = head)
+
     override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == action(allow) && fields.optString("target") == target
 
     fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "target" to target,
@@ -194,15 +207,12 @@ internal object MobileDecisionJournal {
         return signedObjectInfo(entries[seq.toInt()]).entryHash == request.entryHash
     }
 
-    // The caller saves the archive and removal of the pending entry in one checkpoint.
     fun reconcile(state: JSONObject, log: MembershipLog, request: AppendRequest): Boolean {
         val included = contains(log, request)
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         var satisfied = included
         val removal = MobileServiceRemoval.saved(state)
         if (removal != null && !included) {
-            val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
-            state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
             val member = log.member(removal.device)
             satisfied = member?.kind == "service" && member.status == MemberStatusKind.REMOVED &&
                 uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == removal.fingerprint

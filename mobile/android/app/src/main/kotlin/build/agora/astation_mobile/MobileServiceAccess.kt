@@ -32,6 +32,7 @@ internal data class MobileServiceRemoval(override val genesis: String, override 
             Regex("i-[0-9a-hjkmnp-tv-z]{26}").matches(integration) && MobileDeviceEnrollment.id(device) &&
             MobileDeviceEnrollment.hash(fingerprint))
     }
+    override fun at(head: String) = copy(head = head)
     fun matchesRecord(row: Map<String, Any>) = row["id"] == integration && row["r9Svc"] == fingerprint &&
         row["state"] in listOf("revoking", "revoked")
     override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "remove" &&
@@ -270,8 +271,11 @@ internal class MobileIntegrationApproval private constructor(val choice: MobileS
     fun presentation(log: MembershipLog, manager: String, now: Long) =
         choice.review(draft, record, issuer, owner, station, log, manager, stamp, now) + ("approvalId" to id)
 
+    /** Whether the integration still asks for what was reviewed. */
+    fun isPolicy(latest: Map<String, Any>) = latest == record
+
     fun checkPolicy(latest: Map<String, Any>) {
-        if (latest != record) throw MobileLoginFailure("integration_changed")
+        if (!isPolicy(latest)) throw MobileLoginFailure("integration_changed")
     }
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
@@ -283,6 +287,9 @@ internal class MobileIntegrationApproval private constructor(val choice: MobileS
     }
 
     override fun matches(fields: JSONObject, allow: Boolean) = allow && canonicalJson(fields.toString()) == exact
+
+    /** The draft names its head: at another one the owner reviews the access again. */
+    override fun at(head: String) = this
 
     fun isCommitted(log: MembershipLog, manager: String, now: Long): Boolean {
         val fields = JSONObject(exact)

@@ -335,9 +335,9 @@ abstract final class HostLockPage {
   static String unlockReason(String host, [HostLockSession? session]) =>
       'Unlock $host${session == null ? '' : ' for ${session.name}'}';
 
-  /// What the device's check shows for turning Unlock automatically on.
-  static String automaticReason(String host) =>
-      'Unlock $host by itself after a restart';
+  /// What the device's check shows for Unlock automatically.
+  static String automaticReason(String host, bool on) =>
+      '${on ? 'Unlock' : 'Stop unlocking'} $host by itself after a restart';
 
   static String didLock(String host, HostStatus? status) =>
       status == HostStatus.offline

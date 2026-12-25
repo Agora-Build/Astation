@@ -220,8 +220,13 @@ abstract final class ProjectRules {
   static const noRepoKey = 'Type a Git remote like github.com/owner/repo.';
 
   /// What the Hosts sheet says of the [hosts] that leave: [credentials] are
-  /// the project's, which they could read.
-  static String leaving(List<String> hosts, List<String> credentials) {
+  /// the project's, which they could read, or null when they didn't load.
+  static String leaving(List<String> hosts, List<String>? credentials) {
+    if (credentials == null) {
+      return hosts.length == 1
+          ? '${hosts.single} leaves the project. It stays paired.'
+          : '${names(hosts)} leave the project. They stay paired.';
+    }
     final one = credentials.length == 1;
     return '${names(hosts)} could read ${names(credentials)}. You can change ${one ? 'it' : 'them'} at ${one ? 'its' : 'their'} provider.';
   }

@@ -135,7 +135,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
                 when ((failure as? MobileManagerRequestFailure)?.reason ?: (failure as? MobileDeviceIdentityFailure)?.reason) {
                     MobileManagerRequestFailure.WRONG_CODE -> notice = "That code doesn't match. Check the code on the requesting device."
                     "confirmation_required" -> notice = "The decision wasn't confirmed."
-                    "approval_pending", "decision_pending" -> notice = "Finish the pending signed device-list change first."
+                    "approval_pending" -> notice = MobileDeviceInvitations.PENDING
                     "offer_pending" -> notice = MobileManagerOfferMade.PENDING
                     MobileManagerRequestFailure.EXPIRED -> {
                         select = null

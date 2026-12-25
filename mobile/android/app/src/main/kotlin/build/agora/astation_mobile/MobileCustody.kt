@@ -425,7 +425,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** An offline host locks when it is back. */
     suspend fun lockHost(host: String) = locks().lock(host)
 
-    /** [confirm] is the owner's fresh confirmation, asked only to switch it on. */
+    /** [confirm] is the owner's fresh confirmation, asked only when the core wants one. */
     suspend fun setAutomaticUnlock(host: String, on: Boolean, confirm: suspend () -> Boolean) = locks().setAutomatic(host, on, confirm)
 
     /** Approves the host's open request with the page's [reason]. A copy older than W then asks for Release Old Key. A lock
@@ -487,16 +487,16 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             session.copies = hosts
             lockChanged()
         }
-        for (host in hosts) lockByItself(host, session, "Another machine says it is this host.") { true }
+        for (host in hosts) lockByItself(host, session, copy = true) { true }
     }
 
-    private fun lockByItself(host: String, session: Session, why: String? = null, allowed: (MobileHostLocks.Newest) -> Boolean) {
+    private fun lockByItself(host: String, session: Session, copy: Boolean = false, allowed: (MobileHostLocks.Newest) -> Boolean) {
         work.launch {
             // One that fails is tried again when the host or the Station next says the same.
-            val locked = try { session.locks.lockByItself(host) { this@MobileCustody.session === session && allowed(it) } }
+            val locked = try { session.locks.lockByItself(host, copy) { this@MobileCustody.session === session && allowed(it) } }
                 catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
             // It doesn't say the host is locked: only the host's own report does.
-            if (locked && why != null && this@MobileCustody.session === session) post(label(host), why)
+            if (locked && copy && this@MobileCustody.session === session) post(label(host), "Another machine says it is this host.")
         }
     }
 
@@ -992,7 +992,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         fun removalReason(error: Exception): String = when ((error as? MobileDeviceIdentityFailure)?.reason) {
             "confirmation_required" -> "The removal wasn't confirmed."
             "busy" -> "Another account change is in progress."
-            "decision_pending" -> "Another account change is waiting, or the account's list needs review."
+            "approval_pending", "decision_pending" -> "Another account change is waiting, or the account's list needs review."
             else -> "Removing the host didn't finish. Check the connection and retry."
         }
 

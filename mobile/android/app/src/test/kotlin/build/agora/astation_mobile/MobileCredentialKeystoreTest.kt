@@ -69,6 +69,13 @@ class MobileCredentialKeystoreTest {
         assertNull(checkNotNull(again.pending).base)
     }
 
+    @Test fun theFirstEntryNotFollowedIsKeptUntilItIs() {
+        assertFalse("\"behind\"" in String(held().encode()))
+        val owing = held().owing(7).owing(9).owing(5)
+        assertEquals(5, owing.behind)
+        assertEquals(5, checkNotNull(MobileCredentialKeystore.decode(owing.encode())).behind)
+    }
+
     @Test fun bytesOfAnotherShapeAreNoKeystore() {
         val good = JSONObject(String(held().copy(pending = pending()).encode()))
         fun edited(change: (JSONObject) -> Unit) = JSONObject(good.toString()).also(change).toString().toByteArray()

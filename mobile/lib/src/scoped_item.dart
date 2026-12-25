@@ -260,11 +260,16 @@ typedef ConnectedRow = ({
   String detail,
 });
 
+/// What a read of a list gives. `unfinished` is only ever set for credentials.
+typedef ScopedItemsAnswer = ({List<ScopedItem> items, bool unfinished});
+
 /// The scoped lists' wording and rules, the same as on the Mac. `hosts` is
 /// every paired host's name by its ID, in the order the phone lists them.
 abstract final class ScopedList {
   static const allCredentials =
       'Everything agents can ask to use. Every host sees the names and descriptions. Values go only where you give access.';
+  static const unfinished =
+      'Credentials weren’t fully updated after a change to your hosts or projects.';
   static const nothing = 'Nothing here yet.';
   static const fromConnections = 'From connections';
   static const connectionsNote = 'Agents use these and never see the key';

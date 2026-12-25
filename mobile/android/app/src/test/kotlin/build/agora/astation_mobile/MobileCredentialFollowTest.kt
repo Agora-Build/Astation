@@ -14,7 +14,7 @@ class MobileCredentialFollowTest {
     private var clock = HostClock(1_000_000uL, 1_000uL, "boot-1")
     private val asked = mutableListOf<String>()
     private var answer = true
-    private val follow = MobileCredentialFollow({ true }, {}, {}) { summary -> asked += summary; answer }
+    private val follow = MobileCredentialFollow({ true }, {}, {}, { null }) { summary -> asked += summary; answer }
 
     private fun after(ms: ULong) { clock = HostClock(clock.wallMs + ms, clock.monoMs + ms, clock.bootId) }
 
@@ -53,8 +53,9 @@ class MobileCredentialFollowTest {
         assertFalse("the work ended; nothing is said", follow.missed)
         follow.attempt { throw MobileProjectReposFailure("unavailable") }
         assertTrue(follow.missed)
+        // The next one follows from where that one stopped.
         follow.attempt {}
-        assertTrue("a later change doesn't make up for it", follow.missed)
+        assertFalse(follow.missed)
     }
 
     @Test fun onlyEntriesThatChangeAKeysHoldersAreFollowed() {

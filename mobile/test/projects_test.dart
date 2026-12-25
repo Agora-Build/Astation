@@ -85,6 +85,23 @@ class _PageState extends State<_Page> {
   );
 }
 
+/// A manager's gateway that keeps the ID of each project sent.
+class _SentGateway extends ManagerGateway {
+  final sentIds = <String>[];
+
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+    String revision,
+  ) {
+    sentIds.add(project.id);
+    return super.setAccountProject(context, account, project, reason, revision);
+  }
+}
+
 /// A manager's gateway whose project change and reads wait for the test.
 class _HeldGateway extends ManagerGateway {
   /// The next project change waits for this.
@@ -418,6 +435,14 @@ void main() {
       expect(
         ProjectRules.leaving(const ['Truck', 'Genie'], const ['A', 'B', 'C']),
         'Truck and Genie could read A, B and C. You can change them at their provider.',
+      );
+      expect(
+        ProjectRules.leaving(const ['Truck'], null),
+        'Truck leaves the project. It stays paired.',
+      );
+      expect(
+        ProjectRules.leaving(const ['Truck', 'Genie'], null),
+        'Truck and Genie leave the project. They stay paired.',
       );
     });
 
@@ -803,6 +828,32 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('Add project sends one project however often it is sent', (
+    tester,
+  ) async {
+    final gateway = _SentGateway();
+    await _open(tester, gateway);
+    await _tap(tester, _key('add-project'));
+    await tester.enterText(_key('project-name'), 'Portal release');
+    await _tap(tester, _key('project-messaging-tick'));
+    gateway.projectFailure = 'Station didn’t answer.';
+    await _tap(tester, _saveButton);
+    gateway.projectFailure = null;
+    await _tap(tester, _saveButton);
+    expect(gateway.sentIds, [
+      gateway.projects.single.id,
+      gateway.sentIds.first,
+    ]);
+
+    await _tap(tester, _key('projects-back'));
+    await _tap(tester, _key('add-project'));
+    await tester.enterText(_key('project-name'), 'Night shift');
+    await _tap(tester, _key('project-messaging-tick'));
+    await _tap(tester, _saveButton);
+    expect(gateway.sentIds.last, isNot(gateway.sentIds.first));
+    await gateway.dispose();
+  });
+
   testWidgets('a change that isn’t confirmed stays on its sheet, unsaved', (
     tester,
   ) async {
@@ -1132,19 +1183,39 @@ void main() {
     },
   );
 
-  testWidgets('the Hosts sheet waits for the project’s credentials', (
-    tester,
-  ) async {
+  testWidgets('the Hosts sheet opens without what didn’t load', (tester) async {
     final gateway = _gateway(projects: [_project()])
+      ..scoped = const [
+        ScopedItem(
+          id: 's1',
+          kind: ScopedKind.credential,
+          name: 'NOTARY_KEY',
+          scope: ConnectionPlace.project('p1'),
+        ),
+      ]
       ..connectionReadFailure = 'Station didn’t answer.';
     await _open(tester, gateway);
     await _tap(tester, _key('project-p1'));
-    await tester.tap(_key('change-hosts'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Hosts in truck-genie'), findsNothing);
-    expect(_in(_key('note'), 'Station didn’t answer.'), findsOneWidget);
-    await tester.pumpAndSettle(const Duration(seconds: 5));
+    // Without the connections, the named values are listed.
+    await _tap(tester, _key('change-hosts'));
+    await _tap(tester, _key('tick-host-$_truck'));
+    expect(
+      tester.widget<Text>(_key('hosts-leaving')).data,
+      'Truck could read NOTARY_KEY. You can change it at its provider.',
+    );
+    await _tap(tester, _key('sheet-cancel'));
+
+    // Without the credentials, the sheet says which hosts leave.
+    gateway.scopedReadFailure = 'Station didn’t answer.';
+    await _tap(tester, _key('change-hosts'));
+    expect(_key('note'), findsNothing);
+    await _tap(tester, _key('tick-host-$_truck'));
+    expect(
+      tester.widget<Text>(_key('hosts-leaving')).data,
+      'Truck leaves the project. It stays paired.',
+    );
+    await _tap(tester, _saveButton);
+    expect(gateway.projects.single.hosts, [_genie]);
     await gateway.dispose();
   });
 }

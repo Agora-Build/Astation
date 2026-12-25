@@ -34,13 +34,15 @@ internal class MobileCredentialPendingCommit(val base: String?, val body: ByteAr
 /**
  * The custodian's keystore for one account and genesis: its keys, its own durable floor, the kids it used, and the
  * exact bytes of an unconfirmed commit. [scopes] and [manifests] are keyed by `scope_hmac`; [scopes] holds the
- * scopes the committed directory pins.
+ * scopes the committed directory pins. [behind] is set while the credentials haven't followed the device list: how many
+ * entries it had before the first one signed on this phone that they missed.
  */
 internal data class MobileCredentialKeystore(val account: String, val genesis: String, val signer: String,
     val format: Int = FORMAT, val index: MobileCredentialKey? = null,
     val scopes: Map<String, MobileCredentialScopeRecord> = emptyMap(), val usedKids: List<String> = emptyList(),
     val directory: MobileCredentialFloorRecord? = null, val manifests: Map<String, MobileCredentialFloorRecord> = emptyMap(),
-    val grants: List<MobileCredentialIssuedGrant> = emptyList(), val pending: MobileCredentialPendingCommit? = null) {
+    val grants: List<MobileCredentialIssuedGrant> = emptyList(), val pending: MobileCredentialPendingCommit? = null,
+    val behind: Int? = null) {
 
     fun checked(account: String, genesis: String, signer: String): MobileCredentialKeystore {
         if (format != FORMAT || this.account != account || this.genesis != genesis || this.signer != signer ||
@@ -49,6 +51,9 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
             throw MobileCredentialFailure(MobileCredentialFailure.KEYSTORE_UNREADABLE)
         return this
     }
+
+    /** The keystore once the entry after the list's first [place] ones is to be followed too. */
+    fun owing(place: Int): MobileCredentialKeystore = copy(behind = minOf(behind ?: place, place))
 
     /** The keystore once the Station holds the pending commit. */
     fun applyPending(): MobileCredentialKeystore {
@@ -102,6 +107,7 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
         val out = JSONObject().put("format", format).put("account", account).put("genesis", genesis).put("signer", signer)
             .put("index", index?.let { write(it) }).put("scopes", writeScopes(scopes)).put("usedKids", JSONArray(usedKids))
             .put("directory", directory?.let { write(it) }).put("manifests", writeFloors(manifests)).put("grants", writeGrants(grants))
+        behind?.let { out.put("behind", it) }
         pending?.let {
             out.put("pending", JSONObject().put("base", it.base).put("body", MobileCredentialWire.text(it.body))
                 .put("directory", write(it.directory)).put("manifests", writeFloors(it.manifests)).put("index", write(it.index))
@@ -129,7 +135,7 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
                         readFloor(pending.getJSONObject("directory")), readFloors(pending.getJSONObject("manifests")),
                         readKey(pending.getJSONObject("index")), readScopes(pending.getJSONObject("scopes")),
                         readGrants(pending.getJSONArray("grants")))
-                })
+                }, if (json.has("behind")) json.get("behind") as Int else null)
         } catch (_: Exception) { null }
 
         private fun slot(grant: MobileCredentialIssuedGrant) =
@@ -271,6 +277,13 @@ internal class MobileCredentialKeySet(val index: Key, val scopes: List<Scope>, v
 internal interface MobileCredentialKeystoreStorage {
     fun read(): ByteArray?
     fun write(data: ByteArray)
+
+    /** The stored keystore, a new one where there is none. Bytes that aren't this account's are refused and kept. */
+    fun keystore(account: String, genesis: String, signer: String): MobileCredentialKeystore {
+        val data = read() ?: return MobileCredentialKeystore(account, genesis, signer)
+        val stored = MobileCredentialKeystore.decode(data) ?: throw MobileCredentialFailure(MobileCredentialFailure.KEYSTORE_UNREADABLE)
+        return stored.checked(account, genesis, signer)
+    }
 }
 
 /**

@@ -31,8 +31,9 @@ class MobileCustodyLogicTest {
     @Test fun removalFailuresReadAsTheOwnersNextStep() {
         assertEquals("The removal wasn't confirmed.", MobileCustody.removalReason(MobileDeviceIdentityFailure("confirmation_required")))
         assertEquals("Another account change is in progress.", MobileCustody.removalReason(MobileDeviceIdentityFailure("busy")))
-        assertEquals("Another account change is waiting, or the account's list needs review.",
-            MobileCustody.removalReason(MobileDeviceIdentityFailure("decision_pending")))
+        for (waiting in listOf("approval_pending", "decision_pending"))
+            assertEquals("Another account change is waiting, or the account's list needs review.",
+                MobileCustody.removalReason(MobileDeviceIdentityFailure(waiting)))
         assertEquals("Removing the host didn't finish. Check the connection and retry.",
             MobileCustody.removalReason(java.io.IOException("x")))
     }

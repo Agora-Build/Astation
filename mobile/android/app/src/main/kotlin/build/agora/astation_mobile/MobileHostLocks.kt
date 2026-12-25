@@ -144,17 +144,22 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
 
     /**
      * Signs the flags [change] makes of the newest statement (null: nothing to do) and stores them, then tells the host.
-     * A conflict is built again once on the statement the Station holds; one that needs the owner's confirmation only
-     * while that says what [first] did. False when nothing was signed.
+     * [confirm] answers the core when it asks for the owner's fresh confirmation. A conflict is built again once on the
+     * statement the Station holds; one that needs the owner's confirmation only while that says what [first] did. False
+     * when nothing was signed.
      */
-    private suspend fun write(host: String, log: MembershipLog, first: Newest, confirmed: Boolean,
-        sign: suspend (SignRequest, MembershipLog, Boolean) -> ByteArray, change: (Newest) -> Pair<Boolean, Boolean>?): Boolean {
+    private suspend fun write(host: String, log: MembershipLog, first: Newest, confirm: suspend () -> Boolean,
+        sign: suspend (SignRequest, MembershipLog, Boolean) -> ByteArray, tries: Int = 2,
+        change: (Newest) -> Pair<Boolean, Boolean>?): Boolean {
         var newest = first
-        repeat(2) {
+        var confirmed = false
+        repeat(tries) {
             val (locked, auto) = change(newest) ?: return false
             val request = core.next(log, scope.device, host, locked, auto, env.wall().toULong(), newest.signed)
-            if (request.confirmation() != CredConfirmation.ROUTINE && !(confirmed && newest.says(first)))
-                throw MobileDeviceIdentityFailure("confirmation_required")
+            if (request.confirmation() != CredConfirmation.ROUTINE) {
+                if (!newest.says(first) || !(confirmed || confirm())) throw MobileDeviceIdentityFailure("confirmation_required")
+                confirmed = true
+            }
             val lock = MobileCredentialSigned(request.statementBytes(), request.finish(sign(request.signRequest(), log, confirmed)))
             when (val stored = station.storeHostLock(scope.genesis, host, lock)) {
                 is MobileHostLockStore.Stored -> {
@@ -174,34 +179,42 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
     /** By hand: always a new statement, so a host that serves one session locks too. */
     suspend fun lock(host: String) {
         val log = env.log()
-        write(host, log, newest(host, log), confirmed = false, env::sign, ::byHand)
+        write(host, log, newest(host, log), { false }, env::sign, change = ::byHand)
     }
 
     /** Flags of a statement whose signer is gone aren't carried on: `auto` clear is what asks no confirmation then. */
     private fun byHand(newest: Newest) = true to (newest.auto && !newest.signerGone)
 
-    /** Without the owner, unless the newest statement already locks the host or [allowed] says no to it. */
-    suspend fun lockByItself(host: String, allowed: (Newest) -> Boolean = { true }): Boolean {
+    /**
+     * Without the owner, unless the newest statement already locks the host or [allowed] says no to it. For a second
+     * [copy] the Station's mark is read again with that statement: an unlock may just have ended it. One try: after a
+     * conflict someone may be unlocking the host.
+     */
+    suspend fun lockByItself(host: String, copy: Boolean = false, allowed: (Newest) -> Boolean = { true }): Boolean {
         val log = env.log()
-        return write(host, log, newest(host, log), confirmed = false, env::sign) {
+        val newest = if (copy) {
+            val link = station.hostLink(scope.genesis, host)
+            if (!link.copies) return false
+            check(host, link.lock, log)
+        } else newest(host, log)
+        return write(host, log, newest, { false }, env::sign, tries = 1) {
             if (it.locked || !allowed(it)) null else byHand(it)
         }
     }
 
-    /** Switching it off asks nothing; [confirm] is the owner's fresh confirmation for switching it on. */
+    /** [confirm] runs only when the core asks for the owner's fresh confirmation: always to switch it on. */
     suspend fun setAutomatic(host: String, on: Boolean, confirm: suspend () -> Boolean) {
         val log = env.log()
         val shown = newest(host, log)
         if (shown.auto == on) return
-        if (on && !confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-        write(host, log, shown, confirmed = on, env::sign) { if (it.auto == on) null else it.locked to on }
+        write(host, log, shown, confirm, env::sign) { if (it.auto == on) null else it.locked to on }
     }
 
     /** A person's unlock, under the confirmation they just gave: a statement that locks the host, or whose signer is
      * gone, is cleared first, and [grant] waits until the Station has that. */
     suspend fun unlock(host: String, grant: () -> Unit) {
         val log = env.log()
-        write(host, log, newest(host, log), confirmed = true, env::sign) {
+        write(host, log, newest(host, log), { true }, env::sign) {
             if (it.locked || it.signerGone) false to it.auto else null
         }
         grant()
@@ -210,7 +223,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
     /** Under a pairing's approval: a lock left on the host's id is cleared at [log], signed with the pairing's own [sign]. */
     suspend fun paired(host: String, log: MembershipLog, sign: suspend (SignRequest, MembershipLog, Boolean) -> ByteArray) {
         creds.remove(host)
-        write(host, log, newest(host, log), confirmed = true, sign) { if (it.locked) false to it.auto else null }
+        write(host, log, newest(host, log), { true }, sign) { if (it.locked) false to it.auto else null }
     }
 
     /** Tells the Station that [host] accepted an unlock, again only while the host has no link. A report that fails

@@ -62,6 +62,9 @@ class _ProjectActivityState extends State<ProjectActivity> {
   /// A host has answered, or the project has none to ask.
   bool _read = false;
 
+  /// The hosts that haven't answered since the page opened.
+  List<String> _unread = const [];
+
   /// A read or a decision is on its way.
   bool _busy = true;
 
@@ -84,13 +87,17 @@ class _ProjectActivityState extends State<ProjectActivity> {
       try {
         await _readHost(host);
       } catch (_) {
-        // One host that answers is enough.
+        // The page says which hosts aren't shown.
       }
     }
     if (!mounted) return;
     setState(() {
       _busy = false;
       _read = _read || hosts.isEmpty;
+      _unread = [
+        for (final host in hosts)
+          if (!_cursors.containsKey(host)) host,
+      ];
     });
   }
 
@@ -132,19 +139,22 @@ class _ProjectActivityState extends State<ProjectActivity> {
     unawaited(_load());
   }
 
-  /// Station reaches the host. Not while its status is unknown.
-  bool _online(String host) =>
-      widget.controller.snapshot?.hosts
-          .where((row) => row.id == host)
-          .firstOrNull
-          ?.status
-          .reachable ??
-      false;
+  bool _connected(String host) =>
+      widget.controller.host(host)?.status == HostStatus.connected;
 
   /// One decision, then the hosts read again: the row changes where it is.
   Future<void> _perform(MessageAction action, ActivityEntry entry) async {
-    final to = entry.sendTo(_online);
-    if (!_idle || to == null) return;
+    if (!_idle) return;
+    final to = entry.sendTo(_connected);
+    if (to == null) {
+      showNote(
+        context,
+        ActivityList.notSent,
+        problem: true,
+        below: widget.title,
+      );
+      return;
+    }
     final reviewed = widget.reviewed;
     setState(() => _busy = true);
     try {
@@ -172,35 +182,51 @@ class _ProjectActivityState extends State<ProjectActivity> {
   @override
   Widget build(BuildContext context) {
     final entries = _list.entries;
-    if (entries.isEmpty && !_read) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_busy)
-            const LinearProgressIndicator()
-          else ...[
-            const Text(ActivityList.unread, style: mutedText),
-            TextButton(onPressed: _retry, child: const Text('Try again')),
-          ],
-        ],
-      );
-    }
     final hosts = widget.hosts;
+    final away = [
+      for (final host in _unread)
+        if (!_connected(host)) hosts[host] ?? host,
+    ];
     final now = DateTime.now();
     final dates = MaterialLocalizations.of(context);
-    return AccountCard(
-      empty: widget.project.messaging
-          ? ActivityList.none
-          : ActivityList.messagingOff,
-      rows: [
-        for (final entry in entries)
-          _Row(
-            key: ValueKey('entry-${entry.row}'),
-            entry: entry,
-            route: entry.route(hosts),
-            line: entry.line(hosts),
-            time: activityTime(entry.createdAt, now, dates),
-            onAction: _idle ? (action) => _perform(action, entry) : null,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!_read && _busy)
+          const LinearProgressIndicator()
+        else ...[
+          if (away.length < _unread.length) ...[
+            const Text(ActivityList.unread, style: mutedText),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: _busy ? null : _retry,
+                child: const Text('Try again'),
+              ),
+            ),
+          ],
+          if (away.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(ActivityList.notShown(away), style: mutedText),
+            ),
+        ],
+        if (_read)
+          AccountCard(
+            empty: widget.project.messaging
+                ? ActivityList.none
+                : ActivityList.messagingOff,
+            rows: [
+              for (final entry in entries)
+                _Row(
+                  key: ValueKey('entry-${entry.row}'),
+                  entry: entry,
+                  route: entry.route(hosts),
+                  line: entry.line(hosts),
+                  time: activityTime(entry.createdAt, now, dates),
+                  onAction: _idle ? (action) => _perform(action, entry) : null,
+                ),
+            ],
           ),
       ],
     );

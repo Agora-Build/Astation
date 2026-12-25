@@ -63,8 +63,14 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     val repoKeys = mutableMapOf<String, String>()
     /** A repo key the core takes for no scope. */
     var refusedRepo: String? = null
-    /** What `changeCallsFor` answers. */
-    var calls = CredKeyChanges(false, emptyList(), emptyList())
+    /** The device list as a follow meets it: who signed each entry, and who holds which key once it is there. */
+    class Entry(val view: CredListView, val signer: String = "mgr-1")
+    val entries = mutableListOf<Entry>()
+    /** While [listAt] reads the list as it was, how many entries it had. */
+    private var reading: Int? = null
+
+    /** What a custodian's `listView` answers for the list it was given. */
+    fun view(): CredListView = entries[(reading ?: entries.size) - 1].view
 
     private class Sealed(val key: String, val content: CredContent)
     private val statements = HashMap<String, CredStatement>()
@@ -195,7 +201,28 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         })
     }
 
-    override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>) = calls
+    override suspend fun <T> listAt(log: MembershipLog, count: Int, now: HostClock, use: suspend (MembershipLog) -> T): T {
+        check(count in 1..entries.size)
+        reading = count
+        try { return use(log) } finally { reading = null }
+    }
+
+    override fun changes(log: MembershipLog, signer: String, from: Int, until: Int?) =
+        (from until (until ?: entries.size)).filter { entries[it].signer == signer }
+
+    /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or project's own scope goes. */
+    override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>): CredKeyChanges {
+        val deleted = scopes.filter { scope ->
+            when (scope.kind) {
+                CredScopeKind.HOST -> scope.id in before.hosts && scope.id !in after.hosts
+                CredScopeKind.PROJECT -> before.projects.any { it.projectId == scope.id } && after.projects.none { it.projectId == scope.id }
+                else -> false
+            }
+        }
+        val still = keysCalledFor(after, scopes).associate { it.hostId to it.scopes }
+        val lost = keysCalledFor(before, scopes).flatMap { it.scopes - still[it.hostId].orEmpty().toSet() }.toSet()
+        return CredKeyChanges(before.hosts.any { it !in after.hosts }, scopes.filter { it in lost && it !in deleted }, deleted)
+    }
 
     /** The core's rules as far as the store's cases go: `https://`, a host, and no user info, query or fragment. */
     override fun baseUrlValid(value: String) = value.length in 9..2048 && value.startsWith("https://") &&
@@ -468,6 +495,8 @@ internal class CredentialMemoryStation(private val core: CredentialStandIn) : Mo
     val commitBodies = mutableListOf<ByteArray>()
     /** Runs as a commit arrives, before it is weighed (another write landing first, say). */
     var beforeCommit: (() -> Unit)? = null
+    /** Runs as a host's certificate arrives. */
+    var beforeDevice: (() -> Unit)? = null
 
     var held: Held
         get() = Held(directory, manifests, rows)
@@ -588,6 +617,7 @@ internal class CredentialMemoryStation(private val core: CredentialStandIn) : Mo
     override suspend fun devices(genesis: String) = certificates.toMap()
 
     override suspend fun putDevice(genesis: String, device: String, body: ByteArray) {
+        beforeDevice?.invoke()
         val stored = JSONObject(String(body)).put("host_trust_gen", 1).put("uploaded_at", 1)
         stored.remove("v")
         val certificate = MobileCredentialCertificate.parse(stored)

@@ -620,41 +620,33 @@ class MobileCredentialCustodianDeviceTest {
 
     // Conflicts and lost answers
 
-    @Test fun aConflictAfterTheDirectoryMovedBuildsAgainWithAFreshConfirmation() = run {
+    @Test fun aConflictAfterTheDirectoryMovedSavesNothingAndAsksOnce() = run {
         val station = certified()
         val signer = Signer()
         val storage = Storage()
         val custodian = custodian(station, storage, signer)
         custodian.save("TOKEN", "one")
-        // Directories 2 to 5, kept to land as another write's each time this phone, back at directory 1, commits.
+        // Directory 2, kept to land as another write's while this phone, back at directory 1, commits.
         val first = station.held
         val keystore = checkNotNull(storage.data)
-        val later = ArrayDeque<Station.Held>()
-        for (text in listOf("two", "three", "four", "five")) {
-            custodian.save("OTHER", text)
-            later += station.held
-        }
+        custodian.save("OTHER", "two")
+        val second = station.held
         station.held = first
-        station.beforeCommit = { later.removeFirstOrNull()?.let { station.held = it } }
+        station.beforeCommit = { station.held = second; station.beforeCommit = null }
         storage.data = keystore
 
         val asked = signer.summaries.size
-        val held = later.removeLast()
-        val kept = assertThrows(MobileCredentialFailure::class.java) { run { custodian.save("TOKEN", "new") } }
-        assertEquals(MobileCredentialFailure.STATION_KEPT_CHANGING, kept.reason)
-        assertEquals(asked + 3, signer.summaries.size)
-        assertEquals("The Station changed while saving; approve again.", signer.summaries.last().details.first())
+        assertThrows(MobileCredentialStaleRevision::class.java) { run { custodian.save("TOKEN", "new") } }
+        assertEquals(asked + 1, signer.summaries.size)
         assertNull(storage.keystore().pending)
-        assertEquals(4uL, station.directoryStatement?.counter)
+        assertEquals(2uL, station.directoryStatement?.counter)
 
-        // It moves once more, to directory 5: the commit is built again on it and lands as directory 6.
-        later += held
+        // From what is there now it lands, and the other change stays.
         custodian.save("TOKEN", "new")
-        assertEquals(asked + 5, signer.summaries.size)
-        assertEquals("The Station changed while saving; approve again.", signer.summaries.last().details.first())
-        assertEquals(6uL, station.directoryStatement?.counter)
+        assertEquals(asked + 2, signer.summaries.size)
+        assertEquals(3uL, station.directoryStatement?.counter)
         assertEquals("new", station.hostValue("TOKEN"))
-        assertEquals("five", station.hostValue("OTHER"))
+        assertEquals("two", station.hostValue("OTHER"))
     }
 
     @Test fun aLostAnswerIsRecognizedAndAnUnappliedCommitResendsTheSameBytes() = run {

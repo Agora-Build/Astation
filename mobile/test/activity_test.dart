@@ -132,8 +132,8 @@ final _listed = [
   ),
 ];
 
-/// Projects as Account would show it, on a manager phone with Genie
-/// (connected), Studio (offline) and Truck (available).
+/// Projects as Account would show it, on a manager phone with Genie, Studio
+/// (offline) and Truck.
 class _Page extends StatefulWidget {
   const _Page(this.gateway);
   final ManagerGateway gateway;
@@ -182,14 +182,12 @@ class _PageState extends State<_Page> {
   );
 }
 
-ManagerGateway _gateway({List<ActivityEntry>? truck}) => ManagerGateway()
-  ..extraHosts = const [
-    HostSummary(
-      id: _truck,
-      name: 'Truck',
-      platform: 'macOS',
-      status: HostStatus.available,
-    ),
+ManagerGateway _gateway({
+  List<ActivityEntry>? truck,
+  HostStatus status = HostStatus.connected,
+}) => ManagerGateway()
+  ..extraHosts = [
+    HostSummary(id: _truck, name: 'Truck', platform: 'macOS', status: status),
   ]
   ..projects = _projects
   ..activityPages['$_truck 0'] = _page(truck ?? _listed, 9);
@@ -619,22 +617,15 @@ void main() {
       expect(cancelled.current, -1);
     });
 
-    test('sends a decision to its target, or to its sender when that is '
-        'offline', () {
+    test('sends a decision to the one of its hosts the phone is connected '
+        'to', () {
       final entry = _entry('t');
       expect(entry.sendTo((host) => true), _genie);
       expect(entry.sendTo((host) => host == _genie), _genie);
       expect(entry.sendTo((host) => host == _truck), _truck);
-      // The sending host passes it on once the target is back.
-      expect(entry.sendTo((host) => false), _truck);
-      // A device's or a service's item is only on its target.
-      expect(_entry('t', from: 'member:mac-1').sendTo((host) => false), _genie);
+      expect(entry.sendTo((host) => host == _studio), isNull);
       // A message to Astation stays on the host that sent it.
-      expect(_message('m', to: null).sendTo((host) => false), _truck);
-      expect(
-        _message('m', from: 'member:mac-1', to: null).sendTo((host) => true),
-        isNull,
-      );
+      expect(_message('m', to: null).sendTo((host) => true), _truck);
     });
   });
 
@@ -1023,21 +1014,23 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('one host that answers is enough, and none says so', (
-    tester,
-  ) async {
-    const offline = GatewayFailure('offline', 'The host is offline.');
-    final gateway = _gateway()
+  const offline = GatewayFailure('offline', 'The host is offline.');
+
+  testWidgets('a host that isn’t read is named, and the connected one can be '
+      'read again', (tester) async {
+    final gateway = _gateway(status: HostStatus.available)
       ..activityFailures['$_truck 0'] = offline
       ..activityFailures['$_genie 0'] = offline;
     await _open(tester, gateway);
+    const truck = 'Not shown: Truck. This phone isn’t connected to it.';
+    expect(find.text(truck), findsOneWidget);
     expect(
       find.text('Couldn’t read this project’s messages and tasks.'),
       findsOneWidget,
     );
     expect(find.text('No messages or tasks yet.'), findsNothing);
 
-    // Genie is back. It lists the same items, sent and received.
+    // Genie answers now. It lists the same items, sent and received.
     gateway
       ..activityFailures.remove('$_genie 0')
       ..activityPages['$_genie 0'] = _page(_listed, 40);
@@ -1046,8 +1039,57 @@ void main() {
       find.text('Couldn’t read this project’s messages and tasks.'),
       findsNothing,
     );
+    expect(find.text(truck), findsOneWidget);
     expect(_rows(tester).length, 6);
-    expect(_buttons(tester, _row('fc116ea5')), ['Cancel']);
+
+    // Both hosts' items take their decisions through the connected one.
+    await _tap(tester, _button(_row(_decision, _truck), 'Mark done'));
+    await _tap(tester, _button(_row('fc116ea5'), 'Cancel'));
+    expect(gateway.workRequests, [
+      (_genie, _decision, WorkRequest.done),
+      (_genie, 'fc116ea5', WorkRequest.cancel),
+    ]);
+    expect(find.text(truck), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('with no host to read, the page says which, with nothing to try '
+      'again', (tester) async {
+    final gateway = _gateway(status: HostStatus.available)
+      ..genieOnline = false
+      ..activityFailures['$_truck 0'] = offline
+      ..activityFailures['$_genie 0'] = offline;
+    await _open(tester, gateway);
+    expect(
+      find.text(
+        'Not shown: Truck and Genie. This phone isn’t connected to them.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Try again'), findsNothing);
+    expect(find.text('No messages or tasks yet.'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('a decision with neither host connected any more isn’t sent', (
+    tester,
+  ) async {
+    final gateway = _gateway();
+    await _open(tester, gateway);
+    gateway
+      ..genieOnline = false
+      ..extraHosts = const []
+      ..emit();
+    await tester.pumpAndSettle();
+    final cancel = _button(_row('fc116ea5'), 'Cancel');
+    await tester.ensureVisible(cancel);
+    await tester.pumpAndSettle();
+    await tester.tap(cancel);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('The request wasn’t sent. Try again.'), findsOneWidget);
+    expect(gateway.workRequests, isEmpty);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
     await gateway.dispose();
   });
 

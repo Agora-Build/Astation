@@ -37,12 +37,21 @@ private class Account {
     val store get() = MobileCredentialStore(custodian, core)
 
     init {
+        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf)))))
         runBlocking { custodian.uploadCertificate("dev-1", CredentialStandIn.certificate()) }
+    }
+
+    /** The list's next entry, signed on this phone, whose change of the credentials the owner declines. */
+    suspend fun miss(vararg projects: CredLiveProject) {
+        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), projects.toList()))
+        signer.cancel = true
+        assertThrows(MobileCredentialFailure::class.java) { runBlocking { custodian.follow(core.entries.size - 1) } }
+        signer.cancel = false
     }
 
     /** The device's client for the account, with a keystore of its own: a second one is another setup of the device. */
     fun client() = MobileCredentialCustodian("acct-1", genesis, "mgr-1", signer.keyId, station, CredentialMemoryStorage(), { log },
-        signer, { now }, core, { CredListView(listOf("dev-1"), listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf)))) })
+        signer, { now }, core, { core.view() })
 
     /** How many commits the Station was sent. */
     val commits get() = station.commitBodies.size
@@ -132,6 +141,40 @@ class MobileCredentialStoreTest {
         assertEquals(listOf(place(global), place(host)), read.map { it.scope })
         assertEquals(listOf("global  fish_audio_api_key", "host dev-1 fish_audio_demo_key"), read.map { it.id })
         assertEquals(namedValue("fa-2"), account.hostRead(host, "FISH_AUDIO_DEMO_KEY"))
+    }
+
+    @Test fun aDefaultSetMeanwhileIsNotReplacedByAnAddedKey() = run {
+        val account = Account()
+        val store = account.store
+        store.save(add(item("FISH_AUDIO_API_KEY", global, service = "Fish Audio", isDefault = true), "fa-1"))
+        // The page's list was older, so it took this one for the service's first.
+        store.save(add(item("FISH_AUDIO_DEMO_KEY", host, service = "fish audio", isDefault = true), "fa-2"))
+        assertEquals(listOf(CredListDefault("Fish Audio", "FISH_AUDIO_API_KEY", null)), account.names().defaults)
+        assertEquals(namedValue("fa-2"), account.hostRead(host, "FISH_AUDIO_DEMO_KEY"))
+    }
+
+    @Test fun aSaveFirstMakesUpForWhatTheCredentialsMissed() = run {
+        val account = Account()
+        val store = account.store
+        store.save(add(item("NPM_TOKEN", project), "npm-1"))
+        assertEquals(setOf("items"), store.read { "" }.keys)
+
+        // dev-1 leaves the project, and the credentials don't follow.
+        account.miss(CredLiveProject(projectId, emptyList(), listOf(dialf)))
+        assertEquals(true, store.read { "" }["unfinished"])
+        assertEquals("the host still reads", namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+
+        // When that can't be made up for, the save fails with it and nothing is saved.
+        account.signer.cancel = true
+        assertThrows(MobileCredentialFailure::class.java) { runBlocking { store.save(changeValue(item("NPM_TOKEN", project), "npm-2")) } }
+        account.signer.cancel = false
+        assertEquals(namedValue("npm-1"), account.custodian.content(project, "NPM_TOKEN"))
+
+        store.save(changeValue(item("NPM_TOKEN", project), "npm-2"))
+        assertEquals(namedValue("npm-2"), account.custodian.content(project, "NPM_TOKEN"))
+        assertEquals("sealed under a key the host that left never gets", "no_scope_grant",
+            assertThrows(CredentialHostReadFailure::class.java) { account.hostRead(project, "NPM_TOKEN") }.code)
+        assertEquals(setOf("items"), store.read { "" }.keys)
     }
 
     @Test fun changeValueReplacesTheValueWhereTheCredentialIs() = run {
@@ -731,6 +774,22 @@ class MobileCredentialStoreConnectionTest {
         assertEquals(key(dev), account.hostRead(global, devRef))
         assertNull(account.hostRead(project, devRef))
         assertEquals("3", revision)
+    }
+
+    @Test fun aSaveDoesNotBringBackAPlaceThatWentWithWhatWasMissed() = run {
+        save { it.copy(only = setOf(dev.id)).update(dev.id) { item -> item.copy(places = listOf(inProject), isDefault = true,
+            defaultIn = listOf(projectId)) } }
+        // The project is removed, the credentials don't follow, and the page still shows the project's place.
+        account.miss()
+        refresh()
+        assertEquals(listOf(inProject), saved?.items?.first()?.places)
+        save { it.update(dev.id) { item -> item.copy(places = listOf(inProject, onHost), description = "Test calls") } }
+
+        assertNull(account.rows(project))
+        assertEquals(key(dev), account.hostRead(host, devRef))
+        assertEquals(listOf(entry(devRef, listOf(host), description = "Test calls")), account.names().entries)
+        assertEquals(listOf(CredListDefault("Agora", devRef, null)), account.names().defaults)
+        assertEquals(listOf(onHost), saved?.items?.first()?.places)
     }
 
     @Test fun aRefusedConfirmationIsCancelledAndWritesNothing() = run {

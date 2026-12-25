@@ -42,12 +42,17 @@ class MobileHostLocksTest {
         var failure: Exception? = null
         var readFailure: Exception? = null
 
+        /** The Station sees a second copy of the host. */
+        var copies = true
+
         val flags get() = core.parse(held!!.statement).let { Triple(it.counter.toInt(), it.locked, it.auto) }
 
         override suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned? {
             readFailure?.let { throw it }
             return held
         }
+
+        override suspend fun hostLink(genesis: String, host: String) = MobileHostLink(copies, held)
 
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
             meanwhile.removeFirstOrNull()?.invoke()
@@ -331,6 +336,16 @@ class MobileHostLocksTest {
         assertEquals(0, asked)
     }
 
+    @Test fun switchingAutomaticOffOverARemovedManagersStatementNeedsTheOwner() = run {
+        station.held = core.signed(1, locked = false, auto = true, signer = "mgr-old")
+        assertEquals("confirmation_required", refused<MobileDeviceIdentityFailure> { locks.setAutomatic(host, false) { false } }.reason)
+        assertTrue(app.signed.isEmpty())
+        var asked = 0
+        locks.setAutomatic(host, false) { asked += 1; true }
+        assertEquals(Triple(2, false, false), station.flags)
+        assertEquals(1 to listOf(fresh), asked to app.signed)
+    }
+
     @Test fun switchingAutomaticOnNeedsTheOwner() = run {
         station.held = core.signed(1, locked = true, auto = false)
         assertEquals("confirmation_required", refused<MobileDeviceIdentityFailure> { locks.setAutomatic(host, true) { false } }.reason)
@@ -382,15 +397,23 @@ class MobileHostLocksTest {
     // Lock by itself
 
     @Test fun aSecondCopyLocksTheHostOnceAndNotAgainWhileItIsLocked() = run {
-        assertTrue(locks.lockByItself(host))
+        assertTrue(locks.lockByItself(host, copy = true))
         assertEquals(Triple(1, true, true), station.flags)
-        assertFalse(locks.lockByItself(host))
+        assertFalse(locks.lockByItself(host, copy = true))
         assertEquals(listOf(routine), app.signed)
+    }
 
+    @Test fun aHostUnlockedMeanwhileIsntLockedForItsSecondCopy() = run {
         station.held = core.signed(2, locked = false, auto = true)
-        station.meanwhile += { station.held = core.signed(3, locked = true, auto = true) }
-        assertFalse("another device locked it first", locks.lockByItself(host))
-        assertEquals(3, station.flags.first)
+        station.copies = false
+        assertFalse("the mark is gone", locks.lockByItself(host, copy = true))
+        assertTrue(app.signed.isEmpty())
+
+        station.copies = true
+        station.meanwhile += { station.held = core.signed(3, locked = false, auto = false) }
+        val conflict = refused<MobileCustodyStationFailure> { locks.lockByItself(host, copy = true) }
+        assertEquals("lock_conflict", conflict.code)
+        assertEquals("one try", Triple(3, false, false), station.flags)
     }
 
     @Test fun aLockFromATerminalIsKeptOnlyWhileTheHostHasTheNewestStatement() = run {
@@ -398,7 +421,7 @@ class MobileHostLocksTest {
         assertFalse("a newer one is on its way to the host", locks.lockByItself(host) { it.counter == 1uL })
         assertTrue(app.signed.isEmpty())
         station.meanwhile += { station.held = core.signed(3, locked = false, auto = true) }
-        assertFalse("someone unlocked it meanwhile", locks.lockByItself(host) { it.counter == 2uL })
+        refused<MobileCustodyStationFailure> { locks.lockByItself(host) { it.counter == 2uL } }
         assertEquals(Triple(3, false, true), station.flags)
         assertTrue(locks.lockByItself(host) { it.counter == 3uL })
         assertEquals(Triple(4, true, true), station.flags)

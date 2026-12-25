@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'account_connection.dart';
 import 'account_project.dart';
 import 'account_widgets.dart';
 import 'activity.dart';
@@ -263,40 +264,33 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   /// The Hosts sheet names what a host that leaves could read, so the
-  /// project's credentials are read first.
+  /// project's credentials are read first. It opens without them too.
   Future<void> _changeHosts(
     AccountProject project,
     AccountProjects loaded,
     List<HostSummary> hosts,
   ) async {
     final reviewed = widget.reviewed, account = reviewed.account!.id;
-    final List<String> credentials;
+    List<String>? credentials;
     setState(() => _busy = true);
     try {
-      credentials = ScopedList.ofProject(
-        project,
-        await controller.gateway.scopedItems(
+      final items = (await controller.gateway.scopedItems(
+        reviewed.context,
+        account,
+        ScopedKind.credential,
+      )).items;
+      var connections = const <AccountConnection>[];
+      try {
+        connections = (await controller.gateway.accountConnections(
           reviewed.context,
           account,
-          ScopedKind.credential,
-        ),
-        (await controller.gateway.accountConnections(
-          reviewed.context,
-          account,
-        )).connections,
-      );
-    } catch (error) {
-      if (mounted) {
-        showNote(
-          context,
-          error is GatewayFailure
-              ? error.message
-              : 'The project’s credentials didn’t load. Try again.',
-          problem: true,
-          below: _title,
-        );
+        )).connections;
+      } catch (_) {
+        // The named values are listed without what the connections bring.
       }
-      return;
+      credentials = ScopedList.ofProject(project, items, connections);
+    } catch (_) {
+      // The sheet says which hosts leave, and not what they could read.
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -635,6 +629,8 @@ class _AddProjectSheet extends StatefulWidget {
 }
 
 class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
+  /// One project however often it is sent: a save that failed may have landed.
+  final id = AccountProject.newId();
   String name = '';
   final hosts = <String>[];
   final repos = <String>[];
@@ -649,6 +645,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
         ? null
         : () => save(
             ProjectRules.create(
+              id: id,
               name: name,
               // Saved in the order the hosts are listed.
               hosts: [
@@ -717,8 +714,9 @@ class _HostsSheet extends StatefulWidget {
   final List<HostSummary> hosts;
   final Set<String> keys;
 
-  /// The project's credentials, which its hosts can read.
-  final List<String> credentials;
+  /// The project's credentials, which its hosts can read. Null when they
+  /// didn't load.
+  final List<String>? credentials;
   final Future<String?> Function(ProjectEdit) onSave;
 
   @override
@@ -765,7 +763,7 @@ class _HostsSheetState extends State<_HostsSheet> with SheetSaving {
             value: ticked.contains(id),
             onChanged: (on) => tick(id, on),
           ),
-        if (leaving.isNotEmpty && widget.credentials.isNotEmpty) ...[
+        if (leaving.isNotEmpty && widget.credentials?.isEmpty != true) ...[
           const SizedBox(height: 10),
           Text(
             ProjectRules.leaving(leaving, widget.credentials),

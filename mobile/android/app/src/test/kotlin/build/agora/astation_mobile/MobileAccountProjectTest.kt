@@ -192,18 +192,17 @@ class MobileAccountProjectTest {
         assertNull(emptied.signed?.reposHash)
     }
 
-    @Test fun aSaveSentAgainSignsTheSameEntry() {
-        // The first try stored its document and signed, and the entry didn't reach the Station.
-        val pending = project.info("ef".repeat(32))
-        val account = Account(MobileProjectList(head, emptyList(), setOf(mac, linux), pending))
-        account.documents["ef".repeat(32)] = repos
-        account.save(project)
-        assertEquals(listOf("read " + "ef".repeat(32), "project_set"), account.steps)
-        assertEquals(pending, account.signed)
+    @Test fun aSaveTheListHoldsAlreadySignsNothing() {
+        // The first try's answer was lost, and its entry is on the list by now.
+        val landed = Account(MobileProjectList(head, listOf(project.info(kept)), setOf(mac, linux)))
+        landed.documents[kept] = repos
+        assertFalse(landed.save(project))
+        assertEquals(listOf("read $kept"), landed.steps)
+        assertNull(landed.signed)
 
-        val another = Account(MobileProjectList(head, emptyList(), setOf(mac, linux), pending.copy(id = other)))
-        another.save(project)
-        assertEquals(listOf("store", "project_set"), another.steps)
+        // Changed before it was sent again: the project is saved as it is now.
+        assertTrue(landed.save(project.copy(name = "Astation 2")))
+        assertEquals("Astation 2", landed.signed?.name)
     }
 
     @Test fun projectsChangedWhileTheKeysWereSignedEndTheSave() {
@@ -277,8 +276,7 @@ class MobileAccountProjectTest {
         assertEquals("context_changed" to "Open Projects again.", saving(MobileLoginFailure("changed")))
         for ((reason, sentence) in mapOf(
             "confirmation_required" to "Confirmation cancelled.",
-            "decision_pending" to "Retry your previously confirmed decision before choosing another.",
-            "approval_pending" to "Finish the pending signed device-list change first.",
+            "approval_pending" to MobileDeviceInvitations.PENDING,
             "offer_pending" to MobileManagerOfferMade.PENDING,
             "enrollment_unavailable" to "This Station has not enabled host messaging enrollment.",
             "unconfirmed_hosts" to "Check that every paired host is online and supports this change.",

@@ -33,6 +33,7 @@ class MobileAstationMessagesTest {
         override suspend fun unlockHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun keyHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun hostLock(genesis: String, host: String) = throw UnsupportedOperationException()
+        override suspend fun hostLink(genesis: String, host: String) = throw UnsupportedOperationException()
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned) = throw UnsupportedOperationException()
         override suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) =
             throw UnsupportedOperationException()

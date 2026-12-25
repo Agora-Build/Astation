@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import android.content.Context
+import org.json.JSONObject
 import uniffi.atem_client_ffi.ActivityEntry
 import uniffi.atem_client_ffi.ActivityFrom
 import uniffi.atem_client_ffi.ActivityTo
@@ -27,6 +28,10 @@ internal class MobileHostTasks(private val host: String, private val loadHidden:
     private var device = ""
     private val entries = mutableMapOf<String, ActivityEntry>()
     private val sent = mutableMapOf<String, Sent>()
+
+    /** The tasks the host hasn't answered, by session and words. It runs a task it already has only once, so the same
+     * words go again as the very same request. */
+    val unanswered = mutableMapOf<Pair<String, String>, JSONObject>()
 
     /** The tasks sent from here that aren't finished. */
     val unfinished get() = sent.keys.filter { entries[it]?.finished == false }

@@ -467,6 +467,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
+        sendSaved(current) { place, _ -> place == "device_invitation" }
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -540,35 +541,77 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    private fun fields(entry: AppendRequest) = JSONObject(signedObjectInfo(entry.entryJson).bodyJcs)
+
     /**
-     * Signs and appends [review]'s entry after [confirm]. An entry the core holds for the device check
-     * (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before this phone connects
-     * to hosts, which are those it remembers no confirming answer of and an integration's own. Once on the list, the
-     * entry's credentials change is made with [credentials].
+     * Entries the owner confirmed on this phone whose answers were lost come before another decision: one still to be
+     * sent goes on the list, as a second signed at its head would be its sibling, and one the list holds already is
+     * settled. Nobody is asked again. [own] says which one to send (its place in the checkpoint, its fields) the caller
+     * sends itself. Two aren't sent: an integration approval that ended or whose request changed is dropped, and a
+     * device approval whose invitation expired waits in Add a trusted device. Answers the entries now on the list.
      */
-    suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
+    private suspend fun sendSaved(current: () -> Boolean, own: (String, JSONObject) -> Boolean = { _, _ -> false }): List<AppendRequest> {
+        val sent = mutableListOf<AppendRequest>()
+        val (place, entry, approval) = withList(current) { state, log ->
+            val saved = MobileDeviceInvitations.savedEntries(state, log, identity.deviceId)
+            saved["recovery_decision"]?.takeIf { it.expected != log.head() }?.let { if (reconcileDecision(state, log, it)) sent += it }
+            saved.entries.firstOrNull { it.value.expected == log.head() }?.let { (place, entry) ->
+                Triple(place, entry, MobileIntegrationApproval.saved(state)?.takeIf { it.matches(fields(entry), true) })
+            }
+        } ?: return sent
+        if (approval != null && (now().wallMs >= approval.expiresAt ||
+                auth.ownedIntegrations(owner, current).none { it["id"] == approval.choice.integration && approval.isPolicy(it) })) {
+            withList(current, refresh = false) { state, _ ->
+                state.remove("recovery_decision")
+                state.remove("integration_approval")
+                identity.homeCheckpoint(station, state)
+            }
+            return sent
+        }
+        if (own(place, fields(entry))) return sent
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        if (place == "device_invitation" && MobileDeviceInvitations.expired(state, now().wallMs.toLong())) return sent
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        auth.appendManagerEntry(owner, requireNotNull(listGenesis(state)), entry)
+        return withList(current) { latest, log ->
+            require(log.head().seq > entry.expected.seq)
+            val landed = if (place == "recovery_decision") reconcileDecision(latest, log, entry)
+                else MobileDecisionJournal.contains(log, entry).also { if (it) oweCredentials(log, entry) }
+            if (landed) sent += entry
+            sent
+        }
+    }
+
+    /** What was read at the head an entry of [sent] was signed at goes on at the head it made. */
+    private fun headAfter(sent: List<AppendRequest>, head: String) =
+        sent.fold(head) { at, entry -> if (entry.expected.hash == at) entry.entryHash else at }
+
+    /**
+     * Signs and appends [asked]'s entry after [confirm], once a saved one is sent ([sendSaved]). An entry the core holds
+     * for the device check (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before
+     * this phone connects to hosts, which are those it remembers no confirming answer of and an integration's own. Once
+     * on the list, the entry's credentials change is made with [credentials].
+     */
+    suspend fun decideMembership(asked: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         validateService: (suspend () -> Unit)? = null, reusing: HostClock? = null, credentials: MobileCredentialFollow? = null,
         confirm: suspend () -> Boolean) {
         val operation = currentCoroutineContext()
-        /** This decision's entry, and an earlier one whose answer was lost. */
-        val landed = mutableListOf<AppendRequest>()
-        if (review is MobileIntegrationApproval || review is MobileServiceRemoval) requireNotNull(validateService)
+        if (asked is MobileIntegrationApproval || asked is MobileServiceRemoval) requireNotNull(validateService)
+        val removal = MobileServiceRemoval.saved(requireNotNull(identity.homeCheckpoint(station)))
+        fun same(entry: JSONObject) = removal == (asked as? MobileServiceRemoval) && entry.getString("prev_hash") == asked.head &&
+            asked.matches(entry, allow)
+        val sent = sendSaved(current) { place, entry -> place == "recovery_decision" && same(entry) }
+        if (sent.any { same(fields(it)) }) {
+            credentials?.let { follow(sent, it, current) }
+            return
+        }
+        val review = asked.at(headAfter(sent, asked.head))
         val signed = withList(current) { state, log ->
             require(log.genesisHash() == review.genesis)
-            val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
-            if (saved != null) {
-                val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
-                val sameRemoval = MobileServiceRemoval.saved(state) == (review as? MobileServiceRemoval)
-                val same = sameRemoval && saved.expected.hash == review.head && review.matches(fields, allow)
-                if (saved.expected == log.head()) {
-                    if (!same) throw MobileDeviceIdentityFailure("decision_pending")
-                    return@withList saved
-                } else {
-                    val satisfied = MobileDecisionJournal.reconcile(state, log, saved)
-                    identity.homeCheckpoint(station, state)
-                    if (satisfied) landed += saved
-                    if (satisfied && same) return@withList null
-                }
+            MobileDecisionJournal.saved(state, log, identity.deviceId)?.let { saved ->
+                require(saved.expected == log.head() && same(fields(saved)))
+                return@withList saved
             }
             val stamp = now().wallMs
             val exact = review.body(log, identity.deviceId, allow, stamp)
@@ -624,47 +667,49 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 }
             }
         }
-        if (signed != null) {
-            operation.ensureActive()
-            require(current() && auth.subject == owner)
-            validateService?.invoke()
-            if (review is MobileIntegrationApproval) require(now().wallMs < review.expiresAt)
-            require(appendDecision(review.genesis, signed, current))
-            landed += signed
-        }
-        credentials?.let { follow(landed, it, current) }
-    }
-
-    private suspend fun follow(landed: List<AppendRequest>, credentials: MobileCredentialFollow, current: () -> Boolean) {
-        for (entry in landed) {
-            if (MobileCredentialFollow.follows(JSONObject(signedObjectInfo(entry.entryJson).bodyJcs).opt("action")))
-                follow(entry.expected.seq.toInt(), credentials, current)
-        }
+        operation.ensureActive()
+        require(current() && auth.subject == owner)
+        validateService?.invoke()
+        if (review is MobileIntegrationApproval) require(now().wallMs < review.expiresAt)
+        require(appendDecision(review.genesis, signed, current))
+        credentials?.let { follow(sent + signed, it, current) }
     }
 
     /**
-     * Makes the credentials change that one entry this phone signed calls for ([MobileCredentialCustodian.listChanged]),
-     * under the confirmation it was signed with while that covers it. [before] entries of the list come before it.
+     * The credentials owe the list [entry]'s change until a follow makes it, so one that never starts is still made up
+     * for on the Credentials page.
      */
-    private suspend fun follow(before: Int, credentials: MobileCredentialFollow, current: () -> Boolean) = credentials.attempt {
-        withCredentials(current, credentials.inFront, { current() && credentials.confirm(it, ::now) }, credentials.keysChanged,
-            activated = credentials.activated) { custodian ->
-            withList(current, refresh = false) { _, log ->
-                val entries = log.entries()
-                fun list(count: Int) = MembershipLog.verify(log.accountId(), log.genesisHash(), entries.take(count), now())
-                    .also { require(it.head().seq == count.toULong()) }
-                list(before).use { earlier -> list(before + 1).use { later -> custodian.listChanged(earlier, later) } }
-            }
-        }
+    private fun oweCredentials(log: MembershipLog, entry: AppendRequest) {
+        if (MobileCredentialFollow.follows(fields(entry).opt("action"))) oweCredentials(log, entry.expected.seq.toInt())
     }
 
-    /** The credentials change of [host]'s pairing, after [uploadHostCertificate]: keys are sealed to its certificate. */
+    private fun oweCredentials(log: MembershipLog, place: Int) {
+        val storage = identity.credentialKeystore(log.genesisHash())
+        // An unreadable keystore fails the follow itself, which says so.
+        runCatching { storage.write(storage.keystore(log.accountId(), log.genesisHash(), identity.deviceId).owing(place).encode()) }
+    }
+
+    /** One change follows the last of [landed] that calls for it: it takes in what came before. */
+    private suspend fun follow(landed: List<AppendRequest>, credentials: MobileCredentialFollow, current: () -> Boolean) {
+        landed.filter { MobileCredentialFollow.follows(fields(it).opt("action")) }.maxOfOrNull { it.expected.seq.toInt() }
+            ?.let { place -> credentials.attempt { follow(place, credentials, current) } }
+    }
+
+    /**
+     * Makes the credentials follow the entry this phone signed after the list's first [place] ones
+     * ([MobileCredentialCustodian.follow]), under the confirmation it was signed with while that covers it.
+     */
+    private suspend fun follow(place: Int, credentials: MobileCredentialFollow, current: () -> Boolean) =
+        withCredentials(current, credentials.inFront, { current() && credentials.confirm(it, ::now) }, credentials.keysChanged,
+            activated = credentials.activated, name = credentials.name) { it.follow(place) }
+
+    /** The credentials change of [host]'s pairing. The Station gets the host's certificate first: keys are sealed to it. */
     suspend fun followPairing(host: String, credentials: MobileCredentialFollow, current: () -> Boolean) = credentials.attempt {
         val added = withList(current, refresh = false) { _, log ->
             log.entries().indexOfLast { entry ->
                 val body = JSONObject(signedObjectInfo(entry).bodyJcs)
                 body.opt("action") == "add_host" && body.optJSONObject("host")?.opt("host_id") == host
-            }
+            }.also { oweCredentials(log, it) }
         }
         follow(added, credentials, current)
     }
@@ -682,6 +727,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun reconcileDecision(state: JSONObject, log: MembershipLog, signed: AppendRequest): Boolean {
         require(log.head().seq > signed.expected.seq)
         val satisfied = MobileDecisionJournal.reconcile(state, log, signed)
+        if (satisfied) oweCredentials(log, signed)
         identity.homeCheckpoint(station, state)
         return satisfied
     }
@@ -716,6 +762,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun decideManagerRequest(review: MobileManagerReview, code: String?, current: () -> Boolean,
         confirm: suspend () -> Boolean, confirmRole: suspend () -> Boolean): MobileManagerResolution {
         if (review.manager != identity.deviceId) throw MobileDeviceIdentityFailure("context_changed")
+        // An approval signs its own entry. A saved one moves the list, so its request is then made again.
+        if (code != null) sendSaved(current)
         val requests = auth.managerRequests(owner, current)
         var winner: MobileManagerResolution? = null
         val prepared = withList(current) { state, log ->
@@ -1095,6 +1143,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else -> {}
         }
         if (!MobileManagerReview.validName(name)) throw MobileDeviceIdentityFailure("context_changed")
+        sendSaved(current)
         val offers = auth.managerOffers(owner, current)
         val job = currentCoroutineContext()
         fun check() {
@@ -1364,36 +1413,48 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * handed over. [keysChanged] runs once this phone's own key set changed.
      */
     private fun credentials(log: MembershipLog, current: () -> Boolean, signing: MobileCredentialSigning,
-        keysChanged: (() -> Unit)? = null) =
+        name: (String) -> String?, keysChanged: (() -> Unit)? = null) =
         MobileCredentialCustodian(log.accountId(), log.genesisHash(), identity.deviceId, identity.deviceId,
             MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
             membership = { log }, signing = signing, clock = ::now, listView = { list ->
                 MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.projects()) { project, reposHash ->
                     readProjectRepos(project, reposHash, current)
                 }
-            }, handedKeys = { handedCredentialKeys(it, current) }, keysChanged = keysChanged)
+            }, handedKeys = { handedCredentialKeys(it, current) }, keysChanged = keysChanged,
+            certificates = identity.hostCertificates(log.genesisHash())::all, name = { id -> projectName(log, id) ?: name(id) })
+
+    /** A project's name on [log], or the last one it had there. */
+    private fun projectName(log: MembershipLog, id: String): String? = log.project(id)?.name
+        ?: log.entries().asReversed().firstNotNullOfOrNull { entry ->
+            JSONObject(signedObjectInfo(entry).bodyJcs).optJSONObject("project")?.takeIf { it.opt("id") == id }?.getString("name")
+        }
 
     /** A client that signs nothing. */
     private fun credentials(log: MembershipLog, current: () -> Boolean) =
-        credentials(log, current, identity.credentialSigner(log, { false }) { false })
+        credentials(log, current, identity.credentialSigner(log, { false }) { false }, name = { null })
 
     /**
      * Runs [use] on this phone's credentials client at the refreshed list; the client says itself when this phone isn't
      * a manager. A write's statements are signed after [confirm] shows its summary in the owner's device check, a
      * routine commit's with none while [inFront]. A page's read ([reading]) first offers the Station the certificates
-     * of the hosts paired here that it lacks.
+     * of the hosts paired here that it lacks. [name] is a host's name by its id, for the summaries.
      *
      * A phone that keeps a handoff and waits for another manager's credential keys first reads its newer handoff, then
      * [use] runs once more. [activated] runs when this phone is ready after that read, so the app takes what else the
      * handoff carries; it runs inside this operation, so it only starts that work.
      */
     suspend fun <T> withCredentials(current: () -> Boolean, inFront: () -> Boolean, confirm: suspend (String) -> Boolean,
-        keysChanged: () -> Unit, reading: Boolean = false, activated: () -> Unit = {}, use: suspend (MobileCredentialCustodian) -> T): T {
+        keysChanged: () -> Unit, reading: Boolean = false, activated: () -> Unit = {}, name: (String) -> String?,
+        use: suspend (MobileCredentialCustodian) -> T): T {
         var offer = reading
-        suspend fun attempt() = withList(current, managerRequired = false) { _, log ->
-            val custodian = credentials(log, current, identity.credentialSigner(log, inFront, confirm), keysChanged)
+        suspend fun attempt() = withList(current, managerRequired = false) { state, log ->
+            val custodian = credentials(log, current, identity.credentialSigner(log, inFront, confirm), name, keysChanged)
             if (offer) {
                 offer = false
+                // A change of the owner's whose answer was lost may be on the list by now: the credentials owe it.
+                MobileDecisionJournal.saved(state, log, identity.deviceId)
+                    ?.takeIf { it.expected != log.head() && MobileCredentialFollow.follows(fields(it).opt("action")) }
+                    ?.let { reconcileDecision(state, log, it) }
                 identity.hostCertificates(log.genesisHash()).offer(custodian)
             }
             use(custodian)
@@ -1429,19 +1490,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * signed. The handoff round that asks checks its own context.
      */
     suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? = credentials(log, current = { true }).handing()
-
-    /**
-     * Gives the Station the certificate kept when [host] was paired on this phone ([completeHost]), so the host can be
-     * given credentials. It never fails: the Credentials page offers what the Station still lacks.
-     */
-    suspend fun uploadHostCertificate(host: String, current: () -> Boolean) {
-        try {
-            withList(current, refresh = false) { _, log ->
-                val certificate = identity.hostCertificates(log.genesisHash()).all()[host] ?: return@withList
-                credentials(log, current).uploadCertificate(host, certificate)
-            }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
-    }
 
     /**
      * A promoted custodian's side of the bridge: [take] reads the copies its saved handoff handed on (with the handing
@@ -1548,13 +1596,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         host?.let { log.host(it)?.hostTrustGen?.let { generation -> it to generation } }
     }
 
-    /** The owner gave up on a signed `remove_host`. It is kept as evidence: the Station may hold it. */
+    /** The owner gave up on a signed `remove_host`. */
     suspend fun cancelHostRemoval(host: String, current: () -> Boolean) = withList(current, refresh = false) { state, log ->
         val saved = MobileDecisionJournal.saved(state, log, identity.deviceId) ?: return@withList
         val body = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
         if (body.opt("action") != "remove_host" || body.opt("host_id") != host) throw MobileDeviceIdentityFailure("decision_pending")
-        val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
-        state.put("superseded_host_decisions", archive.put(saved.entryHash, saved.entryJson))
         state.remove("recovery_decision")
         identity.homeCheckpoint(station, state)
     }
@@ -1691,13 +1737,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         } finally { signer.invalidate() }
     }
 
-    private fun projectList(state: JSONObject, log: MembershipLog): MobileProjectList {
-        // A `project_set` this phone signed at this head and couldn't send: a retry signs nothing new.
-        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.takeIf { it.expected == log.head() }
-            ?.let { JSONObject(signedObjectInfo(it.entryJson).bodyJcs) }?.takeIf { it.opt("action") == "project_set" }
-            ?.let(MobileProjectSet::read)
+    private fun projectList(log: MembershipLog): MobileProjectList {
         // The list answers no key for a host verified again since its last one.
-        return MobileProjectList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet(), pending)
+        return MobileProjectList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet())
     }
 
     private fun projectRepos() = MobileProjectRepos(station, { auth.custodyToken(owner) })
@@ -1725,7 +1767,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /** `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. */
     suspend fun accountProjects(current: () -> Boolean): Map<String, Any> =
-        MobileProjectsPage.read(withList(current) { state, log -> projectList(state, log) }) { project, reposHash ->
+        MobileProjectsPage.read(withList(current) { _, log -> projectList(log) }) { project, reposHash ->
             readProjectRepos(project, reposHash, current)
         }
 
@@ -1738,10 +1780,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      */
     suspend fun setProject(project: MobileAccountProject, revision: String, current: () -> Boolean,
         confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
+        val sent = sendSaved(current)
         var confirmed: HostClock? = null
         suspend fun asked() = confirm().also { if (it) confirmed = now() }
-        MobileProjectSaving(
-            list = { withList(current) { state, log -> projectList(state, log) } },
+        val signed = MobileProjectSaving(
+            list = { withList(current) { _, log -> projectList(log) } },
             askKeys = { lacking ->
                 withList(current) { _, log ->
                     val targets = hosts(log).filterKeys { it in lacking }
@@ -1770,7 +1813,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,
                     confirm = ::asked)
             },
-        ).save(project, revision)
+        ).save(project, headAfter(sent, revision))
+        if (!signed) follow(sent, credentials, current)
     }
 
     /**
@@ -1780,10 +1824,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      */
     suspend fun removeProject(project: String, revision: String, moveToGlobal: Boolean, current: () -> Boolean,
         confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
+        fun own(entry: JSONObject) = entry.opt("action") == "project_remove" && entry.opt("project_id") == project
+        // Its own entry waits for the memory to be moved. On the list already, only its answer was lost.
+        val sent = sendSaved(current) { _, entry -> own(entry) }
+        if (sent.any { own(fields(it)) }) return follow(sent, credentials, current)
         var confirmed: HostClock? = null
         suspend fun asked() = confirm().also { if (it) confirmed = now() }
         MobileProjectRemoving(
-            list = { withList(current) { state, log -> projectList(state, log) } },
+            list = { withList(current) { _, log -> projectList(log) } },
             confirm = ::asked,
             moveToGlobal = { id -> withRows(current, name = { null }) { it.moveToGlobal(id) } },
             removeProject = { id ->
@@ -1791,7 +1839,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 decideMembership(review, true, current, confirmConnections, reusing = confirmed, credentials = credentials,
                     confirm = ::asked)
             },
-        ).remove(project, revision, keep = moveToGlobal)
+        ).remove(project, headAfter(sent, revision), keep = moveToGlobal)
     }
 
     suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {
@@ -1852,6 +1900,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      */
     suspend fun completeHost(host: String, review: MobileHostVerification.Reveal, keyItems: MobileKeyItems, current: () -> Boolean,
         credentials: MobileCredentialFollow, compare: suspend (String, Boolean) -> Boolean): JSONObject {
+        sendSaved(current)
         val (reviewedHead, listed, body) = withList(current) { state, log ->
             val listed = keyListedKids(log)
             val head = log.head()

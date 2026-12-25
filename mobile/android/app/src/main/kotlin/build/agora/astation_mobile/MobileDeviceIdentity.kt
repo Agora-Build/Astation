@@ -416,9 +416,7 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? =
-        // What the removed review pages saved: a read leaves it out, so the next save drops it.
-        checkpoint(homeSlot(station), next)?.apply { listOf("process_rosters", "process_report_history", "station_servers").forEach(::remove) }
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
 
     /**
      * Where this device keeps its credential keys for [genesis]'s account: sealed as the manager checkpoint is, in a
@@ -438,7 +436,8 @@ internal class MobileDeviceIdentity private constructor(
                 synchronized(this@MobileDeviceIdentity) {
                     // The client saves after every read, and each save rewrites the whole preferences file.
                     if (held?.contentEquals(data) == true) return
-                    checkpoint(slot, JSONObject().put("keystore", MobileCredentialWire.text(data)))
+                    // Plain JSON: many scopes with an unconfirmed commit pass the canonical form's 1 MiB limit.
+                    checkpoint(slot, JSONObject().put("keystore", MobileCredentialWire.text(data)), JSONObject::toString)
                     held = data
                 }
             }
@@ -455,14 +454,14 @@ internal class MobileDeviceIdentity private constructor(
         return MobileHostCertificates({ synchronized(this) { checkpoint(slot, null) } }, { synchronized(this) { checkpoint(slot, it) } })
     }
 
-    private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
+    private fun checkpoint(slot: String, next: JSONObject?, text: (JSONObject) -> String = { canonicalJson(it.toString()) }): JSONObject? {
         checkStorage()
         val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (next != null) {
             cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
             cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
-            val plain = canonicalJson(next.toString()).toByteArray(Charsets.UTF_8)
+            val plain = text(next).toByteArray(Charsets.UTF_8)
             try {
                 val encrypted = b64(cipher.iv + cipher.doFinal(plain))
                 if (!storage.edit().putString(slot, encrypted).commit() || storage.getString(slot, null) != encrypted) {
