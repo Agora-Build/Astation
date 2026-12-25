@@ -7,7 +7,7 @@ use crate::knowledge_store::{MemoryRow, PgKnowledgeStore, SkillRow};
 use crate::remote_api::push_ingress::tests::Fixture;
 use crate::remote_api::recovery::tests::TestAccountVerifier;
 use crate::test_database::TestDatabase;
-use crate::vault_store::PgVaultStore;
+use crate::vault_store::{PgVaultStore, VaultError};
 use atem_client::membership::Action;
 use axum::body::Body;
 use axum::http::Request;
@@ -431,5 +431,30 @@ async fn a_host_is_not_listed_another_hosts_vaults() {
         let listed = vault.list_readable(ACCOUNT, reach).await.unwrap();
         assert_eq!(listed.iter().map(|v| v.summary.as_str()).collect::<Vec<_>>(), sent, "{reach:?}");
     }
+    database.cleanup().await;
+}
+
+/// The vault list's counts and last writer, and a vault deleted with its history.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn a_vault_list_says_who_wrote_last_and_a_deleted_vault_is_gone() {
+    let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let vault = PgVaultStore::new(database.pool.clone());
+    let empty = vault.create_vault(ACCOUNT, "host-a", &Scope::global(), "empty").await.unwrap();
+    let notes = vault.create_vault(ACCOUNT, "host-a", &Scope::global(), "notes").await.unwrap();
+    vault.append(ACCOUNT, &notes, "host-a", "one").await.unwrap();
+    vault.append(ACCOUNT, &notes, "host-a", "two").await.unwrap();
+    vault.override_entry(ACCOUNT, &notes, 1, "host-z", "one again").await.unwrap();
+    let last = vault.read(&notes, None, true).await.unwrap().pop().unwrap();
+    let listed = vault.list_readable(ACCOUNT, &Reach::Manager).await.unwrap();
+    let shown: Vec<_> = listed.iter().map(|v| (v.vault_id.as_str(), v.entries, v.last_writer.as_deref(), v.last_written_at)).collect();
+    assert_eq!(shown, [(empty.as_str(), 0, None, None), (notes.as_str(), 2, Some("host-z"), Some(last.created_at))]);
+
+    assert!(matches!(vault.delete_vault("other", &notes).await, Err(VaultError::NotFound)));
+    vault.delete_vault(ACCOUNT, &notes).await.unwrap();
+    assert!(matches!(vault.delete_vault(ACCOUNT, &notes).await, Err(VaultError::NotFound)));
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM vault_entries WHERE vault_id = $1").bind(&notes).fetch_one(&database.pool).await.unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(vault.list_readable(ACCOUNT, &Reach::Manager).await.unwrap().len(), 1);
     database.cleanup().await;
 }

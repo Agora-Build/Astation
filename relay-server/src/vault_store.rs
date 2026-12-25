@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -31,6 +32,11 @@ pub struct VaultListItem {
     /// The four scope fields, flat in the item.
     #[serde(flatten)]
     pub scope: Scope,
+    /// How many entries it has; an entry's versions count once.
+    pub entries: i64,
+    /// Who wrote it last, and when. `null` while it has no entry.
+    pub last_writer: Option<String>,
+    pub last_written_at: Option<DateTime<Utc>>,
 }
 
 /// Append/override write result.
@@ -130,6 +136,9 @@ pub trait VaultStore: Send + Sync {
         vault_id: &str,
         scope: &Scope,
     ) -> Result<(), VaultError>;
+
+    /// Deletes the vault with its entries and history.
+    async fn delete_vault(&self, account: &str, vault_id: &str) -> Result<(), VaultError>;
 
     async fn read(
         &self,
@@ -309,6 +318,9 @@ impl VaultStore for InMemoryVaultStore {
                         vault_id: id.clone(),
                         summary: v.summary.clone(),
                         scope: v.scope.clone(),
+                        entries: v.entries.iter().map(|e| e.entry_no).collect::<std::collections::HashSet<_>>().len() as i64,
+                        last_writer: v.entries.last().map(|e| e.writer_id.clone()),
+                        last_written_at: v.entries.last().map(|e| e.created_at),
                     },
                 )
             })
@@ -329,6 +341,15 @@ impl VaultStore for InMemoryVaultStore {
             .filter(|row| row.work_session_id == account)
             .ok_or(VaultError::NotFound)?;
         row.scope = scope.clone();
+        Ok(())
+    }
+
+    async fn delete_vault(&self, account: &str, vault_id: &str) -> Result<(), VaultError> {
+        let mut vaults = self.vaults.write().await;
+        if vaults.get(vault_id).is_none_or(|row| row.work_session_id != account) {
+            return Err(VaultError::NotFound);
+        }
+        vaults.remove(vault_id);
         Ok(())
     }
 
@@ -768,10 +789,14 @@ impl VaultStore for PgVaultStore {
         work_session_id: &str,
         reach: &Reach,
     ) -> Result<Vec<VaultListItem>, VaultError> {
-        let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(&format!(
-            "SELECT vault_id, summary, scope, host, project, repo FROM vaults \
+        let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(&format!(
+            "SELECT vaults.vault_id, summary, scope, host, project, repo, \
+             (SELECT count(DISTINCT entry_no) FROM vault_entries WHERE vault_id = vaults.vault_id) AS entries, \
+             last.writer_id, last.written_at \
+             FROM vaults LEFT JOIN LATERAL (SELECT writer_id, created_at AS written_at FROM vault_entries \
+             WHERE vault_id = vaults.vault_id ORDER BY seq DESC LIMIT 1) last ON TRUE \
              WHERE work_session_id = $1 AND {} \
-             ORDER BY created_at ASC",
+             ORDER BY vaults.created_at ASC",
             sent_sql("$2", "$3")
         ))
         .bind(work_session_id)
@@ -780,14 +805,19 @@ impl VaultStore for PgVaultStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|(vault_id, summary, scope, host, project, repo)| VaultListItem {
-                vault_id,
-                summary,
-                scope: Scope { scope, host, project, repo },
+        rows.iter()
+            .map(|row| {
+                Ok(VaultListItem {
+                    vault_id: row.try_get("vault_id")?,
+                    summary: row.try_get("summary")?,
+                    scope: sqlx::FromRow::from_row(row)?,
+                    entries: row.try_get("entries")?,
+                    last_writer: row.try_get("writer_id")?,
+                    last_written_at: row.try_get("written_at")?,
+                })
             })
-            .collect())
+            .collect::<Result<_, sqlx::Error>>()
+            .map_err(db_err)
     }
 
     async fn set_scope(
@@ -813,6 +843,26 @@ impl VaultStore for PgVaultStore {
         .map_err(db_err)?;
         if updated.rows_affected() == 0 {
             return Err(VaultError::NotFound);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn delete_vault(&self, account: &str, vault_id: &str) -> Result<(), VaultError> {
+        let mut tx = self.begin(None).await?;
+        lock_account(&mut tx, account).await?;
+        // The vault's row first: an append holds it until its entry is in.
+        let found = sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 AND work_session_id = $2 FOR UPDATE")
+            .bind(vault_id)
+            .bind(account)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if found.is_none() {
+            return Err(VaultError::NotFound);
+        }
+        for sql in ["DELETE FROM vault_entries WHERE vault_id = $1", "DELETE FROM vaults WHERE vault_id = $1"] {
+            sqlx::query(sql).bind(vault_id).execute(&mut *tx).await.map_err(db_err)?;
         }
         tx.commit().await.map_err(db_err)?;
         Ok(())
@@ -1299,7 +1349,8 @@ mod scope_tests {
         let item = store.list_readable("acct", &Reach::Manager).await.unwrap().into_iter().find(|v| v.vault_id == own).unwrap();
         assert_eq!(
             serde_json::to_value(&item).unwrap(),
-            serde_json::json!({"vault_id": own, "summary": "h", "scope": "host", "host": "host-1", "project": "", "repo": ""})
+            serde_json::json!({"vault_id": own, "summary": "h", "scope": "host", "host": "host-1", "project": "", "repo": "",
+                "entries": 1, "last_writer": "host-1", "last_written_at": item.last_written_at.unwrap()})
         );
 
         store.set_scope("acct", &own, &Scope::host("host-2")).await.unwrap();
@@ -1311,5 +1362,11 @@ mod scope_tests {
         // Another account's vault, or one that doesn't exist, isn't moved.
         assert!(matches!(store.set_scope("other", &own, &Scope::global()).await, Err(VaultError::NotFound)));
         assert!(matches!(store.set_scope("acct", "v-none", &Scope::global()).await, Err(VaultError::NotFound)));
+
+        assert!(matches!(store.delete_vault("other", &own).await, Err(VaultError::NotFound)));
+        store.delete_vault("acct", &own).await.unwrap();
+        assert!(matches!(store.delete_vault("acct", &own).await, Err(VaultError::NotFound)));
+        assert_eq!(listed(Reach::Manager).await, vec![global]);
+        assert!(matches!(store.read(&own, None, true).await, Err(VaultError::NotFound)));
     }
 }

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::encryption::{valid_envelope, valid_hash, EncryptionState};
-use crate::scopes::{authenticate, rows_caller, RowsCaller, Scope, NOT_CURRENT};
+use crate::scopes::{authenticate, rows_caller, Reach, RowsCaller, Scope, NOT_CURRENT};
 use crate::vault_store::{VaultError, VaultMeta, VaultRewriteEntry};
 use crate::AppState;
 
@@ -205,7 +205,24 @@ pub async fn set_scope_handler(
     Ok(Json(json!({})))
 }
 
-/// GET /api/vault -> [{vault_id, summary, scope, host, project, repo}]
+/// DELETE /api/vault/:id -> {}. Only a manager's app deletes a vault.
+pub async fn delete_vault_handler(
+    State(state): State<AppState>,
+    parts: Parts,
+    Path(vault_id): Path<String>,
+    Query(query): Query<VaultQuery>,
+) -> Result<Json<serde_json::Value>, ErrResp> {
+    let who = authenticate(&state, &parts).await?;
+    let caller = rows_caller(&state, who, &parts, b"", query.id.as_deref(), query.genesis.as_deref()).await?;
+    if !matches!(caller.reach, Reach::Manager) {
+        return Err(err(StatusCode::FORBIDDEN, "only a manager's app deletes a vault"));
+    }
+    load_meta(&state, &caller, &vault_id, "not authorized for this vault").await?;
+    caller.vault(&state).delete_vault(&caller.account, &vault_id).await.map_err(vault_write_error)?;
+    Ok(Json(json!({})))
+}
+
+/// GET /api/vault -> [{vault_id, summary, scope, host, project, repo, entries, last_writer, last_written_at}]
 pub async fn list_vaults_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -461,7 +478,7 @@ pub(crate) mod tests {
     fn app(state: AppState) -> Router {
         Router::new()
             .route("/api/vault", post(create_vault_handler).get(list_vaults_handler))
-            .route("/api/vault/:id", get(read_vault_handler).post(write_vault_handler))
+            .route("/api/vault/:id", get(read_vault_handler).post(write_vault_handler).delete(delete_vault_handler))
             .route("/api/vault/:id/summary", post(set_summary_handler))
             .route("/api/vault/:id/scope", post(set_scope_handler))
             .route("/api/vault/:id/encryption", post(rewrite_encryption_handler))
@@ -978,7 +995,8 @@ pub(crate) mod tests {
         // Each item carries the four scope fields.
         let (_, list) = s.call("h2", "GET", "/api/vault", json!(null)).await;
         let item = list.as_array().unwrap().iter().find(|item| item["summary"] == "two").unwrap();
-        assert_eq!(item, &json!({"vault_id": two, "summary": "two", "scope": "host", "host": "host-2", "project": "", "repo": ""}));
+        assert_eq!(item, &json!({"vault_id": two, "summary": "two", "scope": "host", "host": "host-2", "project": "", "repo": "",
+            "entries": 1, "last_writer": "host-2", "last_written_at": item["last_written_at"]}));
 
         // A vault the caller isn't sent is answered as one that doesn't exist, on every call.
         let missing = "/api/vault/v-doesnotexist";
@@ -1090,5 +1108,23 @@ pub(crate) mod tests {
         assert_eq!(s.call("h1", "GET", &path, json!(null)).await.0, StatusCode::NOT_FOUND);
         assert!(s.listed("h1").await.is_empty());
         assert_eq!(s.listed("h2").await, ["notes"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_managers_app_deletes_a_vault() {
+        let s = scoped().await;
+        let vault_id = s.create("h1", json!({"summary": "notes", "scope": "host", "host": "host-1"})).await;
+        let path = format!("/api/vault/{vault_id}");
+        s.call("h1", "POST", &path, json!({"text": "v1"})).await;
+
+        let (status, body) = s.call("h1", "DELETE", &path, json!(null)).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("only a manager's app deletes a vault")));
+        assert_eq!(s.listed("h1").await, ["notes"]);
+
+        assert_eq!(s.call("manager", "DELETE", &path, json!(null)).await, (StatusCode::OK, json!({})));
+        for call in [s.call("h1", "GET", &path, json!(null)).await, s.call("manager", "DELETE", &path, json!(null)).await] {
+            assert_eq!(call, (StatusCode::NOT_FOUND, json!({"error": "vault not found"})));
+        }
+        assert!(s.listed("h1").await.is_empty());
     }
 }
