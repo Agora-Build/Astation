@@ -40,6 +40,13 @@ public final class RemoteHostItems {
     /// Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one.
     private static let longestDeadline: UInt64 = 86_340_000
     private static let patience: UInt64 = 15_000
+    private struct NewTask {
+        let id: String, wire: String, entry: ActivityEntry, expires: UInt64
+    }
+    /// The new tasks a host didn't answer, by where they went and their words. It may have one all the same, and it
+    /// answers the same task again with its status: another task with the same words would run twice. They outlive the
+    /// channel, which is often why there was no answer.
+    private static var unanswered: [[String]: NewTask] = [:]
     private var pending: [String: (sent: UInt64, reader: Reader)] = [:]
     /// The `seq` the list of every project was read up to.
     private var cursor: UInt64 = 0
@@ -77,27 +84,42 @@ public final class RemoteHostItems {
     }
 
     /// `work_enqueue {task}`: a task for one running session, sent from this `device`. The host's answer means it
-    /// has the task, which is Sent until the host lists it.
+    /// has the task, which is Sent until the host lists it. The same words to the same session after no answer are the
+    /// same task, until it expires.
     public func enqueue(session: String, process: String, prompt: String, deadline: UInt64, device: String,
                         completion: @escaping Answer<ActivityEntry>) {
         guard prompt.utf8.count <= Self.longestTask else { completion(.failure(.tooLarge)); return }
-        let id = makeID(), task = makeID(), now = clock()
+        let now = clock()
+        Self.unanswered = Self.unanswered.filter { $0.value.expires > now }
+        let key = [host.account_id, host.atem_device_id, String(host.host_trust_gen), session, process, prompt]
+        guard let task = Self.unanswered.removeValue(forKey: key)
+            ?? newTask(session: session, process: process, prompt: prompt, expires: now + min(deadline, Self.longestDeadline),
+                device: device, now: now) else { completion(.failure(.unavailable)); return }
+        send(.message(task.wire), id: task.id, .accepted { answer in
+            switch answer {
+            case .success, .failure(.refused): break
+            case .failure: Self.unanswered[key] = task
+            }
+            completion(answer.map { task.entry })
+        })
+    }
+
+    private func newTask(session: String, process: String, prompt: String, expires: UInt64, device: String, now: UInt64) -> NewTask? {
+        let id = makeID(), task = makeID()
         let target: [String: Any] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
             "host_trust_gen": host.host_trust_gen]
         let data: [String: Any] = ["v": 1, "op": "work_enqueue", "id": id, "host": target,
             "task": ["task_id": task, "workflow_id": makeID(),
                 "target": target.merging(["session_id": session, "process_gen": process]) { _, new in new },
-                "expires_at": now + min(deadline, Self.longestDeadline), "prompt": prompt, "context": [String]()] as [String: Any]]
-        guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else {
-            completion(.failure(.unavailable)); return
-        }
+                "expires_at": expires, "prompt": prompt, "context": [String]()] as [String: Any]]
+        guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]) else { return nil }
         let wire = String(decoding: bytes, as: UTF8.self)
-        guard hostWorkRequestValid(messageJson: wire) else { completion(.failure(.unavailable)); return }
-        let sent = ActivityEntry(seq: 0, id: task, kind: .task, projectId: nil,
+        guard hostWorkRequestValid(messageJson: wire) else { return nil }
+        let entry = ActivityEntry(seq: 0, id: task, kind: .task, projectId: nil,
             from: ActivityFrom(sender: "member:" + device, session: nil),
             to: .host(hostId: host.atem_device_id, sessions: [session]), status: .sent, reason: nil, n: 0,
             createdAt: now, changedAt: now)
-        send(.message(wire), id: id, .accepted { completion($0.map { sent }) })
+        return NewTask(id: id, wire: wire, entry: entry, expires: expires)
     }
 
     /// `work_resume {task_id, request_id}`: one more attempt at a task Paused with its turn over.
