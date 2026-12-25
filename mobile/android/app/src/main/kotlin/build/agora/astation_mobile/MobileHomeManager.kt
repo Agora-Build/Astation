@@ -541,7 +541,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /**
      * Signs and appends [review]'s entry after [confirm]. An entry the core holds for the device check
      * (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before this phone connects
-     * to hosts, which are those it remembers no answer of and an integration's own.
+     * to hosts, which are those it remembers no confirming answer of and an integration's own.
      */
     suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         validateService: (suspend () -> Unit)? = null, reusing: HostClock? = null, confirm: suspend () -> Boolean) {
@@ -606,8 +606,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 val service = review as? MobileIntegrationApproval
                 if (service == null) auth.requireHostMessagingEnrollment(owner, current)
                 else if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
-                // A host this phone remembers no answer of is reached once. An integration's hosts show its features on a live channel.
-                val reach = hosts(log).filterKeys { check.host(state, it) == null || service?.hosts?.contains(it) == true }
+                // A host with no remembered answer that confirms is reached once. An integration's hosts show its features on a live channel.
+                val silent = check.reaching(state, required)
+                val reach = hosts(log).filterKeys { it in silent || service?.hosts?.contains(it) == true }
                 withHostVerifierLinks(log, current, requireNotNull(confirmConnections), reach) { links ->
                     fun features(latest: MembershipLog) { service?.let { links.requireServiceFeatures(it, latest) } }
                     features(log)

@@ -97,6 +97,10 @@ internal class MobileDeviceCheck(
         return copies.minOrNull()?.let { MobileDeviceCheckBlocked(MobileDeviceCheckBlocked.Reason.DEVICE_COPIES, it) }
     }
 
+    /** The hosts a save reaches once: those with no remembered answer that confirms [required]. */
+    fun reaching(state: JSONObject, required: VerifierRequirement): List<String> =
+        hosts.keys.sorted().filter { !confirms(host(state, it), required) }
+
     /**
      * The other member devices a round asks: in the background those with no remembered answer, at a save those with
      * none that confirms [required].

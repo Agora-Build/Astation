@@ -92,9 +92,11 @@ class MobileDeviceCheckTest {
         assertNull(check.hostBlocker(state, required))
         assertNull(check.deviceBlocker(state, required, reads))
         assertEquals(emptyList<String>(), check.asking(state, required))
+        assertEquals(emptyList<String>(), check.reaching(state, required))
         // An answer for an older version, or one without the action, doesn't confirm.
         check.hears(state, studio, 4, old)
         assertEquals(MobileDeviceCheckBlocked.Reason.HOST_OLD to studio, reason(check.hostBlocker(state, required)))
+        assertEquals("a save reaches a host whose answer is too old", listOf(studio), check.reaching(state, required))
         check.hears(state, studio, 4, VerifierInventory(3u, listOf("project_remove")))
         assertEquals(MobileDeviceCheckBlocked.Reason.HOST_OLD to studio, reason(check.hostBlocker(state, required)))
         // A host with no answer is named before one whose answer is too old.
