@@ -40,6 +40,8 @@ final class AccountProjects: ObservableObject {
     @Published private(set) var projects: [AccountProject] = []
     /// Hosts whose messaging key is on the device list.
     @Published private(set) var hostKeys: Set<String> = []
+    /// Why the projects can't be read, in place of the ones shown.
+    @Published private(set) var unread: String?
     private let access: Access
     /// The head of the list shown, which a new project's save is checked against.
     private var revision: String?
@@ -52,32 +54,34 @@ final class AccountProjects: ObservableObject {
     var saving: ProjectSaving {
         ProjectSaving(set: { try await self.set($0, reason: $1) },
             remove: { _, _, _ in throw AccountProjectsError.cannotDelete },
-            refresh: { try await self.read() })
+            refresh: { try await self.read(self.nextTurn()) })
     }
 
     /// A page appeared. Projects of another account, or ones that can't be read now, aren't shown.
     func refresh() async {
-        do { try await read() } catch {
+        let turn = nextTurn()
+        do { try await read(turn) } catch {
+            guard turn == shows else { return }
             projects = []
             hostKeys = []
             revision = nil
+            unread = error.localizedDescription
             Log.info("[Projects] The projects couldn't be read: \(error.localizedDescription)")
         }
     }
 
-    private func read() async throws { await show(try access.list()) }
-
-    /// A project whose repos can't be read now is shown without them. Saving it reads them again first.
-    private func show(_ log: MembershipLog) async {
+    private func nextTurn() -> Int {
         shows += 1
-        let turn = shows
+        return shows
+    }
+
+    /// A project whose repos can't be read fails the read: shown without them, its next save would drop them.
+    private func read(_ turn: Int) async throws {
+        let log = try access.list()
         var shown: [AccountProject] = []
         for project in log.projects() {
             var repos: [String] = []
-            if let hash = project.reposHash {
-                do { repos = try await document(hash, of: project.id, in: log) ?? [] }
-                catch { Log.info("[Projects] The repos of \(project.name) couldn't be read: \(error.localizedDescription)") }
-            }
+            if let hash = project.reposHash { repos = try await document(hash, of: project.id, in: log) }
             shown.append(AccountProject(id: project.id, name: project.name, address: project.address, hosts: project.hosts,
                 messaging: project.messaging, repos: repos.sorted(), revision: log.head().hash))
         }
@@ -86,12 +90,13 @@ final class AccountProjects: ObservableObject {
         projects = shown.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
         hostKeys = Set(RemoteCredentialHostCheck.hosts(log).filter { RemoteMessagingProjectChange.eligible($0, in: log) })
         revision = log.head().hash
+        unread = nil
     }
 
-    private func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String]? {
+    private func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String] {
         if let known = documents[hash] { return known }
-        let repos = try await access.readRepos(project, hash, log)
-        if let repos { documents[hash] = repos }
+        guard let repos = try await access.readRepos(project, hash, log) else { throw RemoteProjectReposError.refused(404) }
+        documents[hash] = repos
         return repos
     }
 
@@ -104,9 +109,8 @@ final class AccountProjects: ObservableObject {
         let hosts = Array(Set(project.hosts)).sorted()
         var reposHash: String?
         if let hash = log.project(projectId: project.id)?.reposHash {
-            // Read before anything is signed: a document that can't be read can't be kept, and the save would
-            // drop the project's repos. The same repos keep their document, since a new one has a new hash.
-            if try await document(hash, of: project.id, in: log).map(Set.init) == Set(project.repos) { reposHash = hash }
+            // The same repos keep their document, since a new one has a new hash.
+            if Set(try await document(hash, of: project.id, in: log)) == Set(project.repos) { reposHash = hash }
         }
         if reposHash == nil, !project.repos.isEmpty {
             let hash = try await access.saveRepos(project.id, project.repos, log)
@@ -126,10 +130,10 @@ final class AccountProjects: ObservableObject {
             log = try await access.sign(.project(.set(saved)), log.head(), reason)
         } catch {
             // A key signed before the failure stays on the list.
-            if let now = try? access.list() { await show(now) }
+            await refresh()
             throw error
         }
-        await show(log)
+        await refresh()
         await access.settled()
     }
 }

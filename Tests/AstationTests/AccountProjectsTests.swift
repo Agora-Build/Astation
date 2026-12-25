@@ -233,33 +233,33 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(projects.projects.first?.repos, [])
     }
 
-    func testAProjectWhoseReposCannotBeReadIsShownWithoutThemAndIsNotSavedWithoutThem() async throws {
+    func testReposThatCannotBeReadFailTheReadSoASaveNeverDropsThem() async throws {
         let list = try ProjectListFixture()
         let web = try created("Web", hosts: ["truck"], repos: [astation]).project
         let hash = try projectReposBuild(projectId: web.id, repos: web.repos).reposHash
         list.documents[hash] = web.repos
         try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: web.id, name: "Web", address: "Web", hosts: ["truck"],
             messaging: false, reposHash: hash)).action(in: list.log, signedAt: list.now.wallMs))
+
+        // Shown without its repos, the project would be saved without them once the Station answers again.
         list.unreachable = ProjectListFixture.Unreachable()
         let projects = AccountProjects(access: list.access)
         await projects.refresh()
-        var shown = try XCTUnwrap(projects.projects.first)
-        XCTAssertEqual(shown.repos, [])
+        XCTAssertEqual(projects.projects, [])
+        XCTAssertEqual(projects.unread, ProjectListFixture.Unreachable().localizedDescription)
 
-        // Saving what the page shows would sign the project with no repos.
-        shown.hosts = ["truck", "dev-1"]
-        list.events = []
-        do {
-            try await projects.saving.set(shown, "update Web")
-            XCTFail("saved without the repos it couldn't read")
-        } catch { XCTAssertEqual(error as? ProjectListFixture.Unreachable, ProjectListFixture.Unreachable()) }
-        XCTAssertEqual(list.events, ["read repos"])
-        XCTAssertEqual(list.log.project(projectId: web.id)?.reposHash, hash)
+        // The Station answers, and keeps no copy.
+        list.unreachable = nil
+        list.documents = [:]
+        await projects.refresh()
+        XCTAssertEqual(projects.projects, [])
+        XCTAssertEqual(projects.unread, RemoteProjectReposError.refused(404).localizedDescription)
 
         // Once they can be read they are shown, and a change to the hosts keeps their document.
-        list.unreachable = nil
+        list.documents[hash] = web.repos
         await projects.refresh()
-        shown = try XCTUnwrap(projects.projects.first)
+        XCTAssertNil(projects.unread)
+        var shown = try XCTUnwrap(projects.projects.first)
         XCTAssertEqual(shown.repos, [astation])
         shown.hosts = ["truck", "dev-1"]
         try await projects.saving.set(shown, "update Web")
@@ -378,6 +378,7 @@ final class AccountProjectsTests: XCTestCase {
         await projects.refresh()
         XCTAssertEqual(projects.projects, [])
         XCTAssertEqual(projects.hostKeys, [])
+        XCTAssertEqual(projects.unread, AtemCredentialServiceError.signedOut.localizedDescription)
         do {
             try await projects.saving.refresh()
             XCTFail("read the projects signed out")
