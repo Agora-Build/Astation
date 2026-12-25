@@ -1577,113 +1577,108 @@ public final class RemotePhoneEnrollment {
         return result
     }
 
-    public func resumeHostChange(genesis: String, entryHash: String, current: () -> Bool) async throws -> Bool {
-        guard !busy else { throw RemoteRecoveryError.busy }
-        busy = true
-        defer { busy = false }
-        return try await decisionPublisher(genesis: genesis).resumeHostChange(entryHash: entryHash, verified: {
-            try await decisionMembership(genesis: genesis, current: current)
-        }, check: {
-            try Task.checkCancellation()
-            guard current() else { throw AccountLoginError.changed }
-        })
-    }
-
-    private struct HostKeyRequest: Codable {
-        let generation: UInt64
-        let previous: String
-        let request: UUID
-    }
-
-    private func rotationRequest(host: String, genesis: String, generation: UInt64, previous: String) throws -> String {
-        let fields = [issuer, owner, station, deviceID, genesis, host]
-        let scope = hashFields(fields: fields.map { Data($0.utf8) })
-        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-host-key-rotation")
-        if let data = try store.read() {
-            let saved = try PropertyListDecoder().decode(HostKeyRequest.self, from: data)
-            if saved.previous == previous && saved.generation == generation { return saved.request.uuidString.lowercased() }
-        }
-        let next = HostKeyRequest(generation: generation, previous: previous, request: UUID())
-        try store.write(PropertyListEncoder().encode(next))
-        return next.request.uuidString.lowercased()
-    }
-
+    /// Asks `host` for its messaging key over the verified channel and signs it onto the list at `head`: the
+    /// host's first `host_enc_key`.
     public func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
         confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String) async -> Bool) async throws {
-        try await changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: nil, retirePrevious: false,
-            current: current, confirmConnections: confirmConnections) { kid, _ in await confirmKey(kid) }
-    }
-
-    public func changeHostMessagingKey(host: String, genesis: String, head: String, replacing previous: String?,
-        retirePrevious: Bool, current: @escaping () -> Bool,
-        confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String, String) async -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
-        if previous == nil, !retirePrevious, let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
+        if let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
             try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current) { _ in false }
             return
         }
-        let installed = log.hostEncKey(hostId: host)?.current
-        guard log.head().hash == head, let memberHost = log.host(hostId: host), installed?.encKid == previous,
-              installed == nil || installed?.hostTrustGen == memberHost.hostTrustGen, previous != nil || !retirePrevious,
+        guard log.head().hash == head, log.host(hostId: host) != nil, log.hostEncKey(hostId: host) == nil,
               try !decisionPublisher(genesis: genesis).hasOutstanding(in: log),
               try await transport.offersHostMessagingEnrollment() else { throw RemoteRecoveryError.requiresReview }
         try requireNoOpenOffer(log)
         try await withHostVerifierLinks(current: current, confirm: confirmConnections) { latest, links in
             guard latest.head() == log.head(), latest.genesisHash() == genesis, let target = links[host],
                   target.hostVerifierInventory(member: deviceID, log: latest) != nil else { throw RemoteChannelError.staleLink }
-            let rotationID = try previous.map { try rotationRequest(host: host, genesis: genesis, generation: memberHost.hostTrustGen, previous: $0) }
-            let key = try await target.messagingKey(rotationID: rotationID)
+            let key = try await target.messagingKey()
             guard key.hostID == host else { throw RemoteRecoveryError.requiresReview }
             let kid = try encKid(encKey: key.publicKey)
-            try await publishDecision(.hostKey(key, replacing: previous, retirePrevious: retirePrevious), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
+            try await publishDecision(.hostKey(key), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
                 let evidence = try await hostGrantEvidence(request, log: pinned, links: links, current: current)
                 return RemoteHostMembershipEvidence(check: evidence.check, refresh: { verified in
-                    guard try await target.messagingKey(rotationID: rotationID) == key else { throw RemoteRecoveryError.requiresReview }
+                    guard try await target.messagingKey() == key else { throw RemoteRecoveryError.requiresReview }
                     return try await evidence.refresh(verified)
                 })
-            }, confirm: { reviewed in
-                guard let previous else { return await confirmKey(kid, "Confirm messaging key " + kid + " for " + host + "?") }
-                let stamp = self.now().wallMs
-                let action = try key.action(in: reviewed, replacing: previous, retirePrevious: retirePrevious, signedAt: stamp)
-                let change = try reviewed.changeAdvisories(actionJson: action, nowMs: stamp)
-                guard change.refusal == nil else { throw RemoteRecoveryError.requiresReview }
-                var message = "Rotate the messaging key for " + host + " from " + previous + " to " + kid + "?"
-                message += retirePrevious ? " Atem will immediately refuse messages and replies sealed to " + previous + "."
-                    : " Atem can accept messages for " + previous + " for up to 24 hours."
-                for case .previousKeyWindow(_, let older, _, _) in change.advisories {
-                    message += " Rotating now also ends the remaining delivery window for " + older + "."
-                }
-                return await confirmKey(kid, message)
-            })
+            }, confirm: { _ in await confirmKey(kid) })
         }
     }
 
-    public func messagingProjects(current: () -> Bool) async throws -> (station: String, genesis: String, head: String,
-        hosts: [String], projects: [ProjectInfo], pending: (change: RemoteMessagingProjectChange, head: String)?) {
+    /// Account › Projects, in the page's JSON: the list's live projects with their repos, the hosts whose
+    /// messaging key is on the list, and the head the read was made at.
+    public func accountProjects(current: () -> Bool) async throws -> [String: Any] {
+        try await accountProjects(station: transport.projectRepos(), current: current)
+    }
+
+    func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP, current: () -> Bool) async throws
+        -> [String: Any] {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
-        let hosts = try Self.hosts(in: log).map(\.atem_device_id).filter { RemoteMessagingProjectChange.eligible($0, in: log) }.sorted()
-        let pending = try decisionPublisher(genesis: log.genesisHash()).pendingProject(in: log)
-        return (station, log.genesisHash(), log.head().hash, hosts, log.projects().sorted { ($0.name, $0.id) < ($1.name, $1.id) }, pending)
+        let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
+        return try await RemotePhoneProjectPage.read(log) { project, hash in
+            // The Station keeps a document while a live project names it. A missing one fails the read: shown as
+            // "no repos", the next save would sign the project without them.
+            guard let repos = try await station.read(projectID: project, reposHash: hash, keys: keys, genesis: genesis,
+                device: device) else { throw RemoteProjectReposError.refused(404) }
+            return repos
+        }
+    }
+
+    /// Account › Projects' save of the page's `project`, based on its read at `revision` (designs/projects §4.1):
+    /// the messaging key of each of the project's hosts that has none on the list, then the project with its
+    /// repos. `confirmConnections` asks before this phone reaches the hosts, and `confirm` before each signature.
+    public func setAccountProject(_ project: Any?, revision: String, current: @escaping () -> Bool,
+        confirmConnections: @escaping () async -> Bool, confirm: @escaping () async -> Bool) async throws {
+        try await setAccountProject(project, revision: revision, station: transport.projectRepos(), current: current,
+            confirmConnections: confirmConnections, confirm: confirm)
+    }
+
+    func setAccountProject(_ project: Any?, revision: String, station: @autoclosure () throws -> RemoteProjectReposHTTP,
+        current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        confirm: @escaping () async -> Bool) async throws {
+        let (project, repos) = try RemotePhoneProjectPage.project(project)
+        let genesis = try localMembership().genesisHash(), station = try station(), device = deviceID
+        // A Station call signs off the main actor; the identity lives on it.
+        let sign: (Data) throws -> Data = { [identity] input in
+            let signature: @MainActor () throws -> Data = { try identity.signRowsRequest(input) }
+            return try Thread.isMainThread ? MainActor.assumeIsolated(signature)
+                : DispatchQueue.main.sync { try MainActor.assumeIsolated(signature) }
+        }
+        try await RemotePhoneProjectPage.save(project, repos: repos, revision: revision, membership: { [self] in
+            let log = try await currentMembership(current: current)
+            try requireHomeManager(in: log)
+            return log
+        }, hostKey: { [self] host, head in
+            try await confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
+                confirmConnections: confirmConnections) { _ in await confirm() }
+        }, document: { [self] project, log in
+            let keys = heldKeys(in: log)
+            let signed = try decisionPublisher(genesis: genesis).pendingProject(in: log)
+            return try await RemotePhoneProjectPage.reposHash(project, repos: repos,
+                signed: signed?.head == log.head().hash ? signed?.change : nil, read: { hash in
+                    try await station.read(projectID: project.id, reposHash: hash, keys: keys, genesis: genesis, device: device)
+                }, store: { [self] in
+                    let kid = keyCurrentKid(log: log) ?? ""
+                    guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
+                    return try await station.save(projectID: project.id, repos: repos, key: key, genesis: genesis,
+                        device: device, time: now().wallMs, sign: sign)
+                })
+        }, set: { [self] project, head in
+            try await changeMessagingProject(.set(project), genesis: genesis, head: head, current: current,
+                confirmConnections: confirmConnections, confirmChange: confirm)
+        })
     }
 
     public func changeMessagingProject(_ change: RemoteMessagingProjectChange, genesis: String, head: String,
         current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
-        confirmChange: @escaping (String) async -> Bool) async throws {
+        confirmChange: @escaping () async -> Bool) async throws {
         try await changeMessaging(change, genesis: genesis, head: head, current: current,
-            confirmConnections: confirmConnections, confirmChange: { log in
-                switch change {
-                case .set(let project):
-                    let verb = log.project(projectId: project.id) == nil ? "Create" : "Change"
-                    return await confirmChange("\(verb) \(project.name) on \(self.station)? Hosts: \(project.hosts.joined(separator: ", ")). Messaging: \(project.messaging ? "on" : "off").")
-                case .remove(let id):
-                    guard let old = log.project(projectId: id) else { return false }
-                    return await confirmChange("Remove \(old.name) on \(self.station)? Hosts: \(old.hosts.joined(separator: ", ")).")
-                }
-            })
+            confirmConnections: confirmConnections, confirmChange: { _ in await confirmChange() })
     }
 
     private func changeMessaging(_ change: RemoteMessagingProjectChange, genesis: String,

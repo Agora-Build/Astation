@@ -198,6 +198,11 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         try RemoteCredentialHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
+    /// The Station's project repos documents, with this login.
+    func projectRepos() throws -> RemoteProjectReposHTTP {
+        try RemoteProjectReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    }
+
     @MainActor func memberRelayFactory(genesis: String) async throws
         -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
