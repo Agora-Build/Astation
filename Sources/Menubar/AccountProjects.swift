@@ -6,12 +6,15 @@ enum AccountProjectsError: LocalizedError, Equatable {
     /// The host, by name: its messaging key isn't on the list, and it has no verified link to this Mac to give it over.
     case hostNotConnected(String)
     case cannotDelete
+    /// The project is on the list, and a credentials change it calls for failed.
+    case credentialsNotUpdated
 
     var errorDescription: String? {
         switch self {
         case .hostNotConnected(let name):
             return "\(name) isn’t connected to this Mac, so its messaging key can’t be added. Connect it and try again."
         case .cannotDelete: return "Deleting a project isn’t available yet."
+        case .credentialsNotUpdated: return "The project is saved, but its hosts’ access to credentials wasn’t fully updated."
         }
     }
 }
@@ -33,8 +36,9 @@ final class AccountProjects: ObservableObject {
         /// Signs one entry at `head` once the owner confirms `reason`, and gives the list with it.
         var sign: @MainActor (AstationRecoveryCoordinator.HostMessagingChange, _ head: LogHead, _ reason: String) async throws
             -> MembershipLog
-        /// Waits for the credentials to follow the entries this Mac applied.
-        var settled: @MainActor () async -> Void
+        /// Waits for the credentials to follow the entries this Mac applied. False when they didn't follow one it
+        /// signed after `list`.
+        var followed: @MainActor (_ list: MembershipLog) async -> Bool
     }
 
     @Published private(set) var projects: [AccountProject] = []
@@ -93,7 +97,7 @@ final class AccountProjects: ObservableObject {
         unread = nil
     }
 
-    private func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String] {
+    func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String] {
         if let known = documents[hash] { return known }
         guard let repos = try await access.readRepos(project, hash, log) else { throw RemoteProjectReposError.refused(404) }
         documents[hash] = repos
@@ -126,15 +130,21 @@ final class AccountProjects: ObservableObject {
         let saved = ProjectInfo(id: project.id, name: project.name, address: project.address, hosts: hosts,
             messaging: project.messaging, reposHash: reposHash)
         do {
-            for (host, key) in keys { log = try await access.sign(.enrollKey(host: host, key: key), log.head(), reason) }
-            log = try await access.sign(.project(.set(saved)), log.head(), reason)
+            for (host, key) in keys {
+                let before = log
+                log = try await access.sign(.enrollKey(host: host, key: key), log.head(), reason)
+                // The credentials read the list under the lock the next entry is signed under. What they miss here,
+                // the project's own entry makes up for.
+                _ = await access.followed(before)
+            }
+            _ = try await access.sign(.project(.set(saved)), log.head(), reason)
         } catch {
             // A key signed before the failure stays on the list.
             await refresh()
             throw error
         }
         await refresh()
-        await access.settled()
+        guard await access.followed(log) else { throw AccountProjectsError.credentialsNotUpdated }
     }
 }
 
@@ -161,6 +171,7 @@ extension AstationRecoveryCoordinator {
 
 extension AccountProjects {
     convenience init(hub: AstationHubManager) {
+        unowned let hub = hub // The hub keeps this store.
         func coordinator() throws -> AstationRecoveryCoordinator {
             guard !hub.needsAccountSignIn else { throw AtemCredentialServiceError.signedOut }
             return try hub.recoveryCoordinator()
@@ -213,6 +224,6 @@ extension AccountProjects {
                     }
                 }
             },
-            settled: { await hub.atemCredentials.listSettled() }))
+            followed: { await hub.atemCredentials.followed(since: $0) }))
     }
 }

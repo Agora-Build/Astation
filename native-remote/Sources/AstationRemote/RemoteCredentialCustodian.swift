@@ -138,7 +138,8 @@ public struct RemoteCredentialOverview: Sendable {
         public let indexGranted: Bool
         /// `scope_hmac`s granted at their current kid.
         public let grantedScopes: Set<String>
-        /// `scope_hmac`s of the scopes whose key the device list gives this host.
+        /// `scope_hmac`s of the scopes whose key the device list gives this host. Empty while a project's repos
+        /// can't be read.
         public let calledFor: Set<String>
 
         public init(id: String, state: RemoteCredentialHostState, indexGranted: Bool, grantedScopes: Set<String>,
@@ -199,7 +200,7 @@ public actor RemoteCredentialCustodian {
     private let station: RemoteCredentialStation
     private let storage: RemoteCredentialKeystoreStorage
     private let membership: @Sendable () async throws -> MembershipLog
-    private let listView: @Sendable (MembershipLog) throws -> CredListView
+    private let listView: @Sendable (MembershipLog) async throws -> CredListView
     private let signing: RemoteCredentialSigning
     private let random: @Sendable (Int) throws -> Data
     private let clock: @Sendable () -> HostClock
@@ -210,14 +211,15 @@ public actor RemoteCredentialCustodian {
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     /// `listView` is the device list's part that decides who holds which key: its current hosts
-    /// and its live projects (by default the current hosts and no project). `handedKeys` gives the
+    /// and its live projects with their repos (by default the current hosts and no project). It throws
+    /// when it can't read them all, and the change that asked isn't made. `handedKeys` gives the
     /// key sets other managers handed to this device, asked when a key of the Station's directory
     /// isn't here. `keysChanged` runs after this device's key set changed and was saved (a commit
     /// that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand
     /// the set on; it runs inside an operation, so it only starts that work.
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
-        listView: @escaping @Sendable (MembershipLog) throws -> CredListView = {
+        listView: @escaping @Sendable (MembershipLog) async throws -> CredListView = {
             CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: [])
         },
         signing: RemoteCredentialSigning, random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
@@ -298,7 +300,8 @@ public actor RemoteCredentialCustodian {
         func order(_ scope: CredScope) -> String { (scope.kind == .global ? "" : scope.kindName) + "/" + (scope.id ?? "") }
         scopes.sort { order($0.scope) < order($1.scope) }
         let keystore = loaded.keystore
-        let called = try calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))
+        // A project's repos that can't be read leave the credentials readable: only a change needs them.
+        let called = (try? await calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))) ?? [:]
         let overviewHosts = hosts.keys.sorted().map { id -> RemoteCredentialOverview.Host in
             let state = hosts[id]!
             guard case .mine = loaded.base, let index = keystore.index else {
@@ -502,7 +505,7 @@ public actor RemoteCredentialCustodian {
         guard case .mine(let mine) = loaded.base, let index = loaded.keystore.index else { return 0 }
         let keystore = loaded.keystore
         let hosts = try await hostStates(loaded.log)
-        let called = try calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))
+        let called = try await calledFor(loaded.log, scopes: keystore.scopes.values.compactMap(\.scope))
         var grants: [GrantDraft] = []
         for host in called.keys.sorted() {
             guard let pub = hosts[host]?.devicePub else { continue }
@@ -542,10 +545,29 @@ public actor RemoteCredentialCustodian {
     /// the owner throws with nothing changed, and no grant is sent.
     @discardableResult
     public func listChanged(before: CredListView, after: CredListView, routineOnly: Bool = false) async throws -> CredKeyChanges {
+        try await listChanged(routineOnly: routineOnly) { (before, after) }
+    }
+
+    /// The same for the lists themselves, read through this client's `listView`.
+    @discardableResult
+    public func listChanged(before: MembershipLog, after: MembershipLog, routineOnly: Bool = false) async throws -> CredKeyChanges {
+        let listView = listView
+        return try await listChanged(routineOnly: routineOnly) { (try await listView(before), try await listView(after)) }
+    }
+
+    /// `views` is asked only once there are credentials to change.
+    private func listChanged(routineOnly: Bool,
+        views: @Sendable () async throws -> (before: CredListView, after: CredListView)) async throws -> CredKeyChanges {
         await enter()
         defer { leave() }
         let loaded = try await load()
-        guard case .mine = loaded.base else { return CredKeyChanges(indexKey: false, newKeys: [], deleted: []) }
+        switch loaded.base {
+        case .mine: break
+        case .empty: return CredKeyChanges(indexKey: false, newKeys: [], deleted: [])
+        case .waiting(_, let other): throw RemoteCredentialError.waitingForKeys(signer: other)
+        case .foreign(_, let other): throw RemoteCredentialError.takeoverRequired(signer: other)
+        }
+        let (before, after) = try await views()
         let calls = try Self.core {
             try credChangeCallsFor(before: before, after: after, scopes: loaded.keystore.scopes.values.compactMap(\.scope))
         }
@@ -558,12 +580,6 @@ public actor RemoteCredentialCustodian {
         if !changes.isEmpty { try await write(changes, routineOnly: routineOnly) }
         if !routineOnly { _ = try await sendGrants() }
         return calls
-    }
-
-    /// The same for the lists themselves, read through this client's `listView`.
-    @discardableResult
-    public func listChanged(before: MembershipLog, after: MembershipLog, routineOnly: Bool = false) async throws -> CredKeyChanges {
-        try await listChanged(before: listView(before), after: listView(after), routineOnly: routineOnly)
     }
 
     /// The list without the deleted scopes: an entry left with no scope goes, and so does a
@@ -738,8 +754,8 @@ public actor RemoteCredentialCustodian {
     }
 
     /// The scopes among `scopes` whose key the device list gives each current host, by the core.
-    private func calledFor(_ log: MembershipLog, scopes: [CredScope]) throws -> [String: [CredScope]] {
-        let view = try listView(log)
+    private func calledFor(_ log: MembershipLog, scopes: [CredScope]) async throws -> [String: [CredScope]] {
+        let view = try await listView(log)
         let keys = try Self.core { try credKeysCalledFor(view: view, scopes: scopes) }
         return Dictionary(keys.map { ($0.hostId, $0.scopes) }, uniquingKeysWith: { first, _ in first })
     }
@@ -1002,7 +1018,7 @@ public actor RemoteCredentialCustodian {
         let keys = commit.grants()
         if !keys.isEmpty {
             let hosts = try await hostStates(log)
-            let called = try calledFor(log, scopes: scopes.values.compactMap(\.scope))
+            let called = try await calledFor(log, scopes: scopes.values.compactMap(\.scope))
             for key in keys {
                 let material = key.scopeHmac.flatMap { scopes[$0]?.key } ?? index
                 for host in called.keys.sorted() {

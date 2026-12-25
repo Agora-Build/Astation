@@ -235,6 +235,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
             do { _ = try await second.custodian.content(scope: .global, reference: "TOKEN"); XCTFail("read") }
             catch RemoteCredentialError.waitingForKeys {}
             do { _ = try await second.custodian.names(); XCTFail("read the list") } catch RemoteCredentialError.waitingForKeys {}
+            do { _ = try await second.custodian.listChanged(before: log, after: log); XCTFail("followed an entry") }
+            catch RemoteCredentialError.waitingForKeys {}
             let granted = try await second.custodian.grant()
             XCTAssertEqual(granted, 0)
             XCTAssertNil(try second.storage.keystore().index)
@@ -258,6 +260,8 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         XCTAssertFalse(overview.waitingForKeys)
         XCTAssertEqual(fresh.handed.asked, 1, "asked, and nothing was handed")
         do { try await fresh.custodian.save("TOKEN", "two"); XCTFail("wrote over it") } catch RemoteCredentialError.takeoverRequired {}
+        do { _ = try await fresh.custodian.listChanged(before: log, after: log); XCTFail("followed an entry") }
+        catch RemoteCredentialError.takeoverRequired {}
         let none = try await fresh.custodian.names()
         XCTAssertEqual(none, CredNamesList(entries: [], defaults: []))
     }

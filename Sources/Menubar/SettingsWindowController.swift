@@ -33,7 +33,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
     private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
-    private lazy var accountProjects = MainActor.assumeIsolated { AccountProjects(hub: hubManager) }
     /// Opens the Agents window, for the Projects page.
     var showAgents: (() -> Void)?
     private var portalUrlField = NSTextField()
@@ -152,7 +151,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
         let (projects, connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
-            projects: accountProjects, showAgents: { [weak self] in self?.showAgents?() })
+            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?() })
         tabs.addTabViewItem(projects)
         tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")

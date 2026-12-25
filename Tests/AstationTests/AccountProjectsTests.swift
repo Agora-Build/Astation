@@ -23,6 +23,8 @@ final class ProjectListFixture {
     var linked: Set<String> = ["genie", "truck"]
     /// What the signer answers in place of signing a host's key, or the project.
     var keyRefusal: Error?, projectRefusal: Error?
+    /// Whether the credentials follow the entries after the list that ends at this seq.
+    var credentialsFollow: (UInt64) -> Bool = { _ in true }
     /// What a save did, in order.
     var events: [String] = []
 
@@ -111,7 +113,10 @@ final class ProjectListFixture {
                 try append(change.action(log: log, signedAt: now.wallMs))
                 return log.snapshot()
             },
-            settled: { [unowned self] in events.append("credentials follow") })
+            followed: { [unowned self] in
+                events.append("credentials follow")
+                return credentialsFollow($0.head().seq)
+            })
     }
 }
 
@@ -170,9 +175,9 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(list.events, [
             "save repos \(astation)",
             "ask genie for its key at \(seq)", "ask truck for its key at \(seq)",
-            "sign genie’s key at \(seq): \(reason)", "sign truck’s key at \(seq + 1): \(reason)",
-            "sign the project at \(seq + 2): \(reason)",
-            "credentials follow"])
+            "sign genie’s key at \(seq): \(reason)", "credentials follow",
+            "sign truck’s key at \(seq + 1): \(reason)", "credentials follow",
+            "sign the project at \(seq + 2): \(reason)", "credentials follow"])
         let saved = try XCTUnwrap(list.log.project(projectId: builders.id))
         XCTAssertEqual(saved.hosts, ["genie", "truck"], "sorted, as the entry signs them")
         XCTAssertTrue(saved.messaging)
@@ -325,7 +330,7 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(list.log.head().seq, seq + 2)
         XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
         XCTAssertEqual(projects.projects, [])
-        XCTAssertEqual(list.events.last, "sign the project at \(seq + 2): \(reason)", "the credentials have nothing to follow")
+        XCTAssertEqual(list.events.last, "sign the project at \(seq + 2): \(reason)", "the credentials have no project to follow")
 
         // The next try isn't stale, and asks for no key again.
         list.projectRefusal = nil
@@ -333,6 +338,32 @@ final class AccountProjectsTests: XCTestCase {
         try await projects.saving.set(builders, reason)
         XCTAssertEqual(list.events, ["sign the project at \(seq + 2): \(reason)", "credentials follow"])
         XCTAssertEqual(projects.projects.map(\.name), ["Builders"])
+    }
+
+    func testAProjectWhoseCredentialsDidNotFollowIsSavedAndTheOwnerIsTold() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (builders, reason) = try created("Builders", hosts: ["genie", "truck"], messaging: true)
+        let seq = list.log.head().seq
+
+        // A key's entry the credentials didn't follow ends nothing: the project's grants cover it.
+        list.credentialsFollow = { $0 >= seq + 2 }
+        try await projects.saving.set(builders, reason)
+
+        list.credentialsFollow = { _ in false }
+        var shown = try XCTUnwrap(projects.projects.first)
+        shown.hosts = ["truck"]
+        do {
+            try await projects.saving.set(shown, "update Builders")
+            XCTFail("said nothing of the credentials")
+        } catch {
+            XCTAssertEqual(error as? AccountProjectsError, .credentialsNotUpdated)
+            XCTAssertEqual(error.localizedDescription,
+                "The project is saved, but its hosts’ access to credentials wasn’t fully updated.")
+        }
+        XCTAssertEqual(list.log.project(projectId: builders.id)?.hosts, ["truck"])
+        XCTAssertEqual(projects.projects.first?.hosts, ["truck"], "the page shows the project as it was saved")
+        XCTAssertEqual(projects.projects.first?.revision, list.log.head().hash)
     }
 
     func testAConfirmationTheOwnerDeclinesEndsTheSave() async throws {

@@ -939,11 +939,14 @@ class AstationHubManager: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                let coordinator = try self.recoveryCoordinator(account: account), name = self.custodyHostName(host)
+                let list = try? coordinator.custodyMembership()
                 // The coordinator's pin sweep drops the removed host's pin.
-                let removed = try await self.recoveryCoordinator(account: account).removeHost(host, generation: generation,
-                    current: current)
+                let removed = try await coordinator.removeHost(host, generation: generation, current: current)
                 Log.info(removed ? "[Custody] Removed \(host) from the account"
                     : "[Custody] \(host) was paired again since its removal was asked; it stays")
+                guard let list, !(await self.atemCredentials.followed(since: list)), current() else { return }
+                AtemVerificationUI.custodyNotice(title: AtemCredentialService.notUpdatedTitle, text: HostRevoke.credentialsNotUpdated(name))
             } catch {
                 guard current() else { return }
                 Log.warn("[Custody] Removing \(host) didn't finish: \(error.localizedDescription)")
@@ -1244,7 +1247,13 @@ class AstationHubManager: ObservableObject {
                 guard let self else { throw AccountLoginError.signInRequired }
                 return try await self.accountAuth.accessToken(relayURL: relay)
             }
+        },
+        repos: { [weak self] project, hash, log in
+            guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
+            return try await self.accountProjects.document(hash, of: project, in: log)
         })
+    /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
+    @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
     @MainActor private(set) lazy var atemKeys = AtemKeyController(environment: keyEnvironment())
 
