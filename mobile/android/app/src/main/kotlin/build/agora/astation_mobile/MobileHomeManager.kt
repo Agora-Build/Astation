@@ -1428,13 +1428,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /**
      * The credential keys handed to this phone: what [MobileCredentialCustodian]'s `handedKeys` asks for. One that became
-     * a manager later reads its saved handoff. One that set up the account keeps none, so it opens the one the Station
-     * holds for it now, as the Mac does.
+     * a manager later reads its saved handoff. One that keeps none ([MobileManagerAuthority.keepsNoHandoff]) opens the
+     * one the Station holds for it now, as the Mac does.
      */
     private suspend fun handedCredentialKeys(log: MembershipLog, current: () -> Boolean): List<MobileCredentialKeySet> {
         val state = requireNotNull(identity.homeCheckpoint(station))
         require(listGenesis(state) == log.genesisHash())
-        if (!MobileManagerAuthority.promoted(state)) return stationCredentialKeys(MobileHandoffList.of(log), self(),
+        if (MobileManagerAuthority.keepsNoHandoff(state)) return stationCredentialKeys(MobileHandoffList.of(log), self(),
             { auth.managerHandoffs(owner, current).read(log.genesisHash(), identity.deviceId) }, identity::open)
         val authority = promotedAuthority(state)
         try { return listOfNotNull(authority?.credentials) } finally { authority?.clear() }
@@ -1478,7 +1478,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             use(custodian)
         }
         // A phone that keeps no handoff has just read the Station's.
-        if (identity.homeCheckpoint(station)?.let(MobileManagerAuthority::promoted) != true) return attempt()
+        if (identity.homeCheckpoint(station)?.let(MobileManagerAuthority::keepsNoHandoff) != false) return attempt()
         return withNewerHandoff({
             // A first handoff isn't accepted here: the owner confirms its signer where manager access is taken.
             if (activateManager(current) { false } == MobileManagerActivation.READY) activated()

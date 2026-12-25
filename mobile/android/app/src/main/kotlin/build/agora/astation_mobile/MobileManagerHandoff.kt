@@ -368,6 +368,12 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
         /** Restored from the Recovery Kit: its Kit opens the current account keys, so it needs no handoff. */
         fun restored(state: JSONObject) = state.has("restore_kit") && state.optBoolean("recovery_active")
 
+        /**
+         * A phone that keeps no handoff opens the credential keys of the one the Station holds for it: one that set up
+         * the account, or one its Kit restored that has taken none since.
+         */
+        fun keepsNoHandoff(state: JSONObject) = !promoted(state) || (restored(state) && !state.has(KEY))
+
         fun saved(state: JSONObject): MobileManagerAuthority? = state.optJSONObject(KEY)?.let(::parse)
 
         /** One saved before handoffs carried credential keys has no `credentials`. */
