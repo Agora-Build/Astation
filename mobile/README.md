@@ -119,8 +119,8 @@ the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
 returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
 first host. You can also open pairing later from Chats or Agents.
-Later, use **Account → Devices and Security → Recovery → Show Recovery Kit** on the phone that created the list
-or restored it from that kit. Confirm with the phone's device authentication.
+Later, use **Account → Devices and Security → Recovery** and tap **Show** beside **Recovery Kit**, on the phone that
+created the list or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before
 showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
@@ -128,11 +128,11 @@ device receives the full current set.
 
 On a manager phone, **Account → Devices and Security → Encryption** shows where the account data key stands: on,
 rotating to a new key (with how many hosts are on it), rotation due, waiting
-for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show encryption recovery key** and confirm
+for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show** beside **Encryption recovery key** and confirm
 with your device credential to see the current `AEK1` key or save it to a file.
 The Mac can import this key to recover encrypted Atem data. After the key
 changes, Account shows **Save new key** beside Devices and Security until you show it again. The
-separate **Show Recovery Kit** action recovers the signed device list.
+separate **Recovery Kit** recovers the signed device list.
 
 The key changes on its own, with no prompt, after a manager removes a device or
 a host, or takes manager access away. A manager phone does this right after the
