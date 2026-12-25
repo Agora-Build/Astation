@@ -38,13 +38,14 @@ protocol AtemIdentityStorage {
 }
 
 struct AtemIdentityKeychainStorage: AtemIdentityStorage {
+    static let service = "build.agora.astation.atem-e2e-v1"
     let astationId: String
 
     private var query: [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "build.agora.astation.atem-e2e-v1",
+         kSecAttrService as String: Self.service,
          kSecAttrAccount as String: astationId,
          kSecUseDataProtectionKeychain as String: true,
          kSecUseAuthenticationContext as String: context]

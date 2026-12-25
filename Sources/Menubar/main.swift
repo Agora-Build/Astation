@@ -31,6 +31,13 @@ Log.info("Starting Astation - AI-powered work suite hub")
 Log.info("App bundle: \(Bundle.main.bundleURL.path)")
 Log.info("Atem E2E: verification and unlock custody; identity formats 1-\(AtemE2EIdentity.storedVersion)")
 
+// Before anything reads what is stored of a device list.
+do {
+    if try FreshStart.app().run() { Log.info("[Fresh start] Deleted what this Mac held of the earlier device list") }
+} catch {
+    Log.error("[Fresh start] The earlier device list is still stored; the next launch tries again: \(error.localizedDescription)")
+}
+
 // Create and configure the application
 let app = NSApplication.shared
 let delegate = AstationApp()
