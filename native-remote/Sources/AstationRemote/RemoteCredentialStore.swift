@@ -246,10 +246,13 @@ private func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
 }
 
 private extension RemoteCredentialCustodian {
-    /// What this device can read. Credentials that another manager wrote can't be read here.
+    /// What this device can read. Credentials whose keys it doesn't hold can't be read here: it waits for another
+    /// manager to hand them over, or only a takeover replaces them.
     func readable() async throws -> RemoteCredentialOverview {
         let overview = try await overview()
-        if case .takeoverRequired(let signer) = overview.status { throw RemoteCredentialError.takeoverRequired(signer: signer) }
+        if case .takeoverRequired(let signer) = overview.status {
+            throw overview.waitingForKeys ? RemoteCredentialError.waitingForKeys(signer: signer) : .takeoverRequired(signer: signer)
+        }
         return overview
     }
 

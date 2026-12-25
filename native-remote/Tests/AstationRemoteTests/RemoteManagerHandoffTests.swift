@@ -350,6 +350,40 @@ final class RemoteManagerHandoffTests: XCTestCase {
         XCTAssertEqual(earlier, plain)
     }
 
+    /// What a manager that keeps no handoff (the Mac) reads of one: its credential keys, after `open`'s checks.
+    @MainActor
+    func testOnlyTheDeviceAHandoffIsSealedToReadsItsCredentialKeys() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let set = RemoteCredentialKeySet(index: RemoteCredentialKey(kid: "0a0b0c0d", key: Data(repeating: 1, count: 32)),
+            scopes: [RemoteCredentialScopeRecord(.global, key: RemoteCredentialKey(kid: "1a1b1c1d", key: Data(repeating: 2, count: 32)))],
+            usedKids: ["0a0b0c0d", "1a1b1c1d"])
+        var opens = 0
+        func read(_ handoff: RemoteManagerHandoff, device: String = "phone-ios", auth: Data? = nil,
+            key: Curve25519.KeyAgreement.PrivateKey? = nil) throws -> RemoteCredentialKeySet? {
+            try handoff.credentials(log: f.log, device: device,
+                authKey: PublicKeyData(alg: .p256, raw: auth ?? f.phoneAuth.publicKey.x963Representation),
+                encryptionKey: PublicKeyData(alg: .x25519, raw: (key ?? f.phoneEnc).publicKey.rawRepresentation)) { enc, ciphertext, info, aad in
+                opens += 1
+                var recipient = try HPKE.Recipient(privateKey: key ?? f.phoneEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                    info: info, encapsulatedKey: enc)
+                return try recipient.open(ciphertext, authenticating: aad)
+            }
+        }
+        let handoff = try f.seal(keys: [f.accountKey], credentials: set)
+        XCTAssertEqual(try read(handoff), set)
+        XCTAssertNil(try read(f.seal(keys: [f.accountKey])), "a handoff from a manager that holds none")
+        XCTAssertEqual(opens, 2)
+
+        // Another device, keys the list doesn't name for it, or a signature that isn't its signer's: never opened.
+        XCTAssertThrowsError(try read(handoff, device: "manager-a"))
+        XCTAssertThrowsError(try read(handoff, auth: P256.Signing.PrivateKey().publicKey.x963Representation))
+        XCTAssertThrowsError(try read(handoff, key: Curve25519.KeyAgreement.PrivateKey()))
+        let signature = RemoteEnrollmentCoding.text(try f.phoneKeys.signRaw(Data("another".utf8)))
+        XCTAssertThrowsError(try read(f.changed(handoff) { $0["sig"] = signature }))
+        XCTAssertEqual(opens, 2)
+    }
+
     @MainActor
     func testACredentialKeySetOfMoreThan1024ScopesOrAnotherShapeIsRefused() throws {
         let f = try HandoffFixture()

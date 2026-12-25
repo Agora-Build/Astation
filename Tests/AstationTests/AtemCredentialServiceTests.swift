@@ -71,6 +71,19 @@ final class AtemCredentialServiceTests: XCTestCase {
         XCTAssertEqual(crypto.signingCalls, calls + 1)
     }
 
+    /// A handoff is opened only as the manager the list names, under the keys it names for this Mac.
+    func testTheMacOpensAManagerHandoffOnlyAsTheManagerTheListNames() throws {
+        let log = try vectorLog()
+        // mgr-1's signing key, with an encryption key that isn't the one the list names for mgr-1.
+        let (identity, _, _) = try identity()
+        for manager in ["mgr-1", "viewer-1", "mgr-old", "stranger"] {
+            XCTAssertThrowsError(try identity.openManagerHandoff(enc: Data(repeating: 1, count: 32),
+                ciphertext: Data(repeating: 2, count: 48), info: Data(), aad: Data(), log: log, managerID: manager), manager) {
+                guard case AtemIdentityError.identityChanged = $0 else { return XCTFail("\(manager): \($0)") }
+            }
+        }
+    }
+
     func testOneConfirmationNamingTheChangeComesBeforeAnySignature() async throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

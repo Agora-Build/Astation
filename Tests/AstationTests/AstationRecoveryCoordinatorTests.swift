@@ -9495,6 +9495,146 @@ extension AstationRecoveryCoordinatorTests {
         }
     }
 
+    /// A credential key set as a custodian exports it: an index key and a key for each of `scopes`.
+    private func credentialKeys(_ scopes: [CredScope]) -> RemoteCredentialKeySet {
+        func key(_ byte: UInt8) -> RemoteCredentialKey {
+            RemoteCredentialKey(kid: String(repeating: String(format: "%02x", byte), count: 4), key: Data(repeating: byte, count: 32))
+        }
+        return RemoteCredentialKeySet(index: key(0xc0),
+            scopes: scopes.enumerated().map { RemoteCredentialScopeRecord($1, key: key(0xc1 + UInt8($0))) }, usedKids: [])
+    }
+
+    /// The credential keys in the handoff the Station holds for the phone, as the phone opens it.
+    private func handedCredentials(_ station: ManagerPromotionHTTPStub.Station, to phone: PromotionPhone) throws -> RemoteCredentialKeySet? {
+        let handoff = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+        return try handoff.open(log: station.snapshot(), identity: phone.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }.credentials
+    }
+
+    /// Every manager holds the credential keys: this Mac's set travels in each handoff it seals, and a handoff is
+    /// sealed again when the set changes and not otherwise.
+    func testAHandoffCarriesThisMacsCredentialKeysAndIsSealedAgainOnlyWhenTheyChange() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        var held = credentialKeys([.global])
+        var reads = 0
+        coordinator.credentialKeys = { _ in reads += 1; return held }
+
+        // The approval's handoff brings the new manager the keys.
+        let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
+        _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+        XCTAssertEqual(try handedCredentials(station, to: phone), held)
+        XCTAssertEqual(reads, 1)
+        let first = station.handoff(phone.id)
+
+        // Nothing changed: the key round and the manager window read and seal nothing.
+        try await coordinator.sendManagerKeys(current: { true })
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(station.handoff(phone.id), first)
+
+        // A reported change that left the set as it was sent: read again, once, and not sealed again.
+        coordinator.credentialKeysChanged()
+        try await coordinator.sendManagerKeys(current: { true })
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(station.handoff(phone.id), first)
+
+        // A new scope's key: the next round hands the set on, once.
+        held = credentialKeys([.global, .host("host-a")])
+        coordinator.credentialKeysChanged()
+        try await coordinator.sendManagerKeys(current: { true })
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(try handedCredentials(station, to: phone), held)
+        let second = station.handoff(phone.id)
+        XCTAssertNotEqual(second, first)
+
+        // A change while a round reads the set isn't lost: the round after it reads again and hands the newer set.
+        let newer = credentialKeys([.global, .host("host-a"), .repo("github.com/agora-build/astation")])
+        coordinator.credentialKeysChanged()
+        coordinator.credentialKeys = { [unowned coordinator] _ in
+            reads += 1
+            let read = held
+            if reads == 4 {
+                held = newer
+                coordinator.credentialKeysChanged()
+            }
+            return read
+        }
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(station.handoff(phone.id), second, "the set it read was already sent")
+        try await coordinator.sendManagerKeys(current: { true })
+        XCTAssertEqual(reads, 5)
+        XCTAssertEqual(try handedCredentials(station, to: phone), newer)
+
+        // The manager window hands a changed set on too.
+        held = credentialKeys([.global])
+        coordinator.credentialKeysChanged()
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(reads, 6)
+        XCTAssertEqual(try handedCredentials(station, to: phone), held)
+        XCTAssertEqual(station.appendCount(), 1, "only the promotion changed the list")
+    }
+
+    /// This Mac keeps no handoff: when its credential custodian asks, it reads the one the Station holds for it, and
+    /// takes its credential keys only once the handoff verified against this Mac's list and opened with its key.
+    func testThisMacTakesTheCredentialKeysOfAVerifiedHandoffSealedToIt() async throws {
+        let h = RecoveryCoordinatorHarness()
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let (station, phone, _) = try await promotedPhone(h)
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let http = try promotionHTTP()
+        var log = try await coordinator.credentialLog()
+        let prompts = h.ownerRequests.count, interactive = h.identityCryptography.signingCalls
+        var handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [], "the Station holds no handoff for this Mac")
+
+        /// The phone's handoff to this Mac, stored at the Station.
+        func seal(_ credentials: RemoteCredentialKeySet?) async throws -> RemoteManagerHandoff {
+            let handoff = try RemoteManagerHandoff.seal(log: log, signer: phone.id, target: "manager-a", keys: [], custody: [],
+                credentials: credentials) { try RemoteP256Signature.normalize(phone.key.signature(for: $0).rawRepresentation) }
+            try await http.publishManagerHandoff(handoff, log: log)
+            return handoff
+        }
+        let set = credentialKeys([.global, .host("host-a")])
+        let sealed = try await seal(set)
+        XCTAssertNotNil(station.handoff("manager-a"))
+        handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [set])
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
+
+        // A manager that holds no credential keys hands none.
+        _ = try await seal(nil)
+        handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [])
+
+        // A signature that isn't over this handoff: nothing of it is used.
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sealed.json().utf8)) as? [String: Any])
+        fields["sig"] = RemoteEnrollmentCoding.text(
+            try RemoteP256Signature.normalize(phone.key.signature(for: Data("another".utf8)).rawRepresentation))
+        let forged = try RemoteManagerHandoff(json: String(decoding: JSONSerialization.data(withJSONObject: fields), as: UTF8.self))
+        try await http.publishManagerHandoff(forged, log: log)
+        handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [])
+
+        // The phone stops managing: what it sealed no longer verifies against this Mac's list.
+        try await http.publishManagerHandoff(sealed, log: log)
+        handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [set])
+        try await coordinator.removeTrustedDevice(phone.id, current: { true }) {}
+        log = try await coordinator.credentialLog()
+        XCTAssertEqual(log.member(deviceId: phone.id)?.status, .removed)
+        handed = try await coordinator.handedCredentialKeys(in: log)
+        XCTAssertEqual(handed, [])
+    }
+
     /// Presence, the inbox round and seen are routine: no owner prompt and no interactive signature, signed by this
     /// Mac's manager key. The routine signer refuses a decision and anything else, and signs only for a manager.
     /// An approval whose reply and read-back were both lost has won without its role. Denying can't call it a new

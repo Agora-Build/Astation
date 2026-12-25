@@ -181,9 +181,29 @@ final class AtemCredentialService {
                 catch RemoteRecoveryError.enrollmentPending { throw AtemCredentialServiceError.notManager }
                 catch RemoteRecoveryError.notCommitted { throw AtemCredentialServiceError.noDeviceList }
             },
-            signing: AtemCredentialSigner(identity: identity, keyID: managerID, publicKey: publicKey, authenticate: authenticate))
+            signing: AtemCredentialSigner(identity: identity, keyID: managerID, publicKey: publicKey, authenticate: authenticate),
+            handedKeys: { @MainActor [weak self] log in
+                guard let self, let current = try? self.context(), current.0 == context else {
+                    throw AtemCredentialServiceError.unavailable("The account or Station changed. Try again.")
+                }
+                return try await current.1.handedCredentialKeys(in: log)
+            },
+            keysChanged: { [weak self] in
+                // Called inside a custodian operation: only marks the handoffs out of date, for the key round to send.
+                Task { @MainActor [weak self] in
+                    guard let self, let current = try? self.context(), current.0 == context else { return }
+                    current.1.credentialKeysChanged()
+                }
+            })
         cached = (context, custodian)
         return (context, custodian)
+    }
+
+    /// This Mac's credential keys for a handoff sealed at `log`: nil when it holds none, or they aren't that list's.
+    func keysToHand(at log: MembershipLog) async -> RemoteCredentialKeySet? {
+        guard let (context, custodian) = try? client(), context.account == log.accountId(),
+              context.genesis == log.genesisHash() else { return nil }
+        return await custodian.handing()?.keys
     }
 
     /// Gives the Station the certificates this Mac keeps, as the Credentials and Connections pages ask when they
