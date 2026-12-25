@@ -3,8 +3,14 @@ package build.agora.astation_mobile
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.crypto.tink.subtle.X25519
+import java.math.BigInteger
 import java.nio.ByteBuffer
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +51,7 @@ import uniffi.atem_client_ffi.credOpenValue
 import uniffi.atem_client_ffi.credScopeHmac
 import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
+import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 import uniffi.atem_client_ffi.verifyCredGrantAnyDevice
 import uniffi.atem_client_ffi.verifyCredStatement
@@ -101,8 +108,29 @@ class MobileCredentialCustodianDeviceTest {
     private fun secret(device: String): ByteArray = CustodyVectors.hex(objects(vectors.getJSONObject("inputs").getJSONArray("device_list"))
         .single { it.getString("device_id") == device }.getString("secret"))
 
-    private fun signRaw(input: ByteArray, secret: ByteArray = secret("mgr-1")): ByteArray = MobileP256Signature.fromDER(
-        Signature.getInstance("SHA256withECDSA").run { initSign(CustodyVectors.privateKey(secret)); update(input); sign() })
+    private fun signRaw(input: ByteArray, secret: ByteArray = secret("mgr-1")): ByteArray = signRaw(input, CustodyVectors.privateKey(secret))
+
+    private fun signRaw(input: ByteArray, key: PrivateKey): ByteArray = MobileP256Signature.fromDER(
+        Signature.getInstance("SHA256withECDSA").run { initSign(key); update(input); sign() })
+
+    /** One more current P-256 manager, added by mgr-1: its signing key. */
+    private fun addManager(device: String): PrivateKey {
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        fun fixed(value: BigInteger) = value.toByteArray().let {
+            if (it.size > 32) it.copyOfRange(it.size - 32, it.size) else ByteArray(32 - it.size) + it
+        }
+        val auth = (pair.public as ECPublicKey).w.let { byteArrayOf(4) + fixed(it.affineX) + fixed(it.affineY) }
+        val enc = X25519.publicFromPrivate(X25519.generatePrivateKey())
+        val action = JSONObject().put("action", "add").put("member", JSONObject().put("device_id", device).put("kind", "native")
+            .put("roles", JSONArray(listOf("control", "manage", "view")))
+            .put("auth_key", JSONObject().put("alg", "p256").put("pub", MobileManagerCoding.text(auth)))
+            .put("enc_key", JSONObject().put("alg", "x25519").put("pub", MobileManagerCoding.text(enc))))
+        val body = log.draftEntry("mgr-1", now.wallMs, action.toString())
+        fun entry(signature: ByteArray) = """{"body":$body,"sig":"${MobileManagerCoding.text(signature)}"}"""
+        val input = signedObjectInfo(entry(ByteArray(64))).signingInput
+        assertEquals(1uL, log.extend(listOf(entry(signRaw(input))), now).appended)
+        return pair.private
+    }
 
     /** A vector's scope, `{"scope": kind, "id": id}`. */
     private fun scope(value: Any): CredScope = (value as JSONObject).let {
@@ -137,8 +165,10 @@ class MobileCredentialCustodianDeviceTest {
             nonceA, ByteArray(32) { 0x5e })
     }
 
-    /** Signs as mgr-1. [summaries] are the owner's confirmations; [routine] counts the statements signed with none. */
-    private inner class Signer(val keyId: String = "mgr-1-key") : MobileCredentialSigning {
+    /** Signs as mgr-1, or with [key]. [summaries] are the owner's confirmations; [routine] counts the statements signed with none. */
+    private inner class Signer(val keyId: String = "mgr-1-key", private val key: PrivateKey? = null) : MobileCredentialSigning {
+        private fun signature(input: ByteArray) = key?.let { signRaw(input, it) } ?: signRaw(input)
+
         val summaries = mutableListOf<MobileCredentialSummary>()
         var signed = 0
         var routine = 0
@@ -148,14 +178,14 @@ class MobileCredentialCustodianDeviceTest {
             return requests.map { ask ->
                 check(ask.purpose == SigningPurpose.CREDENTIALS && ask.freshConfirmation && ask.keyId == keyId && ask.bodyJson == null)
                 signed += 1
-                signRaw(ask.input)
+                signature(ask.input)
             }
         }
 
         override suspend fun signRoutine(requests: List<SignRequest>): List<ByteArray> = requests.map { ask ->
             check(ask.purpose == SigningPurpose.CREDENTIALS_ROUTINE && !ask.freshConfirmation && ask.keyId == keyId && ask.bodyJson == null)
             routine += 1
-            signRaw(ask.input)
+            signature(ask.input)
         }
     }
 
@@ -391,8 +421,9 @@ class MobileCredentialCustodianDeviceTest {
 
     private fun custodian(station: Station, storage: Storage = Storage(), signer: Signer = Signer(),
         view: (MembershipLog) -> CredListView = { CredListView(MobileCredentialHostCheck.hosts(it), emptyList()) },
-        random: (Int) -> ByteArray = { MobileCredentialCustodian.secureRandom(it) }) = MobileCredentialCustodian(account, genesis, "mgr-1",
-        signer.keyId, station, storage, { log }, signer, { now }, listView = view, random = random)
+        random: (Int) -> ByteArray = { MobileCredentialCustodian.secureRandom(it) }, device: String = "mgr-1",
+        handedKeys: (suspend (MembershipLog) -> List<MobileCredentialKeySet>)? = null) = MobileCredentialCustodian(account, genesis, device,
+        signer.keyId, station, storage, { log }, signer, { now }, listView = view, random = random, handedKeys = handedKeys)
 
     private fun certified(): Station = Station().also { station ->
         run { custodian(station).uploadCertificate("dev-1", certificate()) }
@@ -654,6 +685,33 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals(3uL, station.directoryStatement?.counter)
         assertEquals("three", station.hostValue("TOKEN"))
         assertNull(storage.keystore().pending)
+    }
+
+    // Two managers
+
+    /** Every manager holds the credential keys: mgr-2 waits for mgr-1's, takes them from the set handed to it, then reads and writes. */
+    @Test fun aSecondManagerWithHandedKeysReadsAndWrites() = run {
+        val key = addManager("mgr-2")
+        val station = certified()
+        val first = custodian(station)
+        first.save("TOKEN", "one")
+        val handed = checkNotNull(first.handing()).keys
+
+        val waiting = custodian(station, signer = Signer("mgr-2-key", key), device = "mgr-2").overview()
+        assertTrue(waiting.waitingForKeys)
+        assertEquals(MobileCredentialOverview.Status.TakeoverRequired("mgr-1"), waiting.status)
+
+        val second = custodian(station, signer = Signer("mgr-2-key", key), device = "mgr-2", handedKeys = { listOf(handed) })
+        assertEquals(value("one"), second.content(global, "TOKEN"))
+        assertEquals(handed.digest, second.handing()?.keys?.digest)
+        second.save("TOKEN", "two")
+        assertEquals(listOf("mgr-2", "2"), station.directoryStatement?.let { listOf(it.signer, it.counter.toString()) })
+        assertEquals("two", station.hostValue("TOKEN"))
+        assertEquals(listOf(false, true), listOf(first.handing()?.own, second.handing()?.own))
+        // mgr-1 holds every key mgr-2's directory names: it reads it and builds on it.
+        assertEquals(value("two"), first.content(global, "TOKEN"))
+        first.save("TOKEN", "three")
+        assertEquals("three", station.hostValue("TOKEN"))
     }
 
     // The host's certificate

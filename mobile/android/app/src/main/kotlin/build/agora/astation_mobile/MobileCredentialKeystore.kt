@@ -2,8 +2,11 @@ package build.agora.astation_mobile
 
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredDirectory
 import uniffi.atem_client_ffi.CredKey
 import uniffi.atem_client_ffi.CredScope
+import uniffi.atem_client_ffi.MembershipLog
 
 internal class MobileCredentialKey(val kid: String, val key: ByteArray) {
     val cred: CredKey get() = CredKey(kid, key)
@@ -68,6 +71,32 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
     /** Whether [device] at [devicePub] holds a grant at [kid] for [scope] (null: the index). */
     fun granted(device: String, devicePub: ByteArray, scope: String?, kid: String): Boolean =
         grants.any { it.device == device && it.devicePub.contentEquals(devicePub) && it.scope == scope && it.kid == kid }
+
+    /** The committed keys, as a handoff carries them to another manager. Null without an index key. */
+    fun keySet(): MobileCredentialKeySet? = index?.let { MobileCredentialKeySet.of(it, scopes.toSortedMap().values.toList(), usedKids) }
+
+    /**
+     * The keystore once it takes from [set] each key [directory] names that isn't held under that kid, with the set's
+     * used kids merged, and whether a key was added. A set with another index kid, or of another shape, is ignored. A
+     * key held under a named kid, the floors, the grants and a pending commit stay as they are.
+     */
+    fun adopt(set: MobileCredentialKeySet, directory: CredDirectory, core: MobileCredentialCore): Pair<MobileCredentialKeystore, Boolean> {
+        if (set.index.kid != directory.indexKid) return this to false
+        val (handedIndex, handed) = set.records(core) ?: return this to false
+        val taken = mutableListOf<String>()
+        var index = index
+        if (index?.kid != directory.indexKid) {
+            index = handedIndex
+            taken += handedIndex.kid
+        }
+        val scopes = scopes.toMutableMap()
+        for (pin in directory.entries) {
+            if (scopes[pin.scopeHmac]?.key?.kid == pin.kid) continue
+            scopes[pin.scopeHmac] = handed[pin.scopeHmac]?.takeIf { it.key.kid == pin.kid } ?: continue
+            taken += pin.kid
+        }
+        return copy(index = index, scopes = scopes, usedKids = (usedKids + set.usedKids + taken).distinct()) to taken.isNotEmpty()
+    }
 
     fun encode(): ByteArray {
         val out = JSONObject().put("format", format).put("account", account).put("genesis", genesis).put("signer", signer)
@@ -152,6 +181,92 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
     }
 }
 
+/** What a manager hands on: its credential keys, and whether it signed the account's credentials as they are now. */
+internal class MobileCredentialHanding(val keys: MobileCredentialKeySet, val own: Boolean)
+
+/** This phone's credential keys at a list's head ([MobileCredentialCustodian.handing]), or null when it holds none. */
+internal typealias MobileCredentialKeysReader = suspend (MembershipLog) -> MobileCredentialHanding?
+
+/**
+ * A manager's credential keys: the index key, each scope's key and the kids already used. Every manager holds them; one
+ * that makes or changes a key hands the others this set in its sealed handoff, as native-remote's
+ * RemoteCredentialKeySet writes it: keys are 32 bytes in unpadded base64url, and a `global` scope has no `id`.
+ */
+internal class MobileCredentialKeySet(val index: Key, val scopes: List<Scope>, val usedKids: List<String>) {
+    class Key(val kid: String, val key: String) {
+        fun json(): Map<String, Any?> = mapOf("kid" to kid, "key" to key)
+        override fun equals(other: Any?) = other is Key && other.kid == kid && other.key == key
+        override fun hashCode() = kid.hashCode()
+    }
+
+    /** [kind] is `global`, `host`, `project` or `repo`. */
+    class Scope(val kind: String, val id: String?, val kid: String, val key: String) {
+        fun json(): Map<String, Any?> = mapOf("kind" to kind, "kid" to kid, "key" to key) + (id?.let { mapOf("id" to it) } ?: emptyMap())
+        override fun equals(other: Any?) = other is Scope && other.kind == kind && other.id == id && other.kid == kid && other.key == key
+        override fun hashCode() = kid.hashCode()
+    }
+
+    fun json(): Map<String, Any?> = mapOf("index" to index.json(), "scopes" to scopes.map { it.json() }, "used_kids" to usedKids)
+
+    override fun equals(other: Any?) =
+        other is MobileCredentialKeySet && other.index == index && other.scopes == scopes && other.usedKids == usedKids
+    override fun hashCode() = index.hashCode() * 31 + scopes.hashCode()
+
+    /** What identifies the set: the index kid and each scope with its kid, in any order. Never key bytes. */
+    val digest: String
+        get() {
+            val lines = scopes.map { listOf(it.kind, it.id.orEmpty(), it.kid) }.sortedWith(compareBy<List<String>>({ it[0] }, { it[1] }, { it[2] }))
+            return MobileManagerCoding.hex(MobileManagerCoding.sha256(MobileManagerCoding.enc(
+                (listOf(DIGEST_LABEL, index.kid) + lines.flatten()).map(MobileManagerCoding::utf8))))
+        }
+
+    /**
+     * The index key and each scope's record under its `scope_hmac` by that key. Null for a set of another shape: over
+     * 1,024 scopes, a scope twice or outside the core's rule, a key that isn't 32 bytes, or a kid that isn't 8 hex digits.
+     */
+    fun records(core: MobileCredentialCore): Pair<MobileCredentialKey, Map<String, MobileCredentialScopeRecord>>? {
+        fun key(kid: String, text: String): MobileCredentialKey? =
+            if (MobileCredentialKeystore.validKid(kid)) MobileManagerCoding.bytes(text, 32)?.let { MobileCredentialKey(kid, it) } else null
+        if (scopes.size > MAXIMUM_SCOPES || !usedKids.all(MobileCredentialKeystore::validKid)) return null
+        val index = key(index.kid, index.key) ?: return null
+        val records = LinkedHashMap<String, MobileCredentialScopeRecord>()
+        for (entry in scopes) {
+            val key = key(entry.kid, entry.key) ?: return null
+            val scope = MobileCredentialScope.of(entry.kind, entry.id) ?: return null
+            val scopeHmac = try { core.scopeHmac(index.key, scope) } catch (_: AtemException) { return null }
+            if (records.put(scopeHmac, MobileCredentialScopeRecord(scope, key)) != null) return null
+        }
+        return index to records
+    }
+
+    companion object {
+        const val MAXIMUM_SCOPES = 1_024
+        private const val DIGEST_LABEL = "astation-credential-key-set-v1"
+
+        fun of(index: MobileCredentialKey, scopes: List<MobileCredentialScopeRecord>, usedKids: List<String>) = MobileCredentialKeySet(
+            Key(index.kid, MobileManagerCoding.text(index.key)),
+            scopes.map { Scope(it.kind, it.id, it.key.kid, MobileManagerCoding.text(it.key.key)) }, usedKids)
+
+        /** A set's fields exactly; [records] judges its keys, kids and scopes. */
+        fun parse(value: JSONObject): MobileCredentialKeySet {
+            if (MobileManagerCoding.keys(value) != setOf("index", "scopes", "used_kids")) throw MobileManagerCoding.invalid()
+            val index = value.get("index") as? JSONObject ?: throw MobileManagerCoding.invalid()
+            if (MobileManagerCoding.keys(index) != setOf("kid", "key")) throw MobileManagerCoding.invalid()
+            val scopes = value.get("scopes") as? JSONArray ?: throw MobileManagerCoding.invalid()
+            val kids = value.get("used_kids") as? JSONArray ?: throw MobileManagerCoding.invalid()
+            if (scopes.length() > MAXIMUM_SCOPES) throw MobileManagerCoding.invalid()
+            return MobileCredentialKeySet(Key(MobileManagerCoding.string(index, "kid"), MobileManagerCoding.string(index, "key")),
+                (0 until scopes.length()).map { at ->
+                    val scope = scopes.get(at) as? JSONObject ?: throw MobileManagerCoding.invalid()
+                    val fields = MobileManagerCoding.keys(scope)
+                    if (fields != setOf("kind", "kid", "key") && fields != setOf("kind", "id", "kid", "key")) throw MobileManagerCoding.invalid()
+                    Scope(MobileManagerCoding.string(scope, "kind"), if ("id" in fields) MobileManagerCoding.string(scope, "id") else null,
+                        MobileManagerCoding.string(scope, "kid"), MobileManagerCoding.string(scope, "key"))
+                }, (0 until kids.length()).map { kids.get(it) as? String ?: throw MobileManagerCoding.invalid() })
+        }
+    }
+}
+
 /** Where a custodian keeps its keystore (per account and genesis). */
 internal interface MobileCredentialKeystoreStorage {
     fun read(): ByteArray?
@@ -160,7 +275,8 @@ internal interface MobileCredentialKeystoreStorage {
 
 /**
  * Why a credentials operation stopped. [detail] is the core's or the Station's words; [floor] is the directory this
- * phone already saw (`withheld`); [signer] is who signed the directory this phone holds no keys of (`takeover_required`).
+ * phone already saw (`withheld`); [signer] is who signed the directory this phone holds no keys of (`takeover_required`,
+ * `waiting_for_keys`).
  */
 internal class MobileCredentialFailure(val reason: String, val detail: String = "", val floor: ULong? = null,
     val signer: String? = null) : Exception("Credentials: $reason" + if (detail.isEmpty()) "" else " ($detail)") {
@@ -177,6 +293,8 @@ internal class MobileCredentialFailure(val reason: String, val detail: String = 
         const val INVALID_STATION = "invalid_station"
         /** Another manager, or an earlier setup of this phone, wrote this account's credentials. */
         const val TAKEOVER_REQUIRED = "takeover_required"
+        /** Another current manager made the keys and hasn't handed them to this phone yet. Nothing was changed. */
+        const val WAITING_FOR_KEYS = "waiting_for_keys"
         /** A local project (no Git remote) has no credential scope. */
         const val LOCAL_PROJECT = "local_project"
         const val INVALID_PROJECT = "invalid_project"

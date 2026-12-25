@@ -115,7 +115,9 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun repoKey(remote: String): String? = repoKeys[remote]
 
+    /** The core's rule as far as a key set meets it: only `global` has no id. */
     override fun scopeHmac(indexKey: ByteArray, scope: CredScope): String {
+        if ((scope.kind == CredScopeKind.GLOBAL) != (scope.id == null)) refuse("malformed")
         if (scope.kind == CredScopeKind.REPO && scope.id == refusedRepo) refuse("malformed")
         return digest("scope ${MobileManagerCoding.hex(indexKey)} ${scope.kind} ${scope.id}")
     }
@@ -231,6 +233,8 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     override fun frozen(log: MembershipLog) = frozen
 
     override fun member(log: MembershipLog, device: String) = members[device]
+
+    override fun members(log: MembershipLog) = members.values.toList()
 
     override fun hosts(log: MembershipLog) = hostIds
 
@@ -373,6 +377,21 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                 CredSigned(statement, signature)
             }
         }
+    }
+}
+
+/** Key sets as a custodian exports them. */
+internal object CredentialKeySets {
+    fun key(kid: String, byte: Int) = MobileCredentialKey(kid, ByteArray(32) { byte.toByte() })
+
+    /** Global's key and [repos] repo scopes whose ids are [idBytes] bytes, every kid distinct. */
+    fun sample(repos: Int = 0, idBytes: Int = 32, used: List<String>? = null): MobileCredentialKeySet {
+        fun key(number: Int) = key("%08x".format(number), number % 251)
+        val scopes = listOf(MobileCredentialScopeRecord("global", null, key(1))) + (0 until repos).map { number ->
+            val name = "github.com/agora-build/" + "%04d".format(number)
+            MobileCredentialScopeRecord("repo", name + "x".repeat(idBytes - name.length), key(number + 2))
+        }
+        return MobileCredentialKeySet.of(key(0), scopes, used ?: (listOf(key(0).kid) + scopes.map { it.key.kid }))
     }
 }
 

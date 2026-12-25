@@ -67,7 +67,10 @@ class MobileDeviceCryptoTest {
         val privateKey = X25519.generatePrivateKey()
         assertThrows(Exception::class.java) { MobileHpke.open(privateKey, ByteArray(32), ByteArray(32), byteArrayOf(), byteArrayOf()) }
         assertThrows(MobileDeviceIdentityFailure::class.java) { MobileHpke.open(privateKey, ByteArray(31), ByteArray(32), byteArrayOf(), byteArrayOf()) }
-        assertThrows(MobileDeviceIdentityFailure::class.java) { MobileHpke.open(privateKey, ByteArray(32), ByteArray(262_145), byteArrayOf(), byteArrayOf()) }
+        // One byte past the largest thing sealed to a device: a manager handoff's sealed part and its tag.
+        assertThrows(MobileDeviceIdentityFailure::class.java) {
+            MobileHpke.open(privateKey, ByteArray(32), ByteArray(MobileManagerHandoff.MAXIMUM_PAYLOAD_BYTES + 17), byteArrayOf(), byteArrayOf())
+        }
     }
 
     @Test fun p256DERIsConvertedToTheSameCanonicalLowSFormatAsApple() {

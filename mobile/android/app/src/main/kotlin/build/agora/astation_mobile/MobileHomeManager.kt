@@ -1386,11 +1386,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /**
-     * Hands [targets] (every other manager when null) the account keys and this phone's custody copies ([handover], read
-     * through this open identity) at the refreshed head, as [MobileManagerHandoffs] decides.
+     * Hands [targets] (every other manager when null) the account keys, this phone's custody copies ([handover], read
+     * through this open identity) and its credential keys ([credentials]; unset, or a null answer, hands none) at the
+     * refreshed head, as [MobileManagerHandoffs] decides.
      */
-    private suspend fun handOff(targets: List<String>?, current: () -> Boolean,
-        handover: MobileCustodyHandoverReader?): Map<String, MobileHandoffOutcome> {
+    private suspend fun handOff(targets: List<String>?, current: () -> Boolean, handover: MobileCustodyHandoverReader?,
+        credentials: MobileCredentialKeysReader?): Map<String, MobileHandoffOutcome> {
         val handoffs = auth.managerHandoffs(owner, current)
         val job = currentCoroutineContext()
         fun check() {
@@ -1400,26 +1401,37 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return withList(current) { state, log ->
             val list = MobileHandoffList.of(log)
             val genesis = log.genesisHash()
-            MobileManagerHandoffs(handoffs, list, identity.deviceId, MobileHandoffMarkers.of(log.kBackup()?.backupHash),
+            val handing = credentials?.invoke(log)
+            check()
+            MobileManagerHandoffs(handoffs, list, identity.deviceId, MobileHandoffMarkers.of(log.kBackup()?.backupHash, handing?.keys),
                 contents = { handoffKeys(state, log, current) },
                 sign = { identity.signManagerHandoff(it, log) },
                 sealed = { MobileHandoffMarkers.sealed(state, genesis, it) },
                 record = { target, marker ->
                     MobileHandoffMarkers.record(state, genesis, target, marker)
                     identity.homeCheckpoint(station, state)
-                }, handover = { handover?.invoke(log, identity) }
+                }, handover = { handover?.invoke(log, identity) }, credentials = handing
             ).handOff(targets ?: list.otherManagers(identity.deviceId), ::check)
         }
     }
 
     /** After an approval: [target], now a manager, gets the account keys unless Station holds a handoff for it. */
-    suspend fun handOffManager(target: String, current: () -> Boolean,
-        handover: MobileCustodyHandoverReader? = null): MobileHandoffOutcome =
-        handOff(listOf(target), current, handover)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+    suspend fun handOffManager(target: String, current: () -> Boolean, handover: MobileCustodyHandoverReader? = null,
+        credentials: MobileCredentialKeysReader? = null): MobileHandoffOutcome =
+        handOff(listOf(target), current, handover, credentials)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
 
     /** On opening the reviewer: every other manager without a handoff, or with this phone's under an older marker. */
-    suspend fun fillManagerHandoffs(current: () -> Boolean, handover: MobileCustodyHandoverReader? = null) {
-        handOff(null, current, handover)
+    suspend fun fillManagerHandoffs(current: () -> Boolean, handover: MobileCustodyHandoverReader? = null,
+        credentials: MobileCredentialKeysReader? = null) {
+        handOff(null, current, handover, credentials)
+    }
+
+    /** The credential keys in this phone's saved handoff: what [MobileCredentialCustodian]'s `handedKeys` asks for. */
+    fun handedCredentialKeys(log: MembershipLog): List<MobileCredentialKeySet> {
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(listGenesis(state) == log.genesisHash())
+        val authority = promotedAuthority(state)
+        try { return listOfNotNull(authority?.credentials) } finally { authority?.clear() }
     }
 
     /**

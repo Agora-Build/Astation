@@ -735,7 +735,8 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         val token = accessToken()
         checked(epoch)
         require(current() && subject == owner)
-        val response = http(config.station + path, token = token, jsonBody = body, method = method, maximumBytes = 262_144)
+        val response = http(config.station + path, token = token, jsonBody = body, method = method,
+            maximumBytes = MobileManagerHandoff.MAXIMUM_BYTES)
         checked(epoch)
         require(current() && subject == owner)
         response
