@@ -2141,25 +2141,6 @@ class AstationHubManager: ObservableObject {
         relayConnectionId: String? = nil
     ) -> AstationMessage? {
         switch message {
-        case .projectListRequest:
-            Log.info(" Project list requested by client: \(clientId)")
-            return .projectListResponse(projects: getProjects(), timestamp: Date())
-            
-        case .tokenRequest(let channel, let uid, let projectId):
-            Log.info(" Token requested by client: \(clientId) for \(channel)/\(uid)")
-            Task {
-                let tokenResponse = await generateRTCToken(channel: channel, uid: uid, projectId: projectId)
-                let response = AstationMessage.tokenResponse(
-                    token: tokenResponse.token, channel: tokenResponse.channel,
-                    uid: tokenResponse.uid, expiresIn: tokenResponse.expiresIn, timestamp: Date())
-                self.sendMessage(
-                    response,
-                    to: clientId,
-                    expectedRelayConnectionId: relayConnectionId
-                )
-            }
-            return nil
-            
         case .userCommand, .commandResponse, .claudeLaunchRequest, .claudeLaunchResponse,
              .agentInput, .voiceCommand, .voiceToggle, .voiceRequest, .voiceResponse, .agentListRequest,
              .markTaskNotify, .markTaskAssignment, .markTaskResult:

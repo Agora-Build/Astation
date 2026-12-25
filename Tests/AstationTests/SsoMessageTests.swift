@@ -13,3 +13,16 @@ final class CredentialSyncMessageTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(AstationMessage.self, from: json))
     }
 }
+
+/// A host signs its tokens with its own Agora connection, so the Mac no longer answers these.
+final class RetiredAgoraMessageTests: XCTestCase {
+    func testTokenAndProjectRequestsAreNotDecodableMessages() {
+        for json in [#"{"type":"projectListRequest"}"#,
+            #"{"type":"tokenRequest","data":{"channel":"demo","uid":"1"}}"#,
+            #"{"type":"projectListResponse","timestamp":0,"data":{"projects":[]}}"#,
+            #"{"type":"tokenResponse","timestamp":0,"data":{"token":"test","channel":"demo","uid":"1","expiresIn":"60"}}"#] {
+            XCTAssertThrowsError(try AstationMessage.decodePacket(Data(json.utf8)), json)
+        }
+        XCTAssertNoThrow(try AstationMessage.decodePacket(Data(#"{"type":"systemStatusRequest"}"#.utf8)))
+    }
+}
