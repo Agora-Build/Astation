@@ -1408,6 +1408,26 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertTrue(terminal.client.status.contains("terminal input only"))
     }
 
+    func testATaskNeedsControlHostWorkAndTheAgentRunningButNoLease() throws {
+        let f = SessionFixture()
+        XCTAssertFalse(f.client.canSendTask(f.target))
+        try f.handshake(features: ["host.work"]); try f.snapshot()
+        XCTAssertTrue(f.client.canSendTask(f.target))
+        XCTAssertFalse(f.client.controls(f.target))
+        let earlier = AtemSessionTarget(account_id: "account-a", atem_device_id: "host-a", host_trust_gen: 1,
+            session_id: sessionID, process_gen: "99999999-9999-4999-8999-999999999999")
+        XCTAssertFalse(f.client.canSendTask(earlier), "an earlier process of the agent")
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(state: "exited")])
+        XCTAssertFalse(f.client.canSendTask(f.target))
+
+        let viewer = SessionFixture()
+        try viewer.handshake(permissions: ["view"], features: ["host.work"]); try viewer.snapshot()
+        XCTAssertFalse(viewer.client.canSendTask(viewer.target))
+        let noWork = SessionFixture()
+        try noWork.handshake(features: []); try noWork.snapshot()
+        XCTAssertFalse(noWork.client.canSendTask(noWork.target))
+    }
+
     func testAdmissionRefusalsFenceControlWithoutReplay() throws {
         for code in ["forbidden", "session_closed", "stale_lease", "stale_target", "unknown_session"] {
             let f = SessionFixture()

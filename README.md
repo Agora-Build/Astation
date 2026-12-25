@@ -232,7 +232,7 @@ tools cannot all be detected.
 Open **Tools > Agents**, select a connected Atem and click an agent. Its page
 has **Chat**, **Tasks** and **Terminal**. Chat shows the agent's messages and
 sends it a prompt. Tasks shows the tasks the agent has or had, with the
-decision a paused one waits for. Terminal
+decision a paused one waits for, and gives it a new one. Terminal
 shows the original Claude/Codex terminal, including live output, colors and
 prompts. It starts in viewing mode; **Take Control** enables typing, control
 keys, multiline paste and resizing. **Release** returns local ownership. Going

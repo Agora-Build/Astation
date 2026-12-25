@@ -44,14 +44,14 @@ final class AgentPageUITests: XCTestCase {
         XCTAssertEqual(controller.opened?.agentID, "ses-bbbbbbbbbbbb")
         XCTAssertTrue(controller.terminalView === terminal, "another agent reuses the terminal view")
 
-        controller.prompt = "unsent"
+        (controller.prompt, controller.task) = ("unsent", "unsent")
         controller.close()
         XCTAssertNil(controller.opened)
         XCTAssertNil(controller.terminalView)
         XCTAssertEqual(controller.composer, .init())
         controller.close()
         controller.open(clientId: fixture.clientId, agent: try agent())
-        XCTAssertEqual(controller.prompt, "", "a draft doesn't follow to another agent")
+        XCTAssertEqual([controller.prompt, controller.task], ["", ""], "a draft doesn't follow to another agent")
         XCTAssertEqual(controller.tab, .chat)
         XCTAssertEqual(controller.composer.placeholder, "Message Codex")
         XCTAssertFalse(controller.terminalView === terminal)

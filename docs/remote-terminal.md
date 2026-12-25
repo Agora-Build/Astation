@@ -49,7 +49,8 @@ and sends a prompt from the field at the bottom. If another controller holds
 the session, Send asks before taking over. **Tasks** lists the
 agent's tasks as its host does, each with its status and the decisions that
 apply: **Try Again** for a failed one, **Resume** or **Mark Done** for one that
-needs a decision, and **Cancel** until it is done. The terminal keeps running
+needs a decision, and **Cancel** until it is done. The field at the bottom gives
+the agent a task, which it has 24 hours to finish. The terminal keeps running
 behind the other two.
 
 A task that waits for your decision also shows on its host's page, with

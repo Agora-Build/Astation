@@ -37,6 +37,10 @@ final class AgentTerminalController: NSObject, ObservableObject {
     /// What the Terminal tab shows, kept while an agent is open.
     @Published private(set) var terminalView: NSView?
     @Published var prompt = ""
+    /// The Tasks tab's field, and why its last task wasn't sent.
+    @Published var task = ""
+    @Published private(set) var taskFailure: String?
+    @Published private(set) var sendingTask = false
 
     private let hubManager: AstationHubManager
     private var isOpen = false
@@ -119,6 +123,7 @@ final class AgentTerminalController: NSObject, ObservableObject {
         terminal.close()
         promptDraft = nil
         prompt = ""
+        (task, taskFailure) = ("", nil)
         targetClientId = clientId
         targetAtemId = hubManager.client(withId: clientId)?.atemId
         agentID = agent?.id
@@ -391,6 +396,21 @@ final class AgentTerminalController: NSObject, ObservableObject {
         if sessions.submit(target, kind: "prompt", text: text, requestID: draft.requestID) == nil { promptDraft = nil }
         refresh()
     }
+
+    /// Gives the open agent the Tasks tab's task. The text stays in the field until the host has it.
+    @MainActor func sendTask() async {
+        let text = task, agent = opened
+        guard !sendingTask, let session, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        (sendingTask, taskFailure) = (true, nil)
+        defer { sendingTask = false }
+        do {
+            try await hubManager.sendTask(text, clientID: session.clientID, to: session.target)
+            if task == text { task = "" }
+        } catch {
+            if opened == agent { taskFailure = error.localizedDescription }
+        }
+    }
+
     @objc private func selectSession() {
         let index = sessionPicker.indexOfSelectedItem
         if displayedSessions.indices.contains(index) {
