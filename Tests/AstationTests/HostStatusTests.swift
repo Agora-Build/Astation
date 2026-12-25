@@ -69,9 +69,10 @@ final class HostStatusTests: XCTestCase {
             HostPairing.label(signer: signer, thisMac: "mac", devices: devices, macName: macName)
         }
         XCTAssertEqual(label("phone"), "Paired on \u{2068}iPhone\u{2069}")
-        XCTAssertEqual(label("mac"), "Paired on \u{2068}Brents-Working-Truck\u{2069}", "Station's name comes first")
+        XCTAssertEqual(label("mac"), "Paired on \u{2068}Brents-Working-Truck\u{2069} (this Mac)", "Station's name comes first")
         XCTAssertEqual(HostPairing.label(signer: "mac", thisMac: "mac", devices: [], macName: "Truck"),
-            "Paired on \u{2068}Truck\u{2069}", "this Mac's own name when Station has none")
+            "Paired on \u{2068}Truck\u{2069} (this Mac)", "this Mac's own name when Station has none")
+        XCTAssertEqual(HostPairing.label(signer: "mac", thisMac: "mac", devices: [], macName: nil), "Paired on this Mac")
         XCTAssertEqual(label("tablet"), "Paired on another device")
         XCTAssertEqual(label("odd"), "Paired on another device", "a name that isn't readable isn't shown")
         XCTAssertEqual(label(nil), "Paired on another device")

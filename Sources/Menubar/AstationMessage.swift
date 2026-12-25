@@ -722,7 +722,7 @@ struct AtemInstanceInfo: Codable {
     }
 }
 
-/// One Atem session as a Connections agent row shows it.
+/// One Atem session as the Agents window shows it.
 struct AtemAgentInfo: Identifiable {
     let id: String
     let name: String
@@ -732,6 +732,12 @@ struct AtemAgentInfo: Identifiable {
     let activity: String
     /// Atem's session state. Every state but running shows as Stopped.
     let processState: String
+    /// The model as people read it, when Atem reports one.
+    let model: String?
+    /// The project it runs in, when it has one.
+    let projectID: String?
+    /// Its newest message's preview.
+    let lastMessage: String?
 
     init(session: AtemSessionDescriptor) {
         id = session.session_id
@@ -739,9 +745,15 @@ struct AtemAgentInfo: Identifiable {
         name = session.cwd_label.isEmpty ? kind : session.cwd_label
         activity = session.activity
         processState = session.state
+        model = session.model.map(AgentAuthText.modelLabel)
+        projectID = session.project_id
+        lastMessage = session.last_message?.preview
     }
 
     var isRunning: Bool { processState == "running" }
+    var isWaiting: Bool { isRunning && activity == "waiting" }
+    /// "Claude Code · Opus 5.5"
+    var detail: String { [kind, model].compactMap { $0 }.joined(separator: " · ") }
 
     /// The same words as the phones.
     var activityLabel: String {

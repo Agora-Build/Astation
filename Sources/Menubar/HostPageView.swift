@@ -13,6 +13,8 @@ struct HostPageNotice: Equatable {
 }
 
 enum HostPage {
+    static let reachable = "The host is online, so messages between hosts still reach it."
+    static let notInProject = "Not in a project. Add it in Projects"
     static let noAgents = "No agents yet. Start one here, or run Claude Code or Codex through Atem on the host."
 
     /// nil once the host's agents can show. `opened`: this Mac holds a link or a Station session to the host.
@@ -39,7 +41,7 @@ enum HostPage {
             if status == .offline { return offline(session.message) }
             if session.confirmationIncomplete { return available(connect: session.canReconnect) }
             // Disconnected means Station or this Mac's own link still reaches the host.
-            return failed(session.message + (status == .disconnected ? " The host is online." : ""), retry: session.canReconnect)
+            return failed(session.message + (status == .disconnected ? " " + reachable : ""), retry: session.canReconnect)
         }
     }
 
@@ -55,7 +57,7 @@ enum HostPage {
 
     private static func offline(_ reason: String?) -> HostPageNotice {
         HostPageNotice(symbol: "network", title: "Station can’t reach this host",
-            text: [reason, "Check that the machine is on and connected."].compactMap { $0 }.joined(separator: " "))
+            text: [reason, "Check that the machine is on and connected. Messages wait for it at Relayed."].compactMap { $0 }.joined(separator: " "))
     }
 }
 
@@ -63,10 +65,12 @@ enum HostPage {
 
 struct AgentListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var activity: ActivityModel
+    @ObservedObject var projects: AccountProjects
     let clientId: String?
-    let onOpenAgent: (String, AtemAgentInfo) -> Void
+    let onOpenAgent: (String, AtemAgentInfo, AgentPageTab) -> Void
+    var onShowProjects: () -> Void = {}
     @State private var showingLaunch = false
-    @State private var showingOutcomes = false
     @State private var revoke: Revoke?
     @State private var confirmingRevoke = false
     @State private var refusal: String?
@@ -143,14 +147,9 @@ struct AgentListPanel: View {
             if let id = clientId {
                 AgentLaunchView(hub: hubManager, clientID: id, onAttach: { agent in
                     showingLaunch = false
-                    onOpenAgent(id, agent)
+                    onOpenAgent(id, agent, .chat)
                 })
                 .id(id)
-            }
-        }
-        .sheet(isPresented: $showingOutcomes) {
-            if let id = clientId {
-                HostOutcomeView(hub: hubManager, source: .connection(id)) { showingOutcomes = false }.id(id)
             }
         }
         .alert(HostRevoke.title(revoke?.name ?? ""), isPresented: $confirmingRevoke, presenting: revoke) { revoke in
@@ -168,60 +167,80 @@ struct AgentListPanel: View {
     }
 
     private func header(_ id: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
                 Text(title)
-                    .font(.headline)
+                    .font(.title2.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(AtemClientListModel.displayName(displayName: hostName, atemId: hostID, fallbackId: id))
+                Spacer()
+                if canAct {
+                    Button("New Agent…") { showingLaunch = true }.buttonStyle(.borderedProminent)
+                }
+                Menu {
+                    if let hostID {
+                        Button("Copy Host ID") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(hostID, forType: .string)
+                        }
+                    }
+                    if let lockHost { HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost) }
+                    Divider()
+                    Button("Revoke Host from Account…", role: .destructive, action: askRevoke)
+                        .disabled(!listed)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More for this host")
+                .accessibilityLabel("More for \(title)")
+            }
+            HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     StatusDot(status: status)
-                    Text([status?.label, listed ? hostID.map(hubManager.pairedOnLabel(host:)) : nil]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    if let lockHost { HostLockStatusView(locks: hubManager.hostLocks, host: lockHost) }
+                    Text(status?.label ?? "")
+                }
+                .fixedSize()
+                if let lockHost { HostLockStatusView(locks: hubManager.hostLocks, host: lockHost) }
+                if listed, let hostID { Text(hubManager.pairedOnLabel(host: hostID)).layoutPriority(1) }
+                if canAct { HostFoldersView(hub: hubManager, clientID: id).id(id) }
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(1)
+            if listed, let hostID, projects.revision != nil {
+                let own = projects.projects.filter { $0.hosts.contains(hostID) }
+                if own.isEmpty {
+                    Button(HostPage.notInProject, action: onShowProjects).buttonStyle(.link).font(.caption)
+                } else {
+                    HStack(spacing: 6) { ForEach(own) { ProjectPill($0.name) } }
                 }
             }
-            Spacer()
-            if clientIsOnline {
-                Button { showingLaunch = true } label: { Label("New Agent…", systemImage: "plus") }
-                    .controlSize(.small)
-                    .disabled(!canAct)
-                if hubManager.canReviewHostOutcomes(for: id) {
-                    Button("Outcomes") { showingOutcomes = true }
-                        .controlSize(.small)
-                        .disabled(!canAct)
-                }
-            }
-            Menu {
-                if let hostID {
-                    Button("Copy Host ID") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(hostID, forType: .string)
-                    }
-                }
-                if let lockHost {
-                    Divider()
-                    HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost)
-                }
-                Divider()
-                Button("Revoke Host from Account…", role: .destructive, action: askRevoke)
-                    .disabled(!listed)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("More for this host")
-            .accessibilityLabel("More for \(title)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(NSColor.controlBackgroundColor))
+    }
+
+    /// A task that waits for the owner's decision. Once the host no longer lists its agent, it is decided here.
+    private func pausedTask(_ task: ActivityEntry, _ id: String) -> some View {
+        let agent = hubManager.agent(of: task, clientID: id)
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                (Text("Task paused").fontWeight(.semibold) + Text(task.reason.map { " · " + $0.text } ?? ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("From \(hubManager.activityName(task.from))" + (agent.map { ", for \($0.kind) in \($0.name)" } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let agent { Button("Review") { onOpenAgent(id, agent, .tasks) }.controlSize(.small) }
+            else { ActivityActions(model: activity, entry: task) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
     }
 
     @ViewBuilder private var content: some View {
@@ -230,17 +249,24 @@ struct AgentListPanel: View {
                 station: stationHost != nil, stationNotice: stationHost.flatMap { hubManager.stationHostNotices[$0] },
                 blocked: accessBlockReason) {
                 noticeView(notice, id)
-            } else if agents.isEmpty {
-                centered(symbol: "cpu", text: HostPage.noAgents)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(agents) { agent in
-                            AgentRow(agent: agent, onOpen: { onOpenAgent(id, agent) })
+                let paused = hubManager.pausedTasks(clientID: id)
+                if agents.isEmpty, paused.isEmpty {
+                    centered(symbol: "cpu", text: HostPage.noAgents)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(paused, id: \.row) { pausedTask($0, id) }
+                            VStack(spacing: 0) {
+                                ForEach(agents) { agent in
+                                    if agent.id != agents.first?.id { Divider() }
+                                    AgentRow(agent: agent, project: projects.name(agent.projectID), onOpen: { onOpenAgent(id, agent, .chat) })
+                                }
+                            }
+                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
                         }
+                        .padding(10)
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 10)
                 }
             }
         } else if hubManager.supportedAtemClients.isEmpty && hubManager.listedHostIDs.isEmpty {
@@ -303,57 +329,112 @@ struct AgentListPanel: View {
     }
 }
 
-// MARK: - Agent row
+/// "Agents start in ~/Dev", once the host's open session has said.
+private struct HostFoldersView: View {
+    @ObservedObject var hub: AstationHubManager
+    let clientID: String
+    @State private var work: RemoteHostWork?
+    @State private var folders: [String] = []
+
+    /// The host answers for its folders once its agents are read.
+    private var ready: String? { work.flatMap { $0.loadingProfiles || $0.profiles.isEmpty ? nil : $0.workspaceAttachment } }
+
+    var body: some View {
+        let _ = hub.hostWorkRevision
+        Text(folders.isEmpty ? "" : "Agents start in " + folders.joined(separator: ", "))
+            .truncationMode(.middle)
+            .help("Set on the host, in runtime.toml")
+            .task { work = hub.hostWorkClient(for: clientID) }
+            .task(id: ready) {
+                guard ready != nil else { return }
+                work?.readWorkspaces(folder: nil) { answer in
+                    if case .success(let listing) = answer { folders = listing["roots"] as? [String] ?? [] }
+                }
+            }
+    }
+}
+
+// MARK: - Agents
+
+struct ProjectPill: View {
+    let name: String
+
+    init(_ name: String) { self.name = name }
+
+    var body: some View {
+        Text(name).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+            .lineLimit(1)
+            .padding(.horizontal, 7).padding(.vertical, 1)
+            .background(Color.accentColor.opacity(0.16), in: Capsule())
+    }
+}
+
+struct AgentIcon: View {
+    let kind: String
+
+    var body: some View {
+        Text(kind == "Codex" ? "X" : String(kind.prefix(1)))
+            .font(.callout.weight(.bold)).foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(kind == "Claude Code" ? Color(red: 0.8, green: 0.39, blue: 0.26) : Color(white: 0.27),
+                in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityHidden(true)
+    }
+}
+
+/// "● Working"; Stopped for an agent its host no longer lists.
+struct AgentStatusView: View {
+    let agent: AtemAgentInfo?
+
+    private var label: String { agent?.activityLabel ?? "Stopped" }
+
+    private var color: Color {
+        switch label {
+        case "Ready": return .green
+        case "Working": return .blue
+        case "Waiting": return .orange
+        default: return .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).fontWeight(.medium)
+        }
+        .foregroundColor(color)
+        .fixedSize()
+        .help(label == "Unknown" ? "Atem has no reliable report for this agent. Its terminal still works."
+            : label == "Stopped" ? "The process has ended." : "")
+    }
+}
 
 private struct AgentRow: View {
     let agent: AtemAgentInfo
+    let project: String?
     let onOpen: () -> Void
 
-    private var statusColor: Color { agent.isRunning ? .green : .red }
-
     var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 9, height: 9)
-                .shadow(color: statusColor.opacity(0.6), radius: 3)
-                .help(agent.isRunning ? "Agent process is running." : "Agent process is not running.")
-                .accessibilityLabel(agent.isRunning ? "Running" : "Stopped")
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(agent.kind)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-
-                HStack(spacing: 10) {
-                    Text(agent.name + " [" + String(agent.id.suffix(12)) + "]")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .help(agent.id)
-
-                    Text(agent.activityLabel)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .help(!agent.isRunning ? "The agent process is not running."
-                              : agent.activityLabel == "Unknown"
-                              ? "Atem has no reliable activity report for this agent. Its terminal is still available."
-                              : "Activity reported by Atem's agent integration.")
+        HStack(alignment: .top, spacing: 10) {
+            AgentIcon(kind: agent.kind)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(agent.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    if let project { ProjectPill(project) }
                 }
+                Text(agent.detail).font(.caption).foregroundColor(.secondary)
+                if let message = agent.lastMessage { Text(message).lineLimit(1) }
             }
-
-            Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+            Spacer(minLength: 8)
+            AgentStatusView(agent: agent)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-        .cornerRadius(8)
+        .padding(12)
+        .opacity(agent.isRunning ? 1 : 0.6)
         .contentShape(Rectangle())
         .onTapGesture(perform: onOpen)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, onOpen)
-        .help("Open this agent's chat, tasks and terminal")
+        .help(agent.id)
     }
 }

@@ -13,7 +13,8 @@ enum HostRevoke: Equatable {
 
     static func title(_ name: String) -> String { "Revoke \(name) from your account?" }
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
-        + "It’s removed from your account on all your devices, and your account key is replaced. To use it again, pair it again."
+        + "It leaves every project, its own credentials, memory and vaults are deleted, and your account key is replaced. "
+        + "If it’s online, it locks at once. To use it again, pair it again."
 
     /// The host is off the list, and the credentials change that calls for failed.
     static func credentialsNotUpdated(_ name: String) -> String {

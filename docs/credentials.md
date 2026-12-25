@@ -76,7 +76,7 @@ to add a credential for a project that is not listed; no connected Atem is neede
    its account/relay connection is available.
 2. On the Linux machine or other Mac, run `atem pair`.
 3. Approve pairing in Astation and compare the complete safety codes. Type `y`
-   in Atem; on the Mac click **Codes Match**, then use Touch ID in that window
+   in Atem; on the Mac click **Pair with Touch ID**, then use Touch ID in that window
    or click **Use Mac Password...** for macOS authentication.
    Either side can finish first. Save and confirm the complete recovery kit
    if requested, and approve the unlock when Atem first asks for its storage key.

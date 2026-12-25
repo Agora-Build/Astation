@@ -1,17 +1,21 @@
+import AstationRemote
 import SwiftUI
+
+enum AgentPageTab: String, CaseIterable, Identifiable {
+    case chat = "Chat", tasks = "Tasks", terminal = "Terminal"
+    var id: String { rawValue }
+}
 
 /// One agent in the Agents window: its chat, its tasks and its terminal, on one page.
 struct AgentPageView: View {
-    enum Tab: String, CaseIterable, Identifiable {
-        case chat = "Chat", tasks = "Tasks", terminal = "Terminal"
-        var id: String { rawValue }
-    }
-
     @ObservedObject var hub: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
     @ObservedObject var inbox: ApprovalInbox
+    @ObservedObject var activity: ActivityModel
+    @ObservedObject var projects: AccountProjects
     let opened: AgentTerminalController.Opened
-    @State private var tab = Tab.chat
+
+    private var tab: AgentPageTab { terminal.tab }
 
     /// What this agent asks the owner to allow, oldest first.
     private var approvals: [ApprovalInboxEntry] {
@@ -23,7 +27,12 @@ struct AgentPageView: View {
         hub.agentsByClientId[opened.clientID]?.first { $0.id == opened.agentID }
     }
 
-    private var hostName: String { hub.client(withId: opened.clientID)?.label ?? "Host" }
+    private var tasks: [ActivityEntry] { hub.tasks(clientID: opened.clientID).filter { $0.sessions.contains(opened.agentID) } }
+
+    private var hostName: String {
+        guard let client = hub.client(withId: opened.clientID) else { return "Host" }
+        return HostDisplayName.read(client.displayName) ?? client.label
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -37,10 +46,11 @@ struct AgentPageView: View {
                     .accessibilityHidden(tab != .terminal)
                 if tab != .terminal {
                     VStack(spacing: 0) {
-                        if let session = terminal.session {
-                            AgentActivityView(hub: hub, clientID: session.clientID, target: session.target,
-                                part: tab == .chat ? .chat : .tasks)
-                                .id(tab)
+                        if tab == .tasks {
+                            AgentTasksView(hub: hub, activity: activity, clientID: opened.clientID, target: terminal.session?.target,
+                                tasks: tasks)
+                        } else if let session = terminal.session {
+                            AgentChatView(hub: hub, clientID: session.clientID, target: session.target)
                         } else {
                             Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
                                 .foregroundStyle(.secondary)
@@ -76,27 +86,33 @@ struct AgentPageView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button(action: terminal.close) {
-                Label(hostName, systemImage: "chevron.left")
-            }
-            .buttonStyle(.borderless)
-            .font(.caption)
-            .help("Back to this host's agents. The agent keeps running.")
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Button("‹ " + hostName, action: terminal.close)
+                .buttonStyle(.link)
+                .help("Back to this host's agents. The agent keeps running.")
+            HStack(alignment: .top, spacing: 10) {
+                AgentIcon(kind: opened.kind)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(opened.name).font(.headline).lineLimit(1).truncationMode(.middle).help(opened.agentID)
-                    Text(opened.kind + " · " + (agent?.activityLabel ?? "Stopped"))
-                        .font(.caption).foregroundColor(.secondary)
+                    Text(opened.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(opened.agentID)
+                    HStack(spacing: 8) {
+                        AgentStatusView(agent: agent)
+                        Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
+                        if let project = projects.name(agent?.projectID) { ProjectPill(project) }
+                    }
+                    .font(.callout)
                 }
                 Spacer()
-                Button("Stop Agent…", action: terminal.stopAgent)
-                    .controlSize(.small)
-                    .disabled(!terminal.canStop)
-                    .help(terminal.canStop ? "Stop this agent's process on the host"
-                        : "Take Control in Terminal first to stop this agent")
+                if agent?.isRunning == true {
+                    Button("Stop Agent…", action: terminal.stopAgent)
+                        .disabled(!terminal.canStop)
+                        .help(terminal.canStop ? "Stop this agent's process on the host"
+                            : "Take Control in Terminal first to stop this agent")
+                }
             }
-            Picker("View", selection: $tab) {
-                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            Picker("View", selection: $terminal.tab) {
+                ForEach(AgentPageTab.allCases) { tab in
+                    let open = tab == .tasks ? tasks.filter { !$0.isFinal }.count : 0
+                    Text(tab.rawValue + (open > 0 ? " (\(open))" : "")).tag(tab)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()

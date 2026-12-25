@@ -24,7 +24,7 @@ final class HostPageTests: XCTestCase {
 
         let offline = try XCTUnwrap(notice(.offline, opened: false, station: true, stationNotice: "An old refusal."))
         XCTAssertEqual(offline.title, "Station can’t reach this host")
-        XCTAssertEqual(offline.text, "Check that the machine is on and connected.")
+        XCTAssertEqual(offline.text, "Check that the machine is on and connected. Messages wait for it at Relayed.")
         XCTAssertNil(offline.action)
 
         let unknown = try XCTUnwrap(notice(nil, opened: false, station: true))
@@ -34,7 +34,7 @@ final class HostPageTests: XCTestCase {
     func testADisconnectedHostGivesTheReasonAndTryAgain() throws {
         let failed = try XCTUnwrap(notice(.disconnected, session: session(.failed, message: "The channel closed.", canReconnect: true)))
         XCTAssertEqual(failed.title, "The connection failed")
-        XCTAssertEqual(failed.text, "The channel closed. The host is online.")
+        XCTAssertEqual(failed.text, "The channel closed. The host is online, so messages between hosts still reach it.")
         XCTAssertEqual(failed.action?.rawValue, "Try Again")
         XCTAssertNil(notice(.disconnected, session: session(.failed, message: "The journal didn't load."))?.action,
             "no button when trying again can't help")
@@ -46,7 +46,7 @@ final class HostPageTests: XCTestCase {
         let away = try XCTUnwrap(notice(.offline, session: session(.failed, message: "The channel closed.", canReconnect: true),
             station: true))
         XCTAssertEqual(away.title, "Station can’t reach this host")
-        XCTAssertEqual(away.text, "The channel closed. Check that the machine is on and connected.")
+        XCTAssertEqual(away.text, "The channel closed. Check that the machine is on and connected. Messages wait for it at Relayed.")
         XCTAssertNil(away.action)
     }
 
@@ -74,7 +74,7 @@ final class HostPageTests: XCTestCase {
 
     func testTheRevokeQuestionSaysWhatItDoes() {
         XCTAssertEqual(HostRevoke.title("Genie"), "Revoke Genie from your account?")
-        for part in ["lost, sold", "all your devices", "account key is replaced", "pair it again"] {
+        for part in ["lost, sold", "leaves every project", "credentials, memory and vaults are deleted", "account key is replaced", "locks at once", "pair it again"] {
             XCTAssertTrue(HostRevoke.text.contains(part), part)
         }
     }

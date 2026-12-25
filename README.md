@@ -235,7 +235,8 @@ tools cannot all be detected.
 
 Open **Tools > Agents**, select a connected Atem and click an agent. Its page
 has **Chat**, **Tasks** and **Terminal**. Chat shows the agent's messages and
-sends it a prompt. Tasks shows this Mac's requests and their outcomes. Terminal
+sends it a prompt. Tasks shows the tasks the agent has or had, with the
+decision a paused one waits for. Terminal
 shows the original Claude/Codex terminal, including live output, colors and
 prompts. It starts in viewing mode; **Take Control** enables typing, control
 keys, multiline paste and resizing. **Release** returns local ownership. Going
@@ -418,7 +419,7 @@ entered manually. See the [credentials guide](docs/credentials.md) for setup,
 host access and what each missing step means.
 
 Atem can run on another machine. Pair with `atem pair`, compare the safety code
-on both machines, then click **Codes Match** and approve Touch ID on the Mac,
+on both machines, then click **Pair with Touch ID** on the Mac,
 or choose **Use Mac Password...** to authenticate in macOS's system dialog.
 Check `atem status` for verification; a connected session alone does not
 establish device trust. `atem cred unlock` requests key access

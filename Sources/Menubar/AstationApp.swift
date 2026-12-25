@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import Foundation
 import AstationRemote
 import NIO
@@ -53,6 +54,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var transcriptionToast: TranscriptionToastController?
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
+    private var pausedTasks: AnyCancellable?
     private var managerRequestWatcher: ManagerRequestWatcher?
     private var certificateSync: CertificateSync?
     
@@ -230,11 +232,8 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 }
             }, verifyPush: { [weak hubManager] userInfo, tapped in
                 hubManager?.verifyApprovalPush(userInfo, tapped: tapped)
-            }, outcomePush: { [weak self, weak hubManager] userInfo, tapped in
-                if hubManager?.handleUnlockPush(userInfo) == true || hubManager?.handleTaskPush(userInfo) == true { return true }
-                guard let hubManager, let notification = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
-                if tapped { self?.approvalNotifications?.showOutcomes(source: .notification(notification), hub: hubManager) }
-                return true
+            }, otherPush: { [weak hubManager] userInfo in
+                if hubManager?.handleUnlockPush(userInfo) != true { _ = hubManager?.handleTaskPush(userInfo) }
             })
         approvalNotifications = notifications
         if let file = ProcessInfo.processInfo.environment["ASTATION_LOCAL_API_TOKEN_FILE"] {
@@ -249,10 +248,12 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager.approvalSessionDidChange = { [weak notifications] source, client, host in
             notifications?.sessionChanged(sourceID: source, client: client, host: host)
         }
-        hubManager.hostOutcomesDidChange = { [weak notifications, weak hubManager] source, work in
-            guard let hubManager else { return }
-            notifications?.outcomesChanged(sourceID: source, work: work, hub: hubManager)
-        }
+        pausedTasks = hubManager.activity.$list.map { $0.entries.filter(\.needsDecision) }.removeDuplicates()
+            .sink { [weak notifications, weak hubManager] tasks in
+                guard let hubManager else { return }
+                notifications?.pausedTasksChanged(tasks, name: hubManager.activityName)
+            }
+        notifications.openTask = { [weak self] in self?.statusBarController.showTask($0) }
         hubManager.controlReviewsDidChange = { [weak notifications, weak hubManager] notice in
             guard let hubManager else { return }
             notifications?.controlReviewsChanged(notice, hub: hubManager)
@@ -338,10 +339,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
         return address
     }
     
-    func applicationDidBecomeActive(_ notification: Notification) {
-        hubManager?.refreshHostOutcomeAlerts()
-    }
-
     /// Ends this Mac's manager presence at once, so phones are told without waiting for it to lapse.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let watcher = managerRequestWatcher, watcher.isPresent else { return .terminateNow }

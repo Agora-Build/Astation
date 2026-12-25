@@ -1088,8 +1088,8 @@ final class AtemSessionClientTests: XCTestCase {
 
     func testHostWorkFeaturesAreAvailableOnlyWhenAdvertisedByTheAuthenticatedWelcome() throws {
         let f = SessionFixture()
-        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated", "host.task_hints"]
-        try f.handshake(features: supported + ["future.feature"])
+        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.task_hints"]
+        try f.handshake(features: supported + ["host.alerts", "future.feature"])
         XCTAssertEqual(f.client.features, Set(supported))
         let old = SessionFixture()
         try old.handshake(features: [])
@@ -2657,28 +2657,6 @@ extension AtemR9PresentationTests {
         XCTAssertFalse(f.sent.contains { ["acquire", "renew", "submit"].contains($0.op) })
         f.source = nil; f.client.connectionChanged()
         XCTAssertNil(f.client.activitySnapshot(f.target), "Disconnects must hide the old target's content")
-    }
-
-    func testActivityRequestHistoryIsBoundToTheExactAccountHostTrustSessionAndProcess() throws {
-        let f = SessionFixture()
-        let selected = f.target
-        let otherTargets = [
-            AtemSessionTarget(account_id: "other-account", atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: "other-host", host_trust_gen: 1, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 2, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: "ses-bbbbbbbbbbbb", process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: sessionID, process_gen: "99999999-9999-4999-8999-999999999999")
-        ]
-        let ownID = UUID().uuidString.lowercased()
-        f.disk.state.requests = ([selected] + otherTargets).enumerated().map { index, target in
-            AtemSessionRequestRecord(requestId: index == 0 ? ownID : UUID().uuidString.lowercased(), target: target,
-                kind: "prompt", digest: String(repeating: "a", count: 64))
-        }
-        try f.ready()
-        XCTAssertEqual(f.client.activityRequests(selected).map(\.requestId), [ownID])
-        for target in otherTargets { XCTAssertTrue(f.client.activityRequests(target).isEmpty) }
-        f.source = nil; f.client.connectionChanged()
-        XCTAssertTrue(f.client.activityRequests(selected).isEmpty)
     }
 
     func testHistoryContentLimitIsMeasuredWithoutTrustingThePageDeclaration() throws {

@@ -100,12 +100,11 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(rows.map(\.atemId), ["atem-relay", "zeta-listed", "atem-online", "alpha-listed"])
         XCTAssertEqual(rows.map(\.id), ["relay-atem-relay", "station-zeta-listed", "socket-1", "station-alpha-listed"],
             "A listed host this Mac is linked to shows once, through its own link")
-        XCTAssertEqual(rows.map(\.detail), ["Connected", "Disconnected · Paired on another device",
-            "Available · Paired on Truck", "Offline · Paired on another device"], "a host off the list has no pairing label")
+        XCTAssertEqual(rows.map(\.status), [.connected, .disconnected, .available, .offline])
+        XCTAssertEqual(rows.map(\.pairing), [nil, "Paired on another device", "Paired on Truck", "Paired on another device"],
+            "a host off the list has no pairing label")
         XCTAssertEqual(rows.map(\.route), [.relay, .station, .thisMac, .station])
         XCTAssertEqual(rows.last?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-listed"))
-        XCTAssertEqual(AtemClientListModel.summary(rows), "1 Connected · 1 Disconnected · 1 Available · 1 Offline")
-        XCTAssertEqual(AtemClientListModel.summary([]), "no hosts")
     }
 
     func testAConnectedHostCountsItsAgentsAndPutsWhatNeedsTheOwnerFirst() {
@@ -127,6 +126,38 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(row.count, "2 need you")
     }
 
+    func testAHostThatAsksToBeUnlockedNeedsTheOwnerWithoutASession() {
+        let statuses: [String: RemoteHostStatus] = ["station-open": .connected, "station-closed": .available]
+        let rows = AtemClientListModel.hostRows(online: [], listed: ["open", "closed"], agents: { _ in (3, 1) }, asks: { _ in true },
+            status: { statuses[$0] })
+        XCTAssertEqual(rows.map(\.count), ["2 need you", "1 needs you"], "its request comes through Station")
+    }
+
+    func testAnAgentShowsItsModelProjectAndLastMessage() throws {
+        func agent(_ fields: [String: Any]) throws -> AtemAgentInfo {
+            var descriptor: [String: Any] = ["session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222",
+                "provider": "claude", "cwd_label": "Atem", "state": "running", "activity": "waiting", "activity_since": 1,
+                "controller": NSNull(), "capabilities": ["terminal-v1"], "created_at": 1]
+            descriptor.merge(fields) { $1 }
+            return AtemAgentInfo(session: try JSONDecoder().decode(AtemSessionDescriptor.self,
+                from: JSONSerialization.data(withJSONObject: descriptor)))
+        }
+        let known = try agent(["model": "claude-opus-5-5", "project_id": "p1",
+            "last_message": ["message_id": "m1", "role": "agent", "at": 1, "preview": "The build passes on main"]])
+        XCTAssertEqual(known.detail, "Claude Code · Opus 5.5")
+        XCTAssertEqual(known.projectID, "p1")
+        XCTAssertEqual(known.lastMessage, "The build passes on main")
+        XCTAssertTrue(known.isWaiting)
+
+        let bare = try agent([:])
+        XCTAssertEqual(bare.detail, "Claude Code", "no model is reported")
+        XCTAssertNil(bare.projectID)
+        XCTAssertNil(bare.lastMessage)
+        for odd in [NSNull(), "text", ["preview": 7]] as [Any] {
+            XCTAssertNil(try agent(["last_message": odd]).lastMessage, "one that can't be read leaves the agent listed")
+        }
+    }
+
     func testAHostNotOnTheListIsShownOnlyWhileLinked() {
         let rows = AtemClientListModel.hostRows(online: [], listed: [], status: { _ in .available })
         XCTAssertTrue(rows.isEmpty, "Old pairings off the device list aren't shown")
@@ -137,13 +168,6 @@ final class ConnectionsViewModelTests: XCTestCase {
         let rows = AtemClientListModel.hostRows(online: [], listed: ["c", "b", "a"],
             pairedOn: { _ in "Paired on another device" }, status: { statuses[$0] })
         XCTAssertEqual(rows.map(\.atemId), ["c", "a", "b"])
-        XCTAssertEqual(rows.map(\.detail), ["Available · Paired on another device", "Offline · Paired on another device",
-            "Paired on another device"])
-        XCTAssertEqual(AtemClientListModel.summary(rows), "1 Available · 1 Offline", "an unknown status isn't counted")
-    }
-
-    func testSummaryCountsConnectingWithItsLabel() {
-        let rows = AtemClientListModel.hostRows(online: [], listed: ["a", "b"], status: { _ in .connecting })
-        XCTAssertEqual(AtemClientListModel.summary(rows), "2 Connecting…")
+        XCTAssertEqual(rows.map(\.status), [.available, .offline, nil])
     }
 }

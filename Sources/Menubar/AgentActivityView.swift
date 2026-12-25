@@ -1,33 +1,25 @@
 import AstationRemote
 import SwiftUI
 
-/// One agent's chat, or its tasks and request outcomes, as a tab of the agent page.
-struct AgentActivityView: View {
-    enum Part { case chat, tasks }
-
+/// The Chat tab of an agent's page.
+struct AgentChatView: View {
     @ObservedObject var hub: AstationHubManager
     let clientID: String
     let target: AtemSessionTarget
-    let part: Part
-    @State private var work: RemoteHostWork?
     @State private var historyPageID: String?
     @State private var historyBefore: String?
     @State private var historyNext: String?
 
-    private var client: AtemSessionClient? {
-        guard let client = hub.sessionClient(for: clientID, atemId: target.atem_device_id),
-              client.target(sessionId: target.session_id, process: target.process_gen) == target else { return nil }
-        return client
-    }
+    private var client: AtemSessionClient? { hub.sessionClient(for: clientID, at: target) }
 
     var body: some View {
         let _ = hub.hostWorkRevision
         let client = self.client
         let snapshot = client?.activitySnapshot(target)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 9) {
                 if let client {
-                    if part == .chat { chat(client, snapshot) } else { tasks(client) }
+                    chat(client, snapshot)
                 } else {
                     Text("This agent's connection is no longer available. Go back and open the agent again.")
                         .foregroundStyle(.secondary)
@@ -37,9 +29,7 @@ struct AgentActivityView: View {
             .padding(16)
         }
         .task(id: client?.welcome?.attachment_gen) {
-            guard let client else { work = nil; return }
-            work = hub.hostWorkClient(for: clientID)
-            _ = client.readChat(target)
+            _ = client?.readChat(target)
         }
         .onChange(of: snapshot?.chat_id) { _, _ in
             historyPageID = nil; historyBefore = nil; historyNext = nil
@@ -50,15 +40,8 @@ struct AgentActivityView: View {
     private func chat(_ client: AtemSessionClient, _ snapshot: AtemSessionChat.Snapshot?) -> some View {
         let history = historyPageID.flatMap { client.chatPage(target, pageID: $0) }
         if let snapshot {
-            if let status = snapshot.status {
-                Label {
-                    Text(status.detail ?? status.state.capitalized)
-                        .foregroundStyle(.secondary)
-                } icon: {
-                    Image(systemName: "circle.fill")
-                        .foregroundStyle(status.state == "ready" ? Color.green : Color.secondary)
-                }
-                .font(.callout)
+            if let detail = snapshot.status?.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             historyNotice(snapshot)
             if !snapshot.loaded && !snapshot.closed {
@@ -93,52 +76,8 @@ struct AgentActivityView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else {
-            Text("Chat isn't available for this agent. Use its terminal; request outcomes are under Tasks.")
+            Text("Chat isn't available for this agent. Use its terminal.")
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func tasks(_ client: AtemSessionClient) -> some View {
-        if let work {
-            ForEach(work.currentLaunches.filter {
-                $0.status?.session_id == target.session_id && $0.status?.process_gen == target.process_gen
-            }) { launch in
-                Label("Launched with \(launch.profile.label)", systemImage: "play.circle")
-                Text(launch.requestID).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-        }
-        let requests = client.activityRequests(target)
-        if !requests.isEmpty {
-            Text("Requests from this Astation").font(.headline)
-            ForEach(requests, id: \.requestId) { request in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(request.kind.capitalized).fontWeight(.medium)
-                        Spacer()
-                        Text(request.receipt?.state.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
-                            ?? (request.refusal == nil ? "Awaiting confirmation" : "Refused"))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let detail = request.receipt?.detail ?? request.refusal?.code {
-                        Text(detail.replacingOccurrences(of: "_", with: " ")).font(.caption)
-                    }
-                    Text(request.requestId).font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-                .textSelection(.enabled)
-            }
-            Divider()
-        }
-        if let work {
-            if work.canReviewOutcomes {
-                AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
-                Divider()
-            }
-            AgentReceiptLookupView(work: work, revision: hub.hostWorkRevision,
-                reconnect: { client.reconnectForHostWorkRecovery() })
-        } else {
-            Text("Receipt lookup is unavailable on this connection.").foregroundStyle(.secondary)
         }
     }
 
@@ -162,15 +101,25 @@ struct AgentActivityView: View {
     }
 }
 
-private struct AgentActivityMessageView: View, Equatable {
-    let message: AgentChatWire
+extension AstationHubManager {
+    /// The host's session client while it still lists this process of the agent.
+    func sessionClient(for clientID: String, at target: AtemSessionTarget) -> AtemSessionClient? {
+        guard let client = sessionClient(for: clientID, atemId: target.atem_device_id),
+              client.target(sessionId: target.session_id, process: target.process_gen) == target else { return nil }
+        return client
+    }
+}
 
+private extension AgentChatWire {
     /// A task Atem framed for the agent shows the sender's words, not the framing.
-    private var framed: FramedTask? {
-        guard message.role == "user", let parts = message.parts, !parts.isEmpty,
-              parts.allSatisfy({ $0.kind == "text" }) else { return nil }
+    var framed: FramedTask? {
+        guard role == "user", let parts, !parts.isEmpty, parts.allSatisfy({ $0.kind == "text" }) else { return nil }
         return FramedTask.parse(parts.compactMap(\.markdown).joined())
     }
+}
+
+private struct AgentActivityMessageView: View, Equatable {
+    let message: AgentChatWire
 
     private func markdownText(_ markdown: String) -> Text {
         Text((try? AttributedString(markdown: markdown,
@@ -178,159 +127,92 @@ private struct AgentActivityMessageView: View, Equatable {
     }
 
     var body: some View {
-        let framed = framed
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        let framed = message.framed, own = message.role == "user"
+        VStack(alignment: own ? .trailing : .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let framed {
-                    Label("Task", systemImage: "checklist").font(.subheadline.weight(.semibold))
-                        .help("Task " + framed.taskID)
-                } else {
-                    Text(message.role == "user" ? "User" : "Agent").font(.subheadline.weight(.semibold))
+                    Label("Task", systemImage: "checklist").font(.caption.weight(.semibold)).help("Task " + framed.taskID)
+                    markdownText(framed.prompt)
                 }
-                Spacer()
-                if let date = message.createdAt?.date {
-                    Text(date, format: .dateTime.month().day().hour().minute())
-                        .font(.caption).foregroundStyle(.secondary)
+                ForEach(framed == nil ? message.parts ?? [] : [], id: \.id) { part in
+                    if part.kind == "text", let markdown = part.markdown { markdownText(markdown) } else { tool(part) }
                 }
             }
-            if let framed { markdownText(framed.prompt) }
-            ForEach(framed == nil ? message.parts ?? [] : [], id: \.id) { part in
-                if part.kind == "text", let markdown = part.markdown {
-                    markdownText(markdown)
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(part.name ?? part.tool ?? "Approval", systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
-                            .font(.callout.weight(.medium))
-                        if let summary = part.summary { Text(summary).font(.callout.monospaced()) }
-                        if let state = part.state {
-                            Text(state.replacingOccurrences(of: "_", with: " ").capitalized)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let note = part.note { Text(note).font(.caption) }
-                        if let reason = part.reason {
-                            Text(reason.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                }
+            .padding(.horizontal, 11).padding(.vertical, 7)
+            .foregroundStyle(own ? Color.white : Color.primary)
+            .background(own ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary.opacity(0.4)), in: RoundedRectangle(cornerRadius: 12))
+            if own, let date = message.createdAt?.date {
+                Text(ActivityListView.when(date)).font(.caption).foregroundStyle(.secondary)
             }
         }
         .textSelection(.enabled)
-        .padding(.vertical, 6)
+        .padding(own ? .leading : .trailing, 90)
+        .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
+    }
+
+    private func tool(_ part: AgentChatPart) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(part.name ?? part.tool ?? "Approval", systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
+                .font(.callout.weight(.medium))
+            if let summary = part.summary { Text(summary).font(.callout.monospaced()) }
+            if let state = part.state {
+                Text(state.replacingOccurrences(of: "_", with: " ").capitalized)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let note = part.note { Text(note).font(.caption) }
+            if let reason = part.reason {
+                Text(reason.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
-private struct AgentReceiptLookupView: View {
-    let work: RemoteHostWork
-    let revision: UInt64
-    let reconnect: () -> Void
-    @State private var receiptID = ""
-    @State private var trackMessage = true
-    @State private var requestedReplyID: String?
+/// The Tasks tab: what the host lists for this agent, with the decisions that apply. A listed task has no text;
+/// its words show once the agent's chat has them.
+struct AgentTasksView: View {
+    static let none = "No tasks yet. A task keeps going after you close this window."
 
-    private var enteredID: String { receiptID.trimmingCharacters(in: .whitespacesAndNewlines) }
+    @ObservedObject var hub: AstationHubManager
+    @ObservedObject var activity: ActivityModel
+    let clientID: String
+    /// The agent's process, once its host lists it.
+    let target: AtemSessionTarget?
+    let tasks: [ActivityEntry]
+
+    private var client: AtemSessionClient? { target.flatMap { hub.sessionClient(for: clientID, at: $0) } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Receipt Lookup").font(.headline)
-            Text("Look up a message or task on this Atem by its ID.").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Picker("Receipt", selection: $trackMessage) {
-                    Text("Message").tag(true)
-                    Text("Task").tag(false)
-                }.frame(width: 170)
-                TextField(trackMessage ? "Message ID" : "Task ID", text: $receiptID)
-                    .textFieldStyle(.roundedBorder)
-                Button("Track") {
-                    if trackMessage { work.track(messageID: enteredID) }
-                    else { work.track(taskID: enteredID) }
-                }.disabled(enteredID.isEmpty
-                    || !(trackMessage ? work.canTrackMessages : work.canTrackTasks))
-                if !trackMessage && work.canReadReply {
-                    Button("Read Reply") {
-                        requestedReplyID = enteredID
-                        work.readReply(taskID: enteredID)
-                    }
-                    .disabled(enteredID.isEmpty || work.replyLookup?.state == .reading)
+        let words = Dictionary(target.flatMap { client?.activitySnapshot($0) }?.messages.compactMap(\.framed).map { ($0.taskID, $0.prompt) } ?? [],
+            uniquingKeysWith: { first, _ in first })
+        ScrollView {
+            VStack(spacing: 0) {
+                if tasks.isEmpty { Text(Self.none).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(12) }
+                ForEach(tasks, id: \.row) { task in
+                    if task.row != tasks.first?.row { Divider() }
+                    row(task, words: words[task.id])
                 }
             }
-            if !trackMessage, let lookup = work.replyLookup, lookup.taskID == requestedReplyID,
-               lookup.taskID == enteredID { replyView(lookup.state) }
-            if let status = work.trackingStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if work.needsReconnect { Button("Reconnect to Check", action: reconnect) }
-            if !work.canTrackMessages && !work.canTrackTasks && !work.canReadReply && !work.needsReconnect {
-                Text("Message and task receipt lookup is unavailable on this connection.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(work.messages) { message in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Message \(message.id)").font(.caption.monospaced())
-                    ForEach(message.recipients) { recipient in
-                        Text(recipient.recipient_id).font(.caption.weight(.medium))
-                        Text(recipient.delivery.work.map { workLabel($0.state) }
-                            ?? (recipient.delivery.state == "stored" ? "Stored on host" : "Refused: \(recipient.delivery.code ?? "forbidden")"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let detail = recipient.delivery.work?.detail, !detail.isEmpty { Text(detail).font(.caption) }
-                    }
-                }
-                .textSelection(.enabled)
-            }
-            ForEach(work.taskHints.values.filter { hint in !work.work.contains { $0.task_id == hint.taskID } }
-                .sorted { $0.createdAt < $1.createdAt }, id: \.taskID) { hint in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Task \(hint.taskID)").font(.caption.monospaced())
-                    Text(workLabel(hint.state)).font(.callout)
-                    if !hint.detail.isEmpty { Text(hint.detail).font(.caption).foregroundStyle(.secondary) }
-                }
-                .textSelection(.enabled)
-            }
-            ForEach(work.work) { task in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Task \(task.id)").font(.caption.monospaced())
-                    Text(workLabel(task.state)).font(.callout)
-                    Text(task.detail).font(.caption).foregroundStyle(.secondary)
-                    if let resolution = task.resolved {
-                        Text("Resolved by \(resolution.by) on \(Date(timeIntervalSince1970: Double(resolution.at) / 1000).formatted())")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .textSelection(.enabled)
-            }
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+            .padding(16)
         }
+        .task(id: client?.welcome?.attachment_gen) { if let target { _ = client?.readChat(target) } }
     }
 
-    @ViewBuilder
-    private func replyView(_ state: RemoteReplyLookup.State) -> some View {
-        switch state {
-        case .reading: ProgressView("Reading reply...").controlSize(.small)
-        case .failed(let detail): Text(detail).font(.callout)
-        case .answered(nil): Text("The host has no reply for this task yet.").font(.callout)
-        case .answered(let reply?):
-            VStack(alignment: .leading, spacing: 4) {
-                switch reply.state {
-                case .publishing: Text("The host is publishing the reply.").font(.callout)
-                case .refused: Text("The host refused the reply. Check the task receipt for the reason.").font(.callout)
-                case .submitted: Text("Agent Reply").font(.subheadline.weight(.semibold))
-                }
-                if reply.dropped {
-                    Text("The host no longer retains the reply content.").font(.caption)
-                } else {
-                    if !reply.text.isEmpty { Text(verbatim: reply.text) }
-                    ForEach(reply.context.indices, id: \.self) { index in
-                        let snapshot = reply.context[index]
-                        DisclosureGroup("\(snapshot.kind.capitalized) \(snapshot.id) (version \(snapshot.version))") {
-                            Text(verbatim: snapshot.text)
-                        }
-                    }
-                }
+    private func row(_ task: ActivityEntry, words: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("From \(hub.activityName(task.from))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(ActivityListView.when(task.createdAt)).font(.caption).foregroundStyle(.tertiary).fixedSize()
+                Spacer(minLength: 8)
+                ActivityActions(model: activity, entry: task)
             }
-            .textSelection(.enabled)
+            if let words { Text(words).lineLimit(3).help(words) }
+            if let current = task.current { MessageStatusBar(steps: task.steps, current: current, tone: task.tone) }
+            (Text(task.status.label).fontWeight(.semibold) + Text(task.shownReason(name: hub.activityName).map { " · " + $0 } ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+                .help("Task " + task.id)
         }
-    }
-
-    private func workLabel(_ state: String) -> String {
-        state == "awaiting_result" ? "Turn finished - awaiting task result" : state.replacingOccurrences(of: "_", with: " ").capitalized
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -19,7 +19,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
     private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
     private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
-        pairHost: { [weak self] in self?.pairRemoteAtem() })
+        pairHost: { [weak self] in self?.pairRemoteAtem() }, showProjects: { [weak self] in self?.showProjects() })
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager
@@ -891,6 +891,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
     func showRecordingSettings() { settingsWindowController.showRecording() }
     @objc private func openRecordingSettings() { showRecordingSettings() }
     @objc private func openSecuritySettings() { settingsWindowController.showSecurity(.thisMac) }
+    @MainActor func showTask(_ task: ActivityEntry) { agentsWindowController.show(task) }
     @MainActor func showManagerRequests() { settingsWindowController.openManagerRequests() }
     @objc private func openDictationSettings() { settingsWindowController.showDictation() }
     @objc private func toggleFloatingCaptions() { recordingManager.transcription.toggleFloatingCaptions() }

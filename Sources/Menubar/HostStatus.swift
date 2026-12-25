@@ -28,11 +28,13 @@ extension RemoteHostStatus {
 /// Who paired a listed host: the Astation that signed its newest add_host.
 enum HostPairing {
     /// "Paired on <name>": Station's name for that Astation, this Mac's own name for this Mac, else another device.
+    /// This Mac is marked as such.
     static func label(signer: String?, thisMac: String, devices: [RelayAccountDevice],
         macName: @autoclosure () -> String? = MacDeviceName.current()) -> String {
         let name = devices.first { $0.astationId == signer }.flatMap { HostDisplayName.read($0.label) }
             ?? (signer == thisMac ? HostDisplayName.read(macName()) : nil)
-        return "Paired on " + (name.map(HostDisplayName.isolated) ?? "another device")
+        guard let name else { return "Paired on " + (signer == thisMac ? "this Mac" : "another device") }
+        return "Paired on " + HostDisplayName.isolated(name) + (signer == thisMac ? " (this Mac)" : "")
     }
 
     /// Each host's newest add_host signer, read from the device list's entries.

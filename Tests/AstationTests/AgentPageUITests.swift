@@ -39,7 +39,8 @@ final class AgentPageUITests: XCTestCase {
         XCTAssertTrue(picker.isHidden, "one agent has one process to show")
         XCTAssertLessThanOrEqual(controls.fittingSize.width, 520 - 24, "the controls fit the page at its narrowest")
 
-        controller.open(clientId: fixture.clientId, agent: try agent("ses-bbbbbbbbbbbb"))
+        controller.open(clientId: fixture.clientId, agent: try agent("ses-bbbbbbbbbbbb"), tab: .tasks)
+        XCTAssertEqual(controller.tab, .tasks, "a paused task's Review opens the agent at its tasks")
         XCTAssertEqual(controller.opened?.agentID, "ses-bbbbbbbbbbbb")
         XCTAssertTrue(controller.terminalView === terminal, "another agent reuses the terminal view")
 
@@ -51,6 +52,8 @@ final class AgentPageUITests: XCTestCase {
         controller.close()
         controller.open(clientId: fixture.clientId, agent: try agent())
         XCTAssertEqual(controller.prompt, "", "a draft doesn't follow to another agent")
+        XCTAssertEqual(controller.tab, .chat)
+        XCTAssertEqual(controller.composer.placeholder, "Message Codex")
         XCTAssertFalse(controller.terminalView === terminal)
         controller.close()
     }
@@ -62,7 +65,15 @@ final class AgentPageUITests: XCTestCase {
         controller.open(clientId: fixture.clientId, agent: try agent())
         defer { controller.close() }
         let opened = try XCTUnwrap(controller.opened)
-        let hosting = NSHostingView(rootView: AgentPageView(hub: fixture.hub, terminal: controller, inbox: fixture.hub.approvalInbox, opened: opened))
+        let host = fixture.deviceId
+        fixture.hub.connectedClients = [ConnectedClient(id: fixture.clientId, clientType: "Atem", connectedAt: Date(), atemId: host)]
+        fixture.hub.activity.hosts = [host]
+        for (id, status) in [("t1", MessageStatus.working), ("t2", .completed)] {
+            fixture.hub.activity.take(ActivityEntry(seq: 1, id: id, kind: .task, from: "host:truck", host: host, status: status, n: 3,
+                createdAt: Date(), sessions: [opened.agentID]), from: host)
+        }
+        let hosting = NSHostingView(rootView: AgentPageView(hub: fixture.hub, terminal: controller, inbox: fixture.hub.approvalInbox,
+            activity: fixture.hub.activity, projects: fixture.hub.accountProjects, opened: opened))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -71,11 +82,16 @@ final class AgentPageUITests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
 
         let tabs = try XCTUnwrap(descendants(hosting).compactMap { $0 as? NSSegmentedControl }.first)
-        XCTAssertEqual((0..<tabs.segmentCount).map { tabs.label(forSegment: $0) }, ["Chat", "Tasks", "Terminal"])
+        XCTAssertEqual((0..<tabs.segmentCount).map { tabs.label(forSegment: $0) }, ["Chat", "Tasks (1)", "Terminal"], "the tab counts the tasks still open")
         XCTAssertEqual(tabs.selectedSegment, 0, "the page opens on Chat")
         let terminal = try XCTUnwrap(controller.terminalView)
         XCTAssertTrue(terminal.window === window, "the terminal keeps its place and size while Chat shows")
         XCTAssertGreaterThan(terminal.frame.width, 400)
         XCTAssertGreaterThan(terminal.frame.height, 150)
+    }
+
+    func testStoppingAnAgentSaysWhatEnds() {
+        XCTAssertEqual(AgentTerminalController.stopText(kind: "Claude Code", workspace: "Astation", host: "Truck"),
+            "Claude Code in Astation on Truck will end. Its files stay as they are, and a running task becomes Paused.")
     }
 }

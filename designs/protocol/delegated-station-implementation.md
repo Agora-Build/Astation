@@ -721,49 +721,18 @@ convergence/24-hour-boundary checks remain required before activation.
 
 ## Unknown Outcomes
 
-The Agents window exposes a host-wide Outcomes window; the Activity sheet also
-lists the host's unresolved tasks. This remains available when the original
-agent session has ended. An authenticated native control member lists alerts
-through the same shared SDK channel used by the receipt adapter. A scan uses
-at most 64 rows per page and 256 rows total, ordered by the host's sequence.
-Only a complete scan replaces the prior list. A missing cursor, interrupted
-page or timeout preserves the prior cards and requires a new scan/reconnect.
+The Mac reads and resolves no unknown outcomes. A task that needs a decision is
+a paused task: its agent's page, its host's page and its project's Activity
+offer Try Again or Resume, Mark Done and Cancel (`work_resume`, `work_done`,
+`work_cancel`), from the entries hosts give in `activity_list` and
+`activity_changed`.
 
-Explicit review offers Mark failed with a reason or Mark done with an existing
-published memory/vault result snapshot. The SDK validates the entire request,
-digest and correlated response. The review is tied to its connection and
-authority generation. A refused resolution needs another scan and review; a
-lost response is recovered by queries, never an automatic resolution replay.
-Only the host's receipt settles the card. A late reply may instead move the task
-to awaiting_result, which is not success. Unknown task/message receipts continue
-polling so such a change is visible. To exercise both decisions in VII.A,
-start the provisioned Debug app with `ASTATION_OUTCOME_TEST_HOST` set to the
-disposable host's exact Atem ID and select `https://station-dev.agora.build`.
-The authenticated host must advertise both alerts and delegated work and grant
-the native member control. The Mac checks the selected Station, host and
-account generation again when the owner confirms. A Station or account switch
-requires a fresh review. Release builds keep outcome resolution disabled.
-
-The Mac lists outcomes on connect, reconnect and return to the foreground
-for hosts that advertise `host.alerts` and grant control. A foreground check
-shares any scan in progress. Periodic polling also runs while the native channel
-is ready, independent of the Outcomes window. New outcomes and daily reminders use the
-existing in-app notification preference. The reminder checkpoint is protected
-by the Data Protection Keychain, scoped to account/genesis/device and host trust
-generation, and committed before presentation. It retains identifiers and
-notification timing, without task text, sender, reason or result contents.
-Uncertain storage suppresses notifications until reload without disabling
-authenticated review. An incomplete scan cannot generate a reminder.
-
-Signed, sealed outcome_unknown push hints are verified by the shared reader
-against current membership and recipient keys, then routed to authenticated
-host catch-up and the Outcomes window. A tap selects the signed alert ID. A
-complete scan that omits it shows that the outcome is no longer pending. The
-owner can open the host-wide list to review other tasks. Hints do not enter
-the approval inbox or create an actionable card from push content. Delivery dedup and a tap's fresh
-verification stay separate. Actual OS push delivery, protected reminder storage,
-and owner resolution on a real delegated host still need VII.A evidence; unit
-tests and notification wiring do not establish that joint result.
+The shared SDK's alert scan and resolution remain for the iPhone's Unknown
+outcomes page. A scan uses at most 64 rows per page and 256 rows total, ordered
+by the host's sequence. Only a complete scan replaces the prior list. The SDK
+validates a resolution's entire request, digest and correlated response, and
+ties the review to its connection and authority generation. A lost response is
+recovered by queries, never an automatic resolution replay.
 
 ## Reporting recovery
 
@@ -835,8 +804,6 @@ Still required before activation:
   stops and fresh protected re-sign reviews are implemented and gated off.
   Background discovery and protected in-app reminders now cover the selected
   Station. Complete account-wide alert discovery remains required.
-  Unknown-outcome listing, resolution review, protected reminder
-  policy and push routing are implemented; their real joint checks remain open.
 - Complete restore/reset tooling: a restored database must never reuse a
   `feed_id`. A reset must reissue a complete latest-state snapshot, including
   native records needing a manager. The present storage UUID is restart-stable;
@@ -981,10 +948,9 @@ Tests exercise strict shared fixtures through actual Rust and Swift bindings,
 real sockets without a Mac, isolated Postgres and Redis, two replicas/restart,
 generation changes behind a queued response, ACK commit failure, service-key
 binding, lifecycle concurrency and expiry, historical coverage, HTTP retries,
-failed stop/marker commits and explicit one-shot resumption. Outcome tests cover
-all four pages, failure/timeout recovery, stale confirmation and late scan/query
-races, explicit receipt confirmation, daily reminder reload and uncertain writes,
-and actual shared verification of signed alert targets and tampering.
+failed stop/marker commits and explicit one-shot resumption. Outcome tests of the
+shared SDK cover all four pages, failure/timeout recovery, stale confirmation and
+late scan/query races, and explicit receipt confirmation.
 
 Recovery-fence validation: default relay 604 passed/145 ignored; combined
 `host-work-api,delegated-host-work` 611 passed/166 ignored; all isolated Postgres

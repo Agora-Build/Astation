@@ -1,5 +1,4 @@
 import AppKit
-import AstationRemote
 import Security
 import SwiftUI
 import UserNotifications
@@ -17,7 +16,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private let unregister: (ApprovalPushPlatform) -> Void
     private let open: (ApprovalPushHint) -> Void
     private let verifyPush: @MainActor ([AnyHashable: Any], Bool) -> ApprovalPushHint?
-    private let outcomePush: @MainActor ([AnyHashable: Any], Bool) -> Bool
+    /// A push that isn't an approval: an unlock request, or one of this Mac's tasks.
+    private let otherPush: @MainActor ([AnyHashable: Any]) -> Void
     private var reconciliation: ApprovalPushReconciliation
     private lazy var center = UNUserNotificationCenter.current()
     private let enabledKey = "agentApprovalNotificationsEnabled"
@@ -29,16 +29,19 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var banner: NSPanel?
     private var bannerKey: String?
     private var alerted: [String] = []
-    private var outcomeBanner: NSPanel?
-    private var displayedOutcome: (sourceID: String, alert: RemoteOutcomeAlert, count: Int)?
-    private var outcomeBannerGeneration = UUID()
-    private var outcomeWindowController: NSWindowController?
+    private var taskBanner: NSPanel?
+    /// The paused task the banner shows.
+    private var shownTask: ActivityEntry?
+    /// Paused tasks the owner was told about, each by its row and status number.
+    private var toldTasks: Set<String> = []
     private var controlBanner: NSPanel?
     private var controlBannerGeneration = UUID()
     private var controlBannerOrigin: String?
     private var controlActivityWindow: ControlActivityWindowController?
     /// Opens Review Manager Requests; a manager request notice can do nothing else.
     var openManagerRequests: (() -> Void)?
+    /// Opens a paused task on its agent's page.
+    var openTask: ((ActivityEntry) -> Void)?
     var supportsPush: Bool { pushPlatform != nil }
 
     init(inbox: ApprovalInbox = ApprovalInbox(), defaults: UserDefaults = .standard,
@@ -46,7 +49,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
          register: @escaping (ApprovalPushRegistration) -> Void,
          unregister: @escaping (ApprovalPushPlatform) -> Void, open: @escaping (ApprovalPushHint) -> Void,
          verifyPush: @escaping @MainActor ([AnyHashable: Any], Bool) -> ApprovalPushHint? = { _, _ in nil },
-         outcomePush: @escaping @MainActor ([AnyHashable: Any], Bool) -> Bool = { _, _ in false }) {
+         otherPush: @escaping @MainActor ([AnyHashable: Any]) -> Void = { _ in }) {
         self.inbox = inbox
         self.defaults = defaults
         pushPlatform = platform
@@ -59,7 +62,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         self.unregister = unregister
         self.open = open
         self.verifyPush = verifyPush
-        self.outcomePush = outcomePush
+        self.otherPush = otherPush
         reconciliation = ApprovalPushReconciliation(saved: defaults.data(forKey: "agentApprovalNotificationResolutions"))
         super.init()
         inbox.onNew = { [weak self] entry in self?.showInAppAlert(entry) }
@@ -77,14 +80,13 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
 
     @objc private func clearAccountBanners() {
         clearControlBanner()
-        clearOutcomeBanner()
+        clearTaskBanner()
     }
 
-    private func clearOutcomeBanner() {
-        outcomeBannerGeneration = UUID()
-        displayedOutcome = nil
-        outcomeBanner?.orderOut(nil)
-        outcomeBanner?.contentView = nil
+    private func clearTaskBanner() {
+        shownTask = nil
+        taskBanner?.orderOut(nil)
+        taskBanner?.contentView = nil
     }
 
     private func clearControlBanner() {
@@ -204,56 +206,31 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         }
     }
 
-    @MainActor func outcomesChanged(sourceID: String, work: RemoteHostWork, hub: AstationHubManager) {
-        let notify = inAppEnabled && hub.takeOutcomeReminder(clientID: sourceID, work: work)
-        updateOutcomeBanner(sourceID: sourceID, alerts: work.canReviewOutcomes ? work.alerts : [], notify: notify) { [weak self, weak hub] in
-            guard let hub else { return }
-            self?.showOutcomes(source: .connection(sourceID), hub: hub)
-        }
-    }
-
-    @MainActor func updateOutcomeBanner(sourceID: String, alerts: [RemoteOutcomeAlert], notify: Bool,
-                                        review: @escaping () -> Void) {
-        if let displayedOutcome, displayedOutcome.sourceID == sourceID,
-           displayedOutcome.alert != alerts.first || displayedOutcome.count != alerts.count {
-            clearOutcomeBanner()
-        }
-        guard notify, let first = alerts.first else { return }
-        let generation = UUID()
-        outcomeBannerGeneration = generation
-        displayedOutcome = (sourceID, first, alerts.count)
-        let panel = outcomeBanner ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.identifier = NSUserInterfaceItemIdentifier("hostOutcomeBanner")
+    /// `tasks` wait for the owner's decision, newest first. Each is told once, and its banner goes once it is decided.
+    @MainActor func pausedTasksChanged(_ tasks: [ActivityEntry], name: (String) -> String) {
+        if let shownTask, !tasks.contains(shownTask) { clearTaskBanner() }
+        guard inAppEnabled else { return }
+        let new = tasks.filter { toldTasks.insert("\($0.row) \($0.n)").inserted }
+        guard let task = new.first else { return }
+        shownTask = task
+        let panel = taskBanner ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.identifier = NSUserInterfaceItemIdentifier("pausedTaskBanner")
         panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = true; panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let dismiss = { [weak self] in
-            guard let self, self.outcomeBannerGeneration == generation else { return }
-            self.clearOutcomeBanner()
-        }
-        panel.contentView = NSHostingView(rootView: OutcomeBannerView(alert: first, count: alerts.count, review: { [weak self] in
-            guard self?.outcomeBannerGeneration == generation else { return }
-            dismiss()
-            review()
-        }, dismiss: dismiss))
+        panel.contentView = NSHostingView(rootView: PausedTaskBannerView(route: task.route(name: name),
+            reason: task.shownReason(name: name), count: tasks.count, review: { [weak self] in
+                self?.clearTaskBanner()
+                self?.openTask?(task)
+            }, dismiss: { [weak self] in self?.clearTaskBanner() }))
         if let frame = NSScreen.main?.visibleFrame {
-            panel.setFrame(NSRect(x: frame.maxX - 424, y: frame.maxY - 256, width: 408, height: 240), display: true)
+            panel.setFrame(NSRect(x: frame.maxX - 384, y: frame.maxY - 176, width: 368, height: 160), display: true)
         }
-        outcomeBanner = panel
+        taskBanner = panel
         panel.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { dismiss() }
-    }
-
-    @MainActor func showOutcomes(source: HostOutcomeView.Source, hub: AstationHubManager) {
-        outcomeWindowController?.close()
-        let window = NSWindow(contentViewController: NSHostingController(rootView:
-            HostOutcomeView(hub: hub, source: source) { [weak self] in self?.outcomeWindowController?.close() }))
-        window.title = "Host Outcomes"; window.styleMask = [.titled, .closable, .miniaturizable]
-        window.center()
-        outcomeWindowController = NSWindowController(window: window)
-        outcomeWindowController?.showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            if self?.shownTask == task { self?.clearTaskBanner() }
+        }
     }
 
     @MainActor func controlReviewsChanged(_ notice: AstationHubManager.ControlReviewNotice, hub: AstationHubManager) {
@@ -292,7 +269,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     func received(userInfo: [String: Any]) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard let hint = self.verifyPush(userInfo, false) else { _ = self.outcomePush(userInfo, false); return }
+            guard let hint = self.verifyPush(userInfo, false) else { self.otherPush(userInfo); return }
             self.receivedVerified(hint)
         }
     }
@@ -333,7 +310,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
                     self.inbox.notificationHint = hint
                     self.open(hint)
                     self.showPreferences()
-                } else { _ = self.outcomePush(info, true) }
+                } else { self.otherPush(info) }
             }
             completionHandler()
         }
@@ -349,7 +326,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
                 completionHandler([]); return
             }
             guard let hint = self.verifyPush(notification.request.content.userInfo, false) else {
-                _ = self.outcomePush(notification.request.content.userInfo, false)
+                self.otherPush(notification.request.content.userInfo)
                 completionHandler([]); return
             }
             let remove = self.reconciliation.receive(hint, now: Date())
@@ -415,23 +392,29 @@ private struct ControlReviewBannerView: View {
     }
 }
 
-private struct OutcomeBannerView: View {
-    let alert: RemoteOutcomeAlert
+private struct PausedTaskBannerView: View {
+    /// "Truck → Genie"
+    let route: String
+    let reason: String?
+    /// The tasks that wait for a decision, this one among them.
     let count: Int
     let review: () -> Void
     let dismiss: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Task outcome needs review", systemImage: "exclamationmark.triangle.fill").font(.headline)
+                Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+                Text("Task paused").font(.headline)
                 Spacer()
                 Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss alert")
             }
-            Text("\(alert.host_id) / \(alert.session_id)").font(.caption).lineLimit(1)
-            Text("Task: \(alert.task_id)\nSender: \(alert.sender)").font(.caption.monospaced()).lineLimit(3)
-            Text(alert.reason).font(.callout).lineLimit(2)
-            if count > 1 { Text("\(count) unresolved outcomes on this host").font(.caption) }
-            HStack { Spacer(); Button("Review outcomes", action: review).buttonStyle(.borderedProminent) }
+            Text(route).font(.subheadline).lineLimit(1).truncationMode(.middle)
+            if let reason { Text(reason).lineLimit(2) }
+            HStack {
+                if count > 1 { Text("\(count) tasks need your decision").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                Button("Review", action: review).buttonStyle(.borderedProminent)
+            }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }

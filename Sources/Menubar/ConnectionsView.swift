@@ -59,12 +59,12 @@ enum AtemClientListModel {
         let status: RemoteHostStatus?
         /// "Paired on …"; nil for a host linked to this Mac but not on the device list.
         var pairing: String? = nil
-        /// Running agents, and how many of them wait for an answer.
+        /// Running agents, and how much on the host waits for the owner: agents that wait for an approval or an answer
+        /// or have a paused task, and the host itself while it asks to be unlocked.
         var agents = 0
         var waiting = 0
         var id: String { clientID }
         var route: HostRoute { .of(clientID: clientID) }
-        var detail: String { [status?.label, pairing].compactMap { $0 }.joined(separator: " · ") }
         /// What needs the owner comes before the plain count.
         var count: String? {
             if waiting > 0 { return "\(waiting) need\(waiting == 1 ? "s" : "") you" }
@@ -79,15 +79,16 @@ enum AtemClientListModel {
         displayName: (String) -> String? = { _ in nil },
         pairedOn: (String) -> String? = { _ in nil },
         agents: (String) -> (running: Int, waiting: Int) = { _ in (0, 0) },
+        asks: (String) -> Bool = { _ in false },
         status: (String) -> RemoteHostStatus?
     ) -> [HostRow] {
         let onList = Set(listed)
         func pairing(_ host: String) -> String? { onList.contains(host) ? pairedOn(host) : nil }
         // Only an open session says what a host's agents are doing now.
         func counted(_ row: HostRow) -> HostRow {
-            guard row.status == .connected else { return row }
             var row = row
-            (row.agents, row.waiting) = agents(row.clientID)
+            if row.status == .connected { (row.agents, row.waiting) = agents(row.clientID) }
+            if asks(row.atemId) { row.waiting += 1 }
             return row
         }
         var rows = online.map { client in
@@ -111,15 +112,6 @@ enum AtemClientListModel {
         }
     }
 
-    /// "1 Connected · 3 Offline": the status labels the rows show, in status order.
-    static func summary(_ rows: [HostRow]) -> String {
-        let parts = RemoteHostStatus.allCases.compactMap { status -> String? in
-            let count = rows.filter { $0.status == status }.count
-            return count == 0 ? nil : "\(count) \(status.label)"
-        }
-        return parts.isEmpty ? "no hosts" : parts.joined(separator: " · ")
-    }
-
     private static func onlineAtemIds(_ clients: [ConnectedClient]) -> Set<String> {
         Set(clients.filter { $0.clientType == "Atem" }.compactMap(\.atemId))
     }
@@ -131,21 +123,25 @@ struct ConnectionsView: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
     var onPairHost: () -> Void = {}
+    var onShowProjects: () -> Void = {}
     /// Which client's agents are shown on the right panel.
-    @State private var selectedClientId: String?
+    private var selectedClientId: String? { terminal.selectedClientId }
 
     var body: some View {
         HSplitView {
             ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
-                selectedClientId: $selectedClientId, onPairHost: onPairHost)
+                activity: hubManager.activity, selectedClientId: $terminal.selectedClientId, onPairHost: onPairHost)
                 .frame(minWidth: 230, maxWidth: 310)
 
             Group {
                 if let opened = terminal.opened, opened.clientID == selectedClientId {
-                    AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, opened: opened)
+                    AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
+                        projects: hubManager.accountProjects, opened: opened)
                 } else {
-                    AgentListPanel(hubManager: hubManager, clientId: selectedClientId,
-                        onOpenAgent: { client, agent in terminal.open(clientId: client, agent: agent) })
+                    AgentListPanel(hubManager: hubManager, activity: hubManager.activity, projects: hubManager.accountProjects,
+                        clientId: selectedClientId,
+                        onOpenAgent: { client, agent, tab in terminal.open(clientId: client, agent: agent, tab: tab) },
+                        onShowProjects: onShowProjects)
                 }
             }
                 .frame(minWidth: 520)
@@ -162,6 +158,9 @@ struct ConnectionsView: View {
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
+        .task(id: hubManager.listedHostIDs) { await hubManager.accountProjects.refresh() }
+        .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
+        .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in
             selectAvailableClientIfNeeded()
         }
@@ -185,13 +184,13 @@ struct ConnectionsView: View {
         // A Station row stays selected while listed; its own connection, once there, takes over.
         if let host = selectedClientId.flatMap(StationHostSessions.host(clientID:)) {
             if let own = onlineClients.first(where: { $0.atemId == host }) {
-                selectedClientId = own.id
+                terminal.selectedClientId = own.id
                 return
             }
             if hubManager.listedHostIDs.contains(host) { return }
         }
         // Never a Station row: opening one asks for the owner's confirmation.
-        selectedClientId = onlineClients.first(where: { $0.id == hubManager.pinnedClientId })?.id
+        terminal.selectedClientId = onlineClients.first(where: { $0.id == hubManager.pinnedClientId })?.id
             ?? onlineClients.first(where: \.isFocused)?.id
             ?? onlineClients.first?.id
     }
@@ -203,6 +202,7 @@ private struct ClientListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var locks: HostLocks
+    @ObservedObject var activity: ActivityModel
     @Binding var selectedClientId: String?
     let onPairHost: () -> Void
 
@@ -213,28 +213,17 @@ private struct ClientListPanel: View {
             displayName: hubManager.stationHostName,
             pairedOn: hubManager.pairedOnLabel(host:),
             agents: { id in
-                ((hubManager.agentsByClientId[id] ?? []).filter(\.isRunning).count, inbox.waitingAgents(sourceID: id).count)
+                let agents = hubManager.agentsByClientId[id] ?? []
+                return (agents.filter(\.isRunning).count, inbox.waitingAgents(sourceID: id)
+                    .union(agents.filter(\.isWaiting).map(\.id)).union(hubManager.pausedTasks(clientID: id).map { $0.sessions.first ?? $0.id }).count)
             },
+            asks: { locks.locks[$0]?.request != nil },
             status: hubManager.hostStatus(clientID:))
     }
 
     var body: some View {
         let rows = rows
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Atem Hosts")
-                    .font(.headline)
-                Spacer()
-                Text(AtemClientListModel.summary(rows))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color(NSColor.controlBackgroundColor))
-
-            Divider()
-
             if hubManager.sessionStatusByClientId.values.contains(where: \.unsupportedVersion) {
                 Text("This Atem version is not supported. Upgrade Atem.")
                     .font(.caption)
@@ -251,10 +240,9 @@ private struct ClientListPanel: View {
                         ForEach(rows) { row in
                             HostRowView(
                                 row: row,
-                                detail: detail(row),
+                                status: status(row),
                                 isSelected: selectedClientId == row.id,
                                 isPinned: hubManager.pinnedClientId == row.id,
-                                isFocused: hubManager.client(withId: row.id)?.isFocused == true && row.route != .station,
                                 onSelect: { select(row) },
                                 onTogglePin: row.route == .station ? nil : {
                                     if hubManager.pinnedClientId == row.id { hubManager.unpinClient() }
@@ -278,10 +266,9 @@ private struct ClientListPanel: View {
         .background(Color(NSColor.windowBackgroundColor))
     }
 
-    /// "Connected · Locked · Paired on Truck"
-    private func detail(_ row: AtemClientListModel.HostRow) -> String {
-        guard let pairing = row.pairing else { return row.detail }
-        return [locks.status(hubManager.lockHost(row.atemId)), pairing].filter { !$0.isEmpty }.joined(separator: " · ")
+    /// "Connected · Locked"
+    private func status(_ row: AtemClientListModel.HostRow) -> String {
+        row.pairing == nil ? row.status?.label ?? "" : locks.status(hubManager.lockHost(row.atemId))
     }
 
     /// A Station row opens its session when it can; an offline host is only shown.
@@ -298,7 +285,7 @@ private struct ClientListPanel: View {
             Text("No Atem hosts")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text("Pair an Atem to add it here.")
+            Text("Run atem pair on a machine, then choose Pair Host.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -312,35 +299,29 @@ private struct ClientListPanel: View {
 
 private struct HostRowView: View {
     let row: AtemClientListModel.HostRow
-    let detail: String
+    /// "Connected · Locked"
+    let status: String
     let isSelected: Bool
     let isPinned: Bool
-    let isFocused: Bool
     let onSelect: () -> Void
     let onTogglePin: (() -> Void)?
     let onRefreshAgents: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             StatusDot(status: row.status)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(row.label)
-                        .font(.subheadline)
-                        .fontWeight(isPinned ? .semibold : .regular)
+                        .fontWeight(.semibold)
                         .lineLimit(2)
                         .help(row.label)
                     if isPinned {
                         Image(systemName: "star.fill")
                             .font(.caption2)
                             .foregroundColor(.yellow)
-                    } else if isFocused {
-                        Text("active")
-                            .font(.caption2)
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.15))
-                            .cornerRadius(3)
+                            .help("Pinned as the active host")
                     }
                     if let count = row.count {
                         // On the name's line, so the status under it keeps the row's width.
@@ -353,24 +334,14 @@ private struct HostRowView: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(tint.opacity(0.14), in: Capsule())
                             .fixedSize()
-                            .help(row.waiting > 0 ? "An agent on this host waits for your approval" : "Agents running on this host")
+                            .help(row.waiting > 0 ? "Waiting for your approval, answer or decision" : "Agents running on this host")
                     }
                 }
-                Text(detail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                ForEach([status, row.pairing ?? ""].filter { !$0.isEmpty }, id: \.self) { line in
+                    Text(line).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let onTogglePin {
-                Button(action: onTogglePin) {
-                    Image(systemName: isPinned ? "star.fill" : "star")
-                        .foregroundColor(isPinned ? .yellow : .secondary)
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .help(isPinned ? "Unpin — revert to auto-routing" : "Pin as active routing target")
-            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
