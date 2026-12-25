@@ -895,6 +895,10 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(descendants(panes[2]).compactMap { $0 as? NSButton }.dropFirst().compactMap { $0.accessibilityLabel() },
             ["Show Encryption Recovery Key", "Restore an Account", "Restore the Encryption Key"])
         XCTAssertEqual(titles(panes[3]), ["Rename…"], "a repair shows only when it is needed")
+        let checks = try XCTUnwrap(descendants(panes[3]).first { ($0 as? NSTextField)?.stringValue == "Device checks" })
+        XCTAssertTrue(checks.isHiddenOrHasHiddenAncestor, "off the device list there are no devices to check")
+        XCTAssertEqual([SettingsWindowController.devicesReady(1, of: 1), SettingsWindowController.devicesReady(3, of: 3),
+            SettingsWindowController.devicesReady(2, of: 3)], ["1 device ready", "3 devices ready", "2 of 3 devices ready"])
         // A pane that isn't the one shown is hidden itself.
         func hidden(_ view: NSView, in pane: NSView) -> Bool {
             view !== pane && (view.isHidden || view.superview.map { hidden($0, in: pane) } == true)

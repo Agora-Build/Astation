@@ -535,6 +535,27 @@ final class RemoteDeviceCheckTests: XCTestCase {
         XCTAssertEqual(try parseVerifierReportChallenge(challengeJson: XCTUnwrap(f.station.minted.last)).signer, "member:manager")
     }
 
+    func testTheDevicesReadyToReadThisAppsChangesAreCountedWithoutAskingThem() async throws {
+        let f = try DeviceCheckFixture()
+        func ready() throws -> [Int] {
+            let count = try f.check.ready(in: f.log, device: "manager")
+            return [count.ready, count.all]
+        }
+        XCTAssertEqual(try ready(), [1, 2], "this app, and a tablet that never answered")
+        f.welcome("host")
+        XCTAssertEqual(try ready(), [1, 2], "hosts aren't counted")
+        XCTAssertTrue(f.station.minted.isEmpty)
+        for (answer, count) in [(DeviceCheckTestSupport.older, 1),
+            (VerifierInventory(version: verifierInventory().version, actions: ["genesis"]), 1), (verifierInventory(), 2)] {
+            f.station.reports = { [unowned f] in [try f.report($0, verifier: answer)] }
+            _ = try await f.check.ask(["tablet"], in: f.log, station: f.station, origin: f.origin, current: {})
+            XCTAssertEqual(try ready(), [count, 2])
+        }
+        try f.append(["action": "remove", "device_id": "tablet"])
+        XCTAssertEqual(try ready(), [1, 1])
+        XCTAssertThrowsError(try f.check.ready(in: DeviceCheckFixture().log, device: "manager"))
+    }
+
     func testAnAnsweringDeviceIsAnchoredToItsOwnListAndMayMoveAlongIt() throws {
         let f = try DeviceCheckFixture(), other = try DeviceCheckFixture()
         let anchor = try RemoteVerifierReportAnchor(log: f.log)

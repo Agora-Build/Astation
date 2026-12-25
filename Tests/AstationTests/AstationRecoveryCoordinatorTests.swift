@@ -823,9 +823,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     func testTheBackgroundRoundAsksOnlyTheDevicesItHasNoAnswerFrom() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         try await coordinator.askSilentDevices(current: { true })
+        XCTAssertNil(coordinator.devicesReady, "with no device list there is nothing to count")
         _ = try await coordinator.setup()
+        XCTAssertEqual(coordinator.devicesReady.map { [$0.ready, $0.all] }, [1, 1])
         let other = try await addSecondManager(harness: h)
         _ = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(coordinator.devicesReady.map { [$0.ready, $0.all] }, [1, 2])
         let prompts = h.ownerRequests.count, signs = h.identityCryptography.signingCalls
 
         // The other device is asleep, so the next round asks it again.
@@ -841,6 +844,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         h.onDeviceWait = { try await h.answer(as: "manager-b", with: other) }
         try await coordinator.askSilentDevices(current: { true })
         XCTAssertNotNil(h.deviceAnswers)
+        XCTAssertEqual(coordinator.devicesReady.map { [$0.ready, $0.all] }, [2, 2])
         // Its answer is kept, also by the next launch.
         try await coordinator.askSilentDevices(current: { true })
         try await h.coordinator().askSilentDevices(current: { true })
