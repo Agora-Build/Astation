@@ -407,6 +407,9 @@ final class RemoteHostLocksTests: XCTestCase {
         XCTAssertEqual(locked.cause, .manager)
         XCTAssertEqual(locked.by, "dev-phone")
         XCTAssertEqual(locked.lock, 3)
+        XCTAssertEqual(locked.defaults, [.init(ref: "Agora:Playground", project: "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3")])
+        XCTAssertEqual(read(#"{"state":"locked","since":1,"cause":"start","lock":0,"defaults":[{"service":"Agora","ref":"Agora:Billing","session_id":"ses-1"},{"service":"Agora","ref":"Agora:Astation dev"}]}"#)?.defaults,
+            [.init(ref: "Agora:Astation dev", project: nil)], "the host's own; not the one an agent set for its session")
         let session = try XCTUnwrap(read(#"{"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":["ses-1"],"lock":0,"defaults":[]}"#))
         XCTAssertEqual(session.sessions, ["ses-1"])
         XCTAssertEqual(read(#"{"state":"locked","since":1,"cause":"session_end","lock":0,"defaults":[]}"#)?.cause, .sessionEnd)

@@ -153,12 +153,17 @@ class MobileHostLocksTest {
     @Test fun aStateIsWhatTheHostReports() {
         val cred = locks.heard(host, welcome("""{"state":"locked","since":1793264007000,"cause":"manager","by":"dev-phone","lock":3,
             "defaults":[{"service":"Agora","ref":"Agora:Playground","project_id":"p"}]}"""))
-        assertEquals(MobileHostCred("locked", 1_793_264_007_000, "manager", "dev-phone", emptyList(), 3uL), cred)
+        assertEquals(MobileHostCred("locked", 1_793_264_007_000, "manager", "dev-phone", emptyList(), 3uL,
+            listOf(MobileHostCred.Default("Agora:Playground", "p"))), cred)
+        assertEquals(listOf(mapOf("host" to host, "ref" to "Agora:Playground", "project" to "p")), locks.defaults())
         assertEquals(cred, locks.cred(host))
         assertFalse(cred!!.open)
 
         locks.heard(host, """{"type":"session","data":{"v":1,"op":"cred_changed","id":"c","cred":
-            {"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":["s-1"],"lock":0,"defaults":[]}}}""")
+            {"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":["s-1"],"lock":0,"defaults":[
+            {"service":"Agora","ref":"Agora:Billing","session_id":"s-1"},{"service":"Agora","ref":"Agora:Astation dev"}]}}}""")
+        // The host's own; not the one an agent set for its session.
+        assertEquals(listOf(MobileHostCred.Default("Agora:Astation dev", null)), locks.cred(host)?.defaults)
         assertEquals(listOf("s-1"), locks.cred(host)?.sessions)
         assertTrue(locks.cred(host)!!.open)
         assertNull(locks.cred("dev-2"))

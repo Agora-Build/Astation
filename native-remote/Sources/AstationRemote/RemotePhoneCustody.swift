@@ -642,6 +642,17 @@ public final class RemotePhoneCustody {
         if let cred { session.locks.reported(cred, host: host) }
     }
 
+    /// The defaults that hosts set for themselves, for the Connections page's Flutter bridge.
+    public var hostDefaults: [[String: Any]] {
+        (current()?.creds ?? [:]).flatMap { host, cred in
+            cred.defaults.map { row in
+                var out: [String: Any] = ["host": host, "ref": row.ref]
+                out["project"] = row.project
+                return out
+            }
+        }
+    }
+
     /// The hosts of `genesis`'s list the Station sees a second copy of, while this phone is one of its custodians.
     public func secondCopies(_ hosts: Set<String>, genesis: String) async {
         guard let session = current(), session.scope.genesis == genesis, let log = try? env.log(),

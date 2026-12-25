@@ -2152,7 +2152,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             if (saving) {
                                 page.save(connections.orEmpty().filterNotNull(), requireNotNull(names), requireNotNull(revision))
                                 null
-                            } else page.read()
+                            } else page.read() + ("hostDefaults" to custody.hostDefaults())
                         }
                     }
                 }

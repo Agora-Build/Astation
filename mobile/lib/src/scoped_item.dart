@@ -439,7 +439,7 @@ abstract final class ScopedList {
             connection: connection.id,
             item: item.id,
             title: connection.fullName(item),
-            pills: ConnectionRules.pills(item, projects),
+            pills: ConnectionRules.pills(item, projects, hosts),
             detail: item.description.isNotEmpty
                 ? item.description
                 : places.isEmpty

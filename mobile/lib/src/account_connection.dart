@@ -50,6 +50,10 @@ class ConnectionPlace {
   String toString() => 'ConnectionPlace(${toJson()})';
 }
 
+/// A default set on a host with `atem cred default`: for a project's agents
+/// there, or with none for the host itself.
+typedef HostDefault = ({String host, String? project});
+
 /// One thing a connection brings: for Agora Console, an Agora project.
 @immutable
 class ConnectionItem {
@@ -61,6 +65,7 @@ class ConnectionItem {
     this.places = const [],
     this.isDefault = false,
     this.defaultIn = const [],
+    this.hostDefaults = const [],
   });
 
   final String id;
@@ -79,11 +84,16 @@ class ConnectionItem {
   /// Projects where it is the default instead.
   final List<String> defaultIn;
 
+  /// Where a host set it as its own default. Only shown: it is changed on the
+  /// host, so a save doesn't carry it.
+  final List<HostDefault> hostDefaults;
+
   ConnectionItem copyWith({
     String? description,
     List<ConnectionPlace>? places,
     bool? isDefault,
     List<String>? defaultIn,
+    List<HostDefault>? hostDefaults,
   }) => ConnectionItem(
     id: id,
     name: name,
@@ -92,6 +102,7 @@ class ConnectionItem {
     places: places ?? this.places,
     isDefault: isDefault ?? this.isDefault,
     defaultIn: defaultIn ?? this.defaultIn,
+    hostDefaults: hostDefaults ?? this.hostDefaults,
   );
 
   factory ConnectionItem.fromJson(Map<String, Object?> json) {
@@ -143,7 +154,8 @@ class ConnectionItem {
       other.description == description &&
       listEquals(other.places, places) &&
       other.isDefault == isDefault &&
-      listEquals(other.defaultIn, defaultIn);
+      listEquals(other.defaultIn, defaultIn) &&
+      listEquals(other.hostDefaults, hostDefaults);
 
   @override
   int get hashCode => Object.hash(
@@ -154,6 +166,7 @@ class ConnectionItem {
     Object.hashAll(places),
     isDefault,
     Object.hashAll(defaultIn),
+    Object.hashAll(hostDefaults),
   );
 
   @override
@@ -295,6 +308,21 @@ class AccountConnection {
     ConnectionItem Function(ConnectionItem) change,
   ) => _with(only, [
     for (final item in items) item.id == id ? change(item) : item,
+  ]);
+
+  /// The connection with the defaults its hosts report, each
+  /// `{host, ref, project?}`. Atem compares references ignoring ASCII case.
+  AccountConnection withHostDefaults(List<Object?> rows) => _with(only, [
+    for (final item in items)
+      item.copyWith(
+        hostDefaults: [
+          for (final row in rows)
+            if (row case {'host': final String host, 'ref': final String ref}
+                when item.ref != null &&
+                    _asciiLowercase(ref) == _asciiLowercase(item.ref!))
+              (host: host, project: (row as Map)['project'] as String?),
+        ],
+      ),
   ]);
 
   factory AccountConnection.fromJson(Map<String, Object?> json) {
@@ -538,16 +566,28 @@ abstract final class ConnectionRules {
   }
 
   /// A row's pills: "Default", or "Default in truck-genie" for each project.
+  /// One that a host set for itself says so: "Default in truck-genie, on
+  /// Genie" or "Default on Genie".
   static List<String> pills(
     ConnectionItem item,
     List<AccountProject> projects,
-  ) => item.isDefault
-      ? const ['Default']
-      : [
-          for (final id in item.defaultIn)
-            if (_project(id, projects) case final project?)
-              'Default in ${project.name}',
-        ];
+    Map<String, String> hosts,
+  ) => [
+    if (item.isDefault)
+      'Default'
+    else
+      for (final id in item.defaultIn)
+        if (_project(id, projects) case final project?)
+          'Default in ${project.name}',
+    ...[
+      for (final (:host, :project) in item.hostDefaults)
+        if (hosts[host] case final name?)
+          if (project == null)
+            'Default on $name'
+          else if (_project(project, projects) case final project?)
+            'Default in ${project.name}, on $name',
+    ]..sort(),
+  ];
 
   /// A row's second line: "Test calls for Astation · truck-genie, Genie".
   static String summary(
