@@ -64,13 +64,7 @@ public enum RemoteLaunchSignInAction: Equatable, Sendable {
     case cancel
 }
 
-public struct RemoteHostRoute: Decodable, Equatable, Identifiable, Sendable {
-    public let id: String
-    public let revision: UInt64
-    public let label: String
-}
-
-public enum RemoteHostRouteError: Error, Equatable {
+public enum RemoteHostReadError: Error, Equatable {
     case unavailable, disconnected, timedOut, refused(String)
 }
 
@@ -186,7 +180,7 @@ public final class RemoteHostWork {
         let identity: String?
         let sent: UInt64
         let checkedRequest: String?
-        let onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)?
+        let onRead: ((Result<[String: Any], RemoteHostReadError>) -> Void)?
         let workspaceRetriesLeft: Int
     }
     private var readingProfiles = false
@@ -263,38 +257,12 @@ public final class RemoteHostWork {
         canTrackTasks && hasControl && features.contains("host.delegated")
     }
     public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
-    public var canDiscoverTaskRoutes: Bool { canSubmitDelegatedTask && features.contains("host.routes") }
     public var workspaceAttachment: String? {
         available && !needsReconnect && !storageFailed && features.contains("host.workspaces") ? attachment : nil
     }
 
-    public func discoverTaskRoutes(for session: SessionInfo,
-        completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
-        guard session.state == "running" else { completion(.failure(.unavailable)); return }
-        discoverTaskRoutes(session: session.sessionId, process: session.processGen, completion: completion)
-    }
-
-    /// The routes the host approved for one running session.
-    public func discoverTaskRoutes(session: String, process: String,
-        completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
-        var fields: [String: Any] = ["session_id": session, "process_gen": process]
-        if hostWorkWorkspaceRoutesAllowed(features: Array(features)) { fields["include_workspace"] = true }
-        guard canDiscoverTaskRoutes,
-              request("host_routes", fields: fields,
-                      onRead: { reply in
-                          completion(reply.flatMap { result in
-                              guard let rows = result["routes"], let routes = try? Self.decode([RemoteHostRoute].self, rows) else {
-                                  return .failure(.unavailable)
-                              }
-                              return .success(routes)
-                          })
-                      }) else {
-            completion(.failure(.unavailable))
-            return
-        }
-    }
     public func readWorkspaces(folder: (root: String, path: String)?,
-        completion: @escaping (Result<[String: Any], RemoteHostRouteError>) -> Void) {
+        completion: @escaping (Result<[String: Any], RemoteHostReadError>) -> Void) {
         guard workspaceAttachment != nil, !loadingProfiles, !profiles.isEmpty,
               request(folder == nil ? "workspace_list" : "workspace_browse",
                   fields: folder.map { ["root": $0.root, "path": $0.path] } ?? [:], onRead: completion) else {
@@ -667,18 +635,18 @@ public final class RemoteHostWork {
 
     /// Save the original task identity before its first possible socket write. Recovery only queries that identity.
     @discardableResult
-    public func enqueue(session: SessionInfo, routeID: String, revision: UInt64, prompt: String,
+    public func enqueue(session: SessionInfo, prompt: String,
         deadline: UInt64 = 3_600_000,
         remember: (RemoteWorkHost, String) throws -> Void) -> String? {
         guard session.state == "running" else { return nil }
-        return enqueue(session: session.sessionId, process: session.processGen, routeID: routeID,
-            revision: revision, prompt: prompt, deadline: deadline, remember: remember)
+        return enqueue(session: session.sessionId, process: session.processGen, prompt: prompt, deadline: deadline,
+            remember: remember)
     }
 
     /// Sends a task to one running session; [remember] saves its ID before
     /// the first possible socket write.
     @discardableResult
-    public func enqueue(session: String, process: String, routeID: String, revision: UInt64, prompt: String,
+    public func enqueue(session: String, process: String, prompt: String,
         deadline: UInt64 = 3_600_000,
         remember: (RemoteWorkHost, String) throws -> Void) -> String? {
         // Atem takes a deadline from 1 s to 24 h.
@@ -689,9 +657,8 @@ public final class RemoteHostWork {
         let task: [String: Any] = ["task_id": taskID, "workflow_id": makeID(), "target": target,
             "expires_at": clock() + deadline, "prompt": prompt, "context": []]
         var saved = false
-        var failure = "Check the route, revision, prompt and connection."
-        let sent = request("work_enqueue", identity: taskID,
-            fields: ["route_id": routeID, "route_revision": revision, "task": task]) {
+        var failure = "Check the task and the connection."
+        let sent = request("work_enqueue", identity: taskID, fields: ["task": task]) {
             do { try remember(host, taskID); saved = true; return true }
             catch { failure = "Could not save the original task ID. " + error.localizedDescription; return false }
         }
@@ -797,7 +764,7 @@ public final class RemoteHostWork {
     }
 
     private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:], workspaceRetriesLeft: Int = 45,
-        onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)? = nil,
+        onRead: ((Result<[String: Any], RemoteHostReadError>) -> Void)? = nil,
         beforeSend: () -> Bool = { true }) -> Bool {
         guard let host, attachment != nil, !needsReconnect, pending.count < 32 else { return false }
         let id = makeID()

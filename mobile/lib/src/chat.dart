@@ -140,7 +140,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =
         conversation != null &&
-        (conversation.taskRoutes.isNotEmpty ||
+        (conversation.canSendTask ||
             conversation.taskNotice != null ||
             conversation.tasks.isNotEmpty);
     final taskMode = tasksOffered && controller.composingTask(widget.target);
@@ -618,7 +618,6 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 }
 
-/// Chat or Task for the composer, with a task's deadline and route.
 /// Chat | Tasks: a sliding pill, with the count of tasks still open.
 class _ModeSwitch extends StatelessWidget {
   const _ModeSwitch({
@@ -764,7 +763,7 @@ class _ModeSwitch extends StatelessWidget {
   }
 }
 
-/// A task's deadline and route, above the composer in Tasks.
+/// A task's deadline, above the composer in Tasks.
 class _TaskOptions extends StatelessWidget {
   const _TaskOptions({
     required this.controller,
@@ -777,8 +776,7 @@ class _TaskOptions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final routes = conversation.taskRoutes;
-    if (routes.isEmpty) {
+    if (!conversation.canSendTask) {
       final notice = conversation.taskNotice;
       return notice == null
           ? const SizedBox.shrink()
@@ -791,7 +789,6 @@ class _TaskOptions extends StatelessWidget {
               ),
             );
     }
-    final route = controller.taskRoute(target);
     final deadline = controller.taskDeadline(target);
     return Padding(
       padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
@@ -824,18 +821,6 @@ class _TaskOptions extends StatelessWidget {
               '${_hours(deadline)} deadline',
             ),
           ),
-          if (routes.length > 1 && route != null)
-            PopupMenuButton<TaskRoute>(
-              key: const ValueKey('task-route'),
-              tooltip: 'Task route',
-              position: PopupMenuPosition.under,
-              onSelected: (value) => controller.setTaskRoute(target, value),
-              itemBuilder: (_) => [
-                for (final item in routes)
-                  PopupMenuItem(value: item, child: Text(item.label)),
-              ],
-              child: _MenuChip(Icons.alt_route, route.label),
-            ),
         ],
       ),
     );

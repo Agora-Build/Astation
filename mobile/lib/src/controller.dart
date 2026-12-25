@@ -89,7 +89,6 @@ class WorkspaceController extends ChangeNotifier {
   // The composer sends a task instead of a chat message, with these choices.
   final Set<AgentTarget> _taskMode = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
-  final Map<AgentTarget, TaskRoute> _taskRoute = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
   String? _lastOnline;
@@ -1200,30 +1199,16 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The route chosen for [target]'s tasks, else the first the host offers.
-  TaskRoute? taskRoute(AgentTarget target) {
-    final routes = conversation(target)?.taskRoutes ?? const <TaskRoute>[];
-    final chosen = _taskRoute[target];
-    return chosen != null && routes.contains(chosen)
-        ? chosen
-        : routes.firstOrNull;
-  }
-
-  void setTaskRoute(AgentTarget target, TaskRoute route) {
-    if (!(conversation(target)?.taskRoutes.contains(route) ?? false)) return;
-    _taskRoute[target] = route;
-    notifyListeners();
-  }
-
   void _clearTaskChoices() {
     _taskMode.clear();
     _taskDeadline.clear();
-    _taskRoute.clear();
   }
 
-  // A task goes through the host's route, not the chat's control lease.
+  // A task needs no control lease, unlike the chat.
   bool canSendTask(AgentTarget target) =>
-      selected == target && canReview(target) && taskRoute(target) != null;
+      selected == target &&
+      canReview(target) &&
+      (conversation(target)?.canSendTask ?? false);
 
   /// Sends the draft as a task; answers its ID once the host has it.
   Future<String?> sendTask(AgentTarget target) async {
@@ -1259,16 +1244,10 @@ class WorkspaceController extends ChangeNotifier {
     String text,
     Duration deadline,
   ) async {
-    final route = taskRoute(target)!;
     final generation = _generation;
     final id = await _result(
-      () => gateway.sendTask(
-        snapshot!.context,
-        target,
-        text,
-        deadline: deadline,
-        route: route,
-      ),
+      () =>
+          gateway.sendTask(snapshot!.context, target, text, deadline: deadline),
     );
     return _generation == generation ? id : null;
   }

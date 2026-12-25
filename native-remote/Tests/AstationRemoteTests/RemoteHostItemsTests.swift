@@ -110,7 +110,7 @@ final class RemoteHostItemsTests: XCTestCase {
         for item in try answers(true) {
             let name = try XCTUnwrap(item["name"] as? String)
             let f = ItemsFixture()
-            var page: Result<ActivityPage, RemoteHostRouteError>?, status: Result<ItemInfo, RemoteHostRouteError>?
+            var page: Result<ActivityPage, RemoteHostReadError>?, status: Result<ItemInfo, RemoteHostReadError>?
             try f.ask(XCTUnwrap(item["request"] as? [String: Any]), page: { page = $0 }, item: { status = $0 })
             let (wire, event) = try answer(XCTUnwrap(item["result"]))
             XCTAssertTrue(itemResultAnswers(requestJson: try json(XCTUnwrap(item["request"])), resultJson: wire), name)
@@ -134,7 +134,7 @@ final class RemoteHostItemsTests: XCTestCase {
         for item in try answers(false) {
             let name = try XCTUnwrap(item["name"] as? String)
             let f = ItemsFixture()
-            var failure: RemoteHostRouteError?, answered = false
+            var failure: RemoteHostReadError?, answered = false
             try f.ask(XCTUnwrap(item["request"] as? [String: Any]), page: {
                 answered = true
                 if case .failure(let error) = $0 { failure = error }
@@ -164,7 +164,7 @@ final class RemoteHostItemsTests: XCTestCase {
 
         let f = ItemsFixture()
         f.nextID = "55555555-5555-4555-8555-555555555555"
-        var status: Result<ItemInfo, RemoteHostRouteError>?
+        var status: Result<ItemInfo, RemoteHostReadError>?
         f.items.cancel(id: task) { status = $0 }
         XCTAssertFalse(f.items.receive(try answer(result).event), "Its own id names the request, not the one the channel returns")
         result["re"] = "55555555-5555-4555-8555-555555555555"
@@ -174,7 +174,7 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(item.status, .cancelled)
         XCTAssertEqual(item.reason?.kind, .bySender)
 
-        var other: Result<ItemInfo, RemoteHostRouteError>?
+        var other: Result<ItemInfo, RemoteHostReadError>?
         f.items.cancel(id: "2c3d4e5f-6a7b-4c8d-a9e0-f1a2b3c4d5e6") { other = $0 }
         XCTAssertTrue(f.items.receive(try answer(result).event))
         XCTAssertEqual(other, .failure(.unavailable), "Another item's status doesn't answer it")
@@ -183,7 +183,7 @@ final class RemoteHostItemsTests: XCTestCase {
     @MainActor
     func testARefusalComesBackWithItsCode() {
         let f = ItemsFixture()
-        var page: Result<ActivityPage, RemoteHostRouteError>?, status: Result<ItemInfo, RemoteHostRouteError>?
+        var page: Result<ActivityPage, RemoteHostReadError>?, status: Result<ItemInfo, RemoteHostReadError>?
         f.items.list(project: nil, after: 99) { page = $0 }
         XCTAssertFalse(f.items.receive(refusal("stale_target", re: "22222222-2222-4222-8222-222222222222")), "Another request's refusal")
         XCTAssertFalse(f.items.receive(refusal("stale_target", re: nil)))
@@ -201,7 +201,7 @@ final class RemoteHostItemsTests: XCTestCase {
     @MainActor
     func testAnUnsentUnansweredOrCutOffRequestFailsOnce() throws {
         let f = ItemsFixture()
-        var outcomes: [Result<ItemInfo, RemoteHostRouteError>] = []
+        var outcomes: [Result<ItemInfo, RemoteHostReadError>] = []
         f.failSend = true
         f.items.done(taskID: task, requestID: decision) { outcomes.append($0) }
         XCTAssertEqual(outcomes, [.failure(.unavailable)])
@@ -216,7 +216,7 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(outcomes, [.failure(.unavailable), .failure(.timedOut)])
         XCTAssertFalse(f.items.receive(resumed.event), "A late answer is no longer this request's")
 
-        var page: Result<ActivityPage, RemoteHostRouteError>?
+        var page: Result<ActivityPage, RemoteHostReadError>?
         f.items.list(project: nil, after: 0) { page = $0 }
         f.nextID = "66666666-6666-4666-8666-666666666666"
         f.items.cancel(id: task) { outcomes.append($0) }
@@ -308,10 +308,10 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(stale.message, "Atem refused the request (stale_target).")
         XCTAssertEqual(RemoteHostItems.failure(.refused("busy")).code, "busy")
         XCTAssertEqual(RemoteHostItems.failure(.unavailable).message, "The request wasn’t sent. Try again.")
-        for error in [RemoteHostRouteError.disconnected, .timedOut] {
+        for error in [RemoteHostReadError.disconnected, .timedOut] {
             XCTAssertEqual(RemoteHostItems.failure(error).message, "The host didn’t answer. Try again.")
         }
-        for error in [RemoteHostRouteError.unavailable, .disconnected, .timedOut] {
+        for error in [RemoteHostReadError.unavailable, .disconnected, .timedOut] {
             XCTAssertEqual(RemoteHostItems.failure(error).code, "request_unavailable")
         }
     }

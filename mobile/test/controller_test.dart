@@ -749,45 +749,35 @@ void main() {
 
   group('tasks', () {
     const codex = PreviewGateway.codex;
-    const phone = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
-    const nightly = TaskRoute(id: 'nightly', revision: 3, label: 'Nightly');
 
-    test('a task goes by the chosen route and deadline', () async {
-      gateway.taskRoutes = const [phone, nightly];
+    test('a task goes by the chosen deadline', () async {
+      gateway.canSendTask = true;
       await controller.selectConversation(codex);
       gateway.emit();
       await pumpEventQueue();
-      expect(controller.taskRoute(codex), phone);
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
       controller.setComposingTask(codex, true);
       expect(controller.composingTask(codex), isTrue);
       controller.setTaskDeadline(codex, const Duration(minutes: 30));
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
       controller.setTaskDeadline(codex, const Duration(hours: 4));
-      controller.setTaskRoute(codex, nightly);
-      controller.setTaskRoute(
-        codex,
-        const TaskRoute(id: 'gone', revision: 1, label: 'Gone'),
-      );
-      expect(controller.taskRoute(codex), nightly);
       controller.saveDraft(codex, '  Run the release checks  ');
       expect(await controller.sendTask(codex), 'task-1');
       expect(gateway.sentTasks.single, (
         'Run the release checks',
         const Duration(hours: 4),
-        nightly,
       ));
       expect(controller.draft(codex), isEmpty);
       expect(gateway.commandCount, 0);
     });
 
-    test('a task needs a route, an open chat and words', () async {
+    test('a task needs a host that takes it, an open chat and words', () async {
       controller.saveDraft(codex, 'Do it');
       expect(await controller.sendTask(codex), isNull);
       await controller.selectConversation(codex);
       expect(controller.canSendTask(codex), isFalse);
       expect(await controller.sendTask(codex), isNull);
-      gateway.taskRoutes = const [phone];
+      gateway.canSendTask = true;
       gateway.emit();
       await pumpEventQueue();
       controller.saveDraft(codex, '   ');
@@ -843,7 +833,7 @@ void main() {
     });
 
     test('send again repeats an ended task\'s words and deadline', () async {
-      gateway.taskRoutes = const [phone];
+      gateway.canSendTask = true;
       gateway.tasks = const [
         AgentTask(
           id: 'done',
@@ -869,20 +859,19 @@ void main() {
       expect(await controller.sendTaskAgain(codex, reopened), isNull);
       expect(await controller.sendTaskAgain(codex, odd), 'task-2');
       expect(gateway.sentTasks, [
-        ('Run the checks', const Duration(hours: 4), phone),
-        ('Odd deadline', const Duration(hours: 1), phone),
+        ('Run the checks', const Duration(hours: 4)),
+        ('Odd deadline', const Duration(hours: 1)),
       ]);
       expect(controller.draft(codex), 'Keep this draft');
     });
 
     test('task choices go with the account', () async {
-      gateway.taskRoutes = const [phone, nightly];
+      gateway.canSendTask = true;
       await controller.selectConversation(codex);
       gateway.emit();
       await pumpEventQueue();
       controller.setComposingTask(codex, true);
       controller.setTaskDeadline(codex, const Duration(hours: 24));
-      controller.setTaskRoute(codex, nightly);
       // A new native context alone clears them.
       gateway.generation++;
       gateway.emit();
@@ -896,8 +885,6 @@ void main() {
       await controller.signIn();
       expect(controller.composingTask(codex), isFalse);
       expect(controller.taskDeadline(codex), const Duration(hours: 1));
-      await controller.selectConversation(codex);
-      expect(controller.taskRoute(codex), phone);
     });
   });
 }

@@ -71,12 +71,12 @@ final class RemoteHostWorkTests: XCTestCase {
     }
 
     @MainActor
-    func testDelegatedTaskRequiresControlValidRouteAndDurableIdentity() {
+    func testDelegatedTaskRequiresControlAPromptAndDurableIdentity() {
         let f = HostWorkFixture()
         let features: Set<String> = ["host.delegated", "host.work"]
         var remembered = 0
-        func enqueue(_ route: String = "phone") -> String? {
-            f.client.enqueue(session: session, routeID: route, revision: 1, prompt: "Hello") { _, _ in
+        func enqueue(_ prompt: String = "Hello") -> String? {
+            f.client.enqueue(session: session, prompt: prompt) { _, _ in
                 remembered += 1
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -98,7 +98,7 @@ final class RemoteHostWorkTests: XCTestCase {
         let f = HostWorkFixture()
         f.connect(features: ["host.work", "host.delegated"])
         func enqueue(_ deadline: UInt64) -> String? {
-            f.client.enqueue(session: session, routeID: "phone", revision: 1, prompt: "Long job",
+            f.client.enqueue(session: session, prompt: "Long job",
                 deadline: deadline) { _, _ in }
         }
         XCTAssertNil(enqueue(999))
@@ -113,8 +113,7 @@ final class RemoteHostWorkTests: XCTestCase {
     func testCancelWithdrawsAnUnstartedTaskAndKeepsAStartedOnesRefusal() throws {
         let f = HostWorkFixture()
         f.connect(features: ["host.work", "host.delegated"])
-        let waiting = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
-            prompt: "Not yet") { _, _ in })
+        let waiting = try XCTUnwrap(f.client.enqueue(session: session, prompt: "Not yet") { _, _ in })
         let receiptID = UUID().uuidString.lowercased()
         func progress(_ id: String, _ state: String) -> String {
             f.reply(["kind": "work", "work": ["task_id": id, "receipt_id": receiptID, "state": state, "detail": state]])
@@ -130,8 +129,7 @@ final class RemoteHostWorkTests: XCTestCase {
         XCTAssertFalse(f.client.isCancelling(waiting))
         XCTAssertEqual(f.client.work.first { $0.task_id == waiting }?.state, "cancelled")
 
-        let running = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
-            prompt: "Started") { _, _ in })
+        let running = try XCTUnwrap(f.client.enqueue(session: session, prompt: "Started") { _, _ in })
         XCTAssertTrue(f.client.cancel(taskID: running))
         let requestID = try XCTUnwrap(f.sent.last?["id"] as? String)
         let refusal: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "re": requestID, "code": "busy"]]
@@ -153,8 +151,7 @@ final class RemoteHostWorkTests: XCTestCase {
         f.connect(features: ["host.work"])
         XCTAssertFalse(f.client.interrupt(taskID: UUID().uuidString.lowercased()), "needs host.delegated")
         f.connect(features: ["host.work", "host.delegated"])
-        let task = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
-            prompt: "Long job") { _, _ in })
+        let task = try XCTUnwrap(f.client.enqueue(session: session, prompt: "Long job") { _, _ in })
         let receiptID = UUID().uuidString.lowercased()
         func progress(_ state: String, _ detail: String) -> String {
             f.reply(["kind": "work", "work": ["task_id": task, "receipt_id": receiptID, "state": state, "detail": detail]])
@@ -192,8 +189,7 @@ final class RemoteHostWorkTests: XCTestCase {
         let f = HostWorkFixture()
         let features: Set<String> = ["host.work", "host.delegated"]
         f.connect(features: features)
-        let id = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
-            prompt: "First task") { _, _ in })
+        let id = try XCTUnwrap(f.client.enqueue(session: session, prompt: "First task") { _, _ in })
         let receiptID = UUID().uuidString.lowercased()
         func progress(_ state: String, _ detail: String) -> String {
             f.reply(["kind": "work", "work": ["task_id": id, "receipt_id": receiptID,
@@ -224,7 +220,7 @@ final class RemoteHostWorkTests: XCTestCase {
         f.connect(features: features)
         var ids: [String] = []
         for prompt in ["First task", "Second task"] {
-            let id = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1, prompt: prompt) { host, id in
+            let id = try XCTUnwrap(f.client.enqueue(session: session, prompt: prompt) { host, id in
                 XCTAssertEqual(host, f.host)
                 XCTAssertEqual(f.sent.count, ids.count)
                 ids.append(id)
@@ -232,6 +228,7 @@ final class RemoteHostWorkTests: XCTestCase {
             let task = try XCTUnwrap(f.sent.last?["task"] as? [String: Any])
             let target = try XCTUnwrap(task["target"] as? [String: Any])
             XCTAssertEqual(task["task_id"] as? String, id)
+            XCTAssertEqual(Set(f.sent.last!.keys), ["v", "op", "id", "host", "task"])
             XCTAssertEqual(task["prompt"] as? String, prompt)
             XCTAssertEqual(target["session_id"] as? String, session.sessionId)
             XCTAssertEqual(target["process_gen"] as? String, session.processGen)
