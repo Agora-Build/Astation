@@ -107,6 +107,20 @@ final class RemoteControlPortalMirrorTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
+    func testAReadOnlyPortalClientCannotRevoke() async throws {
+        let http = ControlMirrorHTTP()
+        let config = try AccountOIDCConfiguration(issuer: "https://auth.example", clientID: "astation",
+            resource: "https://portal.example", requiredScope: "integrations:read")
+        let portal = try PortalIntegrationHTTP(configuration: config, portalOrigin: "https://portal.example",
+            ownerAccount: owner, http: http, accessToken: {
+                XCTFail("read-only mutation reached token acquisition"); return "unused"
+            })
+        do { _ = try await portal.mirrorRevoke(mirror(interrupt: false)); XCTFail("read-only client attempted mutation") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .configuration) }
+        let count = await http.count()
+        XCTAssertEqual(count, 0)
+    }
+
     func testMirrorNeverSettlesTheWrongStationIntegrationRoleStateOrInterruptChoice() async throws {
         for fields: [String: Any] in [["stationOrigin": "https://other.example"], ["id": "i-11234567890123456789012345"],
             ["role": "station_owner"], ["state": "ready"], ["pendingHostRevocation": true], ["interruptRunning": false], ["interruptRunning": NSNull()]] {

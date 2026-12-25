@@ -84,12 +84,6 @@ final class TestAtemCryptography: AtemIdentityCryptography {
         return try encryption.sharedSecretFromKeyAgreement(with: publicKey).withUnsafeBytes { Data($0) }
     }
 
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
-            info: info, encapsulatedKey: report.encappedKey)
-        return try recipient.open(report.ciphertext, authenticating: Data())
-    }
-
     func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data {
         do {
             var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
@@ -281,7 +275,7 @@ final class AtemE2EIdentityTests: XCTestCase {
             transcript: Data(repeating: 10, count: 32), expectedSigningKey: keys.signPub, keys: nil)
 
         let reloaded = identity(storage, crypto)
-        let pin = try XCTUnwrap(reloaded.credentialProjectPin(account: account, deviceId: deviceId))
+        let pin = try XCTUnwrap(reloaded.hostPins(account: account)[deviceId])
         XCTAssertEqual(pin.devicePub, replacementReveal.devicePub)
         XCTAssertEqual(pin.deviceSignPub, replacementReveal.deviceSignPub)
         XCTAssertEqual(pin.unlockAuthPub, replacementReveal.unlockAuthPub)
@@ -295,7 +289,7 @@ final class AtemE2EIdentityTests: XCTestCase {
             let keys = try prepare(id)
             _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
                 transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
-            let previousPin = try id.credentialProjectPin(account: account, deviceId: deviceId)
+            let previousPin = try id.hostPins(account: account)[deviceId]
             let before = storage.data
             let replacementReveal = AtemVerifyReveal(devicePub: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
                 deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
@@ -307,7 +301,7 @@ final class AtemE2EIdentityTests: XCTestCase {
                 transcript: Data(repeating: 10, count: 32), expectedSigningKey: keys.signPub, keys: nil))
             XCTAssertEqual(storage.data, before)
             let reloaded = identity(storage, crypto)
-            XCTAssertEqual(try reloaded.credentialProjectPin(account: account, deviceId: deviceId), previousPin)
+            XCTAssertEqual(try reloaded.hostPins(account: account)[deviceId], previousPin)
         }
     }
 

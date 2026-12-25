@@ -38,7 +38,7 @@ PRs #39-#43 are merged. Production deployment of `a174a41` passed in
 public health and both identity WebSocket paths passed, with two relay replicas
 and healthy Redis/Postgres stores. Native app installation is separate from
 relay/webapp deployment. See the user-facing [credentials guide](credentials.md)
-for current pairing, key-agent upgrade, project-picker and migration steps.
+for scopes, pairing and unlocking a host.
 
 Production uses two relay replicas with Postgres and Valkey. After PR #38
 deployed on 2026-10-10 as `28c6320` (Deploy Station run `38104654861`),
@@ -227,15 +227,8 @@ required work:
   Astation permission model and a separately agreed product scope. Check the
   current Atem implementation before treating the original feature list as
   missing work.
-- **Credential service:** the local Settings > Credentials editor now stores
-  named secrets in the protected Mac Keychain, with project/global scopes and
-  Touch ID for save/update/delete/copy. See [credentials](credentials.md).
-  Its project picker includes encrypted reports from updated, unlocked Atem
-  devices and saved scopes; manual Git-remote entry remains available.
-  Companion Atem reporting and original-case labels are merged in Atem PRs
-  #44 and #46; Astation PRs #40-#42 provide the editor, embedded Touch ID and
-  case-insensitive scope identity. Update both the CLI and its key agent.
-  The designed Atem get/list integration, signed manifests and scope grants
-  remain separate work; current Atem does not implement those commands. Local
-  credentials are not published to the relay. Keep values out of memory,
+- **Credential service:** built. Settings > Credentials keeps named values
+  end-to-end encrypted on the Station, each in one scope (Git repo, project,
+  host or Global), and a host reads them with `atem cred get`. Hosts are not
+  granted by hand. See [credentials](credentials.md). Keep values out of memory,
   skills and handoffs; the shared-notes vault is separate.

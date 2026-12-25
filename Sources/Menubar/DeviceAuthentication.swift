@@ -7,7 +7,6 @@ import Security
 enum DeviceAuthentication {
     static let protocolVersion = "2"
     static let maxSessionIdBytes = 128
-    static let maxRequestIdBytes = 128
     static let maxPairingCodeBytes = 32
     static let maxRelayConnectionIdBytes = 64
 
@@ -88,10 +87,6 @@ enum DeviceAuthentication {
 
     static func isValidSessionId(_ value: String) -> Bool {
         isBoundedText(value, maxBytes: maxSessionIdBytes)
-    }
-
-    static func isValidRequestId(_ value: String) -> Bool {
-        isBoundedText(value, maxBytes: maxRequestIdBytes)
     }
 
     static func isValidPairingCode(_ value: String) -> Bool {

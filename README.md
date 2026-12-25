@@ -218,10 +218,8 @@ tools cannot all be detected.
 | Message | Direction | Purpose |
 |---------|-----------|---------|
 | `statusUpdate` | Astation <-> Atem | Authentication challenge, proof, and connection status |
-| `heartbeat` / `pong` | Atem <-> Astation | Keep-alive |
 | `video_toggle` | Astation -> Atem | Video state |
 | `atem_instance_list` | Astation -> Atem | Broadcast connected peers |
-| `auth_request` / `auth_response` | Atem <-> Astation | Legacy browser/deep-link grant flow |
 
 ### Device Authentication
 
@@ -385,7 +383,6 @@ Sources/
     AstationHubManager.swift   # Business logic, Atem connections and sessions
     AstationMessage.swift      # Codable message types (encode/decode)
     AstationWebSocketServer.swift  # NIO WebSocket server
-    AuthGrantController.swift  # Auth request approval flow
     AstationAccountAuth.swift  # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift           # Agora RTC audio management
     HotkeyManager.swift        # Configurable global voice/video shortcuts
@@ -411,21 +408,20 @@ relay-server/
 
 Settings > Credentials manages named API keys and passwords for Atem hosts,
 end-to-end encrypted on the Station: this Mac encrypts and signs each change, and
-the hosts granted a Global or Git-project scope fetch its values with
-`atem cred get`. Saves, updates, copies, deletion and host access need Touch ID or
-the Mac password. The project picker combines encrypted suggestions from verified,
-unlocked Atem devices with existing scopes; another Git remote can always be
-entered manually. See the [credentials guide](docs/credentials.md) for setup,
-host access and what each missing step means.
+a host reads a value with `atem cred get`. Each credential is in one scope: a Git
+repo, a project, a host, or Global, and only the hosts of that scope get its
+value. No hosts are ticked per credential: a project's hosts and repos are set in
+Settings > Projects. Saves, copies, scope changes and deletion need Touch ID or the
+Mac password. See the [credentials guide](docs/credentials.md) for setup, scopes
+and what each missing step means.
 
 Atem can run on another machine. Pair with `atem pair`, compare the safety code
 on both machines, then click **Pair with Touch ID** on the Mac,
 or choose **Use Mac Password...** to authenticate in macOS's system dialog.
 Check `atem status` for verification; a connected session alone does not
-establish device trust. `atem cred unlock` requests key access
-from this Mac, and `atem cred projects` sends Git-project suggestions. Use a
-provisioned Astation build for protected storage; the ad hoc development app
-does not provide the required Keychain access. See
+establish device trust. `atem cred unlock` asks your managers to unlock the
+host. Use a provisioned Astation build for protected storage; the ad hoc
+development app does not provide the required Keychain access. See
 [personal-team local signing](docs/atem-device-verification.md#personal-team-local-signing).
 
 Settings > Devices and Security has four tabs:

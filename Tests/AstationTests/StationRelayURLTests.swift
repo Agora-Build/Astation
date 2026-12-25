@@ -66,12 +66,10 @@ final class StationRelayURLTests: XCTestCase {
         }
     }
 
-    func testHTTPRequestsAlsoNormalizeTheRelayBase() throws {
+    func testTheHubNormalizesTheRelayBase() {
         let hub = AstationHubManager(skipProjectLoad: true)
-        hub.overrideRelayUrl(" https://station-staging.agora.build/// \n")
+        hub._testRelayUrlOverride = " https://station-staging.agora.build/// \n"
         XCTAssertEqual(hub.stationRelayUrl, "https://station-staging.agora.build")
-        let request = try XCTUnwrap(hub.makeGrantRequest(sessionId: "test-session", otp: "12345678"))
-        XCTAssertEqual(request.url?.absoluteString, "https://station-staging.agora.build/api/sessions/test-session/grant")
     }
 
     func testChannelURLUsesTheStationOriginAndRefusesPlainRemoteWebSockets() throws {

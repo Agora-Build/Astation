@@ -59,7 +59,6 @@ Sources/
     AstationHubManager.swift       # Business logic, Atem connections and sessions
     AstationMessage.swift          # Codable message types (encode/decode)
     AstationWebSocketServer.swift  # NIO-based WebSocket server
-    AuthGrantController.swift      # Auth request approval flow
     AstationAccountAuth.swift      # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift               # Agora RTC audio management
     HotkeyManager.swift            # Global hotkeys (Ctrl+V, Ctrl+Shift+V)
@@ -72,8 +71,7 @@ core/
   tests/session_manager_test.cpp   # Core unit tests
 relay-server/
   src/main.rs                      # Rust relay and HTTP API server
-  src/routes.rs                    # Auth routes
-  src/session_store.rs             # In-memory session storage
+  src/relay.rs                     # Pairing rooms and the Atem-Astation WebSocket
 third_party/
   agora/                           # Vendored Agora SDKs (gitignored)
 ```
@@ -116,23 +114,20 @@ it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote -
 - `handleMessage(_:from:)` - dispatches incoming messages
 
 **AstationMessage** (`AstationMessage.swift`): Codable enum with manual encode/decode:
-- Uses `type`/`data`/`timestamp` top-level keys
+- Uses `type`/`data` top-level keys
 - Each case has its own nested CodingKeys enum (e.g., `StatusUpdateKeys`)
 - Pattern: add case to enum + `MessageType` + encode switch + decode switch + CodingKeys
 
 Message types:
-- `authRequest/Response` - authentication grant flow
 - `videoToggle` - media state
-- `heartbeat/pong` - keep-alive
 - `statusUpdate` - connection status
 - `atem_instance_list` - peer broadcast
-- `credentialProjectListRequest/Response` - Git-project suggestions from a host
 - `verify*`, `deviceVerified` - host verification
 - `custodyUnlockRequest/Grant/Denied` - credential custody
 - `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
 
-Retired commands (mark tasks, voice, Claude launch, user commands, `agentInput`, the agent list) are still
-decoded so the hub can refuse them with `unsupported_version` instead of dropping the link.
+On the local and relay links a message whose type isn't in the enum is ignored. `markTaskResult` is still
+decoded, and the hub refuses it with `unsupported_version`.
 
 **AstationWebSocketServer** (`AstationWebSocketServer.swift`):
 - NIO-based WebSocket server with HTTP upgrade handler
@@ -144,7 +139,7 @@ decoded so the hub can refuse them with `unsupported_version` instead of droppin
 
 - **Swift Package Manager**: WebSocketKit (Vapor), SwiftNIO
 - **C++ Core**: CMake build, links against Agora RTC SDK
-- **Rust Server**: Axum, Tokio, Serde (auth web fallback)
+- **Rust Server**: Axum, Tokio, Serde
 - **Agora SDKs**: RTC + RTM macOS frameworks (vendored in `third_party/`, gitignored)
 
 ## Offline / pre-downloaded SDK

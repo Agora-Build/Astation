@@ -95,7 +95,6 @@ protocol AtemIdentityCryptography {
     func sign(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data
 }
 
@@ -105,10 +104,6 @@ extension AtemIdentityCryptography {
     }
 
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data {
-        throw AtemIdentityError.invalidState
-    }
-
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         throw AtemIdentityError.invalidState
     }
 
@@ -184,12 +179,6 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: material.signingKey,
             authenticationContext: context)
         return try AtemE2ECrypto.normalizedP256Signature(key.signature(for: message).rawRepresentation)
-    }
-
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        var recipient = try HPKE.Recipient(privateKey: encryptionKey(material),
-            ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: report.encappedKey)
-        return try recipient.open(report.ciphertext, authenticating: Data())
     }
 
     /// A seal the AEAD refuses is `OpenFailed` (the core judges the object); a key-store failure is not.
@@ -680,29 +669,6 @@ final class AtemE2EIdentity {
     func hostPins(account: String) throws -> [String: AtemDevicePin] {
         lock.lock(); defer { lock.unlock() }
         return try read(create: false)?.devices.filter { $0.value.account == account } ?? [:]
-    }
-
-    func credentialProjectPin(account: String, deviceId: String) throws -> AtemDevicePin? {
-        lock.lock(); defer { lock.unlock() }
-        guard let pin = try read(create: false)?.devices[deviceId], pin.account == account else { return nil }
-        return pin
-    }
-
-    func openCredentialProjects(_ report: AtemProjectReportWire, account: String, deviceId: String, now: Date = Date()) throws -> AtemReportedProjects {
-        lock.lock(); defer { lock.unlock() }
-        guard let record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
-            throw AtemIdentityError.unverifiedDevice
-        }
-        let fields = try AtemCredentialProjects.checkedFields(report.sealed, account: account, deviceId: deviceId, pin: pin, now: now)
-        let plain = try crypto.openProjectReport(report.sealed, info: fields.info, material: record.material)
-        let keys = try AtemCredentialProjects.projects(plain)
-        let labelFields = try AtemCredentialProjects.checkedFields(report.labels.sealed, account: account, deviceId: deviceId,
-            pin: pin, now: now, domain: "atem-credential-project-labels")
-        guard labelFields.time == fields.time else { throw AtemIdentityError.invalidState }
-        let labelPlain = try crypto.openProjectReport(report.labels.sealed, info: labelFields.info, material: record.material)
-        guard plain.count + labelPlain.count <= AtemCredentialProjects.maximumBytes else { throw AtemIdentityError.invalidState }
-        let projects = try AtemCredentialProjects.labels(labelPlain, projects: keys)
-        return AtemReportedProjects(account: account, deviceId: deviceId, pin: pin, time: fields.time, projects: projects)
     }
 
     /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody

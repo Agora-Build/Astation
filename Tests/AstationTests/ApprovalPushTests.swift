@@ -89,7 +89,7 @@ final class ApprovalPushTests: XCTestCase {
     }
 
     func testPushFramesAndMalformedPushFramesNeverLogSummariesOrAddresses() throws {
-        for type in ["push_approval", "push_resolved", "relayPushRegister"] {
+        for type in ["relayPushRegister", "atem-push-hint", "atem-seen"] {
             let message: [String: Any] = ["type": type, "summary": "private-tool-summary", "token": "private-device-address",
                                         "data": ["op": "private-tool-summary"]]
             let envelope: [String: Any] = ["atem_id": "host", "payload": message]
@@ -99,14 +99,6 @@ final class ApprovalPushTests: XCTestCase {
                 let sanitized = NetworkDebugLogger.sanitizedPayload(input)
                 XCTAssertFalse(sanitized.contains("private-tool-summary"))
                 XCTAssertFalse(sanitized.contains("private-device-address"))
-            }
-        }
-        for operation in ["push_approval", "push_resolved"] {
-            let wire = "{\"type\":\"relay\",\"data\":{\"v\":1,\"op\":\"\(operation)\",\"summary\":\"private-tool-summary\"}}"
-            for input in [wire, String(wire.dropLast()), "{\"payload\":\(wire)}"] {
-                let sanitized = NetworkDebugLogger.sanitizedPayload(input)
-                XCTAssertFalse(sanitized.contains("private-tool-summary"))
-                XCTAssertTrue(sanitized.contains("redacted"))
             }
         }
     }

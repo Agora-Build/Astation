@@ -515,8 +515,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
         pairingWindowController.showWindow()
     }
 
-    @MainActor func showPairing(code: String) { pairingWindowController.showWindow(code: code) }
-
     @objc private func copyWebSocketURL() {
         guard let port = webSocketServer.listeningPort else { return }
         let url = "ws://127.0.0.1:\(port)/ws"

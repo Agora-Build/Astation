@@ -1425,7 +1425,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     }
 
     private func pin(_ hostID: String, harness h: RecoveryCoordinatorHarness) throws -> AtemDevicePin? {
-        try h.identity.credentialProjectPin(account: "account-a", deviceId: hostID)
+        try h.identity.hostPins(account: "account-a")[hostID]
     }
 
     private func pairAndPin(_ hosts: [String], harness h: RecoveryCoordinatorHarness,

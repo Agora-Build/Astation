@@ -43,8 +43,6 @@ class AstationHubManager: ObservableObject {
     @MainActor private var hostWorkClients: [String: RemoteHostWork] = [:]
     @MainActor private var hostWorkAccounts: [String: String] = [:]
     private let hostWorkJournal = AtemHostWorkJournal()
-    @Published private(set) var credentialProjectSuggestions: [String] = []
-    private var credentialProjectReports: [String: AtemReportedProjects] = [:]
     /// User-pinned active client ID. Overrides focus-based routing when set.
     @Published var pinnedClientId: String?
     @Published private(set) var remoteInputStatusMessage: String?
@@ -304,7 +302,6 @@ class AstationHubManager: ObservableObject {
             storage: AccountKeychainStorage(service: "build.agora.astation.portal-account-v1." + settings.storageContext))
     }
     let rtcManager = RTCManager()
-    let authGrantController = AuthGrantController()
     let deviceSessionStore: SessionStore
     lazy var sessionLinkManager = SessionLinkManager(hubManager: self)
     @Published var projectLoadError: String?
@@ -2037,18 +2034,12 @@ class AstationHubManager: ObservableObject {
         }
     }
     
-    func getConnectedClientCount() -> Int {
-        return connectedClients.count
-    }
-    
     // MARK: - System Status
     
     func getSystemStatus() -> SystemStatus {
         let uptime = Date().timeIntervalSince(hubStartTime)
         
         return SystemStatus(
-            connectedClients: getConnectedClientCount(),
-            claudeRunning: false,
             uptimeSeconds: UInt64(uptime),
             projects: projects.count
         )
@@ -2062,9 +2053,7 @@ class AstationHubManager: ObservableObject {
         relayConnectionId: String? = nil
     ) -> AstationMessage? {
         switch message {
-        case .userCommand, .commandResponse, .claudeLaunchRequest, .claudeLaunchResponse,
-             .agentInput, .voiceCommand, .voiceToggle, .voiceRequest, .voiceResponse, .agentListRequest,
-             .markTaskNotify, .markTaskAssignment, .markTaskResult:
+        case .markTaskResult:
             var error = AtemSessionMessage(op: "error")
             error.code = "unsupported_version"
             return .session(error)
@@ -2080,37 +2069,8 @@ class AstationHubManager: ObservableObject {
             )
             return nil
 
-        case .authRequest(let sessionId, let hostname, let otp, let timestamp):
-            Log.info(" Auth request from \(clientId): session=\(sessionId), host=\(hostname)")
-            let request = AuthRequest(sessionId: sessionId, hostname: hostname, otp: otp, timestamp: timestamp)
-            DispatchQueue.main.async {
-                let session = self.authGrantController.handleAuthRequest(request)
-                self.handleAuthResult(session)
-            }
-            return nil  // Response sent asynchronously via notification
-
-        case .agentListResponse:
-            // r6.2's authenticated session registry is the only agent list.
-            return nil
-
         case .session, .terminal, .agentChat:
             // Agent traffic is accepted exclusively through the authenticated r9 channel.
-            return nil
-
-        case .credentialProjectListResponse(let report):
-            guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
-            DispatchQueue.main.async {
-                do {
-                    let value = try self.atemE2EIdentity.openCredentialProjects(report, account: context.account, deviceId: context.route.deviceId)
-                    guard self.e2eDataAccount == value.account else { return }
-                    let key = value.account + "\0" + value.deviceId
-                    if let old = self.credentialProjectReports[key], old.pin == value.pin, old.time > value.time { return }
-                    self.credentialProjectReports[key] = value
-                    self.refreshCredentialProjectSuggestions()
-                } catch {
-                    Log.warn("[AstationHub] Rejected credential project report")
-                }
-            }
             return nil
 
         case .verifyCommit(let commit):
@@ -2162,120 +2122,6 @@ class AstationHubManager: ObservableObject {
         }
     }
     
-    // MARK: - Auth Grant Flow
-
-    func handleAuthResult(_ session: AuthSession) {
-        guard let granted = session.granted else {
-            Log.info("[AstationHub] Auth session \(session.request.sessionId) still pending")
-            return
-        }
-
-        if granted {
-            Log.info(" Auth granted for \(session.request.hostname), token: \(session.sessionToken?.prefix(8) ?? "nil")...")
-
-            // Notify the relay server so atem login polling receives "granted".
-            postGrantToRelayServer(sessionId: session.request.sessionId, otp: session.request.otp)
-
-            let response = AstationMessage.authResponse(
-                sessionId: session.request.sessionId,
-                success: true,
-                token: session.sessionToken,
-                timestamp: Date()
-            )
-            broadcastAuthResponse(response, sessionId: session.request.sessionId)
-        } else {
-            Log.error(" Auth denied for \(session.request.hostname)")
-
-            // Notify the relay server so atem login polling receives "denied".
-            postDenyToRelayServer(sessionId: session.request.sessionId)
-
-            let response = AstationMessage.authResponse(
-                sessionId: session.request.sessionId,
-                success: false,
-                token: nil,
-                timestamp: Date()
-            )
-            broadcastAuthResponse(response, sessionId: session.request.sessionId)
-        }
-    }
-
-    /// POST /api/sessions/{id}/grant to the relay server so the polling atem login
-    /// receives the granted status and session token.
-    func postGrantToRelayServer(sessionId: String, otp: String) {
-        guard let request = makeGrantRequest(sessionId: sessionId, otp: otp) else {
-            return
-        }
-
-        NetworkDebugLogger.logRequest(request, label: "RelayGrant")
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            if let error = error {
-                NetworkDebugLogger.logError(error, label: "RelayGrant")
-                Log.error("[AstationHub] Grant POST failed: \(error)")
-                return
-            }
-            NetworkDebugLogger.logResponse(response, data: data, label: "RelayGrant")
-            if let http = response as? HTTPURLResponse {
-                Log.info("[AstationHub] Grant POST status: \(http.statusCode)")
-            }
-        }.resume()
-    }
-
-    /// POST /api/sessions/{id}/deny to the relay server so the polling atem login
-    /// receives the denied status.
-    func postDenyToRelayServer(sessionId: String) {
-        guard let request = makeDenyRequest(sessionId: sessionId) else {
-            return
-        }
-
-        NetworkDebugLogger.logRequest(request, label: "RelayDeny")
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            if let error = error {
-                NetworkDebugLogger.logError(error, label: "RelayDeny")
-                Log.error("[AstationHub] Deny POST failed: \(error)")
-                return
-            }
-            NetworkDebugLogger.logResponse(response, data: data, label: "RelayDeny")
-            if let http = response as? HTTPURLResponse {
-                Log.info("[AstationHub] Deny POST status: \(http.statusCode)")
-            }
-        }.resume()
-    }
-
-    func makeGrantRequest(sessionId: String, otp: String) -> URLRequest? {
-        let urlString = "\(stationRelayUrl)/api/sessions/\(sessionId)/grant"
-        guard let url = URL(string: urlString) else {
-            Log.error("[AstationHub] Invalid grant URL: \(urlString)")
-            return nil
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["otp": otp])
-        return request
-    }
-
-    func makeDenyRequest(sessionId: String) -> URLRequest? {
-        let urlString = "\(stationRelayUrl)/api/sessions/\(sessionId)/deny"
-        guard let url = URL(string: urlString) else {
-            Log.error("[AstationHub] Invalid deny URL: \(urlString)")
-            return nil
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        return request
-    }
-
-    private func broadcastAuthResponse(_ message: AstationMessage, sessionId: String) {
-        // Post a notification so the WebSocket server can deliver the response
-        // to the appropriate client(s).
-        NotificationCenter.default.post(
-            name: .authResponseReady,
-            object: nil,
-            userInfo: ["message": message, "sessionId": sessionId]
-        )
-    }
-
     // MARK: - Video Toggle (driven by global hotkeys)
 
     /// Toggle video (screen share) and broadcast state to all connected Atems.
@@ -2475,31 +2321,6 @@ class AstationHubManager: ObservableObject {
 
     var supportedAtemClients: [ConnectedClient] {
         connectedClients.filter { $0.clientType == "Atem" && sessionStatusByClientId[$0.id]?.unsupportedVersion != true }
-    }
-
-    private func refreshCredentialProjectSuggestions() {
-        let account = e2eDataAccount
-        credentialProjectReports = credentialProjectReports.filter { _, report in
-            report.account == account && (try? atemE2EIdentity.credentialProjectPin(account: account, deviceId: report.deviceId)) == report.pin
-        }
-        let reports = credentialProjectReports.values.sorted {
-            if $0.time != $1.time { return $0.time > $1.time }
-            return $0.deviceId < $1.deviceId
-        }
-        let projects = CredentialProject.projectLabels(reports.flatMap(\.projects))
-        if projects != credentialProjectSuggestions { credentialProjectSuggestions = projects }
-    }
-
-    func requestCredentialProjects() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        refreshCredentialProjectSuggestions()
-        for client in connectedClients {
-            let connection = identityRelayAuthentication.connectionId(for: client.id)
-            guard let route = verificationRoute(clientId: client.id, relayConnectionId: connection),
-                  (try? atemE2EIdentity.isVerified(account: e2eDataAccount, deviceId: route.deviceId)) == true else { continue }
-            sendMessage(.credentialProjectListRequest, to: route.clientId,
-                expectedRelayConnectionId: client.id.hasPrefix("relay-") ? route.connectionId : nil)
-        }
     }
 
     /// Explicitly pin a client as the active routing target.
@@ -4706,8 +4527,6 @@ struct TokenResponse {
 }
 
 struct SystemStatus {
-    let connectedClients: Int
-    let claudeRunning: Bool
     let uptimeSeconds: UInt64
     let projects: Int
 }
@@ -4715,7 +4534,6 @@ struct SystemStatus {
 // MARK: - Notification Names
 
 extension Notification.Name {
-    static let authResponseReady = Notification.Name("authResponseReady")
     /// Posted with the account's recovery coordinator once a new device-list head is durable.
     static let membershipCommitted = Notification.Name("AstationMembershipCommitted")
 }

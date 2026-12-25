@@ -47,7 +47,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
     var statusBarController: StatusBarController!
     var webSocketServer: AstationWebSocketServer!
     var hubManager: AstationHubManager!
-    private var authGrantController: AuthGrantController?
     private var hotkeyManager: HotkeyManager?
     private var androidDeviceManager: AndroidDeviceManager?
     private var audioRecordingManager: AudioRecordingManager?
@@ -85,20 +84,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager.projectsDidLoad = { [weak certificates] in certificates?.run() }
         certificates.start()
         certificateSync = certificates
-
-        // Initialize auth grant controller for deep-link auth flow
-        authGrantController = AuthGrantController()
-
-        // Register for Apple Events (URL scheme handling for astation:// deep links)
-        // NOTE: When packaging as a .app bundle, also register the URL scheme in Info.plist:
-        //   CFBundleURLTypes -> CFBundleURLSchemes -> ["astation"]
-        // The Apple Event handler approach works for development without Info.plist.
-        NSAppleEventManager.shared().setEventHandler(
-            self,
-            andSelector: #selector(handleURLEvent(_:withReply:)),
-            forEventClass: AEEventClass(kInternetEventClass),
-            andEventID: AEEventID(kAEGetURL)
-        )
 
         // Initialize WebSocket server
         webSocketServer = AstationWebSocketServer(
@@ -375,79 +360,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         approvalNotifications?.received(userInfo: userInfo)
-    }
-
-    // MARK: - Deep Link Handling (astation:// URL scheme)
-
-    @objc func handleURLEvent(_ event: NSAppleEventDescriptor, withReply replyEvent: NSAppleEventDescriptor) {
-        guard let urlString = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
-              let url = URL(string: urlString) else {
-            Log.error(" Invalid URL event received")
-            return
-        }
-
-        Log.info(" Received URL: \(urlString)")
-        handleDeepLink(url)
-    }
-
-    private func handleDeepLink(_ url: URL) {
-        guard url.scheme == "astation" else { return }
-
-        switch url.host {
-        case "auth":
-            handleAuthDeepLink(url)
-        case "pair":
-            handlePairDeepLink(url)
-        default:
-            Log.warn(" Unknown deep link path: \(url.host ?? "nil")")
-        }
-    }
-
-    private func handleAuthDeepLink(_ url: URL) {
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let params = components?.queryItems?.reduce(into: [String: String]()) { dict, item in
-            dict[item.name] = item.value
-        } ?? [:]
-
-        guard let sessionId = params["id"],
-              let hostname = params["tag"] else {
-            Log.error(" Auth deep link missing required parameters (id, tag)")
-            return
-        }
-
-        let otp = params["otp"] ?? "N/A"
-
-        let request = AuthRequest(
-            sessionId: sessionId,
-            hostname: hostname,
-            otp: otp,
-            timestamp: Date()
-        )
-
-        // Show the grant dialog on the main thread (modal NSAlert)
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self,
-                  let authController = self.authGrantController else { return }
-
-            let session = authController.handleAuthRequest(request)
-
-            // Notify hub manager of the auth result
-            self.hubManager?.handleAuthResult(session)
-        }
-    }
-
-    private func handlePairDeepLink(_ url: URL) {
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let params = components?.queryItems?.reduce(into: [String: String]()) { dict, item in
-            dict[item.name] = item.value
-        } ?? [:]
-
-        guard let code = params["code"], !code.isEmpty else {
-            Log.error(" Pair deep link missing required 'code' parameter")
-            return
-        }
-
-        MainActor.assumeIsolated { statusBarController?.showPairing(code: code) }
     }
 }
 
