@@ -784,6 +784,12 @@ void main() {
       controller.saveDraft(codex, '   ');
       expect(await controller.sendTask(codex), isNull);
       expect(controller.error, 'Describe the task first.');
+      controller.saveDraft(codex, 'a' * (17 * 1024 + 1));
+      expect(await controller.sendTask(codex), isNull);
+      expect(
+        controller.error,
+        'This task is too large. Shorten it and try again.',
+      );
       expect(gateway.sentTasks, isEmpty);
     });
 

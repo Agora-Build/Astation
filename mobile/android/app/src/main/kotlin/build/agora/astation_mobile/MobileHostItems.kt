@@ -87,10 +87,11 @@ internal class MobileHostItems(
 
     /** Sends `words` as a task to the session `target` names, to start within `deadline` ms. Its ID, once the host took it. */
     suspend fun send(target: JSONObject, words: String, deadline: Long): String {
+        if (words.toByteArray().size > LONGEST_TASK) throw HostWorkRefused(TOO_LARGE)
         val id = makeId()
         val at = now()
         exchange(Request.Enqueue(JSONObject().put("task_id", id).put("workflow_id", makeId()).put("target", target)
-            .put("expires_at", at + deadline).put("prompt", words).put("context", JSONArray())))
+            .put("expires_at", at + minOf(deadline, LONGEST_DEADLINE)).put("prompt", words).put("context", JSONArray())))
         tasks.sent(id, target.getString("session_id"), words, at)
         ask(id)
         changed()
@@ -200,10 +201,17 @@ internal class MobileHostItems(
     }
 
     companion object {
+        /** Atem's limit on a task's text, in bytes. */
+        const val LONGEST_TASK = 17 * 1024
+        /** Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one. */
+        private const val LONGEST_DEADLINE = 86_340_000L
+        private const val TOO_LARGE = "too_large"
+
         /** Why a read or a decision didn't go through, as the gateway's code and text. A refusal keeps the host's code. */
         fun failure(error: Throwable): Pair<String, String> {
             val reason = (error as? HostWorkRefused)?.reason
             return when {
+                reason == TOO_LARGE -> TOO_LARGE to "This task is too large. Shorten it and try again."
                 reason == "disconnected" || error is TimeoutCancellationException ->
                     "request_unavailable" to "The host didn’t answer. Try again."
                 reason != null && reason != "changed" -> reason to "Atem refused the request ($reason)."

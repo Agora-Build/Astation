@@ -26,6 +26,11 @@ public final class RemoteAgentTasks {
 
     public func lists(_ id: String) -> Bool { entries[id] != nil }
 
+    /// The tasks sent from here that aren't over.
+    public var unfinished: [String] {
+        words.keys.filter { id in entries[id].map { !itemFinished(kind: .task, status: $0.status) } ?? false }.sorted()
+    }
+
     /// A task this phone just gave an agent. Its host's entry replaces this one.
     public func sent(_ entry: ActivityEntry, words: String) {
         self.words[entry.id] = words

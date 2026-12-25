@@ -72,6 +72,7 @@ final class RemoteAgentTasksTests: XCTestCase {
         let tasks = tasks()
         tasks.sent(entry("mine", seq: 0, from: "member:phone-1", status: .sent, n: 0), words: "Count the files")
         tasks.take(entry("theirs", from: "member:phone-2", created: 50))
+        XCTAssertEqual(tasks.unfinished, ["mine"])
         var rows = tasks.presentation(session: "ses-1", device: "phone-1")
         XCTAssertEqual(rows.map { $0["prompt"] as? String }, ["Count the files", nil])
         XCTAssertEqual(rows.map { $0["mine"] as? Bool }, [true, nil])
@@ -81,6 +82,7 @@ final class RemoteAgentTasksTests: XCTestCase {
         rows = tasks.presentation(session: "ses-1", device: "phone-1")
         XCTAssertEqual(rows[0]["status"] as? String, "completed")
         XCTAssertEqual(rows[0]["prompt"] as? String, "Count the files", "the host's entry has no text")
+        XCTAssertEqual(tasks.unfinished, [])
         XCTAssertTrue(tasks.hide("mine"))
         XCTAssertFalse(String(describing: defaults.persistentDomain(forName: suite)).contains("Count"))
     }

@@ -326,7 +326,8 @@ final class PhoneAgentWorkspace {
     client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
     guard isCurrent else { return }
     refreshProfiles()
-    if readsTasks { items?.readAll() }
+    // A hint may have come while no channel was open.
+    if readsTasks { items?.readAll() } else { tasks.unfinished.forEach(queryTask) }
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }

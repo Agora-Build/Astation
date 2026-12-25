@@ -1215,7 +1215,8 @@ class WorkspaceController extends ChangeNotifier {
   Future<String?> sendTask(AgentTarget target) async {
     if (!canSendTask(target)) return null;
     final text = draft(target).trim();
-    if (text.isEmpty || utf8.encode(text).length > 32768) {
+    // Atem's limit on a task's text, about half a prompt's.
+    if (text.isEmpty || utf8.encode(text).length > 17 * 1024) {
       error = text.isEmpty
           ? 'Describe the task first.'
           : 'This task is too large. Shorten it and try again.';

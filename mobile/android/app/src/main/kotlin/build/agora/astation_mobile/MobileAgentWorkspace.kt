@@ -239,7 +239,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     suspend fun sendTask(input: Map<*, *>, text: String, deadline: Long): String {
         val row = checkTarget(input)
         require(chat?.session == row.sessionId && chat?.process == row.processGen && canSendTask && text.isNotBlank() &&
-            text.toByteArray().size <= 32_768 && deadline in 1_000L..86_400_000L)
+            deadline in 1_000L..86_400_000L)
         val info = requireNotNull(welcome)
         val target = JSONObject().put("account_id", info.accountId).put("atem_device_id", info.atemDeviceId)
             .put("host_trust_gen", info.hostTrustGen.toLong()).put("session_id", row.sessionId).put("process_gen", row.processGen)

@@ -380,6 +380,19 @@ class MobileHostItemsTest {
         }
     }
 
+    @Test fun aTaskStaysWithinAtemsLimits() = runBlocking {
+        val items = items(makeId = { task })
+        val failure = runCatching { items.send(target, "a".repeat(MobileHostItems.LONGEST_TASK + 1), 3_600_000) }.exceptionOrNull()
+        assertEquals("too_large" to "This task is too large. Shorten it and try again.", MobileHostItems.failure(requireNotNull(failure)))
+        assertTrue(sealed.isEmpty())
+        val sent = async { items.send(target, "a".repeat(MobileHostItems.LONGEST_TASK), 86_400_000) }
+        yield()
+        assertEquals("a minute less than 24 h", created + 86_340_000,
+            sealed.single().getJSONObject("data").getJSONObject("task").getLong("expires_at"))
+        assertTrue(items.receive(accepted))
+        assertEquals(task, sent.await())
+    }
+
     @Test fun aDeviceThatCantReadTheListAsksAboutItsOwnTasks() = runBlocking {
         val tasks = tasks()
         val items = items(tasks, lists = false, makeId = { task })
