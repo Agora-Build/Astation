@@ -133,22 +133,8 @@ enum AtemCredentialServiceError: LocalizedError, Equatable {
     }
 }
 
-/// What the Credentials panel needs; the hub's service, or a test double.
 @MainActor
-protocol AtemCredentialBackend: AnyObject {
-    /// The Station's host name, for "where values live".
-    var stationName: String { get }
-    func overview() async throws -> RemoteCredentialOverview
-    /// Adds or updates the named value `name` in `scope` (Global or a repo).
-    func save(scope: CredScope, name: String, value: String) async throws
-    /// Deletes `name`; a repo's scope goes with its last credential.
-    func delete(scope: CredScope, name: String) async throws
-    func grantAccess() async throws -> Int
-    func value(scope: CredScope, name: String) async throws -> String
-}
-
-@MainActor
-final class AtemCredentialService: AtemCredentialBackend {
+final class AtemCredentialService {
     struct Context: Equatable {
         let account: String
         let genesis: String
@@ -175,12 +161,10 @@ final class AtemCredentialService: AtemCredentialBackend {
         self.authenticate = authenticate
     }
 
-    var stationName: String {
-        guard let context = try? context().0 else { return "the Station" }
-        return URLComponents(string: context.relayURL)?.host ?? "the Station"
-    }
+    /// The shared client for the account and Station signed in to now.
+    func custodian() throws -> RemoteCredentialCustodian { try client().1 }
 
-    private func custodian() throws -> (Context, RemoteCredentialCustodian) {
+    private func client() throws -> (Context, RemoteCredentialCustodian) {
         let (context, _) = try self.context()
         if let cached, cached.context == context { return (context, cached.custodian) }
         guard let publicKey = try? identity.remotePublicKeys(create: false).signing else { throw AtemCredentialServiceError.notManager }
@@ -190,7 +174,7 @@ final class AtemCredentialService: AtemCredentialBackend {
             storage: AtemCredentialKeychainItem(service: Self.keystoreService, account: context.account + "/" + context.genesis),
             membership: { @MainActor [weak self] in
                 guard let self, let current = try? self.context(), current.0 == context else {
-                    throw AtemCredentialServiceError.unavailable("The account or Station changed. Refresh Credentials.")
+                    throw AtemCredentialServiceError.unavailable("The account or Station changed. Try again.")
                 }
                 do { return try await current.1.credentialLog() }
                 catch RemoteRecoveryError.requiresReview { throw AtemCredentialServiceError.notManager }
@@ -202,78 +186,22 @@ final class AtemCredentialService: AtemCredentialBackend {
         return (context, custodian)
     }
 
-    func overview() async throws -> RemoteCredentialOverview {
-        let (context, custodian) = try custodian()
-        let overview = try await custodian.overview()
-        // A host verified by this Mac whose certificate the Station lacks (or holds an older one of).
-        let held = (try? AtemHostCeremonyStore(account: context.account).certificates(genesis: context.genesis)) ?? [:]
-        var uploaded = false
-        for host in overview.hosts where host.state.devicePub == nil {
+    /// Gives the Station the certificates this Mac keeps, as the Credentials and Connections pages ask when they
+    /// appear. A page says itself why the credentials can't be read.
+    func offerCertificates() async {
+        guard let (context, custodian) = try? client(),
+              let held = try? AtemHostCeremonyStore(account: context.account).certificates(genesis: context.genesis) else { return }
+        try? await Self.offer(held, to: custodian)
+    }
+
+    /// Uploads the certificate of each host verified by this Mac that the Station lacks (or holds an older one of).
+    static func offer(_ held: [String: RemoteCredentialCertificate], to custodian: RemoteCredentialCustodian) async throws {
+        guard !held.isEmpty else { return }
+        for host in try await custodian.overview().hosts where host.state.devicePub == nil {
             guard host.state != .removed, let certificate = held[host.id] else { continue }
-            do {
-                try await custodian.uploadCertificate(device: host.id, certificate: certificate)
-                uploaded = true
-            } catch {
-                Log.warn("[Credentials] The Station refused a host certificate: \(error.localizedDescription)")
-            }
+            do { try await custodian.uploadCertificate(device: host.id, certificate: certificate) }
+            catch { Log.warn("[Credentials] The Station refused a host certificate: \(error.localizedDescription)") }
         }
-        return uploaded ? try await custodian.overview() : overview
-    }
-
-    func save(scope: CredScope, name: String, value: String) async throws {
-        let custodian = try custodian().1
-        try await custodian.apply(Self.saving(scope: scope, name: name, value: value, list: custodian.names()))
-    }
-
-    func delete(scope: CredScope, name: String) async throws {
-        let custodian = try custodian().1
-        try await custodian.apply(Self.deleting(scope: scope, name: name, list: custodian.names()))
-    }
-
-    /// A named value's row with the list of names that describes it, in one commit. A name the scope
-    /// holds in another ASCII case is that credential: its value is updated under its stored spelling.
-    static func saving(scope: CredScope, name: String, value: String, list: CredNamesList) throws -> [RemoteCredentialChange] {
-        func stored(_ other: String) -> String? {
-            list.entries.first { $0.reference.lowercased() == other.lowercased() && $0.scopes.contains(scope) }?.reference
-        }
-        let held = stored(name)
-        let reference = held ?? name
-        // What a host's `credentials` launch mode refuses is refused before it is written.
-        if reference == "ANTHROPIC_BASE_URL", !credBaseUrlValid(value: value) { throw RemoteCredentialError.invalidURL }
-        let keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-        if keys.contains(reference) {
-            guard credKeyValid(value: value) else {
-                throw RemoteCredentialError.refused("\(reference) must be 1 to 4,096 bytes of visible ASCII.")
-            }
-            if let other = keys.first(where: { $0 != reference && stored($0) != nil }) {
-                throw RemoteCredentialError.refused("This scope already holds \(other). Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
-            }
-        }
-        let put = RemoteCredentialChange.put(scope: scope, reference: reference, content: .value(value: value, sessions: []))
-        if held != nil { return [put] }
-        var list = list
-        list.entries.append(CredListEntry(reference: reference, service: nil, description: "", scopes: [scope]))
-        return [put, .names(list)]
-    }
-
-    static func deleting(scope: CredScope, name: String, list: CredNamesList) -> [RemoteCredentialChange] {
-        func named(_ reference: String) -> Bool { reference.lowercased() == name.lowercased() }
-        var list = list
-        list.entries.removeAll { named($0.reference) && $0.scopes == [scope] }
-        if !list.entries.contains(where: { named($0.reference) }) { list.defaults.removeAll { named($0.reference) } }
-        let last = scope.kind == .repo && !list.entries.contains { $0.scopes.contains(scope) }
-        return [last ? .deleteScope(scope) : .delete(scope: scope, reference: name), .names(list)]
-    }
-
-    func grantAccess() async throws -> Int {
-        try await custodian().1.grant()
-    }
-
-    func value(scope: CredScope, name: String) async throws -> String {
-        guard case .value(let value, _) = try await custodian().1.content(scope: scope, reference: name) else {
-            throw RemoteCredentialError.notFound
-        }
-        return value
     }
 
     /// Keeps a newly verified host's certificate and offers it to the Station.
@@ -282,11 +210,11 @@ final class AtemCredentialService: AtemCredentialBackend {
         catch { Log.warn("[Credentials] Could not keep a host certificate: \(error.localizedDescription)") }
         Task { @MainActor in
             do {
-                let (context, custodian) = try self.custodian()
+                let (context, custodian) = try self.client()
                 guard context.account == account, context.genesis == genesis else { return }
                 try await custodian.uploadCertificate(device: host, certificate: certificate)
             } catch {
-                Log.info("[Credentials] A host certificate waits for the next Credentials refresh: \(error.localizedDescription)")
+                Log.info("[Credentials] A host certificate waits for Credentials or Connections to open: \(error.localizedDescription)")
             }
         }
     }

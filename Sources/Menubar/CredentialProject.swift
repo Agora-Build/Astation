@@ -2,15 +2,12 @@ import Foundation
 import Security
 
 enum LocalCredentialError: LocalizedError {
-    case invalidProject, corrupt, denied, busy, accountChanged, keychain(OSStatus)
+    case invalidProject, corrupt, keychain(OSStatus)
 
     var errorDescription: String? {
         switch self {
         case .invalidProject: return "Enter a Git remote or a project key such as github.com/owner/repo."
         case .corrupt: return "The credential store is unreadable."
-        case .denied: return "Authentication was cancelled or unavailable. Nothing was changed or copied."
-        case .busy: return "Finish the current authentication request first."
-        case .accountChanged: return "This Mac's identity changed. Reopen Credentials and try again."
         case .keychain(errSecMissingEntitlement): return "Run a provisioned Astation build to use protected credential storage."
         case .keychain: return "Protected credential storage is unavailable. Unlock this Mac and retry."
         }

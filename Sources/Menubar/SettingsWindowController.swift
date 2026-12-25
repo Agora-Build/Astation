@@ -2,6 +2,7 @@ import Cocoa
 import Combine
 import Foundation
 import AstationRemote
+import SwiftUI
 
 class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
     static let astationRelayUrlKey = "AstationRelayUrl"
@@ -31,12 +32,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let recordingController: AudioRecordingViewController
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
-    private lazy var credentialsController = CredentialsViewController(
-        backend: { [weak hubManager] in MainActor.assumeIsolated { hubManager?.atemCredentials } },
-        reportedProjects: { [weak self] in self?.hubManager.credentialProjectSuggestions ?? [] },
-        requestProjects: { [weak self] in self?.hubManager.requestCredentialProjects() },
-        projectUpdates: hubManager.$credentialProjectSuggestions.eraseToAnyPublisher()
-    )
+    private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
     private var portalUrlField = NSTextField()
     private var accountServerStatus = NSTextField(wrappingLabelWithString: "")
     private var stationUrlField: NSTextField!
@@ -116,7 +112,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func showWindow() {
         if let existingWindow = window {
             shortcutsController.refresh()
-            if tabView?.selectedTabViewItem?.identifier as? String == "credentials" { credentialsController.refreshForDisplay() }
             if tabView?.selectedTabViewItem?.identifier as? String == "integrations" {
                 MainActor.assumeIsolated { integrationController.refreshForDisplay() }
             }
@@ -155,13 +150,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.label = "Account"
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
+        let (connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages)
+        tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
         integrations.viewController = integrationController
         tabs.addTabViewItem(integrations)
-        let credentials = NSTabViewItem(identifier: "credentials")
-        credentials.label = "Credentials"
-        credentials.viewController = credentialsController
         tabs.addTabViewItem(credentials)
         let shortcuts = NSTabViewItem(identifier: "shortcuts")
         shortcuts.label = "Keyboard Shortcuts"
@@ -1712,6 +1706,22 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     // MARK: - NSWindowDelegate
 
+    /// Settings › Connections and Settings › Credentials. Each has a way to the other.
+    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages)
+        -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
+        let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
+        connections.label = "Connections"
+        credentials.label = "Credentials"
+        func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
+        connections.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, showCredentials: show(credentials)))
+        }
+        credentials.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, showConnections: show(connections)))
+        }
+        return (connections, credentials)
+    }
+
     static func audioTabItems(recording: AudioRecordingViewController, transcription: TranscriptionViewController) -> [NSTabViewItem] {
         let audio = NSTabViewItem(identifier: "recording")
         audio.label = "Audio & Recording"
@@ -1747,7 +1757,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     func windowWillClose(_ notification: Notification) {
         integrationController.cancelPending()
-        credentialsController.cancelPending()
         recordingController.setPageVisible(false)
         shortcutsController.cancelRecording()
         devicesTimer?.invalidate()
@@ -1761,14 +1770,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         if tabViewItem?.identifier as? String != "integrations" { integrationController.cancelPending() }
-        if tabViewItem?.identifier as? String != "credentials" { credentialsController.cancelPending() }
         shortcutsController.cancelRecording()
         shortcutsController.refresh()
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let tabViewItem else { return }
-        if tabViewItem.identifier as? String == "credentials" { credentialsController.refreshForDisplay() }
         if tabViewItem.identifier as? String == "integrations" {
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
@@ -1791,25 +1798,29 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         if tabs.selectedTabViewItem !== selected { tabs.selectTabViewItem(selected) }
     }
 
+    static func sidebarSymbol(_ pane: String?) -> String {
+        switch pane {
+        case "general": return "gearshape"
+        case "account": return "person.crop.circle"
+        case "connections": return "powerplug"
+        case "integrations": return "point.3.connected.trianglepath.dotted"
+        case "about": return "info.circle"
+        case "security": return "lock.shield"
+        case "credentials": return "key"
+        case "recording": return "waveform"
+        case "transcription": return "captions.bubble"
+        case "dictation": return "mic.badge.plus"
+        default: return "keyboard"
+        }
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tabs = tabView, row >= 0, row < tabs.numberOfTabViewItems else { return nil }
         let item = tabs.tabViewItem(at: row)
         let cell = NSTableCellView()
         let label = NSTextField(labelWithString: item.label)
         label.font = .systemFont(ofSize: 13)
-        let symbol: String
-        switch item.identifier as? String {
-        case "general": symbol = "gearshape"
-        case "account": symbol = "person.crop.circle"
-        case "integrations": symbol = "point.3.connected.trianglepath.dotted"
-        case "about": symbol = "info.circle"
-        case "security": symbol = "lock.shield"
-        case "credentials": symbol = "key"
-        case "recording": symbol = "waveform"
-        case "transcription": symbol = "captions.bubble"
-        case "dictation": symbol = "mic.badge.plus"
-        default: symbol = "keyboard"
-        }
+        let symbol = Self.sidebarSymbol(item.identifier as? String)
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
         icon.contentTintColor = .secondaryLabelColor
         for child in [icon, label] as [NSView] {
