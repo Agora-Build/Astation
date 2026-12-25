@@ -41,6 +41,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** The development launch's `astation_open` screen, handed to Flutter once. */
     private var openTarget: String? = null
     private var restored = false
+    /** False when the earlier list's state would not go: no list is then read or set up. */
+    private var listEraBegun = false
     private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var account: MobileAccountAuth? = null
     private var loginResult: MethodChannel.Result? = null
@@ -128,7 +130,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var presence: Pair<PresenceScope, MobileHostPresence>? = null
     private var presenceJob: Job? = null
 
-    private val managerSetupAvailable get() = developmentBuild && environment == "development"
+    private val managerSetupAvailable get() = listEraBegun && developmentBuild && environment == "development"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // FlutterActivity configures the engine inside onCreate.
@@ -139,6 +141,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         uniffiEnsureInitialized()
+        try { MobileListEra(this).begin(); listEraBegun = true }
+        catch (_: Exception) { notice = "Astation could not finish updating. Close it, then open it again." }
         developmentBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         openTarget = MobileOpenTarget.requested(developmentBuild, restored, intent?.flags ?: 0,
             intent?.getStringExtra(MobileOpenTarget.EXTRA))

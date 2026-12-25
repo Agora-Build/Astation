@@ -21,9 +21,9 @@ internal class MobileHostNames(
     private val check: (String) -> String? = { displayNameCheck(it).displayName },
 ) {
     constructor(context: Context) : this(
-        { context.getSharedPreferences("mobile.host-names.v1", Context.MODE_PRIVATE).getString(it, null) },
+        { context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(it, null) },
         { host, name ->
-            context.getSharedPreferences("mobile.host-names.v1", Context.MODE_PRIVATE).edit()
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
                 .apply { if (name == null) remove(host) else putString(host, name) }.apply()
         },
     )
@@ -35,4 +35,6 @@ internal class MobileHostNames(
         val valid = MobileHostName.read(name, check)
         if (get(host) != valid) store(host, valid)
     }
+
+    companion object { const val PREFERENCES = "mobile.host-names.v1" }
 }
