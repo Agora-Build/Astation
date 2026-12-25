@@ -66,9 +66,10 @@ extension RemoteScopedChange {
 
 extension RemoteAccountConnection {
     init(_ connection: AccountConnection) {
-        var only: Set<String> = []
+        // A whole connection is each item it has now: one it gains later stays hidden.
+        var only = Set(connection.items.map(\.id))
         if case .only(let ids) = connection.seen { only = ids }
-        self.init(id: connection.id, source: connection.source, service: connection.service, all: connection.seen == .all, only: only,
+        self.init(id: connection.id, source: connection.source, service: connection.service, only: only,
             items: connection.items.map {
                 Item(id: $0.id, name: $0.name, description: $0.description, places: $0.places.map { RemoteConnectionPlace($0) },
                     isDefault: $0.isDefault, defaultIn: $0.defaultIn)
@@ -80,7 +81,7 @@ extension AccountConnection {
     /// What the store read of a connection, at `revision`.
     init(_ connection: RemoteAccountConnection, revision: String?) {
         self.init(id: connection.id, source: connection.source, service: connection.service, account: nil,
-            seen: connection.all ? .all : .only(connection.only),
+            seen: .only(connection.only),
             items: connection.items.map {
                 Item(id: $0.id, name: $0.name, description: $0.description, places: $0.places.compactMap { ConnectionPlace($0) },
                     isDefault: $0.isDefault, defaultIn: $0.defaultIn)

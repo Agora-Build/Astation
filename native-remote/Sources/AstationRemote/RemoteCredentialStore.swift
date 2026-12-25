@@ -65,6 +65,8 @@ public struct RemoteScopedChange: Codable, Equatable, Sendable {
     public enum Op: String, Codable, Sendable {
         /// A new item, with a credential's `value`.
         case add
+        /// The credential's `value` takes the place of the old one, where the credential is.
+        case changeValue
         /// The item leaves its scope for `to`.
         case move
         /// A separate item in `to`. A credential's copy is no service's default.
@@ -120,19 +122,15 @@ public struct RemoteAccountConnection: Codable, Equatable, Sendable {
     public var service: String
     /// What agents do with it.
     public var does: String
-    /// Atem sees everything in it, and new ones later.
-    public var all: Bool
-    /// Else it sees only these.
+    /// The items ticked for Atem to see. One the connection gains later isn't among them, so it stays hidden.
     public var only: Set<String>
     public var items: [Item]
 
-    public init(id: String, source: String, service: String, does: String = "", all: Bool = false, only: Set<String> = [],
-        items: [Item]) {
+    public init(id: String, source: String, service: String, does: String = "", only: Set<String> = [], items: [Item]) {
         self.id = id
         self.source = source
         self.service = service
         self.does = does
-        self.all = all
         self.only = only
         self.items = items
     }
@@ -169,7 +167,7 @@ public struct RemoteAccountConnection: Codable, Equatable, Sendable {
 
     /// What Atem sees: what is ticked, of the items it can refer to.
     var shown: [Item] {
-        let ids = all ? nameable : nameable.intersection(only)
+        let ids = nameable.intersection(only)
         return items.filter { ids.contains($0.id) }
     }
 }
@@ -357,6 +355,11 @@ public struct RemoteCredentialStore: Sendable {
             rows = [try put(value, in: own)]
             list.entries.append(CredListEntry(reference: item.name, service: item.service, description: item.description, scopes: [own]))
             if item.isDefault, let service = item.service { list.makeDefault(item.name, of: service) }
+        case .changeValue:
+            guard let value = change.value else { throw RemoteCredentialError.invalidValue }
+            _ = try index()
+            // Only the row changes, so the list of names isn't written again.
+            return [try put(value, in: own)]
         case .move:
             let place = try scope(change.to), index = try index()
             rows = [try await put(in: place), .delete(scope: own, reference: item.name)]
@@ -385,8 +388,7 @@ public struct RemoteCredentialStore: Sendable {
     // MARK: - Connections
 
     /// What the list of names holds of a connection, for a page to carry into its next change. `connection` is the
-    /// service's as it is now: its items by id and name. The list has only what is ticked, so a whole connection
-    /// ticked reads back as each of its items ticked. `revision` is the directory's counter, which every commit to
+    /// service's as it is now: its items by id and name. The list has only what is ticked. `revision` is the directory's counter, which every commit to
     /// the account's credentials raises, and nil while there is none.
     public func read(_ connection: RemoteAccountConnection) async throws -> (connection: RemoteAccountConnection, revision: String?) {
         let overview = try await custodian.readable()
@@ -405,7 +407,6 @@ public struct RemoteCredentialStore: Sendable {
             return read
         }
         var saved = connection
-        saved.all = false
         saved.only = ticked
         saved.items = items
         return (saved, Self.revision(overview))
