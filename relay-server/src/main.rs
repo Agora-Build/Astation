@@ -617,7 +617,6 @@ fn router(state: AppState) -> Router {
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
         .route("/ws", get(relay::ws_handler))
-        .route("/pair", get(relay::pair_page_handler))
         .route("/auth", get(routes::auth_page_handler))
         .layer(cors_layer())
         .with_state(state)
@@ -801,9 +800,8 @@ async fn serve() {
         }
     }
 
-    // The relay decides Pending vs legacy Astation connections and verifies
-    // registered keys from an in-memory cache, so it is loaded once here,
-    // before the relay's shared state is set up.
+    // The relay verifies registered Astation keys from an in-memory cache, so
+    // it is loaded once here, before the relay's shared state is set up.
     let keys = cluster::keys::KeyCache::new();
     let key_count = keys
         .load(identity.as_ref())

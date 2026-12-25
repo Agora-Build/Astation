@@ -444,8 +444,6 @@ work. `/api/agent/v1`, `/mcp` and `/v1/chat/completions` remain closed
 until their respective runtime verification. Default and custom agent
 endpoints require the same protected provisioning. Existing live R9 gates remain separate. No deployment is
 authorized by adding configuration/examples to this document.
-The old `/api/llm/chat` and `/api/voice-sessions` routes are refused; the voice
-coding bridge behind them has been removed. RTC sharing is unaffected.
 
 #### Relay replicas and Valkey
 
@@ -471,7 +469,7 @@ pub/sub. Postgres stays the only durable store. Design:
 nginx (`webapp/nginx.conf`) retries `/ws` and `/health` on another replica
 after a connection error, a timeout, a `502` or a `503` (at most 3 tries), and
 skips a replica that failed that way for about 10 s. `502`/`503` are retried
-only on these two locations. Everything else (`/api/*`, `/pair`, `/auth`)
+only on these two locations. Everything else (`/api/*`, `/auth`)
 uses nginx's default: retry only on a connection error or timeout, and never
 retry a request with a non-idempotent method (POST) once it has been sent to a
 relay.

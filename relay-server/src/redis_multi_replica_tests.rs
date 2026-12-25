@@ -560,7 +560,7 @@ async fn redis_racing_astations_leave_exactly_one_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
-async fn redis_pairing_session_create_grant_poll_and_websocket_across_replicas() {
+async fn redis_pairing_session_create_grant_and_poll_across_replicas() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
     let (status, created) = http(&one.state, "POST", "/api/sessions", r#"{"hostname":"mac"}"#, &[]).await;
@@ -583,62 +583,6 @@ async fn redis_pairing_session_create_grant_poll_and_websocket_across_replicas()
     assert_eq!(status, StatusCode::OK);
     assert_eq!(polled["status"], "granted");
     assert_eq!(polled["token"].as_str().map(str::len), Some(64));
-
-    let (_atem, _) = tokio_tungstenite::connect_async(format!("{}?session={id}&atem_id=atem-s", two.ws))
-        .await
-        .expect("session WebSocket on replica 2");
-    let code = format!("session-{id}");
-    let mut seen = false;
-    for _ in 0..100 {
-        if let Some(room) = one.state.relay.room(&code).await.unwrap() {
-            if room.atems.contains_key("atem-s") {
-                seen = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(seen, "replica 1 sees the Atem that connected to replica 2");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
-async fn redis_legacy_voice_bridge_stays_closed_across_replicas_and_outages() {
-    let _guard = REDIS_LOCK.lock().await;
-    let (_shared, one, two) = two_replicas().await;
-    let id = uuid::Uuid::new_v4().to_string();
-
-    for outage in [false, true] {
-        if outage {
-            one.proxy.cut();
-        }
-        for state in [&one.state, &two.state] {
-            for (method, uri) in [
-                ("POST", "/api/voice-sessions".to_string()),
-                ("GET", format!("/api/voice-sessions/{id}")),
-                ("DELETE", format!("/api/voice-sessions/{id}")),
-                ("POST", format!("/api/voice-sessions/{id}/trigger")),
-                ("POST", "/api/voice-sessions/response".to_string()),
-                ("POST", format!("/api/llm/chat?session_id={id}")),
-            ] {
-                let request = serde_json::json!({
-                    "session_id": id,
-                    "atem_id": "atem-v",
-                    "channel": "ch",
-                    "response": "injected response",
-                    "messages": [{"role": "user", "content": "injected prompt"}],
-                });
-                let (status, body) = http(state, method, &uri, &request.to_string(), &[]).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}, outage={outage}");
-                assert_eq!(body["error"]["code"], "custom_station_required");
-                assert_eq!(body["admission_enabled"], false);
-                let response = body.to_string();
-                for private in [&id, "injected response", "injected prompt"] {
-                    assert!(!response.contains(private), "legacy route disclosed private content");
-                }
-            }
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

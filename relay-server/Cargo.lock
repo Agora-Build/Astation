@@ -2668,7 +2668,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "urlencoding",
  "uuid",
  "validator",
  "zeroize",

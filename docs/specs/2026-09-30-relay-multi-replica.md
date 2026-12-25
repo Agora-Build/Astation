@@ -111,7 +111,7 @@ if ever needed.
 | `relay:room:<code>` | hash | `owner_conn`, `owner_replica`, `verified`, `hostname`, `created_at`, `paired` | 10 min while unpaired (today's `ROOM_EXPIRY_SECS`); refreshed by heartbeats once connected |
 | `relay:room:<code>:atems` | hash | `atem_id` → `connection_id\|replica_id` | Same as the room |
 | `relay:room:<code>:pending` | hash | `connection_id` → `replica_id\|client_ip` (the IP feeds the per-IP pending cap) | Same as the room |
-| `relay:session:<id>` | hash | Pairing/OTP session fields | Pending: until its 5-min `expires_at` + 60 s (clients still see `expired`/`410`); granted or denied: 7 days, refreshed on each `?session=` connect |
+| `relay:session:<id>` | hash | Pairing/OTP session fields | Pending: until its 5-min `expires_at` + 60 s (clients still see `expired`/`410`); granted or denied: 7 days |
 | `relay:voice:<id>` | hash | Status, bounded text buffer, last activity | 60 s of inactivity |
 | `relay:voice:<id>:reply` | string | The Atem's answer, if it arrived before anyone waited | 30 s |
 | `relay:rtc:<id>` | hash | Session, participants (JSON), `next_uid` | 4 h |
@@ -191,8 +191,8 @@ otherwise sends `close` to the owner wherever it is.
 
 **Pairing/OTP sessions:** `relay:session:<id>` with the same 5-minute
 expiry. Grant and deny are Lua scripts that only apply while the session is
-pending, so two concurrent clicks can't both apply. Polling and the
-`?session=` WebSocket work on any replica. The sweep loop is removed.
+pending, so two concurrent clicks can't both apply. Polling works on any
+replica. The sweep loop is removed.
 
 **Voice sessions:**
 

@@ -3,8 +3,8 @@
 The native approval screen, protected provisioning endpoints, authenticated
 background feed polling and typed hosted agent adapter are wired. Hosted
 execution is controlled by the `hosted-agent-api` build feature; the existing
-dev deployment is approved and enabled. MCP/LLM and legacy voice routes retain
-their closed gates. New launch/message APIs and mark permission enrollment have
+dev deployment is approved and enabled. MCP/LLM routes retain their closed
+gates. New launch/message APIs and mark permission enrollment have
 a separate, default-off `host-work-api` gate. See
 [host-work integration](host-work-integration.md) for its remaining rollout gates.
 

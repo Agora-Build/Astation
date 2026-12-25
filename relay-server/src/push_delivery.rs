@@ -731,8 +731,6 @@ mod tests {
         }
     }
 
-    mod outcome_dispatch;
-
     #[tokio::test]
     async fn fcm_oauth_signature_cache_refresh_and_delivery_use_the_injected_transport() {
         let oauth = |token: &str| ProviderResponse {

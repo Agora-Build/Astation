@@ -1,6 +1,6 @@
 //! Pairing/OTP sessions. In-memory by default; Redis-backed
-//! (`relay:session:<id>`) when REDIS_URL is set, so create, grant, poll and
-//! the `?session=` WebSocket can each reach a different replica.
+//! (`relay:session:<id>`) when REDIS_URL is set, so create, grant and poll
+//! can each reach a different replica.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,8 +39,6 @@ pub trait SessionBackend: Send + Sync {
     async fn grant(&self, id: &str, otp: &str, token: &str, now: DateTime<Utc>) -> Result<GrantOutcome, StoreError>;
     /// Pending → denied.
     async fn deny(&self, id: &str) -> Result<DenyOutcome, StoreError>;
-    /// A granted session was used (`?session=` WebSocket): keep it alive.
-    async fn touch(&self, id: &str) -> Result<(), StoreError>;
     /// Remove expired pending sessions (in-memory; Redis expires keys).
     async fn cleanup_expired(&self) -> Result<(), StoreError>;
 }
@@ -102,10 +100,6 @@ impl SessionBackend for InMemorySessionBackend {
         Ok(DenyOutcome::Denied(session.clone()))
     }
 
-    async fn touch(&self, _id: &str) -> Result<(), StoreError> {
-        Ok(())
-    }
-
     /// Remove all sessions that have expired and are still pending.
     async fn cleanup_expired(&self) -> Result<(), StoreError> {
         let now = Utc::now();
@@ -156,10 +150,6 @@ impl SessionStore {
 
     pub async fn deny(&self, id: &str) -> Result<DenyOutcome, StoreError> {
         self.backend.deny(id).await
-    }
-
-    pub async fn touch(&self, id: &str) -> Result<(), StoreError> {
-        self.backend.touch(id).await
     }
 
     pub async fn cleanup_expired(&self) -> Result<(), StoreError> {

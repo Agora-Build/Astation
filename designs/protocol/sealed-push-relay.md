@@ -36,10 +36,8 @@ schedule. The relay persists the sealed envelope before acknowledging the host.
 PostgreSQL indexes accepted outcome alerts in `station_outcome_push_outbox`
 in the same transaction as the signed event. Each row holds the full recipient
 receipt and signed creation and expiry times. The sealed envelope stays in the
-recovery root. The migration includes previously accepted alerts and tracks
-root updates from older replicas during rollout. Collecting the event removes
-its queue entry. A worker must check the signed cutoff and current membership
-before sending a queued alert.
+recovery root. Collecting the event removes its queue entry. Nothing sends
+these alerts.
 
 ## Delivery boundary
 

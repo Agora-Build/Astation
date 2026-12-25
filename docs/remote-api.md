@@ -193,9 +193,6 @@ here, and storing one is what moves the account's encryption replica:
 
 Rules, codes and the replica's transitions are in "Account states the Station
 keeps" in [mobile device enrollment](../designs/protocol/mobile-device-enrollment.md).
-The relay no longer accepts `relayEncryptionSet`: it is dropped without an
-answer. Migration `0064_account_states_v2.sql` replaces the v1 table and
-removes `disabling` replicas.
 
 ## Unlock custody
 

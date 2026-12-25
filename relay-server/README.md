@@ -153,8 +153,7 @@ Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
 raw JSON text on the `role=astation` socket; the relay handles them itself and
 never forwards them to Atems.
 
-1. Relay → Astation, first frame on every `role=astation` socket (old
-   Astations ignore it):
+1. Relay → Astation, first frame on every `role=astation` socket:
    `{"type":"relayAuthChallenge","protocol":"relay-auth-1","challenge":"<64 lowercase hex>"}`
 2. Astation → relay, within 10 s:
    `{"type":"relayAuth","astation_id":"<room code>","public_key":"<hex>","signature":"<hex>"}`
@@ -294,18 +293,14 @@ A caller the list stopped naming is `403`
 in a batch, the ops before it were stored while the list still named it. So
 is a `PUT /api/project-repos/:repos_hash`. Reads take no lock.
 
-**Erase.** When the Station stores a `remove_host`, it deletes every row in
-that host's scope, history included, and leaves no deletion rows.
+**Erase.** When the Station stores a `remove_host` or a `project_remove`, it
+deletes every row in that host's or project's scope, history included, and
+leaves no deletion rows.
 
 **Account key change.** A memory `rewrite` op carries the row's new `repo`
 hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
 for the stored hash and `repo` for the new one. `repo` hashes count toward the
 fields that must be under the new key before `on`.
-
-`project` rows are stored, and sent only to managers for now: the Station reads a
-project's hosts once the shared core that verifies the new project entry is pinned.
-Until then only a manager writes one (a host's is `out of scope`), under any
-project id, and the Station erases no project's rows.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
@@ -508,9 +503,6 @@ identity rows/data are preserved; no accounts are relabeled or merged.
 `custom_station_required`. A custom origin returns `station_ai_unavailable`
 until authenticated provisioning/native approval/runtime work is delivered.
 An origin-control proof alone does not enable the module.
-The legacy `/api/llm/chat` and `/api/voice-sessions` routes are refused; the
-voice bridge behind them has been removed. The new assistant must use its scoped active-session contract;
-there is no unauthenticated bridge fallback. RTC sharing routes are unchanged.
 
 **Production:**
 ```bash
