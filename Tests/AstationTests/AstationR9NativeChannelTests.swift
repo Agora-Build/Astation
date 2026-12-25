@@ -165,10 +165,11 @@ final class AstationR9NativeChannelTests: XCTestCase {
             if case .host = verifier { try gate.observeHostWelcome(welcome, on: token) }
             else { try gate.observeConsumer(verifierInventory(), on: token) }
         }
-        let review = try RemoteHostSenderReview(stationOrigin: "https://station.example", log: f.log,
-            managerID: "manager-a", hostID: "host-a", operation: .revoke(interruptRunning: false),
-            now: HostClock(wallMs: 1_792_400_000_000, monoMs: 100, bootId: "test-boot"))
-        let request = try review.signingRequest(managerID: "manager-a")
+        let project = ProjectInfo(id: "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b", name: "Site", address: "Site",
+            hosts: ["host-a"], messaging: false, reposHash: nil)
+        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: f.log.draftEntry(signer: "manager-a",
+            signedAt: 1_792_400_000_000, actionJson: projectSetAction(project: project, signedAt: 1_792_400_000_000)),
+            keyID: "manager-a")
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
 
         let started = expectation(description: "Real shared-core init sent")

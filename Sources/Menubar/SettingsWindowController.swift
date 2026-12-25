@@ -59,8 +59,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var deviceMessage: (text: String, isError: Bool)?
     private var finishingDeviceRemoval = false
     private var finishHostRemovalButton: NSButton?
-    private var hostSenderAccessWindow: HostSenderAccessWindowController?
-    private var controlActivityWindow: ControlActivityWindowController?
     private var thisMacNameLabel: NSTextField?
     private var relayIdentityKeyStatusLabel: NSTextField?
     private var relayIdentityKeyRetryButton: NSButton?
@@ -781,13 +779,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         idLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         idLabel.textColor = .secondaryLabelColor
         content.addArrangedSubview(idLabel)
-        content.addArrangedSubview(separator())
-
-        // Goes when Projects ships.
-        content.addArrangedSubview(sectionTitle("Host Sending Access"))
-        content.addArrangedSubview(wrappingInfo("Review which Atem hosts can send agent work to each other, and revoke or readmit a sender."))
-        content.addArrangedSubview(roundedButton("Manage Host Senders…", #selector(showHostSenderAccess)))
-        content.addArrangedSubview(roundedButton("Review Control Activity…", #selector(showControlActivity)))
         return pane
     }
 
@@ -1550,20 +1541,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     @MainActor @objc private func finishHostRemoval() {
         hubManager.offerPendingHostRemoval()
         renderHostRemoval()
-    }
-
-    @MainActor @objc private func showHostSenderAccess() {
-        if hostSenderAccessWindow == nil {
-            let window = HostSenderAccessWindowController(hub: hubManager)
-            window.openIntegration = { [weak self] id in self?.showIntegration(id) }
-            hostSenderAccessWindow = window
-        }
-        hostSenderAccessWindow?.showWindow(nil)
-    }
-
-    @MainActor @objc private func showControlActivity() {
-        if controlActivityWindow == nil { controlActivityWindow = ControlActivityWindowController(hub: hubManager) }
-        controlActivityWindow?.showWindow(nil)
     }
 
     @objc private func showRecoveryKit() {

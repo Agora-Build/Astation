@@ -93,22 +93,16 @@ final class ControlPublicationFixture {
     func body(action: String = "revoke", interrupt: Bool? = false) throws -> ControlRecordBody {
         ControlRecordBody(accountId: log.accountId(), genesisHash: log.genesisHash(), origin: origin, feedId: feed,
             principal: "service:service", principalKey: try serviceKeyFingerprint(authKey: keys.publicKey(keyId: "manager")),
-            signer: "member:manager", action: action, interruptRunning: interrupt, revokeSeq: nil,
+            signer: "member:manager", action: action, interruptRunning: interrupt,
             recordId: UUID().uuidString.lowercased(), issuedAt: clock.wallMs, integrationId: integration, by: "owner")
     }
     func mirror(interrupt: Bool = false) throws -> RemoteControlPortalMirror {
         try RemoteControlPortalMirror(issuer: "https://auth.example", ownerAccount: "ab00000000000000000000000000",
             stationOrigin: origin, integrationID: integration, interruptRunning: interrupt)
     }
-    func hostBody() throws -> ControlRecordBody {
+    func addHost() throws {
         try append(["action": "add_host", "host": ["host_id": "host", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(keys.key.publicKey.rawRepresentation)]]])
-        try append(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(hostSenderRevokeAction(hostId: "host",
-            interruptRunning: false, signedAt: clock.wallMs).utf8)) as? [String: Any]))
-        return ControlRecordBody(accountId: log.accountId(), genesisHash: log.genesisHash(), origin: nil,
-            feedId: nil, principal: "host:host", principalKey: nil, signer: "member:manager", action: "interrupt_running",
-            interruptRunning: nil, revokeSeq: log.head().seq, recordId: UUID().uuidString.lowercased(),
-            issuedAt: clock.wallMs, integrationId: nil, by: "owner")
     }
     func prepare(_ body: ControlRecordBody) throws -> SignRequest {
         try journal.prepare(body: body, log: log, portalMirror: body.action == "revoke" ? mirror(interrupt: body.interruptRunning!) : nil)
@@ -120,12 +114,11 @@ final class ControlPublicationFixture {
 
 final class RemoteControlPublicationTests: XCTestCase {
     @MainActor
-    func testLocalInventoryIncludesHostInterruptsFromEveryOriginAndOnlyThisStationsServiceStops() throws {
-        let f = try ControlPublicationFixture(), host = try f.hostBody()
+    func testLocalInventoryIncludesOnlyThisStationsServiceStops() throws {
+        let f = try ControlPublicationFixture()
         let other = "https://second.example"
         let box = try RemoteControlPublication(accountID: f.log.accountId(), genesisHash: f.log.genesisHash(),
             stationOrigin: other, draftJournal: f.authorJournal, persist: { _ in })
-        let hostDraft = try box.prepare(body: host, log: f.log)
         let own = try f.body(), signed = try f.prepare(own)
         let record = try f.sign(own)
         var foreign = try f.body(action: "interrupt_running", interrupt: nil)
@@ -134,10 +127,10 @@ final class RemoteControlPublicationTests: XCTestCase {
         let journal = try f.authorJournal(f.log, "manager"), bytes = f.authorBytes
         let local = try journal.inventory(stationOrigin: f.origin, outboxes: [f.journal, box], recoveryCopies: [])
         XCTAssertEqual(local.signedRecords, [record])
-        XCTAssertEqual(local.unsignedDraftBodies, [try XCTUnwrap(hostDraft.bodyJson)])
+        XCTAssertTrue(local.unsignedDraftBodies.isEmpty)
         XCTAssertTrue(local.missingSignatureBodies.isEmpty)
         let elsewhere = try journal.inventory(stationOrigin: other, outboxes: [box, f.journal], recoveryCopies: [])
-        XCTAssertEqual(Set(elsewhere.unsignedDraftBodies), Set([try XCTUnwrap(hostDraft.bodyJson), try XCTUnwrap(foreignDraft.bodyJson)]))
+        XCTAssertEqual(elsewhere.unsignedDraftBodies, [try XCTUnwrap(foreignDraft.bodyJson)])
         XCTAssertTrue(elsewhere.signedRecords.isEmpty)
         XCTAssertFalse(elsewhere.unsignedDraftBodies.contains(try XCTUnwrap(signed.bodyJson)))
         XCTAssertEqual(bytes, f.authorBytes)
@@ -156,23 +149,6 @@ final class RemoteControlPublicationTests: XCTestCase {
         let journal = try f.authorJournal(f.log, "manager")
         for boxes in [[f.journal!, box], [box, f.journal!]] {
             XCTAssertThrowsError(try journal.inventory(stationOrigin: f.origin, outboxes: boxes, recoveryCopies: []))
-        }
-    }
-
-    @MainActor
-    func testLocalInventoryRejectsConflictingHostBodiesAcrossOutboxes() throws {
-        let f = try ControlPublicationFixture(), host = try f.hostBody()
-        _ = try f.prepare(host)
-        let box = try RemoteControlPublication(accountID: f.log.accountId(), genesisHash: f.log.genesisHash(),
-            stationOrigin: "https://second.example", draftJournal: f.authorJournal, persist: { _ in })
-        var conflict = host
-        conflict.issuedAt += 1
-        _ = try box.prepare(body: conflict, log: f.log)
-        let journal = try f.authorJournal(f.log, "manager")
-        for boxes in [[f.journal!, box], [box, f.journal!]] {
-            XCTAssertThrowsError(try journal.inventory(stationOrigin: f.origin, outboxes: boxes, recoveryCopies: [])) {
-                XCTAssertEqual($0 as? RemoteControlPublicationError, .requiresReview)
-            }
         }
     }
 
@@ -232,21 +208,20 @@ final class RemoteControlPublicationTests: XCTestCase {
     }
 
     @MainActor
-    func testRecoveryExportKeepsEveryRecordBeyondWirePageLimitAndHostDestinations() throws {
-        let f = try ControlPublicationFixture(), host = try f.hostBody()
-        _ = try f.journal.prepare(body: host, log: f.log, additionalStationOrigins: ["https://other.example"])
-        let hostRecord = try f.sign(host)
-        for _ in 0..<64 {
+    func testRecoveryExportKeepsEveryRecordBeyondWirePageLimitAndItsDestination() throws {
+        let f = try ControlPublicationFixture()
+        var last = ""
+        for _ in 0..<65 {
             let body = try f.body()
             _ = try f.prepare(body)
             _ = try f.sign(body)
+            last = body.recordId
         }
         let exported = try f.journal.recoveryEvidenceJSON(authorJournal: f.readAuthorJournal)
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(exported.utf8)) as? [String: Any])
         XCTAssertEqual((value["records"] as? [Any])?.count, 65, "Export must not silently truncate at a wire-page bound")
         let destinations = try XCTUnwrap(value["destinations"] as? [String: [String]])
-        XCTAssertEqual(destinations[host.recordId], [f.origin, "https://other.example"])
-        XCTAssertTrue(exported.contains(hostRecord))
+        XCTAssertEqual(destinations[last], [f.origin])
     }
 
     @MainActor
@@ -262,45 +237,16 @@ final class RemoteControlPublicationTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeCarriageSynchronizesMembershipAndKeepsExactStoredRecordIndependent() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        _ = try f.prepare(body)
-        let record = try f.sign(body)
-        try f.journal.stationStored(XCTUnwrap(f.journal.retainedDelivery(recordID: body.recordId)))
-        let older = f.log.entries()[f.log.entries().count - 2]
-        let oldHead = LogHead(seq: f.log.head().seq - 1, hash: try XCTUnwrap(signedObjectInfo(json: older).entryHash))
-        var sent: [RemoteAgentOperation] = [], time: UInt64 = 100
-        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [record] }, send: {
-            sent.append($0); return "membership-request"
-        }, failed: { XCTFail("Valid carriage failed") }, now: { time })
-        carriage.welcomed(controlWelcome(f.log, head: oldHead), automaticTimer: false)
-        XCTAssertEqual(sent, [.membership(Array(f.log.entriesAfter(seq: oldHead.seq)))])
-        _ = carriage.receiveVerified(.membershipHead(re: "membership-request", head: f.log.head(), pendingRecovery: []))
-        XCTAssertEqual(sent.count, 2)
-        guard case .message(let wire) = sent[1] else { return XCTFail("Missing control call") }
-        XCTAssertTrue(wire.contains(record), "Carriage must preserve the saved signed object")
-        let reply = try controlReply(wire)
-        XCTAssertTrue(carriage.receiveVerified(reply))
-        time = 100_000
-        carriage.refresh()
-        XCTAssertEqual(sent.count, 2)
-        XCTAssertTrue(try f.journal.pendingDeliveryIDs().isEmpty)
-        XCTAssertTrue(try XCTUnwrap(f.journal.retainedDelivery(recordID: body.recordId)).stationStored)
-    }
-
-    @MainActor
-    func testNativeCarriageSendsMembershipWithoutStopsOnEitherCapability() throws {
+    func testNativeCarriageSendsMembershipOnEitherCapability() throws {
         let f = try ControlPublicationFixture()
-        _ = try f.hostBody()
+        try f.addHost()
         let behind = f.log.head()
         _ = try f.replaceManager()
         let suffix = f.log.entriesAfter(seq: behind.seq)
         for feature in ["host.delegated", "host.senders"] {
             var sent: [RemoteAgentOperation] = []
-            let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: {
-                XCTAssertEqual(feature, "host.senders", "Only hosts supporting signed stops need their inventory")
-                return []
-            }, send: { sent.append($0); return "request" }, failed: { XCTFail("Valid membership page failed") })
+            let carriage = RemoteControlCarriage(log: f.log, hostID: "host",
+                send: { sent.append($0); return "request" }, failed: { XCTFail("Valid membership page failed") })
             carriage.welcomed(controlWelcome(f.log, head: behind, features: [feature]), automaticTimer: false)
             XCTAssertEqual(sent, [.membership(suffix)])
             _ = carriage.receiveVerified(.membershipHead(re: "request", head: f.log.head(), pendingRecovery: []))
@@ -312,7 +258,7 @@ final class RemoteControlPublicationTests: XCTestCase {
     @MainActor
     func testDelegatedNativeCarriageAdvancesToTheNextPageAfterItsOwnReply() throws {
         let f = try ControlPublicationFixture()
-        _ = try f.hostBody()
+        try f.addHost()
         let behind = f.log.head()
         let action: [String: Any] = ["action": "set_roles", "device_id": "manager", "roles": ["control", "manage", "view"]]
         for _ in 0..<64 { try f.append(action) }
@@ -320,7 +266,7 @@ final class RemoteControlPublicationTests: XCTestCase {
         try f.append(action)
         let suffix = f.log.entriesAfter(seq: behind.seq)
         var sent: [RemoteAgentOperation] = []
-        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [] },
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host",
             send: { sent.append($0); return "page-\(sent.count)" }, failed: { XCTFail("Valid pages failed") })
         carriage.welcomed(controlWelcome(f.log, head: behind, features: ["host.delegated"]), automaticTimer: false)
         XCTAssertEqual(sent, [.membership(Array(suffix.prefix(64)))])
@@ -333,12 +279,12 @@ final class RemoteControlPublicationTests: XCTestCase {
 
     @MainActor
     func testNativeCarriageRequiresItsOwnReplyAndBacksOffWhenAnEntryIsDeferred() throws {
-        let f = try ControlPublicationFixture(), record = try f.hostBody()
+        let f = try ControlPublicationFixture()
+        try f.addHost()
         let behind = f.log.head()
-        let signed = try buildControlRecord(provider: f.keys, keyId: "manager", body: record)
         try f.append(["action": "set_roles", "device_id": "manager", "roles": ["control", "manage", "view"]])
         var sent: [RemoteAgentOperation] = [], time: UInt64 = 100
-        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [signed] },
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host",
             send: { sent.append($0); return "request-\(sent.count)" },
             failed: { XCTFail("Deferred membership is retryable") }, now: { time })
         carriage.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
@@ -356,104 +302,63 @@ final class RemoteControlPublicationTests: XCTestCase {
         carriage.refresh()
         XCTAssertEqual(sent, [suffix, suffix], "This channel still owes its own carriage")
         _ = carriage.receiveVerified(.membershipHead(re: "request-2", head: f.log.head(), pendingRecovery: []))
-        guard case .message(let wire)? = sent.last else { return XCTFail("Missing signed stop after catch-up") }
-        XCTAssertTrue(wire.contains(signed))
-    }
-
-    @MainActor
-    func testNativeCarriageBatchesRetriesPendingAndReplaysExactStopsAfterReconnect() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        let records = try (0..<67).map { _ in
-            try buildControlRecord(provider: f.keys, keyId: "manager", body: ControlRecordBody(
-                accountId: body.accountId, genesisHash: body.genesisHash, origin: nil, feedId: nil,
-                principal: body.principal, principalKey: nil, signer: body.signer, action: body.action,
-                interruptRunning: nil, revokeSeq: body.revokeSeq, recordId: UUID().uuidString.lowercased(),
-                issuedAt: body.issuedAt, integrationId: nil, by: body.by))
-        }
-        var sent: [String] = [], time: UInt64 = 100
-        func make() -> RemoteControlCarriage {
-            RemoteControlCarriage(log: f.log, hostID: "host", records: { records }, send: {
-                guard case .message(let json) = $0 else { throw RemoteChannelError.invalidInput }
-                sent.append(json); return ""
-            }, failed: { XCTFail("Valid carriage failed") }, now: { time })
-        }
-        let carriage = make()
-        carriage.welcomed(controlWelcome(f.log), automaticTimer: false)
-        let first = try XCTUnwrap(sent.first)
-        XCTAssertLessThanOrEqual(first.utf8.count, 262_144)
-        XCTAssertEqual(try controlCallRecords(first).count, 64)
+        time = 100_000
         carriage.refresh()
-        XCTAssertEqual(sent.count, 1, "Only one call may be outstanding")
-        _ = carriage.receiveVerified(try controlReply(first, pendingFirst: true))
-        time = 5_099; carriage.refresh(); XCTAssertEqual(sent.count, 1)
-        time = 5_100; carriage.refresh(); XCTAssertEqual(sent.count, 2)
-        XCTAssertEqual(try controlCallRecords(sent[1]).count, 4, "Pending plus the next unsent records remain owed")
-        _ = carriage.receiveVerified(try controlReply(sent[1]))
-        time = 10_100; carriage.refresh(); XCTAssertEqual(sent.count, 2)
-        carriage.disconnect()
-        _ = carriage.receiveVerified(try controlReply(first))
-        let replacement = make()
-        replacement.welcomed(controlWelcome(f.log), automaticTimer: false)
-        XCTAssertEqual(try controlCallRecords(sent[2]), try controlCallRecords(first))
+        XCTAssertEqual(sent, [suffix, suffix], "A host at the head is owed nothing")
     }
 
     @MainActor
-    func testNativeCarriageRefusesServiceRecordsAndIgnoresUnsupportedOrForeignWelcome() throws {
-        let f = try ControlPublicationFixture(), hostBody = try f.hostBody()
-        let host = try buildControlRecord(provider: f.keys, keyId: "manager", body: hostBody)
-        let service = try buildControlRecord(provider: f.keys, keyId: "manager", body: f.body())
-        var failures = 0, sends = 0
-        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [host, service] },
-            send: { _ in sends += 1; return "" }, failed: { failures += 1 })
-        carriage.welcomed(controlWelcome(f.log, features: []), automaticTimer: false)
-        carriage.welcomed(controlWelcome(f.log, account: "another-account"), automaticTimer: false)
-        XCTAssertEqual(sends, 0); XCTAssertEqual(failures, 0)
-        carriage.welcomed(controlWelcome(f.log), automaticTimer: false)
-        XCTAssertEqual(sends, 0, "A mixed call is refused whole before sending")
-        XCTAssertEqual(failures, 1)
+    func testNativeCarriageIgnoresUnsupportedOrForeignWelcome() throws {
+        let f = try ControlPublicationFixture()
+        try f.addHost()
+        let behind = f.log.head()
+        _ = try f.replaceManager()
+        var sends = 0
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host",
+            send: { _ in sends += 1; return "" }, failed: { XCTFail("An ignored welcome failed") })
+        carriage.welcomed(controlWelcome(f.log, head: behind, features: []), automaticTimer: false)
+        carriage.welcomed(controlWelcome(f.log, head: behind, account: "another-account"), automaticTimer: false)
+        XCTAssertEqual(sends, 0)
+        carriage.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
+        XCTAssertEqual(sends, 1)
     }
 
     @MainActor
-    func testNativeCarriageTimesOutWithoutMarkingTheStationStored() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        _ = try f.prepare(body)
-        let record = try f.sign(body)
+    func testNativeCarriageFailsOnceWhenItsPageIsNotAnswered() throws {
+        let f = try ControlPublicationFixture()
+        try f.addHost()
+        let behind = f.log.head()
+        _ = try f.replaceManager()
         var time: UInt64 = 100, failures = 0, sends = 0
-        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [record] },
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host",
             send: { _ in sends += 1; return "" }, failed: { failures += 1 }, now: { time })
-        carriage.welcomed(controlWelcome(f.log), automaticTimer: false)
+        carriage.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
         time = 30_099; carriage.refresh(); XCTAssertEqual(failures, 0)
         time = 30_100; carriage.refresh(); XCTAssertEqual(failures, 1)
         time = 90_000; carriage.refresh(); XCTAssertEqual(sends, 1)
-        XCTAssertFalse(try XCTUnwrap(f.journal.retainedDelivery(recordID: body.recordId)).stationStored)
-        XCTAssertEqual(try f.journal.pendingDeliveryIDs(), [body.recordId])
+        XCTAssertEqual(failures, 1)
     }
 
     @MainActor
-    func testNativeCarriageWriteFailureAndBusyRetryNeverResignOrAcceptAnUnrelatedError() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        _ = try f.prepare(body)
-        let record = try f.sign(body), signs = f.keys.signs
-        var failures = 0, time: UInt64 = 100, sent: [String] = []
-        let lost = RemoteControlCarriage(log: f.log, hostID: "host", records: { [record] },
+    func testNativeCarriageWriteFailureFailsAndOnlyItsOwnErrorSchedulesARetry() throws {
+        let f = try ControlPublicationFixture()
+        try f.addHost()
+        let behind = f.log.head()
+        _ = try f.replaceManager()
+        var failures = 0, time: UInt64 = 100, sent: [RemoteAgentOperation] = []
+        let lost = RemoteControlCarriage(log: f.log, hostID: "host",
             send: { _ in throw RemoteChannelError.staleLink }, failed: { failures += 1 })
-        lost.welcomed(controlWelcome(f.log), automaticTimer: false)
+        lost.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
         XCTAssertEqual(failures, 1)
-        let replacement = RemoteControlCarriage(log: f.log, hostID: "host", records: { [record] }, send: {
-            guard case .message(let json) = $0 else { throw RemoteChannelError.invalidInput }
-            sent.append(json); return ""
-        }, failed: { XCTFail("Retry failed") }, now: { time })
-        replacement.welcomed(controlWelcome(f.log), automaticTimer: false)
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sent[0].utf8)) as? [String: Any])
-        let data = try XCTUnwrap(root["data"] as? [String: Any]), id = try XCTUnwrap(data["id"] as? String)
-        XCTAssertFalse(replacement.receiveVerified(.error(code: "busy", re: UUID().uuidString.lowercased(), detail: nil, json: "")))
-        XCTAssertTrue(replacement.receiveVerified(.error(code: "busy", re: id, detail: nil, json: "")))
+        let replacement = RemoteControlCarriage(log: f.log, hostID: "host",
+            send: { sent.append($0); return "page-\(sent.count)" }, failed: { XCTFail("Retry failed") }, now: { time })
+        replacement.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
+        XCTAssertFalse(replacement.receiveVerified(.error(code: "busy", re: "another-request", detail: nil, json: "")))
+        XCTAssertTrue(replacement.receiveVerified(.error(code: "busy", re: "page-1", detail: nil, json: "")))
+        time = 5_099; replacement.refresh()
+        XCTAssertEqual(sent.count, 1)
         time = 5_100; replacement.refresh()
-        XCTAssertEqual(sent.count, 2)
-        XCTAssertNotEqual(sent[0], sent[1], "A retry has a fresh request id")
-        XCTAssertTrue(sent.allSatisfy { $0.contains(record) })
-        XCTAssertEqual(f.keys.signs, signs)
-        XCTAssertFalse(try XCTUnwrap(f.journal.retainedDelivery(recordID: body.recordId)).stationStored)
+        XCTAssertEqual(sent, [.membership(f.log.entriesAfter(seq: behind.seq)), .membership(f.log.entriesAfter(seq: behind.seq))])
     }
 
     private func controlWelcome(_ log: MembershipLog, head: LogHead? = nil, account: String? = nil,
@@ -463,192 +368,6 @@ final class RemoteControlPublicationTests: XCTestCase {
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
             authorizationMsLeft: 60_000, serverTime: 1_792_400_000_000, head: head ?? log.head(),
             pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: nil, displayName: nil, json: "")
-    }
-
-    private func controlCallRecords(_ call: String) throws -> [String] {
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(call.utf8)) as? [String: Any])
-        let data = try XCTUnwrap(root["data"] as? [String: Any])
-        return try XCTUnwrap(data["records"] as? [[String: Any]]).map {
-            try parseControlRecord(recordJson: String(decoding: JSONSerialization.data(withJSONObject: $0), as: UTF8.self)).recordId
-        }
-    }
-
-    private func controlReply(_ call: String, pendingFirst: Bool = false) throws -> ClientEvent {
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(call.utf8)) as? [String: Any])
-        let data = try XCTUnwrap(root["data"] as? [String: Any])
-        let re = try XCTUnwrap(data["id"] as? String)
-        let results = try controlCallRecords(call).enumerated().map { offset, id -> [String: Any] in
-            let outcome = pendingFirst && offset == 0 ? "pending" : "applied"
-            return ["record_id": id, "result": outcome, "effects": [["effect": "interrupt_running", "result": outcome]]]
-        }
-        let reply: [String: Any] = ["type": "session", "data": ["v": 1, "op": "control_records_result",
-            "id": UUID().uuidString.lowercased(), "re": re, "results": results]]
-        return .family(family: "session", op: "control_records_result",
-            json: String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self))
-    }
-
-    @MainActor
-    func testPrimaryApplicationCannotHideManagerReviewForOtherStationsEvenAfterStorage() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody(), second = "https://second.example"
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second])
-        _ = try f.sign(body)
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        try f.journal.stationStored(delivery)
-        try f.journal.stationStored(delivery, stationOrigin: second)
-        _ = try f.replaceManager()
-        try f.restore()
-        let row = try XCTUnwrap(f.journal.activity(log: f.log, status: [body.recordId: .effectsReported]).first)
-        XCTAssertTrue(row.managerReviewRequired)
-        XCTAssertTrue(row.requiresManagerReview, "primary application and secondary storage do not prove secondary application")
-        XCTAssertTrue(row.summary.contains("Fresh manager review needed"))
-        let single = RemoteControlActivity(body: row.body, signed: true, stationStored: true, portalPending: false,
-            managerReviewRequired: true, replacementRecordID: nil, application: .effectsReported, additionalStations: [:])
-        XCTAssertFalse(single.requiresManagerReview, "single-Station application evidence still settles that review")
-        XCTAssertTrue(single.summary.contains("This Station reports"))
-    }
-
-    @MainActor
-    func testHostFanoutHTTPUsesSeparateOriginCredentialsAndRejectsAFalseReceipt() async throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        let second = "https://fanout-" + UUID().uuidString.lowercased() + ".example"
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second])
-        let record = try f.sign(body), canonicalRecord = try canonicalJson(json: record)
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryHTTPStub.self]
-        for (origin, token) in [(f.origin, "primary-test-token"), (second, "secondary-test-token")] {
-            let host = try XCTUnwrap(URL(string: origin)?.host)
-            RecoveryHTTPStub.install(host: host) { request in
-                XCTAssertEqual(request.url?.absoluteString, origin + "/api/remote/v1/logs/" + body.genesisHash + "/control/records")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + token)
-                var data = request.httpBody ?? Data()
-                if data.isEmpty, let stream = request.httpBodyStream {
-                    stream.open(); defer { stream.close() }
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let count = stream.read(&buffer, maxLength: buffer.count)
-                        guard count >= 0 else { throw try XCTUnwrap(stream.streamError) }
-                        if count == 0 { break }
-                        data.append(contentsOf: buffer.prefix(count))
-                    }
-                }
-                let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-                let object = try JSONSerialization.data(withJSONObject: XCTUnwrap(sent["record"]))
-                XCTAssertEqual(try canonicalJson(json: String(decoding: object, as: UTF8.self)), canonicalRecord)
-                // A response naming another record must not become a durable receipt.
-                return (200, try JSONSerialization.data(withJSONObject: [
-                    "record_id": origin == second ? UUID().uuidString.lowercased() : body.recordId, "appended": true]))
-            }
-        }
-        defer {
-            RecoveryHTTPStub.remove(host: URL(string: f.origin)!.host!)
-            RecoveryHTTPStub.remove(host: URL(string: second)!.host!)
-        }
-        let primaryHTTP = try RemoteRecoveryHTTP(relayURL: f.origin, configuration: config, accessToken: { "primary-test-token" })
-        let secondaryHTTP = try RemoteRecoveryHTTP(relayURL: second, configuration: config, accessToken: { "secondary-test-token" })
-        XCTAssertEqual(primaryHTTP.controlStationOrigin, f.origin)
-        XCTAssertEqual(secondaryHTTP.controlStationOrigin, second)
-        _ = try await primaryHTTP.publishControl(log: f.log, recordJSON: record)
-        try f.journal.stationStored(XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log)))
-        do { _ = try await secondaryHTTP.publishControl(log: f.log, recordJSON: record); XCTFail("foreign receipt") }
-        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse) }
-        try f.restore()
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        XCTAssertTrue(delivery.stationStored)
-        XCTAssertEqual(delivery.additionalStations, [second: false])
-        XCTAssertFalse(delivery.allStationsStored)
-    }
-
-    @MainActor
-    func testHostFanoutRetainsIndependentReceiptsAndExactSignatureAcrossRestart() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody()
-        let second = "https://second.example", third = "https://third.example"
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [third, second])
-        XCTAssertEqual(try f.journal.stationOrigins(recordID: body.recordId), [f.origin, second, third])
-        XCTAssertThrowsError(try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second]),
-            "a retry cannot narrow the reviewed recipients")
-        let record = try f.sign(body), signs = f.keys.signs
-        var delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        try f.journal.stationStored(delivery, stationOrigin: second)
-        try f.restore()
-        delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        XCTAssertFalse(delivery.stationStored, "another Station's receipt cannot settle the primary")
-        XCTAssertEqual(delivery.additionalStations, [second: true, third: false])
-        XCTAssertFalse(delivery.allStationsStored)
-        XCTAssertTrue(try f.journal.stationDeliveryNeeded(recordID: body.recordId))
-        XCTAssertFalse(try f.journal.stationDeliveryNeeded(recordID: body.recordId, stationOrigin: second))
-        try f.journal.stationStored(delivery)
-        XCTAssertEqual(try f.journal.pendingDeliveryIDs(), [body.recordId])
-        try f.restore()
-        XCTAssertEqual(try f.sign(body), record)
-        XCTAssertEqual(f.keys.signs, signs, "fanout and retry must never sign again")
-        delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        try f.journal.stationStored(delivery, stationOrigin: third)
-        try f.restore()
-        XCTAssertTrue(try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log)).allStationsStored)
-        XCTAssertTrue(try f.journal.pendingDeliveryIDs().isEmpty)
-        XCTAssertEqual(try f.journal.activity(log: f.log).first?.additionalStations, [second: true, third: true])
-    }
-
-    @MainActor
-    func testFanoutRejectsServiceRecordsBadOriginsChangedTargetsAndInventedReceipts() throws {
-        let f = try ControlPublicationFixture(), service = try f.body(), second = "https://second.example"
-        XCTAssertThrowsError(try f.journal.prepare(body: service, log: f.log, portalMirror: f.mirror(), additionalStationOrigins: [second]))
-        let body = try f.hostBody()
-        for origins in [[f.origin], [second, second], ["http://second.example"], ["https://second.example/"],
-            (0..<64).map { "https://station\($0).example" }] {
-            XCTAssertThrowsError(try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: origins))
-        }
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second])
-        var checkpoint = try XCTUnwrap(PropertyListSerialization.propertyList(from: XCTUnwrap(f.stored), format: nil) as? [String: Any])
-        var operations = try XCTUnwrap(checkpoint["operations"] as? [[String: Any]])
-        operations[0]["additionalStations"] = [second: true]
-        checkpoint["operations"] = operations
-        XCTAssertThrowsError(try f.restore(PropertyListSerialization.data(fromPropertyList: checkpoint, format: .binary, options: 0)),
-            "an unsigned record cannot have a delivery receipt")
-        try f.restore()
-        _ = try f.sign(body)
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        XCTAssertThrowsError(try f.journal.stationStored(delivery, stationOrigin: "https://unreviewed.example"))
-        XCTAssertFalse(try XCTUnwrap(f.journal.retainedDelivery(recordID: body.recordId)).allStationsStored)
-    }
-
-    @MainActor
-    func testUncertainFanoutReceiptFencesUntilReloadAndPreservesOtherTargets() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody(), second = "https://second.example"
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second])
-        _ = try f.sign(body)
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        f.failAfterWrite = true
-        XCTAssertThrowsError(try f.journal.stationStored(delivery, stationOrigin: second))
-        XCTAssertThrowsError(try f.journal.pendingDeliveryIDs())
-        try f.restore()
-        let restored = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        XCTAssertTrue(restored.additionalStations[second] == true)
-        XCTAssertFalse(restored.stationStored)
-        XCTAssertEqual(restored.recordJSON, delivery.recordJSON)
-        XCTAssertEqual(try f.journal.pendingDeliveryIDs(), [body.recordId])
-    }
-
-    @MainActor
-    func testFreshManagerHostCopyPreservesFanoutWithoutCopyingReceipts() throws {
-        let f = try ControlPublicationFixture(), body = try f.hostBody(), second = "https://second.example"
-        _ = try f.journal.prepare(body: body, log: f.log, additionalStationOrigins: [second])
-        _ = try f.sign(body)
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        try f.journal.stationStored(delivery, stationOrigin: second)
-        let keys = try f.replaceManager()
-        let review = try f.journal.prepareResign(recordID: body.recordId, managerID: "other-manager",
-            issuedAt: body.issuedAt + 1, feedID: nil, log: f.log)
-        XCTAssertEqual(try f.journal.stationOrigins(recordID: review.body.recordId), [f.origin, second])
-        _ = try f.journal.sign(recordID: review.body.recordId, log: f.log, provider: keys, authorJournal: f.authorJournal,
-            confirmedAt: 100, now: { 100 }, current: { true })
-        try f.restore()
-        XCTAssertEqual(try f.journal.pendingDeliveryIDs(), [review.body.recordId])
-        let replacement = try XCTUnwrap(f.journal.delivery(recordID: review.body.recordId, log: f.log))
-        XCTAssertFalse(replacement.stationStored)
-        XCTAssertEqual(replacement.additionalStations, [second: false])
-        XCTAssertEqual(try f.journal.retainedDelivery(recordID: body.recordId)?.additionalStations, [second: true])
-        XCTAssertFalse(try f.journal.stationDeliveryNeeded(recordID: body.recordId, stationOrigin: second))
     }
 
     @MainActor
@@ -719,35 +438,6 @@ final class RemoteControlPublicationTests: XCTestCase {
         try f.journal.cancelUnsigned(recordID: review.body.recordId, authorJournal: f.readAuthorJournal)
         XCTAssertNil(try f.journal.savedResignReview(recordID: body.recordId))
         XCTAssertEqual(f.journal.recordIDs, [body.recordId])
-    }
-
-    @MainActor
-    func testImportedRemovedManagerStopHasNoPortalAuthorityAndRetainsItsHistoricalHostRevoke() throws {
-        let f = try ControlPublicationFixture()
-        try f.append(["action": "add_host", "host": ["host_id": "host", "host_trust_gen": 1,
-            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(f.keys.key.publicKey.rawRepresentation)]]])
-        try f.append(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(hostSenderRevokeAction(hostId: "host",
-            interruptRunning: false, signedAt: f.clock.wallMs).utf8)) as? [String: Any]))
-        let body = ControlRecordBody(accountId: f.log.accountId(), genesisHash: f.log.genesisHash(), origin: nil,
-            feedId: nil, principal: "host:host", principalKey: nil, signer: "member:manager", action: "interrupt_running",
-            interruptRunning: nil, revokeSeq: f.log.head().seq, recordId: UUID().uuidString.lowercased(),
-            issuedAt: f.clock.wallMs, integrationId: nil, by: "owner")
-        let record = try buildControlRecord(provider: f.keys, keyId: "manager", body: body)
-        let keys = try f.replaceManager()
-        try f.journal.retainRemovedManagerStop(recordJSON: record, log: f.log)
-        try f.restore()
-        XCTAssertTrue(try f.journal.pendingDeliveryIDs().isEmpty)
-        XCTAssertNil(try f.journal.retainedDelivery(recordID: body.recordId)?.portalMirror)
-        let review = try f.journal.prepareResign(recordID: body.recordId, managerID: "other-manager",
-            issuedAt: body.issuedAt + 1, feedID: UUID().uuidString.lowercased(), log: f.log)
-        XCTAssertEqual(review.body.revokeSeq, body.revokeSeq)
-        XCTAssertNil(review.body.origin)
-        XCTAssertNil(review.body.feedId)
-        XCTAssertNil(review.body.principalKey)
-        XCTAssertNil(review.body.integrationId)
-        _ = try f.journal.sign(recordID: review.body.recordId, log: f.log, provider: keys, authorJournal: f.authorJournal,
-            confirmedAt: 100, now: { 100 }, current: { true })
-        XCTAssertEqual(keys.signs, 1)
     }
 
     @MainActor
@@ -822,38 +512,6 @@ final class RemoteControlPublicationTests: XCTestCase {
         XCTAssertEqual(f.keys.signs, 1)
         try f.restore()
         XCTAssertNil(try f.journal.activity(log: f.log).first?.application, "a fresh view must refresh Station reports")
-    }
-
-    @MainActor
-    func testPendingReviewsRestoreTheExactHostDraftAndDisappearOnlyAfterStationReceipt() throws {
-        let f = try ControlPublicationFixture()
-        try f.append(["action": "add_host", "host": ["host_id": "host", "host_trust_gen": 1,
-            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(f.keys.key.publicKey.rawRepresentation)]]])
-        try f.append(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(hostSenderRevokeAction(hostId: "host",
-            interruptRunning: false, signedAt: f.clock.wallMs).utf8)) as? [String: Any]))
-        let body = ControlRecordBody(accountId: f.log.accountId(), genesisHash: f.log.genesisHash(), origin: nil,
-            feedId: nil, principal: "host:host", principalKey: nil, signer: "member:manager", action: "interrupt_running",
-            interruptRunning: nil, revokeSeq: f.log.head().seq, recordId: UUID().uuidString.lowercased(),
-            issuedAt: f.clock.wallMs, integrationId: nil, by: "owner")
-        let request = try f.journal.prepare(body: body, log: f.log)
-        try f.restore()
-        let unsigned = try XCTUnwrap(f.journal.pendingReviews().first)
-        XCTAssertEqual(unsigned.body, body)
-        XCTAssertEqual(unsigned.request, request)
-        XCTAssertFalse(unsigned.signed)
-        let record = try f.sign(body)
-        try f.restore()
-        let signed = try XCTUnwrap(f.journal.pendingReviews().first)
-        XCTAssertEqual(signed.body, body)
-        XCTAssertEqual(signed.request, request)
-        XCTAssertTrue(signed.signed)
-        let delivery = try XCTUnwrap(f.journal.delivery(recordID: body.recordId, log: f.log))
-        XCTAssertEqual(delivery.recordJSON, record)
-        XCTAssertNil(delivery.portalMirror)
-        try f.journal.stationStored(delivery)
-        try f.restore()
-        XCTAssertTrue(try f.journal.pendingReviews().isEmpty)
-        XCTAssertEqual(try f.journal.retainedDelivery(recordID: body.recordId)?.recordJSON, record)
     }
 
     @MainActor

@@ -50,18 +50,7 @@ public struct RemoteControlDelivery: Equatable, Sendable {
     public let portalMirror: RemoteControlPortalMirror?
     public let portalMirrored: Bool
     public let portalRefusal: RemoteControlPortalRefusal?
-    public let additionalStations: [String: Bool]
     public var portalSettled: Bool { portalMirrored || portalRefusal != nil }
-    public var allStationsStored: Bool { stationStored && additionalStations.values.allSatisfy { $0 } }
-
-    init(recordID: String, recordJSON: String, stationOrigin: String, stationStored: Bool,
-        portalMirror: RemoteControlPortalMirror?, portalMirrored: Bool, portalRefusal: RemoteControlPortalRefusal?,
-        additionalStations: [String: Bool] = [:]) {
-        self.recordID = recordID; self.recordJSON = recordJSON; self.stationOrigin = stationOrigin
-        self.stationStored = stationStored; self.portalMirror = portalMirror
-        self.portalMirrored = portalMirrored; self.portalRefusal = portalRefusal
-        self.additionalStations = additionalStations
-    }
 }
 
 public struct RemoteControlReview: Equatable, Sendable {
@@ -69,7 +58,6 @@ public struct RemoteControlReview: Equatable, Sendable {
     public let request: SignRequest
     public let signed: Bool
     public let resignsRecordID: String?
-    public let additionalStationOrigins: [String]
 }
 
 /// The protected checkpoint owns drafts, exact signatures and both delivery legs.
@@ -91,7 +79,6 @@ public final class RemoteControlPublication {
         let portalMirror: RemoteControlPortalMirror?
         var portalMirrored = false
         var portalRefusal: RemoteControlPortalRefusal?
-        var additionalStations: [String: Bool]?
     }
     private struct Checkpoint: Codable {
         var version: Int
@@ -117,41 +104,18 @@ public final class RemoteControlPublication {
         }.map { try Self.body($0.bodyJSON).recordId }
     }
 
-    public func stationDeliveryNeeded(recordID: String, stationOrigin: String? = nil) throws -> Bool {
+    public func stationDeliveryNeeded(recordID: String) throws -> Bool {
         try available()
-        let operation = saved.operations[try index(recordID)]
-        guard !superseded(operation) else { return false }
-        let origin = stationOrigin ?? saved.stationOrigin
-        if origin == saved.stationOrigin { return !operation.stationStored }
-        guard let stored = operation.additionalStations?[origin] else {
-            throw RemoteControlPublicationError.invalidRecord
-        }
-        return !stored
+        return needsStation(saved.operations[try index(recordID)])
     }
 
     private func needsStation(_ operation: Operation) -> Bool {
-        !superseded(operation) && (!operation.stationStored || (operation.additionalStations ?? [:]).values.contains(false))
+        !superseded(operation) && !operation.stationStored
     }
 
     private func superseded(_ operation: Operation) -> Bool {
         guard let body = try? Self.body(operation.bodyJSON) else { return false }
         return saved.operations.contains { $0.resignsRecordID == body.recordId && $0.recordJSON != nil }
-    }
-
-    public func stationOrigins(recordID: String) throws -> [String] {
-        try available()
-        return [saved.stationOrigin] + (saved.operations[try index(recordID)].additionalStations ?? [:]).keys.sorted()
-    }
-
-    public func previouslyReviewedStations(hostID: String? = nil) throws -> Set<String> {
-        try available()
-        var origins = Set<String>()
-        for operation in saved.operations where operation.recordJSON != nil && operation.observed != true {
-            if let hostID, try Self.body(operation.bodyJSON).principal != "host:" + hostID { continue }
-            origins.insert(saved.stationOrigin)
-            if let additional = operation.additionalStations { origins.formUnion(additional.keys) }
-        }
-        return origins
     }
 
     public func signingRequest(recordID: String, log: MembershipLog? = nil) throws -> SignRequest? {
@@ -169,24 +133,9 @@ public final class RemoteControlPublication {
         return try RemoteConfirmedSigner.controlRequest(bodyJSON: operation.bodyJSON, keyID: String(body.signer.dropFirst(7)))
     }
 
-    /// Includes unsigned reviews so closing a window or restarting never loses a prepared stop.
-    public func pendingReviews() throws -> [RemoteControlReview] {
-        try available()
-        return try saved.operations.filter {
-            needsStation($0) || ($0.portalMirror != nil && !$0.portalMirrored && $0.portalRefusal == nil)
-        }.map {
-            let body = try validate($0)
-            return RemoteControlReview(body: body,
-                request: try RemoteConfirmedSigner.controlRequest(bodyJSON: $0.bodyJSON, keyID: String(body.signer.dropFirst(7))),
-                signed: $0.recordJSON != nil, resignsRecordID: $0.resignsRecordID,
-                additionalStationOrigins: ($0.additionalStations ?? [:]).keys.sorted())
-        }
-    }
-
     /// Includes completed deliveries: a storage receipt does not settle host application.
     public func activity(log: MembershipLog,
-        status: [String: RemoteControlApplicationState] = [:],
-        additionalStatus: [String: [String: RemoteControlApplicationState]] = [:]) throws -> [RemoteControlActivity] {
+        status: [String: RemoteControlApplicationState] = [:]) throws -> [RemoteControlActivity] {
         try available()
         try check(log)
         return try saved.operations.map { operation in
@@ -205,11 +154,7 @@ public final class RemoteControlPublication {
                 managerReviewRequired: needsManager,
                 replacementRecordID: try saved.operations.first(where: { $0.resignsRecordID == body.recordId })
                     .map { try Self.body($0.bodyJSON).recordId },
-                application: operation.recordJSON == nil ? nil : status[body.recordId],
-                additionalStations: operation.additionalStations ?? [:],
-                additionalApplications: (operation.additionalStations ?? [:]).keys.reduce(into: [:]) { result, origin in
-                    result[origin] = additionalStatus[origin]?[body.recordId]
-                })
+                application: operation.recordJSON == nil ? nil : status[body.recordId])
         }.sorted {
             if $0.body.issuedAt != $1.body.issuedAt { return $0.body.issuedAt > $1.body.issuedAt }
             return $0.body.recordId < $1.body.recordId
@@ -266,9 +211,8 @@ public final class RemoteControlPublication {
     /// Reserve the Station timestamp first, then durably prepare before showing confirmation.
     /// The actual SDK builds the SignRequest; this layer has no control-record serializer.
     public func prepare(body: ControlRecordBody, log: MembershipLog,
-        portalMirror: RemoteControlPortalMirror? = nil, additionalStationOrigins: [String] = []) throws -> SignRequest {
-        try prepare(body: body, log: log, portalMirror: portalMirror, resignsRecordID: nil,
-            additionalStationOrigins: additionalStationOrigins)
+        portalMirror: RemoteControlPortalMirror? = nil) throws -> SignRequest {
+        try prepare(body: body, log: log, portalMirror: portalMirror, resignsRecordID: nil)
     }
 
     public func savedResignReview(recordID: String) throws -> RemoteControlReview? {
@@ -277,8 +221,7 @@ public final class RemoteControlPublication {
         let body = try validate(operation)
         return RemoteControlReview(body: body,
             request: try RemoteConfirmedSigner.controlRequest(bodyJSON: operation.bodyJSON, keyID: String(body.signer.dropFirst(7))),
-            signed: operation.recordJSON != nil, resignsRecordID: recordID,
-            additionalStationOrigins: (operation.additionalStations ?? [:]).keys.sorted())
+            signed: operation.recordJSON != nil, resignsRecordID: recordID)
     }
 
     /// Called only for a correlated selected-Station feed page, never an ACK reason.
@@ -310,7 +253,7 @@ public final class RemoteControlPublication {
     /// A current manager reviews the same stop under a fresh ID. The original
     /// signature and its independent Portal intent remain in the journal.
     public func prepareResign(recordID: String, managerID: String, issuedAt: UInt64,
-        feedID: String?, log: MembershipLog) throws -> RemoteControlReview {
+        feedID: String, log: MembershipLog) throws -> RemoteControlReview {
         try available()
         try check(log)
         let original = saved.operations[try index(recordID)]
@@ -320,25 +263,18 @@ public final class RemoteControlPublication {
         if let review = try savedResignReview(recordID: recordID) { return review }
         let old = try validate(original)
         let body = ControlRecordBody(accountId: old.accountId, genesisHash: old.genesisHash, origin: old.origin,
-            feedId: old.principal.hasPrefix("service:") ? feedID : nil, principal: old.principal,
+            feedId: feedID, principal: old.principal,
             principalKey: old.principalKey, signer: "member:" + managerID, action: old.action,
-            interruptRunning: old.interruptRunning, revokeSeq: old.revokeSeq,
+            interruptRunning: old.interruptRunning,
             recordId: UUID().uuidString.lowercased(), issuedAt: issuedAt, integrationId: old.integrationId, by: old.by)
-        let request = try prepare(body: body, log: log, portalMirror: nil, resignsRecordID: recordID,
-            additionalStationOrigins: (original.additionalStations ?? [:]).keys.sorted())
-        return RemoteControlReview(body: body, request: request, signed: false, resignsRecordID: recordID,
-            additionalStationOrigins: (original.additionalStations ?? [:]).keys.sorted())
+        let request = try prepare(body: body, log: log, portalMirror: nil, resignsRecordID: recordID)
+        return RemoteControlReview(body: body, request: request, signed: false, resignsRecordID: recordID)
     }
 
     private func prepare(body: ControlRecordBody, log: MembershipLog,
-        portalMirror: RemoteControlPortalMirror?, resignsRecordID: String?, additionalStationOrigins: [String]) throws -> SignRequest {
+        portalMirror: RemoteControlPortalMirror?, resignsRecordID: String?) throws -> SignRequest {
         try available()
         try check(log)
-        guard additionalStationOrigins.count <= 63, Set(additionalStationOrigins).count == additionalStationOrigins.count,
-              !additionalStationOrigins.contains(saved.stationOrigin),
-              additionalStationOrigins.allSatisfy(PortalIntegrationRecord.validOrigin) else {
-            throw RemoteControlPublicationError.invalidRecord
-        }
         guard body.signer.hasPrefix("member:") else { throw RemoteControlPublicationError.invalidRecord }
         let manager = String(body.signer.dropFirst(7))
         guard let key = log.member(deviceId: manager)?.authKey else { throw RemoteControlPublicationError.invalidRecord }
@@ -352,8 +288,7 @@ public final class RemoteControlPublication {
         let head = log.head()
         let operation = Operation(bodyJSON: bodyJSON, headSeq: head.seq, headHash: head.hash,
             signerAlgorithm: key.alg == .p256 ? "p256" : "ed25519", signerPublicKey: key.raw,
-            resignsRecordID: resignsRecordID, observed: nil, attempted: false, portalMirror: portalMirror,
-            additionalStations: additionalStationOrigins.isEmpty ? nil : Dictionary(uniqueKeysWithValues: additionalStationOrigins.map { ($0, false) }))
+            resignsRecordID: resignsRecordID, observed: nil, attempted: false, portalMirror: portalMirror)
         _ = try validate(operation)
         if let source = resignsRecordID {
             try validateReplacement(operation, original: saved.operations[try index(source)])
@@ -363,8 +298,7 @@ public final class RemoteControlPublication {
               reason == "bad_signature" else { throw RemoteControlPublicationError.invalidRecord }
         if let prior = saved.operations.first(where: { (try? Self.body($0.bodyJSON).recordId) == body.recordId }) {
             guard prior.bodyJSON == bodyJSON, prior.headSeq == head.seq, prior.headHash == head.hash,
-                  prior.portalMirror == portalMirror, prior.resignsRecordID == resignsRecordID,
-                  Set((prior.additionalStations ?? [:]).keys) == Set(additionalStationOrigins) else {
+                  prior.portalMirror == portalMirror, prior.resignsRecordID == resignsRecordID else {
                 throw RemoteControlPublicationError.requiresReview
             }
             return request
@@ -439,7 +373,7 @@ public final class RemoteControlPublication {
         guard let record = operation.recordJSON else { return nil }
         return RemoteControlDelivery(recordID: recordID, recordJSON: record, stationOrigin: saved.stationOrigin,
             stationStored: operation.stationStored, portalMirror: operation.portalMirror, portalMirrored: operation.portalMirrored,
-            portalRefusal: operation.portalRefusal, additionalStations: operation.additionalStations ?? [:])
+            portalRefusal: operation.portalRefusal)
     }
 
     /// A Station original may be absent locally. A conflicting signature or unsigned local
@@ -475,7 +409,7 @@ public final class RemoteControlPublication {
         var journals: [String: RemoteControlSigningJournal] = [:]
         for operation in saved.operations {
             let body = try validate(operation)
-            destinations[body.recordId] = [saved.stationOrigin] + (operation.additionalStations ?? [:]).keys.sorted()
+            destinations[body.recordId] = [saved.stationOrigin]
             if let record = operation.recordJSON {
                 records.append(record)
                 continue
@@ -524,17 +458,9 @@ public final class RemoteControlPublication {
         }
     }
 
-    public func stationStored(_ delivery: RemoteControlDelivery, stationOrigin: String? = nil) throws {
+    public func stationStored(_ delivery: RemoteControlDelivery) throws {
         let index = try matching(delivery)
-        let origin = stationOrigin ?? saved.stationOrigin
-        if origin == saved.stationOrigin {
-            try transaction { $0.operations[index].stationStored = true }
-        } else {
-            guard saved.operations[index].additionalStations?[origin] != nil else {
-                throw RemoteControlPublicationError.invalidRecord
-            }
-            try transaction { $0.operations[index].additionalStations?[origin] = true }
-        }
+        try transaction { $0.operations[index].stationStored = true }
     }
 
     public func portalMirrored(_ delivery: RemoteControlDelivery) throws {
@@ -583,21 +509,13 @@ public final class RemoteControlPublication {
     private func validate(_ operation: Operation) throws -> ControlRecordBody {
         let body = try Self.body(operation.bodyJSON)
         guard body.accountId == saved.accountID, body.genesisHash == saved.genesisHash,
-              body.origin == nil || body.origin == saved.stationOrigin,
+              body.origin == saved.stationOrigin,
               body.signer.hasPrefix("member:"), operation.headSeq > 0,
               operation.headSeq <= 9_007_199_254_740_991, RemoteRecoveryKit.validHash(operation.headHash),
               try canonicalJson(json: operation.bodyJSON) == operation.bodyJSON else {
             throw RemoteControlPublicationError.invalidCheckpoint
         }
         _ = try RemoteConfirmedSigner.controlRequest(bodyJSON: operation.bodyJSON, keyID: String(body.signer.dropFirst(7)))
-        if let stations = operation.additionalStations {
-            guard stations.count <= 63, !stations.keys.contains(saved.stationOrigin),
-                  stations.keys.allSatisfy(PortalIntegrationRecord.validOrigin),
-                  body.principal.hasPrefix("host:"), body.action == "interrupt_running", body.origin == nil,
-                  operation.recordJSON != nil || !stations.values.contains(true) else {
-                throw RemoteControlPublicationError.invalidCheckpoint
-            }
-        }
         let signerKey = try Self.signerKey(operation)
         if let mirror = operation.portalMirror {
             try mirror.validate()
@@ -634,8 +552,7 @@ public final class RemoteControlPublication {
               operation.portalMirror == nil, body.recordId != old.recordId, body.signer != old.signer,
               body.issuedAt > old.issuedAt, body.principal == old.principal, body.principalKey == old.principalKey,
               body.origin == old.origin, body.action == old.action, body.interruptRunning == old.interruptRunning,
-              body.revokeSeq == old.revokeSeq, body.integrationId == old.integrationId, body.by == old.by,
-              Set((operation.additionalStations ?? [:]).keys) == Set((original.additionalStations ?? [:]).keys) else {
+              body.integrationId == old.integrationId, body.by == old.by else {
             throw RemoteControlPublicationError.invalidRecord
         }
     }

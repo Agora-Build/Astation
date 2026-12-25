@@ -457,7 +457,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let body = try parseControlRecord(recordJson: original)
         guard stationOrigin == context.stationOrigin, RemoteRecoveryKit.validID(manager),
               body.accountId == context.accountID, body.genesisHash == context.genesisHash,
-              body.origin == nil || body.origin == stationOrigin else { throw RemoteChannelError.invalidInput }
+              body.origin == stationOrigin else { throw RemoteChannelError.invalidInput }
         let hash = SHA256.hash(data: Data(try canonicalJson(json: original).utf8)).map { String(format: "%02x", $0) }.joined()
         var request: [String: Any] = ["manager":manager, "original_record_id":body.recordId, "original_hash":hash,
             "expected":["seq":context.membershipHead.seq, "hash":context.membershipHead.hash] as [String: Any],
@@ -582,7 +582,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     public func reserveControlTime(genesisHash: String, principal: String, managerID: String, expected: LogHead) async throws -> UInt64 {
         guard RemoteRecoveryKit.validHash(genesisHash), RemoteRecoveryKit.validID(managerID),
               expected.seq > 0, expected.seq <= 9_007_199_254_740_991, RemoteRecoveryKit.validHash(expected.hash),
-              ["service:", "host:"].contains(where: { principal.hasPrefix($0) && RemoteRecoveryKit.validID(String(principal.dropFirst($0.count))) }) else {
+              principal.hasPrefix("service:"), RemoteRecoveryKit.validID(String(principal.dropFirst(8))) else {
             throw RemoteChannelError.invalidInput
         }
         let (_, data) = try await perform(url: path(genesisHash, "control/reservations"), method: "POST",
@@ -632,7 +632,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let log = log.snapshot()
         let body = try parseControlRecord(recordJson: recordJSON)
         guard log.frozen() == nil, body.genesisHash == log.genesisHash(), body.accountId == log.accountId(),
-              body.origin == nil || body.origin == stationOrigin,
+              body.origin == stationOrigin,
               body.signer.hasPrefix("member:"), ["revoke", "interrupt_running"].contains(body.action),
               case .valid = try verifyControlRecord(log: log, recordJson: recordJSON) else {
             throw RemoteChannelError.invalidInput

@@ -8,7 +8,7 @@ public enum RemoteProjectRepo {
     public static func key(_ input: String) -> String? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.lowercased().hasPrefix("local:"),
-              let key = projectKeyOfRemote(url: text) ?? projectKeyOfRemote(url: "https://" + text),
+              let key = repoKeyOfRemote(url: text) ?? repoKeyOfRemote(url: "https://" + text),
               // The core keeps what it can't place: `user:token@host/path` with no scheme reads as an scp remote
               // and keeps the token, a query or fragment stays, and `file:` reads as a host.
               !key.contains(where: { "@:?#".contains($0) }) else { return nil }

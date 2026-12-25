@@ -28,7 +28,7 @@ public enum RemoteVerifierGateError: LocalizedError, Equatable {
         case .staleConnection, .staleMembership:
             return "Account access changed. Refresh the device list and review the change again."
         case .invalidRoster:
-            return "The complete account verifier inventory is not available. Host sending changes remain disabled."
+            return "The complete account verifier inventory is not available, so this change can't be signed yet."
         case .processConflict(let member, let slot):
             return "Slot \(slot) on \(member) has a retained process conflict. Review the current process and request a fresh report."
         case .processMismatch(let member, let slot):

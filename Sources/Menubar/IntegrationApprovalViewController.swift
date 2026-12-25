@@ -62,7 +62,7 @@ final class IntegrationApprovalViewController: NSViewController {
         hosts.orientation = .vertical; hosts.alignment = .leading; hosts.spacing = 6
         hostStatus.textColor = .secondaryLabelColor
         sessions.placeholderString = "All sessions, or comma-separated session IDs"
-        projects.placeholderString = "All projects, or comma-separated h1 project hashes"
+        projects.placeholderString = "All projects, or comma-separated project IDs"
         sessions.setAccessibilityLabel("Session restrictions")
         projects.setAccessibilityLabel("Project restrictions")
         markPermission.toolTip = "Allow this integration to send annotated screenshots to agents on the selected hosts. Atem must have an approved route for these tasks."
@@ -221,7 +221,7 @@ final class IntegrationApprovalViewController: NSViewController {
            case .failure(let error) = enrollmentParticipants {
             approveButton.isEnabled = false
             if error as? RemoteRecoveryError == .requiresReview || error as? RemoteVerifierGateError == .invalidRoster {
-                status.stringValue = "Open Devices and Security > This Mac > Manage Host Senders to review Station servers and member processes for the current device list. Then return to Integrations and choose Load Requests."
+                status.stringValue = "This request can't be approved until Astation has checked your account's devices and Station servers."
             } else {
                 status.stringValue = error.localizedDescription
             }

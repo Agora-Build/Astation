@@ -862,8 +862,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         XCTAssertEqual(titles(panes[1]), ["Change Key…"], "Leave Rows Behind shows only when a key change is stuck")
         XCTAssertEqual(titles(panes[2]),
             ["Set Up Account Security…", "Show Recovery Key…", "Restore Account…", "Restore Encryption Key…"])
-        XCTAssertEqual(titles(panes[3]), ["Rename…", "Manage Host Senders…", "Review Control Activity…"],
-            "a repair shows only when it is needed; Host Sending Access stays until Projects ships")
+        XCTAssertEqual(titles(panes[3]), ["Rename…"], "a repair shows only when it is needed")
 
         tabs.selectedSegment = 2
         XCTAssertTrue(tabs.sendAction(tabs.action, to: tabs.target))
