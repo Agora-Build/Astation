@@ -139,21 +139,7 @@ async fn postgres_online_marks_authenticated_stream_integrity_and_failures() {
                 ..Default::default()
             },
         ));
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while !crate::remote_api::recovery::host_target(
-                &runtime.app,
-                &context.genesis,
-                PRINCIPAL,
-                "host-a",
-            )
-            .await
-            .is_ok_and(|(_, _, proof, _)| proof.is_some())
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        host_ready(&runtime, &context.genesis).await;
         let router = http_test_routes().with_state(IntegrationState(Some(runtime.clone())));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());

@@ -392,6 +392,17 @@ impl RelayHub {
         binding: &crate::remote_api::recovery::HostBinding,
         verdict: Option<String>,
     ) -> Option<Result<AtemJoin, StoreError>> {
+        self.publish_host_route_then(binding, verdict, || {}).await
+    }
+
+    /// `joined` runs once the route is joined and before the host hears the verdict, so what it
+    /// sets is in place when a caller that sees the route, or the host itself, acts on it.
+    async fn publish_host_route_then(
+        &self,
+        binding: &crate::remote_api::recovery::HostBinding,
+        verdict: Option<String>,
+        joined: impl FnOnce(),
+    ) -> Option<Result<AtemJoin, StoreError>> {
         let store = self.inner.recovery.get()?;
         store
             .with_host_route(binding, || async {
@@ -404,10 +415,13 @@ impl RelayHub {
                     chrono::Utc::now().timestamp(),
                 )
                 .await?;
-                let joined = self
+                let route = self
                     .directory()
                     .join_atem(&binding.room, &binding.atem_id, &binding.connection)
                     .await?;
+                if matches!(route, AtemJoin::Joined { .. }) {
+                    joined();
+                }
                 if let Some(verdict) = verdict {
                     if !self
                         .local()
@@ -418,7 +432,7 @@ impl RelayHub {
                         ));
                     }
                 }
-                Ok(joined)
+                Ok(route)
             })
             .await
     }
@@ -3166,27 +3180,21 @@ async fn handle_ws(
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
-                                // A caller that sees the binding may open a channel at once, and a
-                                // candidate takes none: the link is recorded beside the publication, and
-                                // the role is set as soon as the route is published, not after the record.
-                                let (_, exposed) = tokio::join!(
-                                    recovery.record_host_link(&binding, permit.ip()),
-                                    async {
-                                        let exposed = hub
-                                            .publish_host_route(&binding, Some(disposition["verdict"].to_string()))
-                                            .await;
-                                        if let Some(Ok(AtemJoin::Joined { .. })) = &exposed {
-                                            if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
-                                            local.set_role(
-                                                &connection_id,
-                                                SocketRole::Atem {
-                                                    atem_id: atem_id.clone(),
-                                                },
-                                            );
-                                        }
-                                        exposed
-                                    },
-                                );
+                                // The link is recorded before it shows as connected. A caller that sees
+                                // the route may open a channel at once, and a candidate takes none: the
+                                // role is set before the host hears the verdict.
+                                recovery.record_host_link(&binding, permit.ip()).await;
+                                let exposed = hub
+                                    .publish_host_route_then(&binding, Some(disposition["verdict"].to_string()), || {
+                                        if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
+                                        local.set_role(
+                                            &connection_id,
+                                            SocketRole::Atem {
+                                                atem_id: atem_id.clone(),
+                                            },
+                                        );
+                                    })
+                                    .await;
                                 if let Some(Ok(AtemJoin::Joined { owner, .. })) = exposed {
                                     carrier_a = true;
                                     hub.room_changed(&code).await;

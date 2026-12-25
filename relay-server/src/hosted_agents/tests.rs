@@ -205,6 +205,30 @@ async fn controlled_host(base: String, f: Arc<Fixture>, log: atem_client::member
     controlled_host_attachments(base, f, log, 1).await;
 }
 
+/// A host takes channels once its route is published, a moment after its binding is stored.
+async fn host_ready(
+    runtime: &crate::station_integrations::StationIntegrations,
+    genesis: &str,
+) -> crate::cluster::ConnRef {
+    use crate::cluster::local::SocketRole;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let target =
+                crate::remote_api::recovery::host_target(&runtime.app, genesis, PRINCIPAL, "host-a")
+                    .await;
+            if let Ok((_, target, Some(_), _)) = target {
+                let role = runtime.app.relay.local().role(&target.conn);
+                if matches!(role, Some(SocketRole::Atem { .. })) {
+                    return target;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("host route was not published")
+}
+
 async fn controlled_host_attachments(
     base: String,
     f: Arc<Fixture>,
@@ -746,21 +770,7 @@ async fn postgres_registry_includes_approval_catchup_after_snapshot() {
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let connection = client::HostedConnection::open(&runtime, &context, &fingerprint, "host-a")
         .await
         .unwrap();
@@ -809,21 +819,7 @@ async fn postgres_service_registry_without_mac_and_membership_policy_fences() {
     let (base, server) = spawn_relay(app).await;
     let f = Arc::new(f);
     let host = tokio::spawn(controlled_host(base, f.clone(), log));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let mut connection = client::HostedConnection::open(&runtime, &context, &fingerprint, "host-a")
         .await
         .unwrap();
@@ -961,21 +957,7 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
     ));
     let (base, relay) = spawn_relay(app).await;
     let host = tokio::spawn(controlled_host_attachments(base, Arc::new(f), log, 2));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     // Test-only attachment route isolates the event adapter; production Auth
     // and its closed admission gate are covered separately, not bypassed live.
     let api = Router::new().route(
@@ -1092,10 +1074,7 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     let host = tokio::spawn(controlled_host_scenario(base, Arc::new(f), log, 16, HostScenario {
         host_work: true, unresolved_tasks: unresolved.to_vec(), ..Default::default()
     }));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(&runtime.app, &context.genesis, PRINCIPAL, "host-a").await
-            .is_ok_and(|(_, _, binding, _)| binding.is_some()) { tokio::task::yield_now().await; }
-    }).await.unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let router = operation_routes().with_state(IntegrationState(Some(runtime.clone())));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1255,21 +1234,7 @@ async fn postgres_dispatch_failure_preserves_mutation_recovery_without_replaying
             ..Default::default()
         },
     ));
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    let route = loop {
-        if let Ok((_, route, Some(_), _)) = crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        {
-            break route;
-        }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    };
+    let route = host_ready(&runtime, &context.genesis).await;
     for (operation, fields, scope) in [
         (
             operations::Operation::Prompt,
@@ -1398,21 +1363,7 @@ async fn postgres_http_lost_mutation_replies_recover_on_new_attachments_without_
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let router = http_test_routes().with_state(crate::station_integrations::IntegrationState(
         Some(runtime.clone()),
     ));
@@ -1544,21 +1495,7 @@ async fn postgres_http_api_authentication_operations_reconnect_and_revocation_wi
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
 
     // Approved builds exercise the public routes; closed builds use a private
     // listener to test the same JWT, policy and encrypted R9 admission.
