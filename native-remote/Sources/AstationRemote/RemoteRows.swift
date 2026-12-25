@@ -592,14 +592,13 @@ public struct RemoteRowsStore: RemoteScopedStore {
 
     // MARK: - Delete Project
 
-    /// Moves everything in a project to Global: its valid facts, its vaults and its skills. Everything is opened before
-    /// anything moves. When it throws, what has moved stays in Global, and doing it again moves the rest.
+    /// Moves everything in a project to Global: its valid facts, its vaults and its skills. What is sealed for its scope
+    /// is opened before anything moves; a vault isn't, so it moves unopened. When it throws, what has moved stays in Global, and doing it again moves the rest.
     public func moveToGlobal(project: String) async throws {
         do {
             let old = try rowScopeProject(projectId: project), global = rowScopeGlobal()
             let facts = try await validFacts().filter { $0.fields == old }.map { (old: $0, new: try copy($0, to: global)) }
             let vaults = try await vaultRows().filter { $0.fields == old }
-            for vault in vaults { _ = try opened(vault) }
             let skills = try await skills(from: old, to: global)
             try await move(facts)
             for vault in vaults { try await move(vault.vault_id, to: global) }

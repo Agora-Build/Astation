@@ -596,12 +596,12 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         XCTAssertTrue(f.station.appended.isEmpty)
 
         // Memory that can't move keeps the project.
-        let vaults = memory.vaults
-        memory.vaults[0]["summary"] = "e1.0123abcd.AAAA"
+        let facts = memory.facts
+        memory.facts[0]["content"] = "e1.0123abcd.AAAA"
         answers = [true]
         do {
             try await remove(revision)
-            XCTFail("the vault can't be opened")
+            XCTFail("the fact can't be opened")
         } catch {
             XCTAssertEqual(RemotePhoneProjectPage.failure(error).message, "The project wasn’t deleted because its memory couldn’t be moved. "
                 + "This device doesn’t hold the account key that memory and vaults are sealed under.")
@@ -609,7 +609,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         XCTAssertTrue(memory.ops.isEmpty)
         XCTAssertTrue(f.station.appended.isEmpty)
 
-        memory.vaults = vaults
+        memory.facts = facts
         memory.forget()
         answers = [true]
         asked = 0

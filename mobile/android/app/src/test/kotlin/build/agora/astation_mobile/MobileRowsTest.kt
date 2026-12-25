@@ -588,7 +588,7 @@ class MobileRowsTest {
         assertEquals(shown to "The Station is unavailable. Retry later.", saving(MobileRowsFailure("unavailable")))
         assertEquals(shown to "This phone doesn’t hold the account key that memory is sealed with.", saving(MobileRowsFailure("missing_key")))
         assertEquals(shown to "This phone doesn’t hold the account key that a vault is sealed with.", saving(MobileRowsFailure("missing_key"), vault))
-        assertEquals(stale to "That host or project isn’t on the account any more.", saving(MobileRowsFailure("out_of_scope")))
+        assertEquals(stale to "That host or project isn’t there any more.", saving(MobileRowsFailure("out_of_scope")))
         assertEquals(stale to "That fact isn’t there any more.", saving(MobileRowsFailure("not_found")))
         assertEquals(stale to "That vault isn’t there any more.", saving(MobileRowsFailure("not_found"), vault))
         assertEquals(shown to "The Station didn’t save the memory. Try again.", saving(MobileRowsFailure("refused", 403)))

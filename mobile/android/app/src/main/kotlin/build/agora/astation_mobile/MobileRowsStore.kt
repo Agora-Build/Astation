@@ -233,7 +233,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
                     MobileRowsFailure.UNAVAILABLE -> UNAVAILABLE to "The Station is unavailable. Retry later."
                     MobileRowsFailure.MISSING_KEY -> UNAVAILABLE to "This phone doesn’t hold the account key that " +
                         (if (vault) "a vault" else "memory") + " is sealed with."
-                    MobileRowsFailure.OUT_OF_SCOPE -> MobileCredentialStore.STALE to "That host or project isn’t on the account any more."
+                    MobileRowsFailure.OUT_OF_SCOPE -> MobileCredentialStore.STALE to "That host or project isn’t there any more."
                     MobileRowsFailure.NOT_FOUND -> MobileCredentialStore.STALE to
                         "That ${if (vault) "vault" else "fact"} isn’t there any more."
                     else -> UNAVAILABLE to if (saving) "The Station didn’t save the ${if (vault) "vault" else "memory"}. Try again."
