@@ -2211,6 +2211,11 @@ class _AccountHomeState extends State<AccountHome> {
         controller: controller,
         reviewed: reviewed,
         onBack: () => setState(() => _credentials = null),
+        // A connection's row opens Connections, where its access is changed.
+        onConnection: (_, _) => setState(() {
+          _credentials = null;
+          _connections = reviewed;
+        }),
       );
     }
     if (_connections case final reviewed?) {

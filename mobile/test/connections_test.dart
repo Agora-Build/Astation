@@ -1586,6 +1586,23 @@ void main() {
       await gateway.dispose();
     });
 
+    testWidgets('a connection’s row in Credentials opens Connections', (
+      tester,
+    ) async {
+      final gateway = _gateway();
+      await launch(tester, gateway, null);
+      await tapTab(tester, 'Account');
+      await _tap(tester, find.widgetWithText(ListTile, 'Credentials'));
+      await _tap(tester, _key('connected-agora-a1'));
+      expect(_key('connected-agora-a1'), findsNothing);
+      expect(find.text(ConnectionRules.lead), findsOneWidget);
+      expect(_key('connection-agora-a1'), findsOneWidget);
+
+      await _tap(tester, _key('connections-back'));
+      expect(row, findsOneWidget);
+      await gateway.dispose();
+    });
+
     testWidgets('isn’t shown on a phone that isn’t a manager', (tester) async {
       final gateway = _gateway()..managesList = false;
       await launch(tester, gateway, null);
