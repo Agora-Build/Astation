@@ -1426,10 +1426,16 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         handOff(null, current, handover, credentials)
     }
 
-    /** The credential keys in this phone's saved handoff: what [MobileCredentialCustodian]'s `handedKeys` asks for. */
-    fun handedCredentialKeys(log: MembershipLog): List<MobileCredentialKeySet> {
+    /**
+     * The credential keys handed to this phone: what [MobileCredentialCustodian]'s `handedKeys` asks for. One that became
+     * a manager later reads its saved handoff. One that set up the account keeps none, so it opens the one the Station
+     * holds for it now, as the Mac does.
+     */
+    private suspend fun handedCredentialKeys(log: MembershipLog, current: () -> Boolean): List<MobileCredentialKeySet> {
         val state = requireNotNull(identity.homeCheckpoint(station))
         require(listGenesis(state) == log.genesisHash())
+        if (!MobileManagerAuthority.promoted(state)) return stationCredentialKeys(MobileHandoffList.of(log), self(),
+            { auth.managerHandoffs(owner, current).read(log.genesisHash(), identity.deviceId) }, identity::open)
         val authority = promotedAuthority(state)
         try { return listOfNotNull(authority?.credentials) } finally { authority?.clear() }
     }
@@ -1439,26 +1445,64 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * the Station under the owner's sign-in, the keystore in this identity's sealed storage, and the keys other managers
      * handed over. [keysChanged] runs once this phone's own key set changed.
      */
-    private fun credentials(log: MembershipLog, signing: MobileCredentialSigning, keysChanged: (() -> Unit)? = null) =
+    private fun credentials(log: MembershipLog, current: () -> Boolean, signing: MobileCredentialSigning,
+        keysChanged: (() -> Unit)? = null) =
         MobileCredentialCustodian(log.accountId(), log.genesisHash(), identity.deviceId, identity.deviceId,
             MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
-            membership = { log }, signing = signing, clock = ::now, handedKeys = { handedCredentialKeys(it) },
+            membership = { log }, signing = signing, clock = ::now, handedKeys = { handedCredentialKeys(it, current) },
             keysChanged = keysChanged)
+
+    /** A client that signs nothing. */
+    private fun credentials(log: MembershipLog, current: () -> Boolean) =
+        credentials(log, current, identity.credentialSigner(log, { false }) { false })
 
     /**
      * Runs [use] on this phone's credentials client at the refreshed list; the client says itself when this phone isn't
      * a manager. A write's statements are signed after [confirm] shows its summary in the owner's device check, a
-     * routine commit's with none while [inFront].
+     * routine commit's with none while [inFront]. A page's read ([reading]) first offers the Station the certificates
+     * of the hosts paired here that it lacks.
+     *
+     * A phone that keeps a handoff and waits for another manager's credential keys first reads its newer handoff, then
+     * [use] runs once more. [activated] runs when this phone is ready after that read, so the app takes what else the
+     * handoff carries; it runs inside this operation, so it only starts that work.
      */
     suspend fun <T> withCredentials(current: () -> Boolean, inFront: () -> Boolean, confirm: suspend (String) -> Boolean,
-        keysChanged: () -> Unit, use: suspend (MobileCredentialCustodian) -> T): T =
-        withList(current, managerRequired = false) { _, log ->
-            use(credentials(log, identity.credentialSigner(log, inFront, confirm), keysChanged))
+        keysChanged: () -> Unit, reading: Boolean = false, activated: () -> Unit = {}, use: suspend (MobileCredentialCustodian) -> T): T {
+        var offer = reading
+        suspend fun attempt() = withList(current, managerRequired = false) { _, log ->
+            val custodian = credentials(log, current, identity.credentialSigner(log, inFront, confirm), keysChanged)
+            if (offer) {
+                offer = false
+                identity.hostCertificates(log.genesisHash()).offer(custodian)
+            }
+            use(custodian)
         }
+        // A phone that keeps no handoff has just read the Station's.
+        if (identity.homeCheckpoint(station)?.let(MobileManagerAuthority::promoted) != true) return attempt()
+        return withNewerHandoff({
+            // A first handoff isn't accepted here: the owner confirms its signer where manager access is taken.
+            if (activateManager(current) { false } == MobileManagerActivation.READY) activated()
+        }) { attempt() }
+    }
 
-    /** This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is signed. */
-    suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? =
-        credentials(log, identity.credentialSigner(log, { false }) { false }).handing()
+    /**
+     * This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is
+     * signed. The handoff round that asks checks its own context.
+     */
+    suspend fun credentialHanding(log: MembershipLog): MobileCredentialHanding? = credentials(log, current = { true }).handing()
+
+    /**
+     * Gives the Station the certificate kept when [host] was paired on this phone ([completeHost]), so the host can be
+     * given credentials. It never fails: the Credentials page offers what the Station still lacks.
+     */
+    suspend fun uploadHostCertificate(host: String, current: () -> Boolean) {
+        try {
+            withList(current, refresh = false) { _, log ->
+                val certificate = identity.hostCertificates(log.genesisHash()).all()[host] ?: return@withList
+                credentials(log, current).uploadCertificate(host, certificate)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+    }
 
     /**
      * A promoted custodian's side of the bridge: [take] reads the copies its saved handoff handed on (with the handing
@@ -1854,6 +1898,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             state.remove("host_publication")
             require(authorized())
             identity.homeCheckpoint(station, state)
+            // Kept for the host's credentials; the pairing stands without it.
+            runCatching { identity.hostCertificates(log.genesisHash()).keep(host, review.credentialCertificate(certificate)) }
             certificate
         }
     }
@@ -1882,6 +1928,29 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             state.has("entry") -> signedObjectInfo(state.getString("entry")).entryHash
             else -> null
         }
+
+        /**
+         * The credential keys in the handoff [read] answers, sealed to [self]. One that doesn't verify or open gives
+         * none, so the phone goes on waiting.
+         */
+        internal suspend fun stationCredentialKeys(list: MobileHandoffList, self: MobileManagerSelf,
+            read: suspend () -> MobileManagerHandoff?, decrypt: (ByteArray, ByteArray, ByteArray, ByteArray) -> ByteArray,
+            core: MobileCredentialCore = MobileCredentialCore()): List<MobileCredentialKeySet> {
+            val handoff = read() ?: return emptyList()
+            return listOfNotNull(runCatching { handoff.credentials(list, self, decrypt, core) }.getOrNull())
+        }
+
+        /**
+         * One read or save of the Credentials page. When [work] says this phone waits for another manager's credential
+         * keys, [readHandoff] reads the handoff the Station holds for it now, and [work] runs once more. A handoff that
+         * isn't read or taken leaves the phone waiting.
+         */
+        internal suspend fun <T> withNewerHandoff(readHandoff: suspend () -> Unit, work: suspend () -> T): T =
+            try { work() } catch (waiting: MobileCredentialFailure) {
+                if (waiting.reason != MobileCredentialFailure.WAITING_FOR_KEYS) throw waiting
+                try { readHandoff() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+                work()
+            }
     }
 }
 

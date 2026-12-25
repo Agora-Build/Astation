@@ -143,6 +143,14 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             return frame("deviceVerified", data.put("grants", JSONArray(grants.map { JSONObject(keyGrantToJson(it)) }))
                 .put("membership", JSONObject().put("entries", JSONArray(entries.map(::JSONObject)))))
         }
+
+        /**
+         * What the Station keeps of this ceremony for the host's credentials, as the Mac builds it: the
+         * `device_verified` of [verified] (the frame [certificate] made) with the values that bind it to the host's
+         * `add_host` (`nonce_a` is the host's nonce, `nonce_s` this manager's).
+         */
+        fun credentialCertificate(verified: JSONObject) = MobileCredentialCertificate(generation,
+            MobileCredentialSigned.parse(verified.getJSONObject("data").getJSONObject("device_verified")), channel, hostNonce, nonce)
     }
 
     companion object {

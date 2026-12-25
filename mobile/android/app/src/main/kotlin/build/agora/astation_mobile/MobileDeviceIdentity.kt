@@ -449,6 +449,16 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
+    /**
+     * Where this device keeps the certificates of the hosts it paired in [genesis]'s account: sealed as the manager
+     * checkpoint is, in a slot of their own.
+     */
+    fun hostCertificates(genesis: String): MobileHostCertificates {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val slot = hashFields(listOf("astation-phone-host-certificates-v1", scope, deviceId, genesis).map { it.toByteArray() })
+        return MobileHostCertificates({ synchronized(this) { checkpoint(slot, null) } }, { synchronized(this) { checkpoint(slot, it) } })
+    }
+
     private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
         checkStorage()
         val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)

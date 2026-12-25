@@ -271,6 +271,61 @@ class MobileCredentialManagerKeysTest {
         assertEquals("mgr-2", failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { third.custodian.save("TOKEN", "three") }.signer)
     }
 
+    // The Credentials page on a phone that keeps a handoff
+
+    /**
+     * Another manager wrote the credentials: the phone waits for its keys, reads the newer handoff that carries them
+     * when the page asks again, and then reads and writes (native-remote's
+     * testAPhoneWaitingForCredentialKeysReadsItsNewerHandoffFirst).
+     */
+    @Test fun aPhoneWaitingForCredentialKeysReadsItsNewerHandoffFirst() = run {
+        val station = certified()
+        val first = manager("mgr-1", station)
+        val second = manager("mgr-2", station)
+        first.custodian.save("TOKEN", "one")
+        // What the Station's handoff for mgr-2 carries; reading it saves it, so mgr-2's custodian is handed it.
+        var carried = listOf<MobileCredentialKeySet>()
+        var reads = 0
+        suspend fun <T> page(work: suspend () -> T) = MobileHomeManager.withNewerHandoff({ reads++; second.handed.sets = carried }, work)
+
+        val sent = station.commitBodies.size
+        failure(MobileCredentialFailure.WAITING_FOR_KEYS) { page { second.custodian.save("OTHER", "two") } }
+        assertEquals("the handoff was read before it answered", 1, reads)
+        assertEquals("nothing was taken or sent", listOf(0, sent), listOf(second.handed.changed, station.commitBodies.size))
+
+        // mgr-1's next handoff carries its keys.
+        carried = listOf(keys(first))
+        page { second.custodian.save("OTHER", "two") }
+        assertEquals(2, reads)
+        assertEquals(listOf("mgr-2", "2"), station.directoryStatement?.let { listOf(it.signer, it.counter.toString()) })
+        assertEquals(listOf("OTHER", "TOKEN"), page { second.custodian.names() }.entries.map { it.reference }.sorted())
+        assertEquals("with the keys held, no handoff is read", 2, reads)
+    }
+
+    /** The page takes no first handoff by itself (the owner confirms its signer elsewhere), so the phone goes on waiting. */
+    @Test fun aHandoffThePageCantTakeLeavesThePhoneWaitingAndOtherFailuresReadNone() = run {
+        val station = certified()
+        val first = manager("mgr-1", station)
+        val second = manager("mgr-2", station)
+        first.custodian.save("TOKEN", "one")
+        var reads = 0
+        val refused = suspend { reads++; throw MobileDeviceIdentityFailure("confirmation_required") }
+        assertEquals("mgr-1", failure(MobileCredentialFailure.WAITING_FOR_KEYS) {
+            MobileHomeManager.withNewerHandoff(refused) { second.custodian.names() }
+        }.signer)
+        assertEquals(1, reads)
+        assertEquals(2, second.handed.asked)
+
+        failure(MobileCredentialFailure.NOT_FOUND) { MobileHomeManager.withNewerHandoff(refused) { first.custodian.content(global, "MISSING") } }
+        assertEquals(1, reads)
+
+        val cancelled = kotlinx.coroutines.CancellationException("gone")
+        assertSame(cancelled, try {
+            MobileHomeManager.withNewerHandoff({ throw cancelled }) { second.custodian.names() }
+            null
+        } catch (stopped: kotlinx.coroutines.CancellationException) { stopped })
+    }
+
     // Taking a handed set
 
     private fun key(kid: String, byte: Int) = CredentialKeySets.key(kid, byte)

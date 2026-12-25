@@ -168,6 +168,16 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
         } finally { plaintext.fill(0) }
     }
 
+    /**
+     * The credential keys of a handoff sealed to [self], for a manager that keeps no handoff (as the Mac): [open]'s
+     * checks against the device's own verified list and keys, and nothing else of the sealed part.
+     */
+    fun credentials(list: MobileHandoffList, self: MobileManagerSelf, decrypt: (ByteArray, ByteArray, ByteArray, ByteArray) -> ByteArray,
+        core: MobileCredentialCore = MobileCredentialCore()): MobileCredentialKeySet? {
+        val authority = open(list, self, decrypt, core = core)
+        return try { authority.credentials } finally { authority.clear() }
+    }
+
     private fun validateShape() {
         if (context.seq !in 1..MobileManagerCoding.MAX_SAFE || context.signer == context.target ||
             !MobileManagerCoding.hash(context.genesis) || !MobileManagerCoding.hash(context.head) ||

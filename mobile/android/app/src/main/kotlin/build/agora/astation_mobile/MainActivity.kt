@@ -2098,7 +2098,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },
-                            keysChanged = ::handOnCredentialKeys) { custodian ->
+                            keysChanged = ::handOnCredentialKeys, reading = !saving && kind == MobileScopedItem.Kind.CREDENTIAL,
+                            activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }) { custodian ->
                             val store = MobileCredentialStore(custodian)
                             if (change != null) {
                                 store.save(change)
