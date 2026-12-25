@@ -45,6 +45,8 @@ struct ScopedItemsView: View {
     @State private var items: [ScopedItem]?
     @State private var filter: String?
     @State private var sheet: ScopePick?
+    /// The credential that Change Value… is open for.
+    @State private var changing: ValueChange?
     /// The agent that needs what Add Credential… is open for.
     @State private var need: AgentRequest?
     @State private var busy = false
@@ -84,6 +86,9 @@ struct ScopedItemsView: View {
         .task { await sessions?.read() }
         .sheet(item: $sheet, onDismiss: { need = nil }) { pick in
             ScopedItemSheet(pick: pick, items: items ?? [], connections: connections, save: save)
+        }
+        .sheet(item: $changing) { change in
+            ScopedValueSheet(change: change, items: items ?? [], save: save)
         }
         .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
@@ -186,6 +191,9 @@ struct ScopedItemsView: View {
             Menu {
                 Button("Change Scope…") { sheet = ScopePick(.move(item), in: project, projects: projects, hosts: hosts) }
                 Button("Copy To…") { sheet = ScopePick(.copy(item), in: project, projects: projects, hosts: hosts) }
+                if kind == .credential {
+                    Button("Change Value…") { changing = ValueChange(item, projects: projects, hosts: hosts) }
+                }
                 if let service = item.service, !item.isDefault {
                     Button("Make Default for \(service)") { save(.makeDefault(item), ScopedList.defaultReason(item)) }
                 }
@@ -237,6 +245,7 @@ struct ScopedItemsView: View {
     private func save(_ change: ScopedChange, _ reason: String?) {
         let need = need
         sheet = nil
+        changing = nil
         busy = true
         Task { @MainActor in
             defer { busy = false }
@@ -319,7 +328,7 @@ struct ScopedItemSheet: View {
         switch kind {
         case .credential:
             field("Name") { TextField("e.g. FISH_AUDIO_API_KEY", text: $name) }
-            field("Value") { SecureField("", text: $value).accessibilityLabel("Value") }
+            ScopedValueField(title: "Value", value: $value)
             field("Description") { TextField(ConnectionDescription.placeholder, text: $description) }
             field("Service (optional)") {
                 TextField("e.g. Fish Audio", text: $service)
@@ -368,6 +377,51 @@ struct ScopedItemSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             content()
+        }
+    }
+}
+
+/// Change Value…: the credential's name, and its new value.
+struct ScopedValueSheet: View {
+    let change: ValueChange
+    /// The account's credentials.
+    let items: [ScopedItem]
+    let save: (ScopedChange, String?) -> Void
+    @State private var value = ""
+    @State private var refusal: String?
+
+    var body: some View {
+        ProjectSheet(title: change.title, text: change.text, refusal: refusal) {
+            ScopedValueField(title: "New value", value: $value)
+        } actions: {
+            Button("Save with Touch ID") {
+                switch change.edit(value: value, among: items) {
+                case .save(let change, let reason): save(change, reason)
+                case .refused(let why): refusal = why
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+}
+
+/// A credential's value under its title: dots until it has a line break, and in full from then on, with a sentence
+/// that says so. A secure field would draw a pasted key as one line of dots.
+struct ScopedValueField: View {
+    let title: String
+    @Binding var value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            if ScopePick.severalLines(value) {
+                // A text field leaves quotes and dashes as typed, which a text editor doesn't.
+                TextField("", text: $value, axis: .vertical).lineLimit(2...6).autocorrectionDisabled().accessibilityLabel(title)
+                Text(ScopePick.valueShown).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                SecureField("", text: $value).accessibilityLabel(title)
+            }
         }
     }
 }

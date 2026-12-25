@@ -204,9 +204,9 @@ struct AccountConnectionsView: View {
     @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
         switch sheet {
         case .pick:
-            ConnectionPickSheet(connections: connections, projects: projects, hosts: hosts) { seen in
+            ConnectionPickSheet(connections: connections, projects: projects, hosts: hosts) { only in
                 save(ConnectionPick.reason) { connection in
-                    if let seen = seen[connection.id] { connection.see(seen) }
+                    if let only = only[connection.id] { connection.see(only) }
                 }
             }
         case .access(let connection, let item):
@@ -339,11 +339,11 @@ struct ConnectionPickSheet: View {
     let connections: [AccountConnection]
     let projects: [AccountProject]
     let hosts: [ProjectHost]
-    let save: ([String: AccountConnection.Seen]) -> Void
+    let save: ([String: Set<String>]) -> Void
     @State private var pick: ConnectionPick
 
     init(connections: [AccountConnection], projects: [AccountProject], hosts: [ProjectHost],
-        save: @escaping ([String: AccountConnection.Seen]) -> Void) {
+        save: @escaping ([String: Set<String>]) -> Void) {
         self.connections = connections
         self.projects = projects
         self.hosts = hosts
@@ -383,7 +383,7 @@ struct ConnectionPickSheet: View {
                 }
             }
         } actions: {
-            Button("Save with Touch ID") { save(pick.seen(connections)) }
+            Button("Save with Touch ID") { save(pick.only(connections)) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }

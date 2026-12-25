@@ -1,6 +1,16 @@
 import AstationRemote
+import SwiftUI
 import XCTest
 @testable import Menubar
+
+private final class ValueModel: ObservableObject {
+    @Published var value = ""
+}
+
+private struct ValueHost: View {
+    @ObservedObject var model: ValueModel
+    var body: some View { ScopedValueField(title: "Value", value: $model.value).frame(width: 420) }
+}
 
 final class ScopedItemsTests: XCTestCase {
     private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
@@ -204,7 +214,7 @@ final class ScopedItemsTests: XCTestCase {
 
     func testWhatAtemSeesOfTheConnectionsComesFirst() {
         typealias Item = AccountConnection.Item
-        let agora = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", seen: .only(["a1", "a2", "a3"]), items: [
+        let agora = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", only: ["a1", "a2", "a3"], items: [
             Item(id: "a1", name: "Astation dev", places: [.project("p1")], isDefault: true),
             Item(id: "a2", name: "Playground", places: [.host("Linux-5e6f"), .repo(atem)], defaultIn: ["p2"]),
             Item(id: "a3", name: "Production"),
@@ -217,7 +227,7 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(ScopedList.connected([agora], in: truckGenie, projects: projects, hosts: hosts).map(\.title), ["Agora: Astation dev"])
         XCTAssertEqual(ScopedList.connected([agora], in: app, projects: projects, hosts: hosts).map(\.title), ["Agora: Playground"])
 
-        let everywhere = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", seen: .all,
+        let everywhere = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", only: ["a4"],
             items: [Item(id: "a4", name: "Billing", places: [.global])])
         XCTAssertEqual(ScopedList.connected([everywhere], in: app, projects: projects, hosts: hosts).map(\.detail), ["Every host"])
     }
@@ -380,6 +390,99 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(edit(String(repeating: "語", count: 21_835)), .refused(ScopePick.valueTooLong))
     }
 
+    func testAValueWithALineBreakIsShownWhileItIsEdited() {
+        XCTAssertFalse(ScopePick.severalLines(""))
+        XCTAssertFalse(ScopePick.severalLines("two words"), "one line stays hidden")
+        XCTAssertTrue(ScopePick.severalLines("-----BEGIN PRIVATE KEY-----\nMIIEvQ"))
+        XCTAssertTrue(ScopePick.severalLines("{\r\n  \"type\": \"service_account\"\r\n}"), "a key file saved on Windows")
+        XCTAssertTrue(ScopePick.severalLines("secret\n"))
+        XCTAssertEqual(ScopePick.valueShown, "This value has several lines, so it is shown while you edit it.")
+    }
+
+    @MainActor func testTheValueFieldHidesOneLineAndShowsSeveral() throws {
+        _ = NSApplication.shared
+        let model = ValueModel(), hosting = NSHostingView(rootView: ValueHost(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 200), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func field() -> NSTextField? { descendants(hosting).compactMap { $0 as? NSTextField }.first(where: \.isEditable) }
+        func wait(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        }
+
+        wait { field() != nil }
+        let hidden = try XCTUnwrap(field() as? NSSecureTextField, "one line is drawn as dots")
+        XCTAssertTrue(window.makeFirstResponder(hidden))
+        // Pasted from a pasteboard of the test's own.
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQ\r\nIBADAN\n-----END PRIVATE KEY-----\n"
+        let board = NSPasteboard(name: NSPasteboard.Name("ScopedItemsTests.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.setString(pem, forType: .string)
+        XCTAssertEqual((hidden.currentEditor() as? NSTextView)?.readSelection(from: board), true)
+        wait { field().map { !($0 is NSSecureTextField) } ?? false }
+        XCTAssertEqual(model.value, pem, "a pasted key keeps its line breaks")
+        let shown = try XCTUnwrap(field())
+        XCTAssertFalse(shown is NSSecureTextField)
+        XCTAssertEqual(shown.stringValue, pem, "several lines are shown in full")
+
+        // A secret is typed as it is: nothing is corrected or substituted.
+        XCTAssertTrue(window.makeFirstResponder(shown))
+        let editor = try XCTUnwrap(shown.currentEditor() as? NSTextView)
+        XCTAssertFalse(editor.isAutomaticQuoteSubstitutionEnabled)
+        XCTAssertFalse(editor.isAutomaticDashSubstitutionEnabled)
+        XCTAssertFalse(editor.isAutomaticSpellingCorrectionEnabled)
+
+        model.value = "one line"
+        wait { field() is NSSecureTextField }
+        XCTAssertTrue(field() is NSSecureTextField, "one line is hidden again")
+    }
+
+    func testChangeValueSavesTheNewValueWhereTheCredentialIs() {
+        let key = credentials[1], notary = credentials[0]
+        let change = ValueChange(key, projects: projects, hosts: hosts)
+        XCTAssertEqual(change.title, "Change value of ANTHROPIC_API_KEY")
+        XCTAssertEqual(change.text, "In truck-genie. The new value takes the place of the old one.")
+        XCTAssertEqual(change.edit(value: "sk-ant-2", among: credentials),
+            .save(.changeValue(key, value: "sk-ant-2"), reason: "change the value of ANTHROPIC_API_KEY in truck-genie"))
+
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQ\r\nIBADAN\n-----END PRIVATE KEY-----\n"
+        XCTAssertEqual(ValueChange(notary, projects: projects, hosts: hosts).edit(value: pem, among: credentials),
+            .save(.changeValue(notary, value: pem), reason: "change the value of APPLE_NOTARY_KEY in agora-build/astation"),
+            "a pasted key keeps its line breaks")
+        XCTAssertEqual(ValueChange(credentials[6], projects: projects, hosts: hosts).text,
+            "In Global. The new value takes the place of the old one.")
+    }
+
+    func testChangeValueRefusesWhatAddRefusesForAValue() {
+        func refused(_ item: ScopedItem, _ value: String, among items: [ScopedItem]? = nil) -> String? {
+            let edit = ValueChange(item, projects: projects, hosts: hosts).edit(value: value, among: items ?? credentials)
+            if case .refused(let why) = edit { return why }
+            return nil
+        }
+        let npm = credentials[3], key = credentials[1]
+        XCTAssertEqual(refused(npm, ""), "Enter a value of 1 to 65,536 bytes with no NUL character.")
+        XCTAssertEqual(refused(npm, "a\0b"), RemoteCredentialError.invalidValue.errorDescription)
+        XCTAssertEqual(refused(npm, String(repeating: "a", count: 65_504)), ScopePick.valueTooLong)
+        XCTAssertNil(refused(npm, String(repeating: "a", count: 65_503)))
+        XCTAssertNil(refused(npm, "two words"), "any other value is saved as typed")
+
+        // What a host's credentials launch mode can't use.
+        XCTAssertEqual(refused(key, "sk ant"), "ANTHROPIC_API_KEY must be 1 to 4,096 bytes of visible ASCII.")
+        XCTAssertNil(refused(key, "sk-ant-2"))
+        let url = credential("c10", "ANTHROPIC_BASE_URL", .host("Linux-5e6f"))
+        XCTAssertEqual(refused(url, "http://api.example.com"), RemoteCredentialError.invalidURL.errorDescription)
+        XCTAssertNil(refused(url, "https://api.example.com"))
+        let token = credential("c11", "ANTHROPIC_AUTH_TOKEN", .project("p1"))
+        let elsewhere = credential("c12", "ANTHROPIC_AUTH_TOKEN", .project("p2"))
+        XCTAssertEqual(refused(token, "token", among: credentials + [token, elsewhere]),
+            "This scope already holds ANTHROPIC_API_KEY. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.")
+        XCTAssertNil(refused(elsewhere, "token", among: credentials + [token, elsewhere]), "another scope may hold the other key")
+    }
+
     func testTheFirstKeySavedForAServiceIsItsDefault() {
         typealias Item = AccountConnection.Item
         let add = pick(.add(.credential), in: truckGenie)
@@ -396,13 +499,13 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(added("")?.isDefault, false)
 
         // A service has one default for the account, whether its keys are named values or come from a connection.
-        let agora = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", seen: .only(["a1"]),
+        let agora = AccountConnection(id: "agora", source: "Agora Console", service: "Agora", only: ["a1"],
             items: [Item(id: "a1", name: "Astation dev", isDefault: true), Item(id: "a2", name: "Billing")])
         XCTAssertEqual(added("Agora", connections: [agora])?.isDefault, false, "the connection's keys came first")
         XCTAssertEqual(added("AGORA", connections: [agora])?.isDefault, false)
         XCTAssertEqual(added("ElevenLabs", connections: [agora])?.isDefault, true)
         var unseen = agora
-        unseen.see(.only([]))
+        unseen.see([])
         XCTAssertEqual(added("Agora", connections: [unseen])?.isDefault, true, "a connection Atem sees nothing of has no key yet")
     }
 
