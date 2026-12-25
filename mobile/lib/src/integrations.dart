@@ -7,6 +7,12 @@ import 'gateway.dart';
 import 'models.dart';
 import 'reveal.dart';
 
+/// What a page says while this phone hasn't been allowed to use
+/// Agora.Build's Portal, over its [continueToPortal] button.
+const portalConsent =
+    'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.';
+const continueToPortal = 'Continue to Agora.Build';
+
 class IntegrationsPage extends StatefulWidget {
   const IntegrationsPage({
     super.key,
@@ -328,13 +334,11 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                   else ...[
                     if (error != null) Text(error!),
                     if (needsConsent) ...[
-                      const Text(
-                        'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.',
-                      ),
+                      const Text(portalConsent),
                       const SizedBox(height: 16),
                       FilledButton(
                         onPressed: () => load(authorize: true),
-                        child: const Text('Continue to Agora.Build'),
+                        child: const Text(continueToPortal),
                       ),
                     ] else if (error != null)
                       TextButton(

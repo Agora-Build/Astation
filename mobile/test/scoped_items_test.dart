@@ -1313,6 +1313,25 @@ void main() {
     await none.dispose();
   });
 
+  testWidgets('Credentials lists the named values when the connections '
+      'can’t be read', (tester) async {
+    // A phone not yet allowed to use Agora.Build, then one it didn't answer.
+    for (final gateway in [
+      _gateway()..portalAllowed = false,
+      _gateway()..connectionReadFailure = 'Agora.Build didn’t answer.',
+    ]) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _openCredentials(tester, gateway);
+      expect(find.text('From connections'), findsNothing);
+      expect(find.text('Named by you'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('Agora.Build didn’t answer.'), findsNothing);
+      expect(_in(_key('scoped-c4'), 'NPM_TOKEN'), findsOneWidget);
+      expect(find.text('Add credential'), findsOneWidget);
+      await gateway.dispose();
+    }
+  });
+
   testWidgets('a project’s tabs list what its agents can use', (tester) async {
     final gateway = _gateway();
     await _openProject(tester, gateway, 'Credentials');

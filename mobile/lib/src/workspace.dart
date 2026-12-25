@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'agent_auth.dart';
 import 'chat.dart';
+import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
 import 'device_access.dart';
@@ -2191,6 +2192,9 @@ class _AccountHomeState extends State<AccountHome> {
   /// The manager's state Credentials opened on. Null shows Account.
   WorkspaceSnapshot? _credentials;
 
+  /// The same for Connections.
+  WorkspaceSnapshot? _connections;
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -2207,6 +2211,13 @@ class _AccountHomeState extends State<AccountHome> {
         controller: controller,
         reviewed: reviewed,
         onBack: () => setState(() => _credentials = null),
+      );
+    }
+    if (_connections case final reviewed?) {
+      return ConnectionsPage(
+        controller: controller,
+        reviewed: reviewed,
+        onBack: () => setState(() => _connections = null),
       );
     }
     final requests = state.managesDeviceList ? state.managerRequests.length : 0;
@@ -2274,12 +2285,18 @@ class _AccountHomeState extends State<AccountHome> {
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
-            if (state.enrolled && state.managesDeviceList)
+            if (state.enrolled && state.managesDeviceList) ...[
               _setting(
                 'Credentials',
                 Icons.key_outlined,
                 () => setState(() => _credentials = state),
               ),
+              _setting(
+                'Connections',
+                Icons.power_outlined,
+                () => setState(() => _connections = state),
+              ),
+            ],
             if (state.enrolled &&
                 state.managesDeviceList &&
                 state.integrationReviewAvailable)

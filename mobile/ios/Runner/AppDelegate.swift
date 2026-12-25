@@ -1811,6 +1811,48 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
+    case "accountProjects":
+      guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      // Projects on the phone come later. Its pages get none, as the Mac's do today.
+      reply(["projects": [String](), "keys": [String](), "repos": [String](), "revision": ""])
+    case "accountConnections", "saveAccountConnections":
+      guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          // Agora Console is read through Agora.Build's Portal, which this phone must have been allowed to use.
+          guard try await login.hasIntegrationAccess(for: owner) else {
+            let failure = RemotePhoneConnectionPage.needsConsent
+            reply(FlutterError(code: failure.code, message: failure.message, details: nil)); return
+          }
+          let page = try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
+          guard current() else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          // The signer shows its own summary of the change, so the page's `reason` isn't used.
+          let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
+            if call.method == "accountConnections" { return try await page.read(in: store) }
+            try await page.save(args["connections"], names: args["names"], revision: args["revision"], in: store)
+            return nil
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneConnectionPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
