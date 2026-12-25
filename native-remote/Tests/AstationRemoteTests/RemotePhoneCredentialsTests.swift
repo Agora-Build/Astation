@@ -225,20 +225,29 @@ final class RemotePhoneCredentialsTests: XCTestCase {
         XCTAssertEqual(after["items"] as? NSArray, [])
     }
 
-    func testFactsAndVaultsReadEmptyAndRefuseASave() async throws {
-        let (store, station) = try store()
+    func testMemoryAndVaultsPagesUseTheSameJSON() async throws {
+        let host = "phone-rows.station.invalid", genesis = String(repeating: "12", count: 32), signer = P256.Signing.PrivateKey()
+        let station = RowsStation(genesis: genesis, key: PublicKeyData(alg: .p256, raw: signer.publicKey.x963Representation))
+        RecoveryHTTPStub.install(host: host, handler: station.take)
+        defer { RecoveryHTTPStub.remove(host: host) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let http = try RemoteRowsHTTP(relayURL: "https://" + host, configuration: config, device: station.device, genesis: genesis,
+            time: { 1_798_761_600_000 }, sign: { try signer.signature(for: $0).rawRepresentation }, accessToken: { "test-account-token" })
+        let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
+        let store = RemoteRowsStore(http, keys: [key], kid: key.kid, name: { _ in nil }, log: { XCTFail($0) })
         for kind in ["fact", "vault"] {
+            try await RemotePhoneCredentialPage.save(change("add", kind: kind, name: "Run tests first"), in: store)
             let read = try await RemotePhoneCredentialPage.items(kind, in: store)
-            XCTAssertEqual(read["items"] as? NSArray, [])
-            do {
-                try await RemotePhoneCredentialPage.save(change("add", kind: kind, name: "A lasting fact"), in: store)
-                XCTFail("Nowhere to save a \(kind) yet")
-            } catch {
-                XCTAssertEqual(error as? RemoteCredentialStoreError, .notYet)
-                XCTAssertEqual(RemotePhoneCredentialPage.failure(error).message, "Memory and vaults can’t be saved from this phone yet.")
-            }
+            let row = try XCTUnwrap((read["items"] as? [[String: Any]])?.first)
+            XCTAssertEqual(row["kind"] as? String, kind)
+            XCTAssertEqual(row["name"] as? String, "Run tests first")
+            XCTAssertEqual(row["scope"] as? [String: String], ["scope": "global"])
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(read))
+            try await RemotePhoneCredentialPage.save(["op": "delete", "item": row], in: store)
+            let after = try await RemotePhoneCredentialPage.items(kind, in: store)
+            XCTAssertEqual(after["items"] as? NSArray, [])
         }
-        XCTAssertNil(station.directoryStatement, "nothing was written")
     }
 
     func testWhatThePageDidNotSendIsRefused() async throws {

@@ -1617,13 +1617,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         do {
           guard let self else { throw AccountLoginError.changed }
           let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-          // A host paired here whose certificate the Station lacks gets it before the list is read.
-          if call.method == "scopedItems", args["kind"] as? String == "credential" { await device.offerHostCertificates() }
-          // The signer shows its own summary of the change, so the page's `reason` isn't used.
-          let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
+          func work(_ store: some RemoteScopedStore) async throws -> [String: Any]? {
             if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }
             try await RemotePhoneCredentialPage.save(args["change"], in: store)
             return nil
+          }
+          let kind = args["kind"] ?? ((args["change"] as? [String: Any])?["item"] as? [String: Any])?["kind"]
+          let answer: [String: Any]?
+          if kind as? String == "credential" {
+            // A host paired here whose certificate the Station lacks gets it before the list is read.
+            if call.method == "scopedItems" { await device.offerHostCertificates() }
+            // The signer shows its own summary of the change, so the page's `reason` isn't used.
+            answer = try await device.withCredentials(current: current) { try await work($0) }
+          } else {
+            answer = try await work(device.rows(current: current, name: { self.name(of: $0) }))
           }
           guard current() else { throw AccountLoginError.changed }
           reply(answer)
@@ -1632,8 +1639,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
-    case "accountProjects", "setAccountProject":
-      let saving = call.method == "setAccountProject"
+    case "accountProjects", "setAccountProject", "removeAccountProject":
+      let saving = call.method != "accountProjects"
       guard enrollmentAvailable, enrollment == nil, args["context"] as? String == contextID, let login = accountLogin,
             let owner = login.subject, args["account"] as? String == owner,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
@@ -1658,9 +1665,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             // Signing moves the list's head, also when the save then stops: the other pages read it again.
             defer { if self.accountLogin === login { self.publish() } }
             let credentials = RemotePhoneCredentialFollow(current: current)
-            try await device.setAccountProject(args["project"], revision: revision, current: current,
-              credentials: credentials, confirm: { await self.confirmManagerAction(reason, current: current) })
-            try credentials.check("The project was saved.")
+            let confirm = { await self.confirmManagerAction(reason, current: current) }
+            if call.method == "removeAccountProject" {
+              guard let id = args["id"] as? String, let moveToGlobal = args["moveToGlobal"] as? Bool else {
+                throw RemoteChannelError.invalidInput
+              }
+              try await device.removeAccountProject(id, revision: revision, moveToGlobal: moveToGlobal, current: current,
+                credentials: credentials, confirm: confirm)
+              try credentials.check("The project was deleted.")
+            } else {
+              try await device.setAccountProject(args["project"], revision: revision, current: current,
+                credentials: credentials, confirm: confirm)
+              try credentials.check("The project was saved.")
+            }
           } else {
             answer = try await device.accountProjects(current: current)
           }
@@ -1932,8 +1949,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// A device check's refusal (designs/projects §5.2), with the names this phone shows in place of the ids.
   private func named(_ error: Error) -> Error {
     guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
-    let hosts = HostNameCache()
-    return blocker.named { hosts.name(for: $0).map(HostDisplayName.isolated) ?? self.stationDevices[$0]?.name }
+    return blocker.named { self.name(of: $0) }
+  }
+
+  /// The name this phone shows for a host or a device; nil when it has none.
+  private func name(of id: String) -> String? {
+    HostNameCache().name(for: id).map(HostDisplayName.isolated) ?? stationDevices[id]?.name
   }
 
   @discardableResult

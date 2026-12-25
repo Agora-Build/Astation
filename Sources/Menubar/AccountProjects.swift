@@ -5,16 +5,15 @@ import Foundation
 enum AccountProjectsError: LocalizedError, Equatable {
     /// The host, by name: its messaging key isn't on the list, and it has no verified link to this Mac to give it over.
     case hostNotConnected(String)
-    case cannotDelete
-    /// The project is on the list, and a credentials change it calls for failed.
-    case credentialsNotUpdated
+    /// The project is on the list, or off it, and a credentials change that calls for failed.
+    case credentialsNotUpdated, deletedCredentialsNotUpdated
 
     var errorDescription: String? {
         switch self {
         case .hostNotConnected(let name):
             return "\(name) isn’t connected to this Mac, so its messaging key can’t be added. Connect it and try again."
-        case .cannotDelete: return "Deleting a project isn’t available yet."
         case .credentialsNotUpdated: return "The project is saved, but its hosts’ access to credentials wasn’t fully updated."
+        case .deletedCredentialsNotUpdated: return "The project is deleted, but its hosts’ access to credentials wasn’t fully updated."
         }
     }
 }
@@ -33,6 +32,10 @@ final class AccountProjects: ObservableObject {
         var saveRepos: @MainActor (_ projectID: String, _ repos: [String], MembershipLog) async throws -> String
         /// Asks a host for its messaging key over its verified link at `head`.
         var hostKey: @MainActor (_ host: String, _ head: LogHead) async throws -> RemotePairingHostKey
+        /// Asks the owner with `reason`, for an answer that `owner` then holds. False when they didn't confirm.
+        var confirm: @MainActor (_ reason: String, _ owner: OwnerConfirmation) async -> Bool
+        /// Moves a project's memory, skills and vaults to Global.
+        var moveToGlobal: @MainActor (_ projectID: String) async throws -> Void
         /// Signs the hosts' missing keys and then the project change, from `head`, once the owner confirms `reason`,
         /// and gives the list the project's own entry follows. `owner` holds an answer that counts for it already.
         var sign: @MainActor (RemoteMessagingProjectChange, _ keys: [RemotePairingHostKey], _ head: LogHead, _ reason: String,
@@ -63,7 +66,7 @@ final class AccountProjects: ObservableObject {
 
     var saving: ProjectSaving {
         ProjectSaving(set: { try await self.set($0, reason: $1, owner: OwnerConfirmation()) },
-            remove: { _, _, _ in throw AccountProjectsError.cannotDelete },
+            remove: { try await self.remove($0, memory: $1, reason: $2, owner: OwnerConfirmation()) },
             refresh: { try await self.read(self.nextTurn()) })
     }
 
@@ -171,6 +174,18 @@ final class AccountProjects: ObservableObject {
         // What the credentials miss of a key's entry, the project's own makes up for.
         guard await access.followed(before) else { throw AccountProjectsError.credentialsNotUpdated }
     }
+
+    /// `project_remove`, once the owner confirmed and what they keep moved to Global. The Station erases what is still in
+    /// the project when it stores the entry.
+    private func remove(_ project: AccountProject, memory: ProjectMemory, reason: String, owner: OwnerConfirmation) async throws {
+        let head = try access.list().head()
+        guard head.hash == (project.revision ?? revision) else { throw StaleRevision() }
+        guard await access.confirm(reason, owner) else { throw CancellationError() }
+        if memory == .moveToGlobal { try await access.moveToGlobal(project.id) }
+        let before = try await access.sign(.remove(projectID: project.id), [], head, reason, owner)
+        await refresh()
+        guard await access.followed(before) else { throw AccountProjectsError.deletedCredentialsNotUpdated }
+    }
 }
 
 extension AccountProjects {
@@ -216,6 +231,8 @@ extension AccountProjects {
                 }
                 return try await link.requestMessagingKey()
             },
+            confirm: { reason, owner in await owner.answer(reason: reason) != nil },
+            moveToGlobal: { try await RemoteRowsStore(hub: hub).moveToGlobal(project: $0) },
             sign: { change, keys, head, reason, owner in
                 let coordinator = try coordinator()
                 let origin = hub.stationRelayUrl, epoch = hub.integrationAccountGeneration

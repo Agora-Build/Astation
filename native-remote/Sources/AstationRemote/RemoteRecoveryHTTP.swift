@@ -203,6 +203,12 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         try RemoteProjectReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
+    /// The Station's memory, skill and vault calls, with this login.
+    func rows(device: String, genesis: String, time: @escaping () -> UInt64, sign: @escaping (Data) throws -> Data) throws
+        -> RemoteRowsHTTP {
+        try RemoteRowsHTTP(relayURL: stationOrigin, device: device, genesis: genesis, time: time, sign: sign, accessToken: accessToken)
+    }
+
     @MainActor func memberRelayFactory(genesis: String) async throws
         -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }

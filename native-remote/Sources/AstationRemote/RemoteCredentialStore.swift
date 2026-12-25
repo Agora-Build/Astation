@@ -227,9 +227,8 @@ public struct RemoteAgoraKey: Sendable {
 }
 
 public enum RemoteCredentialStoreError: Error, Equatable {
-    /// A fact or a vault: they wait for Atem's rows, so there is nowhere to save one yet.
-    case notYet
-    /// The account's credentials changed since the `revision` that a save is based on.
+    /// What a save is based on changed since: the account's credentials after its `revision`, or a fact or a vault that
+    /// is gone.
     case stale
 }
 
@@ -276,17 +275,16 @@ private extension CredNamesList {
     }
 }
 
-public struct RemoteCredentialStore: Sendable {
+public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     private let custodian: RemoteCredentialCustodian
 
     public init(_ custodian: RemoteCredentialCustodian) { self.custodian = custodian }
 
     // MARK: - Credentials
 
-    /// Every item of a kind on the account, in every scope: its named values. Facts and vaults wait for Atem's
-    /// rows, so there are none to read yet. `when` says a time: "at 21:40".
+    /// The account's named values. Facts and vaults are in `RemoteRowsStore`.
     public func items(_ kind: RemoteScopedItem.Kind, when: (Date) -> String) async throws -> [RemoteScopedItem] {
-        guard kind == .credential else { return [] }
+        guard kind == .credential else { throw RemoteChannelError.invalidInput }
         let overview = try await custodian.readable()
         let list = overview.names
         return list.entries.compactMap { entry in
@@ -312,7 +310,7 @@ public struct RemoteCredentialStore: Sendable {
         }
     }
 
-    /// One change, as one commit. A fact's or a vault's throws `RemoteCredentialStoreError.notYet`.
+    /// One change, as one commit.
     public func save(_ change: RemoteScopedChange) async throws {
         try await custodian.commit(changes(change))
     }
@@ -333,7 +331,7 @@ public struct RemoteCredentialStore: Sendable {
     /// One change as the rows it writes and the list of names that describes them.
     private func changes(_ change: RemoteScopedChange) async throws -> [RemoteCredentialChange] {
         let item = change.item
-        guard item.kind == .credential else { throw RemoteCredentialStoreError.notYet }
+        guard item.kind == .credential else { throw RemoteChannelError.invalidInput }
         let own = try scope(item.scope)
         var list = try await custodian.names()
         /// Where the item's entry is in the list: a named value's one scope finds it.

@@ -505,27 +505,6 @@ final class ScopedCredentialStoreTests: XCTestCase {
         XCTAssertEqual(try account.station.hostRead(host, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"))
     }
 
-    func testFactsAndVaultsHaveNothingYet() async throws {
-        let account = try Account(), store = ScopedItemStore.credentials(account.custodian)
-        try await store.save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
-        for kind in [ScopedItem.Kind.fact, .vault] {
-            let read = try await store.read(kind)
-            XCTAssertEqual(read, [])
-            let item = ScopedItem(kind: kind, name: "Run tests before committing", scope: .global)
-            for change in [ScopedChange.add(item, value: nil), .move(item, to: .host("dev-1")), .copy(item, to: .host("dev-1")),
-                .delete(item)] {
-                do {
-                    try await store.save(change, nil)
-                    XCTFail("saved a \(kind)")
-                } catch let error as AtemCredentialServiceError {
-                    XCTAssertEqual(error.errorDescription, "Memory and vaults can’t be saved from this Mac yet.")
-                }
-            }
-        }
-        XCTAssertEqual(account.station.commits, 1)
-        XCTAssertEqual(account.asked, 1)
-    }
-
     func testCredentialsAnotherSetupWroteCantBeRead() async throws {
         let account = try Account()
         try await ScopedItemStore.credentials(account.custodian).save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
@@ -954,12 +933,47 @@ final class CredentialPagesTests: XCTestCase {
     /// The account signed in to; nil when signed out.
     private var account: Account?
     private var appeared = 0
+    private let rows = Rows()
+
+    /// A store of memory and vaults that keeps what it is given.
+    private final class Rows: RemoteScopedStore {
+        var items: [RemoteScopedItem] = []
+
+        func items(_ kind: RemoteScopedItem.Kind, when: (Date) -> String) async throws -> [RemoteScopedItem] {
+            items.filter { $0.kind == kind }
+        }
+
+        func save(_ change: RemoteScopedChange) async throws {
+            if case .add = change.op { return items.append(change.item) }
+            guard let index = items.firstIndex(of: change.item) else { throw RemoteCredentialStoreError.stale }
+            items.remove(at: index)
+        }
+    }
+
+    func testMemoryAndVaultsHaveAStoreOfTheirOwn() async throws {
+        account = try Account()
+        let pages = pages()
+        let fact = ScopedItem(id: "fact-1", kind: .fact, name: "Run tests first", scope: .project("web"))
+        let vault = ScopedItem(id: "v-1", kind: .vault, name: "Plans", detail: "No entries yet", scope: .repo("github.com/agora-build/atem"))
+        for item in [fact, vault] { try await pages.items.save(.add(item, value: nil), nil) }
+        let facts = try await pages.items.read(.fact), vaults = try await pages.items.read(.vault)
+        XCTAssertEqual(facts, [fact])
+        XCTAssertEqual(vaults, [vault])
+        XCTAssertEqual(account?.station.commits, 0)
+        XCTAssertEqual(account?.asked, 0, "no Touch ID")
+
+        try await pages.items.save(.delete(fact), nil)
+        do {
+            try await pages.items.save(.move(fact, to: .global), nil)
+            XCTFail("moved a fact that is gone")
+        } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
+    }
 
     private func pages() -> CredentialPages {
         CredentialPages(custodian: { [unowned self] in
             guard let account else { throw AtemCredentialServiceError.signedOut }
             return account.custodian
-        }, projects: { [dev] in [dev] }, key: { [dev] _ in dev }, appeared: { [unowned self] in appeared += 1 })
+        }, rows: { [unowned self] in rows }, projects: { [dev] in [dev] }, key: { [dev] _ in dev }, appeared: { [unowned self] in appeared += 1 })
     }
 
     /// Ticks Astation dev for every host, as the Connections page saves it.
@@ -988,8 +1002,8 @@ final class CredentialPagesTests: XCTestCase {
         let shown = [AccountConnection.agora(projects: [dev], account: nil, saved: pages.saved)]
         XCTAssertEqual(ScopedList.connected(shown, in: nil, projects: [], hosts: hosts).map(\.title), ["Agora: Astation dev"])
 
-        try await pages.credentials.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
-        let named = try await pages.credentials.read(.credential)
+        try await pages.items.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+        let named = try await pages.items.read(.credential)
         XCTAssertEqual(named.map(\.name), ["NPM_TOKEN"], "a connection's row isn't a named value")
         await pages.refresh()
         XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"], "the named value left the connection as it was")
@@ -1001,12 +1015,12 @@ final class CredentialPagesTests: XCTestCase {
         account = first
         let pages = pages()
         try await tick(pages)
-        try await pages.credentials.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
+        try await pages.items.save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .global), value: "npm-1"), "")
 
         // Signed out: each page says why, and the last account's choices aren't shown.
         account = nil
         do {
-            _ = try await pages.credentials.read(.credential)
+            _ = try await pages.items.read(.credential)
             XCTFail("read while signed out")
         } catch let error as AtemCredentialServiceError { XCTAssertEqual(error, .signedOut) }
         do {
@@ -1024,7 +1038,7 @@ final class CredentialPagesTests: XCTestCase {
         await pages.refresh()
         XCTAssertEqual(pages.saved?.shown, [])
         XCTAssertNil(pages.unread)
-        let named = try await pages.credentials.read(.credential)
+        let named = try await pages.items.read(.credential)
         XCTAssertEqual(named, [])
         XCTAssertEqual(second.station.commits, 0)
         XCTAssertEqual(first.station.commits, 2)

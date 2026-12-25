@@ -544,4 +544,114 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         }
         try await f.settle()
     }
+
+    /// The owner answers once, then what the project holds moves, then its removal is signed.
+    func testADeletedProjectsMemoryMovesToGlobalUnderItsOneConfirmation() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        try f.list.append(fields(projectSetAction(project: ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [],
+            messaging: false, reposHash: nil), signedAt: f.list.now.wallMs)))
+        f.station.entries = f.list.log.entries()
+        let verifiers = VerifierStation(), phone = f.phone(), genesis = f.list.kit.genesisHash, revision = f.list.log.head().hash
+        verifiers.install(f)
+        verifiers.open()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+
+        let memory = RowsStation(device: f.phoneID, genesis: genesis, key: f.identity.publicIdentity.authKey)
+        let scope = try rowScopeProject(projectId: projectID)
+        try memory.fact("Deploy on Friday", in: scope, key: f.key)
+        try memory.vault("Plans", in: scope, key: f.key)
+        RecoveryHTTPStub.install(host: reposHost, handler: memory.take)
+        addTeardownBlock { [reposHost] in RecoveryHTTPStub.remove(host: reposHost) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let identity = f.identity
+        var answers: [Bool] = [], asked = 0
+        func remove(_ revision: String, moveToGlobal: Bool = true) async throws {
+            try await phone.removeAccountProject(projectID, revision: revision, moveToGlobal: moveToGlobal, rows: { log in
+                let http = try RemoteRowsHTTP(relayURL: "https://" + self.reposHost, configuration: config, device: f.phoneID,
+                    genesis: log.genesisHash(), time: { f.list.now.wallMs }, sign: { input in
+                        try DispatchQueue.main.sync { try MainActor.assumeIsolated { try identity.signRowsRequest(input) } }
+                    }, accessToken: { "test-account-token" })
+                return RemoteRowsStore(http, keys: [f.key], kid: keyCurrentKid(log: log), name: { _ in nil }, log: { XCTFail($0) })
+            }, current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }), confirm: {
+                asked += 1
+                XCTAssertTrue(memory.calls.isEmpty, "nothing moves before the answer")
+                return answers.removeFirst()
+            })
+        }
+
+        do {
+            try await remove(String(repeating: "0", count: 64))
+            XCTFail("the read is old")
+        } catch { XCTAssertTrue(error is RemotePhoneProjectPage.Stale) }
+        XCTAssertEqual(asked, 0)
+
+        answers = [false]
+        do {
+            try await remove(revision)
+            XCTFail("the owner declined")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertTrue(memory.calls.isEmpty)
+        XCTAssertTrue(f.station.appended.isEmpty)
+
+        // Memory that can't move keeps the project.
+        let vaults = memory.vaults
+        memory.vaults[0]["summary"] = "e1.0123abcd.AAAA"
+        answers = [true]
+        do {
+            try await remove(revision)
+            XCTFail("the vault can't be opened")
+        } catch {
+            XCTAssertEqual(RemotePhoneProjectPage.failure(error).message, "The project wasn’t deleted because its memory couldn’t be moved. "
+                + "This device doesn’t hold the account key that memory and vaults are sealed under.")
+        }
+        XCTAssertTrue(memory.ops.isEmpty)
+        XCTAssertTrue(f.station.appended.isEmpty)
+
+        memory.vaults = vaults
+        memory.forget()
+        answers = [true]
+        asked = 0
+        try await remove(revision)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(f.station.appended.count, 1)
+        XCTAssertNil(try f.station.log().project(projectId: projectID))
+        XCTAssertEqual(try memory.opened([f.key]).map(\.scope), ["global"])
+        XCTAssertEqual(memory.vaults.map { $0["scope"] as? String }, ["global"])
+        XCTAssertEqual(memory.refused, 0)
+    }
+
+    /// Delete them: the Station erases what is in the project with the entry, so nothing is read or sent for it.
+    func testADeletedProjectsCredentialsGoWithItAndItsMemoryIsLeftToTheStation() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        try f.list.append(fields(projectSetAction(project: ProjectInfo(id: projectID, name: "Site", address: "site", hosts: [],
+            messaging: false, reposHash: nil), signedAt: f.list.now.wallMs)))
+        f.station.entries = f.list.log.entries()
+        let verifiers = VerifierStation(), phone = f.phone(), check = CredOwnerCheck(), cred = CredMemoryStation(log: f.list.log)
+        verifiers.install(f)
+        verifiers.open()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        phone.useCredentials(current: { true }, confirm: { check.ask($0) })
+        let custodian = try phone.credentials(station: cred, repos: station(ReposStation()))
+        try await custodian.save("GLOBAL_TOKEN", "test-value")
+        try await custodian.save("PROJECT_TOKEN", "test-value", in: .project(projectID))
+        try await f.settle()
+        let prompts = check.shown.count
+        var asked = 0
+        let credentials = RemotePhoneCredentialFollow(current: { true })
+        try await phone.removeAccountProject(projectID, revision: f.station.log().head().hash, moveToGlobal: false, rows: { _ in
+            XCTFail("nothing to move")
+            throw RemoteChannelError.invalidInput
+        }, current: { true }, credentials: credentials, confirm: { asked += 1; return true })
+        XCTAssertNil(try f.station.log().project(projectId: projectID))
+        XCTAssertFalse(credentials.missed)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(check.shown.count, prompts, "under the same answer")
+        let left = try await custodian.overview()
+        XCTAssertEqual(left.names.entries.map(\.reference), ["GLOBAL_TOKEN"])
+        XCTAssertEqual(left.scopes.filter { !$0.rows.isEmpty }.map(\.scope), [.global])
+        try await f.settle()
+    }
 }

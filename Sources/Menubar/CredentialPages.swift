@@ -1,8 +1,8 @@
 import AstationRemote
 import SwiftUI
 
-/// What Settings › Credentials and Settings › Connections share: their stores in Atem's credentials, and what was
-/// saved for Agora Console, which both pages show.
+/// What Settings › Credentials, Connections and Projects share: the stores of what is in a scope, and what was saved for
+/// Agora Console, which the pages show.
 @MainActor
 final class CredentialPages: ObservableObject {
     /// nil until it is read, and when it can't be.
@@ -10,30 +10,36 @@ final class CredentialPages: ObservableObject {
     /// Why what was saved can't be read now; nil while it can.
     @Published private(set) var unread: String?
     private let custodian: @MainActor () throws -> RemoteCredentialCustodian
+    private let rows: @MainActor () throws -> any RemoteScopedStore
     private let projects: @MainActor () -> [AgoraProject]
     private let key: @MainActor (String) async throws -> AgoraProject
     private let appeared: @MainActor () async -> Void
 
-    /// `custodian` is the client for the account and Station signed in to now, asked again at every read and save.
+    /// `custodian` and `rows` are for the account and Station signed in to now, asked again at every read and save.
     /// `projects` are Agora Console's now, and `key` fetches one with its certificate. `appeared` runs before a
     /// page that appears reads.
-    init(custodian: @escaping @MainActor () throws -> RemoteCredentialCustodian, projects: @escaping @MainActor () -> [AgoraProject],
+    init(custodian: @escaping @MainActor () throws -> RemoteCredentialCustodian,
+        rows: @escaping @MainActor () throws -> any RemoteScopedStore, projects: @escaping @MainActor () -> [AgoraProject],
         key: @escaping @MainActor (String) async throws -> AgoraProject, appeared: @escaping @MainActor () async -> Void = {}) {
         self.custodian = custodian
+        self.rows = rows
         self.projects = projects
         self.key = key
         self.appeared = appeared
     }
 
     convenience init(hub: AstationHubManager) {
-        self.init(custodian: { try hub.atemCredentials.custodian() }, projects: { hub.projects },
+        self.init(custodian: { try hub.atemCredentials.custodian() }, rows: { try RemoteRowsStore(hub: hub) }, projects: { hub.projects },
             key: { try await hub.projectWithCertificate(id: $0) }, appeared: { await hub.atemCredentials.offerCertificates() })
     }
 
-    /// The named values.
-    var credentials: ScopedItemStore {
-        ScopedItemStore(read: { try await ScopedItemStore.credentials(self.custodian()).read($0) },
-            save: { try await ScopedItemStore.credentials(self.custodian()).save($0, $1) })
+    /// The named values, the memory and the vaults, each in the store of its kind.
+    var items: ScopedItemStore {
+        ScopedItemStore(read: { try await self.store($0).read($0) }, save: { try await self.store($0.item.kind).save($0, $1) })
+    }
+
+    private func store(_ kind: ScopedItem.Kind) throws -> ScopedItemStore {
+        kind == .credential ? .credentials(try custodian()) : ScopedItemStore(try rows())
     }
 
     /// Agora Console's connection. Every read of what was saved lands in `saved`.
@@ -68,7 +74,7 @@ struct ProjectsPane: View {
     var body: some View {
         ProjectsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
             projects: projects.projects, created: projects.created, hostKeys: projects.hostKeys, unread: projects.unread, saving: projects.saving,
-            connections: hubManager.accountConnections(saved: pages.saved), items: pages.credentials,
+            connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
             showAgents: showAgents, showConnections: showConnections)
             // As this Mac last committed the list, then again once the credentials have read it from the Station.
             .task { await projects.refresh(); await pages.refresh(); await projects.refresh() }
@@ -85,7 +91,7 @@ struct CredentialsPane: View {
 
     var body: some View {
         AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
-            connections: hubManager.accountConnections(saved: pages.saved), store: pages.credentials, showConnections: showConnections)
+            connections: hubManager.accountConnections(saved: pages.saved), store: pages.items, showConnections: showConnections)
             // The credentials read the list from the Station; the projects are read as this Mac then committed it.
             .task { await pages.refresh(); await projects.refresh() }
     }

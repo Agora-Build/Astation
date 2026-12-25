@@ -76,10 +76,18 @@ enum ScopedChange: Equatable {
     /// The credential becomes its service's default, in place of any other.
     case makeDefault(ScopedItem)
     case delete(ScopedItem)
+
+    var item: ScopedItem {
+        switch self {
+        case .add(let item, _), .changeValue(let item, _), .move(let item, _), .copy(let item, _), .makeDefault(let item), .delete(let item):
+            return item
+        }
+    }
 }
 
 /// How the scoped lists are read and saved. A credential change is confirmed with one Touch ID that shows `reason`,
 /// and one the owner doesn't confirm throws `CancellationError`. A fact or a vault has no reason and is saved at once.
+/// One that is gone since the read throws `StaleRevision`.
 struct ScopedItemStore {
     /// Every item of a kind on the account, in every scope.
     var read: (_ kind: ScopedItem.Kind) async throws -> [ScopedItem]
