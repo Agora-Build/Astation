@@ -541,3 +541,77 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         }
     }
 }
+
+/**
+ * The Connections page's calls, answered as the Mac's page is: Agora Console's projects come from the Portal, and what
+ * is chosen for them is kept in Atem's credentials. The answers are the page's own JSON.
+ */
+internal class MobileConnectionsPage(private val store: MobileCredentialStore, private val portal: MobileAgoraPortal) {
+    /** Agora Console's projects now. Null while Agora Console isn't connected on the Portal. */
+    private suspend fun projects(): List<MobileAgoraPortal.Project>? = try {
+        val agora = portal.connection()
+        if (agora.ready && agora.connected && agora.reconnect != true) portal.projects() else null
+    } catch (failure: MobileAgoraPortalFailure) {
+        if (failure.reason != MobileAgoraPortalFailure.CONNECT_AGORA) throw failure
+        null
+    }
+
+    /** A project's key by its App ID, which is its item's id: its certificate now, an empty one when it has none. */
+    private suspend fun key(appId: String, projects: List<MobileAgoraPortal.Project>): MobileAgoraKey {
+        val project = projects.firstOrNull { it.appId == appId }
+            ?: throw MobileAgoraPortalFailure(MobileAgoraPortalFailure.INVALID_RESPONSE)
+        return MobileAgoraKey(project.appId, portal.certificate(project.projectId, project.appId).orEmpty())
+    }
+
+    /**
+     * `accountConnections`: `{connections, revision}`. Agora Console's connection with what is saved for it, and no
+     * connection while Agora Console isn't connected. The saved certificates are brought up to date on the way with
+     * nobody asked; when that fails, the page still reads.
+     */
+    suspend fun read(): Map<String, Any?> {
+        val projects = projects()
+        val agora = MobileAccountConnection.agora(projects.orEmpty())
+        var read = store.read(agora)
+        if (projects != null) {
+            val updated = try {
+                store.update(listOf(agora)) { key(it, projects) }
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { 0 }
+            if (updated > 0) read = store.read(agora)
+        }
+        // The page's revision is a string, so the empty one says there is none yet.
+        return mapOf("connections" to if (projects == null) emptyList() else listOf(read.first.json()),
+            "revision" to read.second.orEmpty())
+    }
+
+    /** `saveAccountConnections`: the page's choices as one commit, based on the `revision` it read. */
+    suspend fun save(connections: List<MobileAccountConnection>, names: MobileConnectionNames, revision: String) {
+        var projects: List<MobileAgoraPortal.Project>? = null
+        store.save(connections, names, revision.ifEmpty { null }) { id ->
+            key(id, projects ?: portal.projects().also { projects = it })
+        }
+    }
+
+    companion object {
+        /** This phone has no Portal permission yet: the page offers Continue to Agora.Build. */
+        const val NEEDS_CONSENT = "needs_consent"
+        const val NEEDS_CONSENT_TEXT = "Allow Astation to read your Agora projects and their certificates in Agora.Build Portal."
+
+        /**
+         * Why a read or a save ([saving]) didn't go through, as the gateway's code and the text the page shows: the
+         * store's, and for the Portal the Mac's sentences.
+         */
+        fun failure(error: Throwable, saving: Boolean): Pair<String, String> = when {
+            error is MobileAgoraPortalFailure -> MobileCredentialStore.UNAVAILABLE to when (error.reason) {
+                MobileAgoraPortalFailure.SIGN_IN_REQUIRED -> "Sign in to Agora.Build again."
+                MobileAgoraPortalFailure.CONNECT_AGORA -> "Connect or reconnect Agora Console through Agora.Build, then try again."
+                MobileAgoraPortalFailure.PERMISSION -> "Agora.Build has not granted the requested project or certificate access. " +
+                    "Sign in again with the required permissions."
+                MobileAgoraPortalFailure.UNAVAILABLE -> "Agora projects are unavailable. Check your Agora.Build connection and try again."
+                else -> "The Agora.Build service returned an invalid project response."
+            }
+            error is MobileLoginFailure && error.code == "changed" -> MobileCredentialStore.CONTEXT_CHANGED to "Open the page again."
+            error is MobileLoginFailure -> MobileCredentialStore.UNAVAILABLE to error.message.orEmpty()
+            else -> MobileCredentialStore.failure(error, saving)
+        }
+    }
+}

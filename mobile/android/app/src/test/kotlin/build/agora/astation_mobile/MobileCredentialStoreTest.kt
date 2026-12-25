@@ -2,6 +2,7 @@ package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.CredContent
@@ -962,5 +963,191 @@ class MobileCredentialStoreConnectionTest {
         for (wrong in listOf<Any?>(null, mapOf("entries" to emptyList<Any>()), mapOf("entries" to listOf(mapOf("ref" to devRef)), "defaults" to emptyList<Any>()),
             mapOf("entries" to emptyList<Any>(), "defaults" to listOf(mapOf("service" to "Agora", "ref" to devRef, "project_id" to 1)))))
             assertNull(MobileConnectionNames.parse(wrong))
+    }
+}
+
+/**
+ * The Connections page's calls on the JVM: the store on the stand-in core, and Agora Console's Portal answered here.
+ * No request leaves the test.
+ */
+class MobileConnectionsPageTest {
+    private val devApp = "0123456789abcdef0123456789abcdef"
+    private val playgroundApp = "fedcba9876543210fedcba9876543210"
+    private val devRef = "Agora:Astation dev"
+    private val playgroundRef = "Agora:Playground"
+    private val connections = "/api/v1/connections"
+    private val projects = "/api/v1/connections/agora/projects"
+
+    private val account = Account()
+    /** The Portal's answers: Agora Console is connected, with two projects. */
+    private val replies = mutableMapOf(
+        connections to (200 to """{"agora":{"ready":true,"connect":true,"connected":true,"name":"Agora Lab"}}"""),
+        projects to (200 to """{"projects":[{"projectId":"p1","appId":"$devApp","name":"Astation dev","status":"active"},""" +
+            """{"projectId":"p2","appId":"$playgroundApp","name":"Playground","status":"active"}]}"""))
+    /** Each project's certificate by its project ID. One with none has no certificate; `null` here refuses the call. */
+    private val certificates = mutableMapOf<String, String?>("p1" to "00112233445566778899aabbccddeeff")
+    private var certificateStatus = 200
+    private val calls = mutableListOf<String>()
+    private val portal = MobileAgoraPortal { path, body, status ->
+        val asked = body?.getString("projectId")
+        calls += listOfNotNull(path.substringAfterLast('/'), asked).joinToString(" ")
+        val (code, text) = if (asked == null) replies.getValue(path) else certificateStatus to JSONObject()
+            .put("projectId", asked).put("appId", if (asked == "p1") devApp else playgroundApp)
+            .put("certificate", certificates[asked] ?: JSONObject.NULL).toString()
+        status(code)
+        JSONObject(text)
+    }
+    private val page = MobileConnectionsPage(account.store, portal)
+
+    private fun run(block: suspend () -> Unit) = runBlocking { block() }
+
+    private fun item(id: String, name: String, ref: String, vararg more: Pair<String, Any?>) = mapOf("id" to id, "name" to name,
+        "description" to "", "places" to emptyList<Any>(), "isDefault" to false, "defaultIn" to emptyList<String>(), "ref" to ref) + more
+
+    private fun agora(only: List<String>, vararg items: Map<String, Any?>) = mapOf("id" to "agora", "source" to "Agora Console",
+        "service" to "Agora", "does" to "", "only" to only, "items" to items.toList())
+
+    private val everyHost = mapOf("scope" to "global")
+
+    /** A save as the Dart page sends it: both projects ticked for every host, based on [revision]. */
+    private suspend fun tickBoth(revision: String) = page.save(
+        listOf(checkNotNull(MobileAccountConnection.parse(agora(listOf(devApp, playgroundApp),
+            item(devApp, "Astation dev", devRef, "places" to listOf(everyHost)),
+            item(playgroundApp, "Playground", playgroundRef, "places" to listOf(everyHost)))))),
+        checkNotNull(MobileConnectionNames.parse(mapOf("entries" to listOf(
+            mapOf("ref" to devRef, "description" to "", "scopes" to listOf(everyHost)),
+            mapOf("ref" to playgroundRef, "description" to "", "scopes" to listOf(everyHost))), "defaults" to emptyList<Any>()))),
+        revision)
+
+    @Test fun aReadIsAgoraConsolesConnectionAsTheMacNamesIt() = run {
+        assertEquals(mapOf("connections" to listOf(agora(emptyList(), item(devApp, "Astation dev", devRef),
+            item(playgroundApp, "Playground", playgroundRef))), "revision" to ""), page.read())
+        assertEquals("nothing is saved, so no certificate is read", listOf("connections", "projects"), calls)
+        assertEquals(0, account.commits)
+    }
+
+    @Test fun aSaveWritesTheKeysThePortalGives() = run {
+        tickBoth(page.read()["revision"] as String)
+        assertEquals("one confirmation", 1, account.asked)
+        assertEquals(agoraContent(devApp, "00112233445566778899aabbccddeeff"), account.hostRead(global, devRef))
+        assertEquals("a project with no certificate has an empty one", agoraContent(playgroundApp, ""), account.hostRead(global, playgroundRef))
+        assertEquals("the projects are listed once", listOf("connections", "projects", "projects", "certificate p1", "certificate p2"), calls)
+
+        assertEquals(mapOf("connections" to listOf(agora(listOf(devApp, playgroundApp),
+            item(devApp, "Astation dev", devRef, "places" to listOf(everyHost)),
+            item(playgroundApp, "Playground", playgroundRef, "places" to listOf(everyHost)))), "revision" to "1"), page.read())
+
+        // What the save was based on changed since.
+        assertThrows(MobileCredentialStaleRevision::class.java) { run { tickBoth("") } }
+        assertEquals(1, account.commits)
+        assertEquals(1, account.asked)
+    }
+
+    @Test fun aProjectThePortalNoLongerListsHasNoKeyToSave() = run {
+        replies[projects] = 200 to """{"projects":[{"projectId":"p2","appId":"$playgroundApp","name":"Playground","status":"active"}]}"""
+        val failure = assertThrows(MobileAgoraPortalFailure::class.java) { run { tickBoth("") } }
+        assertEquals(MobileAgoraPortalFailure.INVALID_RESPONSE, failure.reason)
+        assertEquals(0, account.commits)
+        assertEquals(0, account.asked)
+    }
+
+    @Test fun aReadBringsTheSavedCertificatesUpToDateWithNobodyAsked() = run {
+        tickBoth("")
+        assertEquals("1", page.read()["revision"])
+        assertEquals("nothing changed: no commit", 1, account.commits)
+
+        // Agora Console has a new certificate for one project, and the other has its first.
+        certificates["p1"] = "ffeeddccbbaa99887766554433221100"
+        certificates["p2"] = "89abcdef0123456789abcdef01234567"
+        assertEquals("the page reads again after the certificates were saved", "2", page.read()["revision"])
+        assertEquals(2, account.commits)
+        assertEquals("the owner isn't asked", 1, account.asked)
+        assertEquals(agoraContent(devApp, "ffeeddccbbaa99887766554433221100"), account.hostRead(global, devRef))
+        assertEquals(agoraContent(playgroundApp, "89abcdef0123456789abcdef01234567"), account.hostRead(global, playgroundRef))
+
+        // The Portal can't give a certificate now: the page still reads, and the hosts go on with the last ones.
+        certificates["p1"] = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+        certificateStatus = 503
+        val read = page.read()
+        assertEquals("2", read["revision"])
+        assertEquals(listOf(devApp, playgroundApp), (read["connections"] as List<*>).map { (it as Map<*, *>)["only"] }.single())
+        assertEquals(2, account.commits)
+        assertEquals(agoraContent(devApp, "ffeeddccbbaa99887766554433221100"), account.hostRead(global, devRef))
+    }
+
+    @Test fun thereIsNoConnectionWhileAgoraConsoleIsNotConnected() = run {
+        tickBoth("")
+        calls.clear()
+        val none = mapOf("connections" to emptyList<Any>(), "revision" to "1")
+        for (state in listOf("""{"ready":true,"connect":true,"connected":false,"name":null}""",
+            """{"ready":false,"connect":false,"connected":true,"name":"Agora Lab"}""",
+            """{"ready":true,"connect":true,"connected":true,"name":"Agora Lab","reconnect":true}""")) {
+            replies[connections] = 200 to """{"agora":$state}"""
+            assertEquals(state, none, page.read())
+        }
+        assertEquals("its projects aren't asked for", listOf("connections", "connections", "connections"), calls)
+
+        // Agora Console must be connected again: either call says so.
+        replies[connections] = 401 to """{"reconnect":true}"""
+        assertEquals(none, page.read())
+        replies[connections] = 200 to """{"agora":{"ready":true,"connect":true,"connected":true,"name":"Agora Lab"}}"""
+        replies[projects] = 401 to """{"reconnect":true}"""
+        assertEquals(none, page.read())
+        assertEquals("nothing is written", 1, account.commits)
+        assertEquals(agoraContent(devApp, "00112233445566778899aabbccddeeff"), account.hostRead(global, devRef))
+    }
+
+    @Test fun anyOtherPortalFailureFailsTheRead() {
+        fun refused(reason: String) = assertEquals(reason, assertThrows(MobileAgoraPortalFailure::class.java) { run { page.read() } }.reason)
+        replies[connections] = 401 to """{"error":"invalid_token"}"""
+        refused(MobileAgoraPortalFailure.SIGN_IN_REQUIRED)
+        replies[connections] = 403 to "{}"
+        refused(MobileAgoraPortalFailure.PERMISSION)
+        replies[connections] = 200 to """{"agora":{"ready":true,"connect":true,"connected":true,"name":"Agora Lab"}}"""
+        replies[projects] = 503 to "{}"
+        refused(MobileAgoraPortalFailure.UNAVAILABLE)
+        replies[projects] = 200 to """{"projects":[{"projectId":"p1"}]}"""
+        refused(MobileAgoraPortalFailure.INVALID_RESPONSE)
+    }
+
+    @Test fun aPhoneWaitingForKeysReadsAndSavesNothing() = run {
+        tickBoth("")
+        account.core.members["mgr-2"] = CredentialStandIn.member("mgr-2")
+        // This manager with none of the keys, while another current manager could hand them over.
+        val other = MobileConnectionsPage(MobileCredentialStore(account.client(), account.core), portal)
+        for (call in listOf<suspend () -> Unit>({ other.read() }, { other.save(emptyList(), MobileConnectionNames(emptyList(), emptyList()), "1") })) {
+            val failure = assertThrows(MobileCredentialFailure::class.java) { run(call) }
+            assertEquals(MobileCredentialFailure.WAITING_FOR_KEYS, failure.reason)
+            assertEquals(MobileCredentialStore.UNAVAILABLE to "This device is waiting for the credential keys from another manager of " +
+                "this account. Nothing was changed.", MobileConnectionsPage.failure(failure, saving = false))
+        }
+        assertEquals(1, account.commits)
+    }
+
+    /** The gateway's codes (`GatewayFailure` in `mobile/lib/src/gateway.dart`) and the sentence the page shows. */
+    @Test fun aFailureIsTheGatewaysCodeAndASentence() {
+        fun failure(error: Throwable, saving: Boolean = false) = MobileConnectionsPage.failure(error, saving)
+        val shown = MobileCredentialStore.UNAVAILABLE
+        assertEquals("needs_consent", MobileConnectionsPage.NEEDS_CONSENT)
+        assertEquals(shown to "Sign in to Agora.Build again.", failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.SIGN_IN_REQUIRED)))
+        assertEquals(shown to "Connect or reconnect Agora Console through Agora.Build, then try again.",
+            failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.CONNECT_AGORA), saving = true))
+        assertEquals(shown to "Agora.Build has not granted the requested project or certificate access. Sign in again with the " +
+            "required permissions.", failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.PERMISSION)))
+        assertEquals(shown to "Agora projects are unavailable. Check your Agora.Build connection and try again.",
+            failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.UNAVAILABLE)))
+        assertEquals(shown to "The Agora.Build service returned an invalid project response.",
+            failure(MobileAgoraPortalFailure(MobileAgoraPortalFailure.INVALID_RESPONSE)))
+        assertEquals(shown to "Sign in to Agora.Build again.", failure(MobileLoginFailure("sign_in_required")))
+        assertEquals(shown to "The account service is unavailable. Try again.", failure(MobileLoginFailure("unavailable")))
+        assertEquals(MobileCredentialStore.CONTEXT_CHANGED to "Open the page again.", failure(MobileLoginFailure("changed")))
+
+        // The rest is the Credentials page's.
+        assertEquals(MobileCredentialStore.STALE to "This changed on another device. Check it and try again.",
+            failure(MobileCredentialStaleRevision(), saving = true))
+        assertEquals(shown to "Authentication was cancelled. Nothing was changed.",
+            failure(MobileCredentialFailure(MobileCredentialFailure.CANCELLED), saving = true))
+        assertEquals(shown to "The change wasn’t saved. Try again.", failure(IllegalStateException("test-certificate"), saving = true))
+        assertEquals(shown to "The list didn’t load.", failure(IllegalStateException("test-certificate")))
     }
 }
