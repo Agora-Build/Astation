@@ -4,49 +4,44 @@
 //! read one database.
 use super::*;
 use crate::credentials::SignedWire;
+use atem_client::credentials::{verify_host_lock, HostLock, RefusalClass};
 use axum::response::{IntoResponse, Response};
 use sqlx::{PgConnection, Postgres, Transaction};
 
 const MAX_BODY: usize = 4096;
 
-/// What the core's `verify_host_lock(log, statement)` gives back. The Station
-/// reads only what its own rules need.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Checked {
-    pub host_id: String,
-    pub counter: u64,
-    pub locked: bool,
-    pub auto: bool,
-    pub time: u64,
-    pub signer: Standing,
-}
-
-/// The signer's standing at the list's head.
-#[allow(dead_code)] // `Former` comes only from the core's check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Standing {
-    Current,
-    Former,
-}
-
-#[allow(dead_code)] // `Invalid` and `Refused` come only from the core's check.
+/// Why a statement isn't stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Malformed, or another account's statement.
+    /// Malformed, or another account's or another host's statement.
     Invalid,
-    /// The signer isn't a P-256 manager of the list, or the signature doesn't verify.
+    /// The signer isn't a current P-256 manager of the list, or the signature doesn't verify.
     Refused,
-    /// This build can't check a statement.
-    Unavailable,
+    /// The counter isn't one above the held one.
+    Conflict,
 }
 
-/// The check of a statement's bytes and its signature against the list at its head.
-pub(crate) type Check = fn(&Membership, &[u8], &[u8]) -> Result<Checked, Refusal>;
-
-/// Until the SDK pin that brings `verify_host_lock`, every statement is refused, so nothing unverified is stored.
-pub(crate) fn unverified(_: &Membership, _: &[u8], _: &[u8]) -> Result<Checked, Refusal> {
-    Err(Refusal::Unavailable)
+/// A statement sent for `host`, checked against the list at its head and the
+/// counter held for that host (0 when none is).
+pub(crate) fn check(
+    log: &Membership,
+    host: &str,
+    statement: &[u8],
+    signature: &[u8],
+    held: u64,
+) -> Result<HostLock, Refusal> {
+    // The core's check knows no path and judges the counter last, so another
+    // host's statement is told apart first: it is never a conflict here.
+    let named = HostLock::parse(statement).map_err(|_| Refusal::Invalid)?;
+    if named.host_id != host {
+        return Err(Refusal::Invalid);
+    }
+    verify_host_lock(log, statement, signature, held).map_err(|refusal| match refusal.class {
+        RefusalClass::Malformed | RefusalClass::Mismatch => Refusal::Invalid,
+        RefusalClass::CounterRefused => Refusal::Conflict,
+        // The signer's class (a frozen list judges no signer) or the signature.
+        _ => Refusal::Refused,
+    })
 }
 
 /// Why a list couldn't be opened for its login.
@@ -102,17 +97,6 @@ pub(crate) async fn stored(
 }
 
 impl RecoveryStore {
-    fn host_lock_check(&self) -> Check {
-        *self.host_lock_check.get_or_init(|| unverified)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_host_lock_check(&self, check: Check) {
-        self.host_lock_check
-            .set(check)
-            .expect("set before the first statement is checked");
-    }
-
     /// The login's own list at its head, in the transaction that read it: one
     /// snapshot for a read. A write takes the lock list appends take
     /// (`locked_root`), so the list can't change under it.
@@ -183,29 +167,24 @@ impl RecoveryStore {
         {
             return (StatusCode::OK, Json(json!({"counter": counter}))).into_response();
         }
-        let checked = match (self.host_lock_check())(&log, &statement, &signature) {
-            Ok(checked) if checked.host_id != host => {
-                return refused(StatusCode::BAD_REQUEST, "invalid_lock")
-            }
-            Ok(checked) if checked.signer != Standing::Current => {
-                return refused(StatusCode::FORBIDDEN, "lock_refused")
-            }
-            Ok(checked) => checked,
+        // The table's counters are 1 to 2^62.
+        let held_counter = held.as_ref().map_or(0, |(counter, ..)| *counter as u64);
+        let lock = match check(&log, host, &statement, &signature, held_counter) {
+            Ok(lock) => lock,
             Err(Refusal::Invalid) => return refused(StatusCode::BAD_REQUEST, "invalid_lock"),
             Err(Refusal::Refused) => return refused(StatusCode::FORBIDDEN, "lock_refused"),
-            Err(Refusal::Unavailable) => return unavailable_lock(),
+            Err(Refusal::Conflict) => {
+                let lock = held.map_or(Value::Null, |(_, statement, signature)| {
+                    json!(SignedWire::of(&statement, &signature))
+                });
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error": {"code": "lock_conflict"}, "lock": lock})),
+                )
+                    .into_response();
+            }
         };
-        let next = held.as_ref().map_or(1, |(counter, ..)| counter + 1);
-        if i64::try_from(checked.counter) != Ok(next) {
-            let lock = held.map_or(Value::Null, |(_, statement, signature)| {
-                json!(SignedWire::of(&statement, &signature))
-            });
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"error": {"code": "lock_conflict"}, "lock": lock})),
-            )
-                .into_response();
-        }
+        let next = lock.counter as i64;
         let written = async {
             sqlx::query(
                 "INSERT INTO station_host_locks (genesis_hash, host_id, counter, statement, signature)
@@ -219,7 +198,7 @@ impl RecoveryStore {
             .bind(&signature)
             .execute(&mut *tx)
             .await?;
-            if !checked.locked {
+            if !lock.locked {
                 // Signed under the owner's confirmation: the mark of a second copy ends.
                 sqlx::query(
                     "UPDATE station_host_links SET copies=false WHERE genesis_hash=$1 AND host_id=$2",

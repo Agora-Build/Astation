@@ -19,10 +19,6 @@ class MobileRepoKeyTest {
         "local:astation" to "local/astation",
         "Local:astation" to "local/astation",
         "https://user:TOKEN@github.com/Org/Repo.git" to "github.com/org/repo",
-        "user:TOKEN@github.com/org/repo.git" to "user/token@github.com/org/repo",
-        "https://github.com/org/repo.git?x=1#frag" to "github.com/org/repo.git?x=1#frag",
-        "https://file:///Users/someone/repo" to "file:/users/someone/repo",
-        "user:secret@github.com/org/repo.git" to "user/secret@github.com/org/repo",
         "https://github.com:443/org/repo/" to "github.com/org/repo",
     )
     private fun repo(input: String) = MobileRepoKey.read(input) { core[it] }

@@ -8,8 +8,8 @@ internal object MobileRepoKey {
     fun read(input: String, key: (String) -> String? = { repoKeyOfRemote(it) }): String? {
         val text = input.trim()
         if (text.startsWith("local:", ignoreCase = true)) return null
-        // The core keeps what it can't place: `user:token@host/path` with no scheme reads as an scp remote and
-        // keeps the token, a query or fragment stays, and `file:` reads as a host.
-        return (key(text) ?: key("https://$text"))?.takeIf { made -> made.none { it in "@:?#" } }
+        // `github.com/owner/repo`, typed with no scheme, is read as an https remote. A text with a `:` is a remote as
+        // it stands: the core gives none for `user:token@host/path`, and it isn't read again without its token.
+        return key(if (':' in text) text else "https://$text")
     }
 }

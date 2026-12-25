@@ -1,4 +1,4 @@
-use super::host_lock::tests::{call, code, fake_check, state, statement, ENV};
+use super::host_lock::tests::{call, code, state, statement, ENV};
 use super::*;
 use crate::{
     cluster::{
@@ -64,7 +64,6 @@ async fn replica(pool: PgPool) -> AppState {
     let store = RecoveryStore::postgres(pool);
     store.configure_delegated(ORIGIN, 1).await.unwrap();
     attach_test_room_owner(&store, ORIGIN).await;
-    store.set_host_lock_check(fake_check);
     state(store)
 }
 

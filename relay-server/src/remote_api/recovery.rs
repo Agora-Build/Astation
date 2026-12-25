@@ -234,8 +234,6 @@ pub struct RecoveryStore {
     verifier_replicas: OnceLock<verifier_replicas::ReplicaRegistry>,
     pub(crate) signing_ceilings: OnceLock<crate::service_signing_ceilings::SigningCeilings>,
     delegated_changes: tokio::sync::watch::Sender<u64>,
-    /// How a host's lock statement is checked; tests set a fake.
-    host_lock_check: OnceLock<host_lock::Check>,
     #[cfg(test)]
     directories: std::sync::Mutex<HashMap<String, (String, crate::scopes::Directory)>>,
 }
@@ -878,7 +876,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })
@@ -902,7 +899,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })
@@ -963,7 +959,6 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
-            host_lock_check: OnceLock::new(),
             #[cfg(test)]
             directories: Default::default(),
         })

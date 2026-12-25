@@ -51,6 +51,15 @@ final class RemoteHostItemsTests: XCTestCase {
         return try XCTUnwrap(root[name] as? [[String: Any]])
     }
 
+    /// The vectors' answers to the requests `ItemsFixture.ask` makes. The pin's four requests for one item's status
+    /// (`work_cancel`, `work_query`, `message_query`, `work_interrupt`) aren't asked through the channel yet.
+    private func answers(_ answers: Bool) throws -> [[String: Any]] {
+        try cases("answers").filter { item in
+            let op = ((item["request"] as? [String: Any])?["data"] as? [String: Any])?["op"] as? String
+            return item["answers"] as? Bool == answers && ["activity_list", "work_resume", "work_done"].contains(op)
+        }
+    }
+
     private func json(_ value: Any) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
     }
@@ -98,7 +107,7 @@ final class RemoteHostItemsTests: XCTestCase {
     @MainActor
     func testAnAnswerInTheVectorsReachesItsRequest() throws {
         var read = 0
-        for item in try cases("answers") where item["answers"] as? Bool == true {
+        for item in try answers(true) {
             let name = try XCTUnwrap(item["name"] as? String)
             let f = ItemsFixture()
             var page: Result<ActivityPage, RemoteHostRouteError>?, status: Result<ItemInfo, RemoteHostRouteError>?
@@ -122,7 +131,7 @@ final class RemoteHostItemsTests: XCTestCase {
     @MainActor
     func testAResultThatDoesntAnswerIsNotHandedOver() throws {
         var waiting: [String] = [], failed: [String] = []
-        for item in try cases("answers") where item["answers"] as? Bool == false {
+        for item in try answers(false) {
             let name = try XCTUnwrap(item["name"] as? String)
             let f = ItemsFixture()
             var failure: RemoteHostRouteError?, answered = false
@@ -143,7 +152,8 @@ final class RemoteHostItemsTests: XCTestCase {
             }
         }
         XCTAssertEqual(waiting, ["another request's answer"])
-        XCTAssertEqual(failed, ["another task's status", "a page for a decision", "a status for the list"])
+        XCTAssertEqual(failed, ["another task's status", "a page for a decision", "a status for the list",
+            "a status for the list, from a query's answer"])
     }
 
     @MainActor

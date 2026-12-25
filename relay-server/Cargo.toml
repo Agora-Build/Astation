@@ -31,7 +31,7 @@ async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 base64 = "0.22"
 # Host route proofs and control messages use the reviewed shared core.
-atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "9a651cb443c578343dcaeb5c2d89978621945537" }
+atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "6b20a853ff72f68abf408fc467e2dcdde62d0944" }
 # Astation relay-identity proofs (ECDSA P-256); already in the tree via rustls.
 ring = "0.17"
 zeroize = "1"
@@ -44,7 +44,7 @@ libc = "0.2"
 
 [dev-dependencies]
 p256 = { version = "0.13", features = ["ecdsa"] }
-atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "9a651cb443c578343dcaeb5c2d89978621945537", features = ["software-keys"] }
+atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "6b20a853ff72f68abf408fc467e2dcdde62d0944", features = ["software-keys"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
