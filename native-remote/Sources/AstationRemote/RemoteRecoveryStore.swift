@@ -31,7 +31,7 @@ private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
         let context = LAContext()
         context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "build.agora.astation.recovery-v2",
+            kSecAttrService as String: RemoteRecoveryStore.keychainService,
             kSecAttrAccount as String: account, kSecUseDataProtectionKeychain as String: true,
             kSecUseAuthenticationContext as String: context]
     }
@@ -64,6 +64,8 @@ private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
 /// the Data Protection Keychain atomically stores the secret and complete checkpoint.
 @MainActor
 public final class RemoteRecoveryStore {
+    nonisolated static let keychainService = "build.agora.astation.recovery-v2"
+
     private let backend: RecoveryCheckpointBackend
     private let descriptor: Int32
     private var expected: Data?
@@ -73,7 +75,7 @@ public final class RemoteRecoveryStore {
     /// Unsigned test processes lack the Keychain entitlement; a live integration test substitutes both.
     static var testStorage: (directory: URL, backend: (String) -> RecoveryCheckpointBackend)?
 
-    private static func storageDirectory() throws -> URL {
+    static func storageDirectory() throws -> URL {
         if let testStorage { return testStorage.directory }
         return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
