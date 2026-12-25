@@ -295,7 +295,9 @@ leaves no deletion rows.
 **Account key change.** A memory `rewrite` op carries the row's new `repo`
 hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
 for the stored hash and `repo` for the new one. `repo` hashes count toward the
-fields that must be under the new key before `on`.
+fields that must be under the new key before `on`. A memory that a live row
+already equals under the new key is deleted instead, and its op is `ok`. A skill
+version whose number the new key already has is refused alone: `version_conflict`.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The

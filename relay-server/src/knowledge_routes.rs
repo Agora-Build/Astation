@@ -2749,4 +2749,44 @@ mod tests {
         assert_eq!(s.op("manager", "skills", skill).await["ok"], true);
         accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 2).await.unwrap().unwrap();
     }
+
+    #[tokio::test]
+    async fn a_skill_version_the_new_key_already_has_doesnt_stop_the_batch() {
+        let (mut state, _) = test_state("ws-1").await;
+        let accounts = Arc::new(InMemoryAccountStore::with_verifier(
+            state.knowledge.clone(),
+            state.vault.clone(),
+            Arc::new(crate::remote_api::recovery::tests::TestAccountVerifier),
+        ));
+        state.accounts = accounts.clone();
+        let h1 = bind_session(&state, "ws-1").await;
+        let s = scoped_in(state, h1).await;
+        let kid = "0123abcd";
+        let hash = format!("h1.{kid}.{}", "a".repeat(64));
+        let envelope = format!("e1.{kid}.{}", b64(&"s".repeat(40)));
+        let files = Value::Object([(envelope.clone(), json!(b64(&envelope)))].into_iter().collect());
+        let batch = |ops: Vec<Value>| s.call("h1", "POST", "/api/skills/batch", "", json!({"ops": ops}));
+        let push = |repo: &str, version: i64, files: &Value| {
+            let skill = json!({"scope": "repo", "repo": repo, "name": "deploy", "version": version,
+                "files_encoding": "base64", "files": files,
+                "content_hash": if repo == hash { hash.clone() } else { "plain".into() },
+                "source_agent": "claude", "source_machine": "m1", "created_at": 1});
+            json!({"op": "push", "skill": skill, "base_version": version - 1})
+        };
+        let plain = json!({"SKILL.md": b64("old")});
+        let (_, old) = batch(vec![push("repo-x", 1, &plain), push("repo-x", 2, &plain)]).await;
+        assert_eq!((&old["results"][0]["ok"], &old["results"][1]["ok"]), (&json!(true), &json!(true)), "{old}");
+        accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 1).await.unwrap().unwrap();
+        let (_, new) = batch(vec![push(&hash, 1, &files)]).await;
+        assert_eq!(new["results"][0]["ok"], true, "{new}");
+
+        let rewrite = |version: i64| {
+            json!({"op": "rewrite", "files_encoding": "base64", "scope": "repo", "old_repo": "repo-x",
+                "repo": hash, "name": "deploy", "version": version, "files": files, "content_hash": hash})
+        };
+        let (status, body) = batch(vec![rewrite(1), rewrite(2)]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0], json!({"ok": false, "error": "version_conflict", "current_version": 1}));
+        assert_eq!((&body["results"][1]["ok"], &body["results"][1]["version"]), (&json!(true), &json!(2)), "{body}");
+    }
 }
