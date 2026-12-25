@@ -42,9 +42,11 @@ public enum RemoteCustodyRead {
         let host_id: String
     }
 
-    /// `enc(["astation-custody-read-v1", jcs({challenge, device_id, genesis_hash, host_id})])`.
-    public static func input(challenge: String, device: String, genesis: String, host: String) throws -> Data {
-        try RemoteManagerAccessRequest.input(custodyReadLabel(),
+    /// `enc([label, jcs({challenge, device_id, genesis_hash, host_id})])`: the custody read's label, or
+    /// `astation-host-unlocked-v1` for the report of an unlock.
+    public static func input(label: String = custodyReadLabel(), challenge: String, device: String, genesis: String,
+        host: String) throws -> Data {
+        try RemoteManagerAccessRequest.input(label,
             Body(challenge: challenge, device_id: device, genesis_hash: genesis, host_id: host))
     }
 
@@ -167,6 +169,12 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
     }
 
     func call(_ request: URLRequest, limit: Int) async throws -> Data {
+        let (status, data) = try await exchange(request, limit: limit)
+        guard status == 200 else { throw Self.refusal(status, data) }
+        return data
+    }
+
+    func exchange(_ request: URLRequest, limit: Int) async throws -> (status: Int, data: Data) {
         var request = request
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let token = try await accessToken()
@@ -184,18 +192,19 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
             guard data.count < limit else { throw RemoteCustodyStationError.invalidResponse }
             data.append(byte)
         }
-        guard response.statusCode == 200 else {
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let code = ((object?["error"] as? [String: Any])?["code"] as? String).map {
-                String($0.unicodeScalars.filter { $0.isASCII && ($0 == "_" || CharacterSet.alphanumerics.contains($0)) }.prefix(64))
-            } ?? ""
-            switch response.statusCode {
-            case 401: throw RemoteCustodyStationError.unauthorized
-            case 429: throw RemoteCustodyStationError.rateLimited
-            case 503: throw RemoteCustodyStationError.unavailable
-            default: throw RemoteCustodyStationError.refused(response.statusCode, code)
-            }
+        return (response.statusCode, data)
+    }
+
+    static func refusal(_ status: Int, _ data: Data) -> RemoteCustodyStationError {
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let code = ((object?["error"] as? [String: Any])?["code"] as? String).map {
+            String($0.unicodeScalars.filter { $0.isASCII && ($0 == "_" || CharacterSet.alphanumerics.contains($0)) }.prefix(64))
+        } ?? ""
+        switch status {
+        case 401: return .unauthorized
+        case 429: return .rateLimited
+        case 503: return .unavailable
+        default: return .refused(status, code)
         }
-        return data
     }
 }

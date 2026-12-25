@@ -45,6 +45,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         hubManager.rtcManager.microphoneDeviceUID = { [weak recordingManager] in recordingManager?.settings.microphoneUID }
         super.init()
         setupStatusBar()
+        hubManager.showAgentsWindow = { [weak self] in self?.agentsWindowController.showAndFocus() }
         recordingManager.onStateChanged = { [weak self] in self?.updateRecordingIndicator() }
         hotkeyManager.additionalMenus = { [weak self] in
             guard let menu = self?.statusMenu else { return [] }

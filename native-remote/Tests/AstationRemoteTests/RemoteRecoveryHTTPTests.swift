@@ -106,15 +106,16 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
     }
 
     func testHostPresenceReadsTheListsConnectedHostsWithTheAccountSession() async throws {
-        let replies: [(String, Set<String>)] = [
-            (#"{"connected":[],"copies":[]}"#, []),
-            (#"{"connected":["Genie-0fed436-b744b8c3"],"copies":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"]),
-            (#"{"connected":[],"copies":["Genie-0fed436-b744b8c3"]}"#, []),
+        let replies: [(String, Set<String>, Set<String>)] = [
+            (#"{"connected":[],"copies":[]}"#, [], []),
+            (#"{"connected":["Genie-0fed436-b744b8c3"],"copies":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"],
+             ["Genie-0fed436-b744b8c3"]),
+            (#"{"connected":[],"copies":["Genie-0fed436-b744b8c3"]}"#, [], ["Genie-0fed436-b744b8c3"]),
             (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"],"copies":[]}"#,
-             ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"]),
-            (#"{"connected":["A","B","a"],"copies":["A","B","a"]}"#, ["A", "B", "a"])
+             ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"], []),
+            (#"{"connected":["A","B","a"],"copies":["A","B","a"]}"#, ["A", "B", "a"], ["A", "B", "a"])
         ]
-        for (body, expected) in replies {
+        for (body, connected, copies) in replies {
             let (http, host) = try transport { [genesis] request in
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(request.url?.path, "/api/remote/v1/hosts/presence")
@@ -124,8 +125,9 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
                 return (200, Data(body.utf8))
             }
             defer { RecoveryHTTPStub.remove(host: host) }
-            let connected = try await http.hostPresence(genesisHash: genesis)
-            XCTAssertEqual(connected, expected, body)
+            let presence = try await http.hostPresence(genesisHash: genesis)
+            XCTAssertEqual(presence.connected, connected, body)
+            XCTAssertEqual(presence.copies, copies, body)
         }
     }
 

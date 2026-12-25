@@ -406,6 +406,34 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(crypto.signingCalls, 2, "a refused input reaches no key")
     }
 
+    /// `hostLock` gives access back, so it needs the owner's confirmation; `hostLockRoutine` never does.
+    func testHostLockStatementsAreSignedAsTheCoreAsks() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let key = try id.remotePublicKeys().signing
+        func request(_ purpose: SigningPurpose, fresh: Bool, label: String = "atem-host-lock-v1", body: String? = nil) -> SignRequest {
+            SignRequest(keyId: "mac", purpose: purpose, freshConfirmation: fresh, label: label, input: Data("lock".utf8), bodyJson: body)
+        }
+        func sign(_ request: SignRequest, confirmed: Bool, keyID: String = "mac", key: Data) throws {
+            _ = try id.signHostLock(request, keyID: keyID, expectedPublicKey: key, confirmed: confirmed)
+        }
+        try sign(request(.hostLockRoutine, fresh: false), confirmed: false, key: key)
+        try sign(request(.hostLock, fresh: true), confirmed: true, key: key)
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: false, key: key), "not confirmed")
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: false), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLockRoutine, fresh: true), confirmed: false, key: key))
+        XCTAssertThrowsError(try sign(request(.unlockGrant, fresh: true), confirmed: true, key: key), "another purpose")
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true, label: "atem-unlock-grant-v2"), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true, body: "{}"), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: true, keyID: "other", key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: true, key: Data(key.reversed())), "another identity's key")
+        XCTAssertEqual(crypto.signingCalls, 2, "a refused request reaches no key")
+
+        let report = try RemoteCustodyRead.input(label: hostUnlockedLabel(), challenge: "c", device: "mac", genesis: "g", host: "host-a")
+        XCTAssertNoThrow(try id.signCustodyRead(report, expectedPublicKey: key), "an unlock's report asks nobody")
+        XCTAssertThrowsError(try id.signCustodyRead(Data("lock".utf8), expectedPublicKey: key))
+    }
+
     func testKeychainAccessibilityAndAddOnlyCreation() throws {
         let account = "atem-e2e-test-" + UUID().uuidString
         let storage = AtemIdentityKeychainStorage(astationId: account)

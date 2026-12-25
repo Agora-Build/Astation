@@ -1,6 +1,4 @@
 import AppKit
-import AstationRemote
-import AtemClient
 import LocalAuthentication
 import XCTest
 @testable import Menubar
@@ -46,22 +44,6 @@ final class AtemVerificationUITests: XCTestCase {
         override func invalidate() { invalidations += 1 }
     }
 
-    private typealias Decision = RemoteUnlockCustodian.Decision
-
-    private func custodyRequest(bootID: String = "test-boot", requestTime: UInt64 = UInt64(Date().timeIntervalSince1970),
-                               lastRelease: UInt64? = nil, staleKey: UnlockStaleKey? = nil) -> RemoteUnlockCustodian.Prompt {
-        RemoteUnlockCustodian.Prompt(unlockID: "6f1c2b0e-4d1a-4c2b-9f3e-2a1b0c9d8e7f", hostID: "host-1", bootID: bootID,
-            requestTime: requestTime, copyCreatedAt: 1_759_000_000_000, lastRelease: lastRelease, staleKey: staleKey,
-            confirmations: staleKey == nil ? [.fresh] : [.fresh, .staleKey])
-    }
-
-    private func custodyPrompt(_ request: RemoteUnlockCustodian.Prompt? = nil, host: String = "Test Host", context: LAContext,
-                              password: LAContext? = nil,
-                              completion: @escaping (Decision) -> Void) -> AtemCustodyUnlockPrompt {
-        AtemCustodyUnlockPrompt(request: request ?? custodyRequest(), hostName: host, context: context,
-            makePasswordContext: { password ?? LAContext() }, completion: completion)
-    }
-
     private var verificationRequest: AtemVerificationApproval {
         AtemVerificationApproval(deviceName: "Test Device", safetyCode: "ABCD-EFGH-IJKL")
     }
@@ -79,12 +61,6 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(NSApp.sendAction(button.action!, to: button.target, from: button))
     }
 
-    /// Clicks the unlock prompt's Approve, which starts Touch ID.
-    private func approve(_ prompt: AtemCustodyUnlockPrompt) {
-        sendAction(prompt.alert.buttons[0])
-        drainMainQueue()
-    }
-
     private func textFields(in view: NSView) -> [NSTextField] {
         (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap { textFields(in: $0) }
     }
@@ -92,12 +68,6 @@ final class AtemVerificationUITests: XCTestCase {
     private func button(_ title: String, in view: NSView) -> NSButton? {
         if let button = view as? NSButton, button.title == title { return button }
         return view.subviews.compactMap { button(title, in: $0) }.first
-    }
-
-    private func visibleButton(_ title: String) throws -> NSButton {
-        try XCTUnwrap(NSApp.windows.filter(\.isVisible).compactMap { (window: NSWindow) -> NSButton? in
-            window.contentView.flatMap { button(title, in: $0) }
-        }.first { $0.isEnabled })
     }
 
     private func dialog(completion: @escaping (Bool) -> Void) -> AtemVerificationDialog {
@@ -510,16 +480,6 @@ final class AtemVerificationUITests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(results, [false])
         XCTAssertTrue(nextResults.isEmpty)
-        // An unlock waits for the open prompt; closing it from the queue leaves no decision.
-        var unlock: [Decision] = []
-        let unlockContext = AuthenticationContext()
-        let cancelUnlock = AtemVerificationUI.custodyUnlock(custodyRequest(), hostName: "Test Host", context: unlockContext) {
-            unlock.append($0)
-        }
-        cancelUnlock()
-        drainMainQueue()
-        XCTAssertTrue(unlock.isEmpty)
-        XCTAssertTrue(unlockContext.preflightPolicies.isEmpty)
         XCTAssertTrue(nextContext.policies.isEmpty)
         cancelNext()
         XCTAssertEqual(nextResults, [false])
@@ -576,271 +536,6 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(unsaved.allows(account: "account-a", station: station, epoch: epoch, pending: readPending),
             "an unsaved removal starts over")
         XCTAssertFalse(unsaved.allows(account: "account-b", station: station, epoch: epoch, pending: readPending))
-    }
-
-    func testCustodyPromptShowsMetadataAndStripsUntrustedFormatting() {
-        _ = NSApplication.shared
-        let request = custodyRequest(bootID: "boot\u{202e}\u{200b}\n-1", requestTime: 1_760_000_000)
-        let prompt = custodyPrompt(request, host: "Mac\nForged", context: AuthenticationContext()) { _ in }
-        defer { prompt.finish(.deny) }
-        let alert = prompt.alert
-        XCTAssertEqual(alert.buttons.map(\.title), ["Approve", "Deny"])
-        XCTAssertFalse(alert.informativeText.contains("Forged"), "the host is named only in its details")
-        let values = textFields(in: alert.accessoryView!).map(\.stringValue)
-        for value in ["Host", "MacForged", "Requested", "Key made", "Last release", "Never by this Mac", "boot-1"] {
-            XCTAssertTrue(values.contains(value), value)
-        }
-        XCTAssertFalse(values.contains { $0.contains("\u{202e}") || $0.contains("\u{200b}") })
-        XCTAssertNil(prompt.staleButton.superview)
-        XCTAssertEqual(prompt.revokeButton.title, "Deny and Revoke")
-        XCTAssertTrue(prompt.revokeButton.hasDestructiveAction)
-        XCTAssertFalse(alert.buttons.contains(where: \.hasDestructiveAction))
-    }
-
-    func testLongHostDetailsStayAlignedAndVisibleInLightAndDarkAppearance() throws {
-        _ = NSApplication.shared
-        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            let request = custodyRequest(bootID: String(repeating: "0123456789abcdef", count: 20),
-                lastRelease: UInt64(Date().timeIntervalSince1970 * 1000))
-            let prompt = custodyPrompt(request, host: String(repeating: "Remote Mac ", count: 25),
-                context: AuthenticationContext()) { _ in }
-            defer { prompt.finish(.deny) }
-            prompt.alert.window.appearance = NSAppearance(named: appearance)
-            prompt.show()
-            let accessory = try XCTUnwrap(prompt.alert.accessoryView as? NSStackView)
-            let content = try XCTUnwrap(prompt.alert.window.contentView)
-            let fields = textFields(in: accessory)
-            for field in fields {
-                let frame = content.convert(field.bounds, from: field)
-                XCTAssertTrue(content.bounds.contains(frame), "Host detail is clipped: \(field.stringValue)")
-                let textSize = try XCTUnwrap(field.cell).cellSize(forBounds: field.bounds)
-                XCTAssertLessThanOrEqual(textSize.height, field.bounds.height + 1)
-            }
-            let values = fields.filter { ["Remote Mac", "0123456789abcdef"].contains(where: $0.stringValue.hasPrefix) }
-            XCTAssertEqual(values.count, 2)
-            let origins = values.map { content.convert($0.bounds, from: $0).minX }
-            XCTAssertEqual(origins.first, origins.last)
-            let cards = accessory.arrangedSubviews.dropLast()
-            XCTAssertEqual(Set(cards.map { $0.frame.minX }).count, 1)
-            XCTAssertEqual(Set(cards.map { $0.frame.width }).count, 1)
-        }
-    }
-
-    func testCustodyPromptEmbedsTouchIDAndStartsItOnlyAfterApprove() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        context.localizedFallbackTitle = "Use Password"
-        context.touchIDAuthenticationAllowableReuseDuration = 60
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        defer { prompt.finish(.deny) }
-        prompt.show()
-        prompt.show()
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        XCTAssertTrue(prompt.authenticationView.context === context)
-        XCTAssertTrue(prompt.authenticationView.window === prompt.alert.window)
-        XCTAssertEqual(context.localizedFallbackTitle, "")
-        XCTAssertEqual(context.touchIDAuthenticationAllowableReuseDuration, 0)
-        drainMainQueue()
-        XCTAssertTrue(context.preflightPolicies.isEmpty, "Touch ID waits for Approve")
-        XCTAssertTrue(context.policies.isEmpty)
-        XCTAssertFalse(prompt.passwordButton.isEnabled, "so does the Mac password")
-        XCTAssertTrue(prompt.status.stringValue.hasPrefix("Click Approve"))
-        approve(prompt)
-        XCTAssertFalse(prompt.alert.buttons[0].isEnabled)
-        XCTAssertTrue(prompt.passwordButton.isEnabled)
-        XCTAssertTrue(NSApp.sendAction(prompt.alert.buttons[0].action!, to: prompt.alert.buttons[0].target, from: nil))
-        drainMainQueue()
-        XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics], "Approve starts Touch ID once")
-        XCTAssertEqual(context.policies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertEqual(context.reasons, ["release this host's storage key"])
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        let content = try XCTUnwrap(prompt.alert.window.contentView)
-        for view in [prompt.authenticationView, prompt.status, prompt.passwordButton, prompt.revokeButton] + prompt.alert.buttons {
-            let frame = content.convert(view.bounds, from: view)
-            XCTAssertGreaterThan(frame.height, 0)
-            XCTAssertGreaterThan(frame.width, 0)
-            XCTAssertTrue(content.bounds.contains(frame), "Unlock control is clipped: \(type(of: view))")
-        }
-        let textSize = try XCTUnwrap(prompt.status.cell).cellSize(forBounds: prompt.status.bounds)
-        XCTAssertLessThanOrEqual(textSize.height, prompt.status.bounds.height)
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve([.fresh])])
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve([.fresh])])
-    }
-
-    func testAStaleKeyAsksItsOwnConfirmationAfterTouchID() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        let stale = UnlockStaleKey(days: 9, host: "host-1", date: "2026-12-10",
-            text: "This storage key is 9 days old. A use of host-1 after 2026-12-10 means a copy of its disk is in use.")
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(custodyRequest(staleKey: stale), context: context) { decisions.append($0) }
-        defer { prompt.finish(.deny) }
-        prompt.show()
-        approve(prompt)
-        XCTAssertTrue(prompt.staleButton.isHidden)
-        sendAction(prompt.staleButton)
-        XCTAssertTrue(decisions.isEmpty, "the old key needs Touch ID first")
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertTrue(decisions.isEmpty, "Touch ID alone never releases a stale key")
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        XCTAssertFalse(prompt.staleButton.isHidden)
-        XCTAssertFalse(prompt.passwordButton.isEnabled)
-        XCTAssertEqual(prompt.status.stringValue, stale.text)
-        XCTAssertEqual(prompt.status.textColor, .systemRed)
-        let content = try XCTUnwrap(prompt.alert.window.contentView)
-        prompt.alert.window.layoutIfNeeded()
-        for view in [prompt.staleButton, prompt.status] {
-            XCTAssertTrue(content.bounds.contains(content.convert(view.bounds, from: view)), "clipped: \(type(of: view))")
-        }
-        prompt.staleButton.performClick(nil)
-        XCTAssertEqual(decisions, [.approve([.fresh, .staleKey])])
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testCustodyDenyAndRevokeRemainExplicitAndIgnoreLateBiometrics() {
-        _ = NSApplication.shared
-        for (index, decision) in [Decision.deny, .denyAndRevoke].enumerated() {
-            let context = AuthenticationContext()
-            var decisions: [Decision] = []
-            let prompt = custodyPrompt(context: context) { decisions.append($0) }
-            prompt.show()
-            approve(prompt)
-            (index == 0 ? prompt.alert.buttons[1] : prompt.revokeButton).performClick(nil)
-            XCTAssertEqual(decisions, [decision])
-            XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-            context.replies[0](true, nil)
-            drainMainQueue()
-            XCTAssertEqual(decisions, [decision])
-        }
-    }
-
-    func testCustodyCancellationRightAfterApproveNeverStartsBiometrics() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        prompt.show()
-        sendAction(prompt.alert.buttons[0])
-        prompt.finish(.deny)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertTrue(context.preflightPolicies.isEmpty)
-        XCTAssertTrue(context.policies.isEmpty)
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testAnUnlockEndedElsewhereClosesWithoutADecision() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        prompt.dismiss()
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertFalse(prompt.isActive)
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testCustodyWindowCloseDeniesOnceAndIgnoresLateBiometrics() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        prompt.alert.window.close()
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testCustodyQueuedBiometricSuccessCannotOverrideCancellation() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        context.replies[0](true, nil)
-        prompt.finish(.deny)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertEqual(context.invalidations, 1)
-    }
-
-    func testCustodyBackgroundBiometricReplyCompletesOnTheMainThread() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        let completed = expectation(description: "biometric approval delivered on main")
-        let prompt = custodyPrompt(context: context) { decision in
-            XCTAssertTrue(Thread.isMainThread)
-            XCTAssertEqual(decision, .approve([.fresh]))
-            completed.fulfill()
-        }
-        prompt.show()
-        approve(prompt)
-        let reply = context.replies[0]
-        DispatchQueue.global().async { reply(true, nil) }
-        wait(for: [completed], timeout: 2)
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testCustodyUnavailableTouchIDShowsGuidanceWithoutEvaluatingAnotherPolicy() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        context.available = false
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: context) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        XCTAssertTrue(prompt.status.stringValue.contains("Touch ID is unavailable"))
-        XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertTrue(context.policies.isEmpty)
-        let textSize = try XCTUnwrap(prompt.status.cell).cellSize(forBounds: prompt.status.bounds)
-        XCTAssertLessThanOrEqual(textSize.height, prompt.status.bounds.height)
-        prompt.alert.buttons[1].performClick(nil)
-        XCTAssertEqual(decisions, [.deny])
-    }
-
-    func testCustodyFailedOrCancelledBiometricsNeverApproveOrRevoke() {
-        _ = NSApplication.shared
-        for code in [LAError.Code.authenticationFailed, .userCancel, .systemCancel, .userFallback, .biometryLockout] {
-            let context = AuthenticationContext()
-            var decisions: [Decision] = []
-            let prompt = custodyPrompt(context: context) { decisions.append($0) }
-            prompt.show()
-            approve(prompt)
-            context.replies[0](false, NSError(domain: LAError.errorDomain, code: code.rawValue))
-            drainMainQueue()
-            XCTAssertTrue(decisions.isEmpty)
-            XCTAssertTrue(prompt.isActive)
-            XCTAssertTrue(prompt.passwordButton.isEnabled)
-            XCTAssertTrue(prompt.status.stringValue.contains("Use Mac Password"))
-            prompt.alert.buttons[1].performClick(nil)
-            XCTAssertEqual(decisions, [.deny])
-            XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-        }
     }
 
     func testPasswordVerificationRequiresCodesMatchAndSkipsQueuedBiometrics() throws {
@@ -920,67 +615,6 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(second.invalidations, 1)
     }
 
-    func testCustodyPasswordWorksWithUnavailableTouchID() {
-        _ = NSApplication.shared
-        let biometric = AuthenticationContext(), password = AuthenticationContext()
-        biometric.available = false
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: biometric, password: password) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        XCTAssertTrue(prompt.status.stringValue.contains("Touch ID is unavailable"))
-        prompt.passwordButton.performClick(nil)
-        XCTAssertEqual(password.preflightPolicies, [.deviceOwnerAuthentication])
-        XCTAssertEqual(password.policies, [.deviceOwnerAuthentication])
-        XCTAssertEqual(password.reasons, ["release this host's storage key"])
-        XCTAssertTrue(decisions.isEmpty)
-        password.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve([.fresh])])
-        XCTAssertEqual(biometric.invalidations, 1)
-        XCTAssertEqual(password.invalidations, 1)
-    }
-
-    func testCustodyPasswordDenyRevokeAndCancellationIgnoreQueuedSuccess() {
-        _ = NSApplication.shared
-        for action in 0..<3 {
-            let biometric = AuthenticationContext(), password = AuthenticationContext()
-            var decisions: [Decision] = []
-            let prompt = custodyPrompt(context: biometric, password: password) { decisions.append($0) }
-            prompt.show()
-            approve(prompt)
-            prompt.passwordButton.performClick(nil)
-            password.replies[0](true, nil)
-            if action < 2 { (action == 0 ? prompt.alert.buttons[1] : prompt.revokeButton).performClick(nil) }
-            else { prompt.finish(.deny) }
-            biometric.replies[0](true, nil)
-            drainMainQueue()
-            XCTAssertEqual(decisions, [action == 1 ? .denyAndRevoke : .deny])
-            XCTAssertEqual(password.invalidations, 1)
-            XCTAssertEqual(biometric.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-        }
-    }
-
-    func testCustodyUnavailablePasswordAuthenticationNeverApproves() {
-        _ = NSApplication.shared
-        let biometric = AuthenticationContext(), password = AuthenticationContext()
-        biometric.available = false
-        password.available = false
-        var decisions: [Decision] = []
-        let prompt = custodyPrompt(context: biometric, password: password) { decisions.append($0) }
-        prompt.show()
-        approve(prompt)
-        prompt.passwordButton.performClick(nil)
-        drainMainQueue()
-        XCTAssertTrue(biometric.policies.isEmpty)
-        XCTAssertTrue(password.policies.isEmpty)
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.passwordButton.isEnabled)
-        prompt.alert.window.close()
-        XCTAssertEqual(decisions, [.deny])
-    }
-
     func testPasswordVerificationCancellationCannotApprove() {
         _ = NSApplication.shared
         for closeWindow in [false, true] {
@@ -1014,45 +648,5 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(results, [false])
         cancel()
         XCTAssertEqual(context.invalidations, 1)
-    }
-
-    @MainActor
-    func testUnlocksTakeTurnsAndHoldOffOtherPrompts() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext(), nextContext = AuthenticationContext()
-        var decisions: [Decision] = [], next: [Decision] = []
-        let cancel = AtemVerificationUI.custodyUnlock(custodyRequest(), hostName: "First Host", context: context) {
-            decisions.append($0)
-        }
-        defer { cancel() }
-        let cancelNext = AtemVerificationUI.custodyUnlock(custodyRequest(), hostName: "Second Host", context: nextContext) {
-            next.append($0)
-        }
-        defer { cancelNext() }
-        var verified: [Bool] = []
-        let cancelOther = AtemVerificationUI.approve(AtemVerificationApproval(deviceName: "Other", safetyCode: "000 000")) { verified.append($0) }
-        cancelOther()
-        XCTAssertEqual(verified, [false])
-        drainMainQueue()
-        XCTAssertTrue(context.preflightPolicies.isEmpty, "Touch ID waits for Approve")
-        sendAction(try visibleButton("Approve"))
-        drainMainQueue()
-        XCTAssertEqual(context.policies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertTrue(nextContext.preflightPolicies.isEmpty, "the second unlock waits its turn")
-        try visibleButton("Deny and Revoke").performClick(nil)
-        XCTAssertEqual(decisions, [.denyAndRevoke])
-        cancel()
-        XCTAssertEqual(decisions, [.denyAndRevoke])
-        drainMainQueue()
-        XCTAssertTrue(nextContext.preflightPolicies.isEmpty)
-        sendAction(try visibleButton("Approve"))
-        drainMainQueue()
-        XCTAssertEqual(nextContext.policies, [.deviceOwnerAuthenticationWithBiometrics])
-        cancelNext()
-        nextContext.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertTrue(next.isEmpty)
-        XCTAssertEqual(nextContext.invalidations, 1)
-        XCTAssertEqual(context.replies.count, 1)
     }
 }

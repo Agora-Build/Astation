@@ -1,5 +1,4 @@
 import AppKit
-import AstationRemote
 import LocalAuthentication
 
 enum AtemVerificationUI {
@@ -23,54 +22,8 @@ enum AtemVerificationUI {
         return { prompt.finish(false) }
     }
 
-    private struct QueuedUnlock {
-        let id: UUID
-        let show: () -> Void
-    }
-
-    /// Unlocks wait their turn: one Touch ID prompt at a time, in arrival order.
-    private static var unlockQueue: [QueuedUnlock] = []
-
     private static func release(_ id: UUID) {
         if activePrompt?.id == id { activePrompt = nil }
-        showNextUnlock()
-    }
-
-    private static func showNextUnlock() {
-        guard activePrompt == nil, !unlockQueue.isEmpty else { return }
-        unlockQueue.removeFirst().show()
-    }
-
-    /// One prompt per unlock; the returned closure closes it (or drops it from the queue) undecided.
-    static func custodyUnlock(_ request: RemoteUnlockCustodian.Prompt, hostName: String, context: LAContext = LAContext(),
-                              completion: @escaping @MainActor (RemoteUnlockCustodian.Decision) -> Void) -> (() -> Void) {
-        let id = UUID()
-        var prompt: AtemCustodyUnlockPrompt?
-        unlockQueue.append(QueuedUnlock(id: id) {
-            let shown = AtemCustodyUnlockPrompt(request: request, hostName: hostName, context: context) { decision in
-                release(id)
-                MainActor.assumeIsolated { completion(decision) }
-            }
-            prompt = shown
-            activePrompt = (id, shown)
-            shown.show()
-        })
-        showNextUnlock()
-        return {
-            unlockQueue.removeAll { $0.id == id }
-            guard let shown = prompt else { return }
-            prompt = nil
-            shown.dismiss()
-            release(id)
-        }
-    }
-
-    static func custodyUnlockAlert() -> NSAlert {
-        let alert = authenticationAlert(title: "Unlock Atem Storage Key",
-            message: "This host asks for its storage key. Approve only if you just started this unlock.")
-        alert.addButton(withTitle: "Approve")
-        alert.addButton(withTitle: "Deny")
-        return alert
     }
 
     private final class Choice: NSObject {

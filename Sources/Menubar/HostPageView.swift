@@ -108,6 +108,9 @@ struct AgentListPanel: View {
     /// On the device list, so it has a pairing to name and to revoke.
     private var listed: Bool { !hubManager.needsAccountSignIn && hostID.map(hubManager.listedHostIDs.contains) == true }
 
+    /// The host as its lock's views show it; nil for one that isn't on the device list.
+    private var lockHost: ProjectHost? { listed ? hostID.map(hubManager.lockHost) : nil }
+
     private var hostName: String? {
         HostDisplayName.read(selectedClient?.displayName ?? stationHost.flatMap(hubManager.stationHostName))
     }
@@ -121,6 +124,9 @@ struct AgentListPanel: View {
             if let id = clientId {
                 header(id)
                 Divider()
+                if let lockHost {
+                    HostLockBarView(locks: hubManager.hostLocks, host: lockHost).padding(.horizontal, 10).padding(.top, 10)
+                }
             }
             if let message = hubManager.remoteInputStatusMessage {
                 Text(message)
@@ -156,6 +162,7 @@ struct AgentListPanel: View {
         .alert("Can’t Revoke This Host", isPresented: $showingRefusal, presenting: refusal) { _ in
             Button("OK", role: .cancel) {}
         } message: { Text($0) }
+        .task(id: lockHost?.id) { if let lockHost { await hubManager.hostLocks.read(lockHost.id) } }
         // Another host's page asks nothing about this one.
         .onChange(of: clientId) { _, _ in confirmingRevoke = false; showingRefusal = false }
     }
@@ -175,6 +182,7 @@ struct AgentListPanel: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                    if let lockHost { HostLockStatusView(locks: hubManager.hostLocks, host: lockHost) }
                 }
             }
             Spacer()
@@ -194,6 +202,10 @@ struct AgentListPanel: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(hostID, forType: .string)
                     }
+                }
+                if let lockHost {
+                    Divider()
+                    HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost)
                 }
                 Divider()
                 Button("Revoke Host from Account…", role: .destructive, action: askRevoke)

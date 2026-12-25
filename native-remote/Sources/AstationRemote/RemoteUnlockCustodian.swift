@@ -73,6 +73,8 @@ public final class RemoteUnlockCustodian {
         public var revoke: @MainActor (_ host: String, _ generation: UInt64) -> Void
         public var notify: @MainActor (Notice) -> Void
         public var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
+        /// The hosts' lock statements: a person's grant clears a lock by hand first, and one the host took is reported.
+        public var locks: RemoteHostLocks?
 
         public init(log: @escaping @MainActor () throws -> MembershipLog,
             refreshLog: @escaping @MainActor () async throws -> MembershipLog,
@@ -83,10 +85,10 @@ public final class RemoteUnlockCustodian {
             revoke: @escaping @MainActor (String, UInt64) -> Void, notify: @escaping @MainActor (Notice) -> Void,
             after: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
-            }) {
+            }, locks: RemoteHostLocks? = nil) {
             self.log = log; self.refreshLog = refreshLog; self.fetchCopy = fetchCopy; self.keyID = keyID
             self.sign = sign; self.present = present; self.send = send; self.revoke = revoke
-            self.notify = notify; self.after = after
+            self.notify = notify; self.after = after; self.locks = locks
         }
     }
 
@@ -95,8 +97,17 @@ public final class RemoteUnlockCustodian {
         /// A check failed: the next request for the unlock, or the backoff, checks again.
         case retrying
         case prompting(cancel: () -> Void)
+        /// The owner is confirming it, or the statement that clears a lock is on its way to the Station.
+        case approving(cancel: () -> Void)
         case answered(UnlockAnswerBody)
         case closed
+
+        var cancel: (() -> Void)? {
+            switch self {
+            case .prompting(let cancel), .approving(let cancel): return cancel
+            default: return nil
+            }
+        }
     }
 
     private final class Unlock {
@@ -144,6 +155,7 @@ public final class RemoteUnlockCustodian {
     }
 
     public var openUnlocks: [String] { unlocks.filter { $0.value.isOpen }.map(\.key) }
+    public func isOpen(host: String) -> Bool { unlocks.values.contains { $0.host == host && $0.isOpen } }
     public func isPrompting(_ unlockID: String) -> Bool {
         if case .prompting = unlocks[unlockID]?.phase { return true }
         return false
@@ -207,9 +219,14 @@ public final class RemoteUnlockCustodian {
     public func result(unlockID: String, outcome: UnlockOutcome, host: String) {
         guard let unlock = unlocks[unlockID], unlock.host == host else { return }
         switch outcome {
-        case .refused: env.notify(.grantRefused(host: unlock.host ?? ""))
-        case .ended: close(unlock)
-        case .accepted, .recorded: break
+        case .refused:
+            env.locks?.ended(host)
+            env.notify(.grantRefused(host: unlock.host ?? ""))
+        case .ended:
+            env.locks?.ended(host)
+            close(unlock)
+        case .accepted: env.locks?.accepted(host)
+        case .recorded: break
         }
     }
 
@@ -219,6 +236,8 @@ public final class RemoteUnlockCustodian {
             var held: RemoteCustodyHeld?
             if let host = unlock.host, log.frozen() == nil, custodyStanding(log: log, deviceId: custodian.device) == .custodian {
                 (held, log) = try await read(host: host, log: log)
+                // The flags the owner approves over. One that can't be read now is read again before the grant.
+                _ = try? await env.locks?.read(host)
             }
             guard isChecking(unlock) else { return }
             switch try custodian.check(statement: unlock.statement, signature: unlock.signature, held: held, log: log) {
@@ -298,40 +317,86 @@ public final class RemoteUnlockCustodian {
         return (nil, log)
     }
 
+    /// The owner approves a prompted unlock. `confirm` asks for its confirmations, and one of them covers clearing a
+    /// lock by hand, which the Station has to take before the grant is signed. When either fails, the unlock stays open.
+    public func approve(_ unlockID: String, confirm: @MainActor () async throws -> [UnlockConfirmation]) async throws {
+        guard let unlock = unlocks[unlockID], let host = unlock.host, case .prompting(let cancel) = unlock.phase else {
+            throw RemoteRecoveryError.confirmationRequired
+        }
+        unlock.phase = .approving(cancel: cancel)
+        let confirmed: [UnlockConfirmation]
+        do {
+            let shown = env.locks?.statement(host)
+            confirmed = try await confirm()
+            guard case .approving = unlock.phase else { throw RemoteRecoveryError.confirmationRequired }
+            try await env.locks?.clear(host, shown: shown)
+        } catch {
+            if case .approving = unlock.phase { unlock.phase = .prompting(cancel: cancel) }
+            throw error
+        }
+        guard case .approving = unlock.phase else { throw RemoteRecoveryError.confirmationRequired }
+        try grant(unlock, confirmed)
+    }
+
     private func decide(_ unlock: Unlock, _ decision: Decision) {
         guard case .prompting = unlock.phase else { return }
-        unlock.phase = .checking
         let held = unlock.held
         let reason = "The owner denied this unlock."
         switch decision {
         case .deny:
+            unlock.phase = .checking
             answer(unlock, .denied(denied: UnlockDenied(code: .ownerDenied, reason: reason, revoked: nil, held: nil)))
+            if let host = unlock.host { env.locks?.review(host) }
         case .denyAndRevoke:
+            unlock.phase = .checking
             answer(unlock, .denied(denied: UnlockDenied(code: .ownerDenied,
                 reason: "The owner denied this unlock and is removing the host.", revoked: true, held: nil)))
             if let rotation = held?.body.rotation { env.revoke(rotation.hostId, rotation.hostTrustGen) }
         case .approve(let confirmed):
-            guard let grant = unlock.grant, let held else { return close(unlock) }
-            do {
-                let wire = try env.sign(grant, confirmed, try env.log())
-                try custodian.released(held)
-                answer(unlock, .grant(grant: wire))
-            } catch AtemError.Custody(let code, _, let denied) {
-                if let denied { answer(unlock, .denied(denied: denied)) }
-                else {
-                    // `cancelled` answers nothing: the unlock stays open for the other custodians.
-                    if code != "cancelled" { env.notify(.failed(host: held.body.rotation.hostId, reason: code)) }
+            guard env.locks != nil else {
+                unlock.phase = .checking
+                do { try grant(unlock, confirmed) } catch { failed(unlock, error) }
+                return
+            }
+            // Its prompt has closed itself.
+            unlock.phase = .prompting(cancel: {})
+            Task { @MainActor in
+                do { try await approve(unlock.id) { confirmed } } catch {
+                    failed(unlock, error)
                     close(unlock)
                 }
-            } catch {
-                env.notify(.failed(host: held.body.rotation.hostId, reason: error.localizedDescription))
-                close(unlock)
             }
         }
     }
 
+    /// A refusal answers the host, and `cancelled` leaves the unlock to the other custodians: neither is told.
+    private func failed(_ unlock: Unlock, _ error: Error) {
+        if case AtemError.Custody(let code, _, let denied) = error {
+            if denied == nil, code != "cancelled" { env.notify(.failed(host: unlock.host ?? "", reason: code)) }
+        } else { env.notify(.failed(host: unlock.host ?? "", reason: error.localizedDescription)) }
+    }
+
+    private func grant(_ unlock: Unlock, _ confirmed: [UnlockConfirmation]) throws {
+        guard let grant = unlock.grant, let held = unlock.held else {
+            close(unlock)
+            throw RemoteRecoveryError.confirmationRequired
+        }
+        do {
+            let wire = try env.sign(grant, confirmed, try env.log())
+            try custodian.released(held)
+            env.locks?.granted(held.body.rotation.hostId)
+            answer(unlock, .grant(grant: wire))
+        } catch AtemError.Custody(let code, let detail, let denied) {
+            if let denied { answer(unlock, .denied(denied: denied)) } else { close(unlock) }
+            throw AtemError.Custody(code: code, detail: detail, denied: denied)
+        } catch {
+            close(unlock)
+            throw error
+        }
+    }
+
     private func answer(_ unlock: Unlock, _ body: UnlockAnswerBody) {
-        if case .prompting(let cancel) = unlock.phase { cancel() }
+        unlock.phase.cancel?()
         unlock.phase = .answered(body)
         unlock.finishedAt = Date()
         unlock.grant = nil
@@ -351,7 +416,7 @@ public final class RemoteUnlockCustodian {
     }
 
     private func close(_ unlock: Unlock) {
-        if case .prompting(let cancel) = unlock.phase { cancel() }
+        unlock.phase.cancel?()
         guard unlock.isOpen else { return }
         unlock.phase = .closed
         unlock.finishedAt = Date()

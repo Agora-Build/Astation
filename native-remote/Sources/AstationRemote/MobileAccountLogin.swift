@@ -283,7 +283,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
-        return RemoteHostPresence(read: { try await http.hostPresence(genesisHash: genesis) }, changed: changed)
+        return RemoteHostPresence(read: { try await http.hostPresence(genesisHash: genesis).connected }, changed: changed)
     }
 
     public func integrationPortal(for owner: String) throws -> PortalIntegrationHTTP? {

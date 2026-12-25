@@ -8,6 +8,7 @@ protocol AstationCustodyKeys: AppKeyProvider {
     var keyID: String { get }
     var approval: RemoteUnlockGrantApproval { get }
     func signRead(_ input: Data) throws -> Data
+    func signLock(_ request: SignRequest, confirmed: Bool) throws -> Data
 }
 
 final class AstationCustodyKeyProvider: AstationCustodyKeys, @unchecked Sendable {
@@ -43,6 +44,10 @@ final class AstationCustodyKeyProvider: AstationCustodyKeys, @unchecked Sendable
 
     func signRead(_ input: Data) throws -> Data { try identity.signCustodyRead(input, expectedPublicKey: signing) }
 
+    func signLock(_ request: SignRequest, confirmed: Bool) throws -> Data {
+        try identity.signHostLock(request, keyID: keyID, expectedPublicKey: signing, confirmed: confirmed)
+    }
+
     func x25519(keyId: String, peer: Data) throws -> Data { throw ProviderError.UnknownKey }
 
     func hpkeOpen(keyId: String, enc: Data, ct: Data, info: Data, aad: Data) throws -> Data {
@@ -70,7 +75,7 @@ final class AtemCustodyController {
         var scope: @MainActor () -> Scope?
         var log: @MainActor () throws -> MembershipLog
         var refreshLog: @MainActor () async throws -> MembershipLog
-        var station: @MainActor (Scope) throws -> RemoteCustodyStation
+        var station: @MainActor (Scope) throws -> RemoteHostLockStation
         var keys: @MainActor (Scope) throws -> AstationCustodyKeys
         var store: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
         var sendLink: @MainActor (AstationMessage, AtemVerificationRoute) -> Void
@@ -78,6 +83,11 @@ final class AtemCustodyController {
         var present: @MainActor (RemoteUnlockCustodian.Prompt, @escaping @MainActor (RemoteUnlockCustodian.Decision) -> Void) -> (() -> Void)
         var revoke: @MainActor (_ host: String, _ generation: UInt64) -> Void
         var notify: @MainActor (RemoteUnlockCustodian.Notice) -> Void
+        /// The host's own report of its lock, while a channel to it says.
+        var cred: @MainActor (_ host: String) -> RemoteHostCred? = { _ in nil }
+        var sendLock: @MainActor (_ host: String, RemoteCredentialSigned) -> Void = { _, _ in }
+        /// A host's lock statement or second copy changed.
+        var lockChanged: @MainActor (_ host: String) -> Void = { _ in }
         /// A custodian session began (sign-in, a list or account change, wake).
         var started: @MainActor () -> Void = {}
         /// A verified, opened hint about one of this Mac's own tasks.
@@ -97,17 +107,18 @@ final class AtemCustodyController {
         let scope: Scope
         let keys: AstationCustodyKeys
         let custodian: RemoteCustodian
-        let station: RemoteCustodyStation
+        let station: RemoteHostLockStation
         let hints: RemoteUnlockHints
         let tasks: RemoteTaskHints
         let messages: RemoteAstationMessages
         var flow: RemoteUnlockCustodian!
+        var locks: RemoteHostLocks!
         var routes: [String: AtemVerificationRoute] = [:]
         var waiting = HintedUnlocks()
         /// Hints for this Mac whose sealed part didn't open, by `unlock_id`: failures in a row.
         var unopened: [String: Int] = [:]
 
-        init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteCustodyStation) {
+        init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteHostLockStation) {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
             tasks = RemoteTaskHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
@@ -170,6 +181,32 @@ final class AtemCustodyController {
         default:
             return false
         }
+    }
+
+    // MARK: Host locks
+
+    /// The hosts' lock statements, while this Mac's custody runs.
+    func locks() -> RemoteHostLocks? { current()?.locks }
+
+    /// The owner's approval of the unlock `present` showed (`RemoteUnlockCustodian.approve`).
+    func approve(_ unlockID: String, confirm: @MainActor () async throws -> [UnlockConfirmation]) async throws {
+        guard let session = current() else { throw RemoteRecoveryError.confirmationRequired }
+        try await session.flow.approve(unlockID, confirm: confirm)
+    }
+
+    /// The host's `cred`, from its welcome or `cred_changed`.
+    func credChanged(host: String, _ cred: RemoteHostCred) { current()?.locks.reported(cred, host: host) }
+
+    /// Station's hosts with a second copy connected, at each presence answer for `genesis`.
+    func secondCopies(_ hosts: Set<String>, genesis: String) {
+        guard let session = current(), session.scope.genesis == genesis else { return }
+        Task { await session.locks.secondCopies(hosts) }
+    }
+
+    /// The owner has just approved `host`'s pairing.
+    func paired(host: String, account: String, genesis: String) {
+        guard let session = current(), session.scope.account == account, session.scope.genesis == genesis else { return }
+        Task { await session.locks.paired(host) }
     }
 
     // MARK: Hints
@@ -350,6 +387,7 @@ final class AtemCustodyController {
                 encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys, checkpoint: store.read(),
                 persist: store.write, wall: env.wall)
             let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope))
+            made.locks = RemoteHostLocks(custodian: custodian, environment: locksEnvironment(made))
             made.flow = RemoteUnlockCustodian(custodian: custodian, environment: flowEnvironment(made))
             session = made
             if offered != scope {
@@ -390,7 +428,31 @@ final class AtemCustodyController {
             },
             revoke: env.revoke,
             notify: env.notify,
-            after: env.after)
+            after: env.after,
+            locks: session.locks)
+    }
+
+    private func locksEnvironment(_ session: Session) -> RemoteHostLocks.Environment {
+        let env = self.env
+        // Nothing is signed or sent for a session that ended.
+        let current: @MainActor () throws -> Void = { [weak self, weak session] in
+            guard let self, let session, self.session === session else { throw RemoteChannelError.staleLink }
+        }
+        return RemoteHostLocks.Environment(
+            log: { try current(); return try env.log() },
+            refreshLog: { try current(); return try await env.refreshLog() },
+            station: session.station, genesis: session.scope.genesis, keyID: session.keys.keyID,
+            sign: { [keys = session.keys] request, confirmed in
+                try current()
+                return try keys.signLock(request, confirmed: confirmed)
+            },
+            signReport: { [keys = session.keys] input in
+                try current()
+                return try keys.signRead(input)
+            },
+            send: env.sendLock, cred: env.cred,
+            unlocking: { [weak session] host in session?.flow.isOpen(host: host) ?? false },
+            changed: env.lockChanged)
     }
 
     private func send(_ path: RemoteUnlockCustodian.Path, unlockID: String, body: UnlockAnswerBody, session: Session) {
