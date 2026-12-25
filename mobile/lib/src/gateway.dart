@@ -18,6 +18,10 @@ class GatewayFailure implements Exception {
   /// on changed meanwhile, and nothing was written.
   static const stale = 'stale';
 
+  /// The code of a project that was saved while its credentials weren't
+  /// changed. The message says so.
+  static const credentialsUnchanged = 'credentials_unchanged';
+
   /// The code of a read of the connections on a phone that hasn't been
   /// allowed to use Agora.Build's Portal yet.
   static const needsConsent = 'needs_consent';
@@ -180,7 +184,9 @@ abstract class AstationGateway {
   /// `project_set`: a new project, or the live one with the same ID replaced.
   /// One signed change, made once the device's check showing [reason] passes.
   /// [revision] is the read the change is based on; when the projects changed
-  /// since, the save fails as [GatewayFailure.stale].
+  /// since, the save fails as [GatewayFailure.stale]. When the project was
+  /// saved but the credentials that follow it weren't changed, it fails as
+  /// [GatewayFailure.credentialsUnchanged].
   Future<void> setAccountProject(
     String context,
     String account,

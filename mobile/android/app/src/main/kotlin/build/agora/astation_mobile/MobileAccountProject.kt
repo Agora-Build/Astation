@@ -133,6 +133,8 @@ internal object MobileProjectsPage {
     const val CONTEXT_CHANGED = "context_changed"
     /** The gateway's `GatewayFailure.stale`. */
     const val STALE = "stale"
+    /** The gateway's `GatewayFailure.credentialsUnchanged`: the project is saved. */
+    const val CREDENTIALS_UNCHANGED = "credentials_unchanged"
     const val UNAVAILABLE = "projects_unavailable"
 
     /**

@@ -2210,7 +2210,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                if (credentials.missed) result.error(MobileProjectsPage.UNAVAILABLE, "The project was saved. ${MobileCredentialFollow.UNCHANGED}", null)
+                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was saved. ${MobileCredentialFollow.UNCHANGED}", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)

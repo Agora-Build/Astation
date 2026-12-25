@@ -957,6 +957,50 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a project saved without its credentials closes its sheet and says so',
+    (tester) async {
+      const said = 'The project was saved. The credentials weren’t changed.';
+      final gateway = _gateway(projects: [_project()])
+        ..projectCredentialsUnchanged = true;
+      await _open(tester, gateway);
+      await _tap(tester, _key('project-p1'));
+
+      Future<void> changeHosts(String host) async {
+        await tester.tap(_key('change-hosts'));
+        await tester.pumpAndSettle();
+        await _tap(tester, _key('tick-host-$host'));
+        await tester.tap(_saveButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      // Turning messaging off says it once, and not that it is off.
+      await tester.tap(_key('messaging-off'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(gateway.projects.single.messaging, isFalse);
+      expect(_in(_key('note'), said), findsOneWidget);
+      expect(find.text('Messaging is off.'), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+
+      await changeHosts(_truck);
+      expect(gateway.projects.single.hosts, [_genie]);
+      expect(_in(_key('note'), said), findsOneWidget);
+      expect(_saveButton, findsNothing);
+      expect(_key('project-host-$_truck'), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+
+      // The page holds what was saved, so the next change is saved too.
+      gateway.projectCredentialsUnchanged = false;
+      await changeHosts(_truck);
+      expect(gateway.projects.single.hosts, unorderedEquals([_genie, _truck]));
+      expect(find.text(changedElsewhere), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 5));
+      await gateway.dispose();
+    },
+  );
+
   testWidgets('nothing closes a sheet while its save runs', (tester) async {
     final gateway = _HeldGateway();
     await _open(tester, _gateway(projects: [_project()], gateway: gateway));
