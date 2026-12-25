@@ -107,11 +107,12 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
 
     func testHostPresenceReadsTheListsConnectedHostsWithTheAccountSession() async throws {
         let replies: [(String, Set<String>)] = [
-            (#"{"connected":[]}"#, []),
-            (#"{"connected":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"]),
-            (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]}"#,
+            (#"{"connected":[],"copies":[]}"#, []),
+            (#"{"connected":["Genie-0fed436-b744b8c3"],"copies":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"]),
+            (#"{"connected":[],"copies":["Genie-0fed436-b744b8c3"]}"#, []),
+            (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"],"copies":[]}"#,
              ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"]),
-            (#"{"connected":["A","B","a"]}"#, ["A", "B", "a"])
+            (#"{"connected":["A","B","a"],"copies":["A","B","a"]}"#, ["A", "B", "a"])
         ]
         for (body, expected) in replies {
             let (http, host) = try transport { [genesis] request in
@@ -130,12 +131,11 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
 
     func testHostPresenceRefusesAnyOtherBody() async throws {
         let long = String(repeating: "a", count: 129)
-        let malformed = [
-            #"{"connected":["b","a"]}"#, #"{"connected":["a","a"]}"#, #"{"connected":["B","a","A"]}"#,
-            #"{"connected":["a",1]}"#, #"{"connected":[null]}"#, #"{"connected":[""]}"#, #"{"connected":[["a"]]}"#,
-            #"{"connected":"a"}"#, #"{"connected":null}"#, #"{"connected":{}}"#, #"{"connected":[],"live":[]}"#,
-            #"{"connected":["a"],"connected":["b"]}"#, #"{}"#, #"[]"#, #"["a"]"#, "",
-            "{\"connected\":[\"\(long)\"]}"
+        let lists = [#"["b","a"]"#, #"["a","a"]"#, #"["B","a","A"]"#, #"["a",1]"#, "[null]", #"[""]"#, #"[["a"]]"#,
+            #""a""#, "null", "{}", "[\"\(long)\"]"]
+        let malformed = lists.map { #"{"connected":\#($0),"copies":[]}"# } + lists.map { #"{"connected":[],"copies":\#($0)}"# } + [
+            #"{"connected":[]}"#, #"{"copies":[]}"#, #"{"connected":[],"copies":[],"live":[]}"#,
+            #"{"connected":["a"],"connected":["b"],"copies":[]}"#, #"{}"#, #"[]"#, #"["a"]"#, ""
         ]
         for body in malformed {
             let (http, host) = try transport { _ in (200, Data(body.utf8)) }
