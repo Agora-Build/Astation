@@ -340,10 +340,8 @@ final class RemoteCustodyBridgeTests: XCTestCase {
         }
     }
 
-    /// The largest sealed part, built through the encoders: 64 bridges at the encoded limit (their copies' quotes
-    /// escaped), and 32 keys with 128-byte kids. It seals, travels and opens.
-    func testTheLargestSealedPartFits() throws {
-        let f = try HandoffFixture()
+    /// 64 bridges at the encoded limit (their copies' quotes escaped), and 32 keys with 128-byte kids.
+    private func largest(_ f: HandoffFixture) throws -> (bridges: [RemoteCustodyBridge], keys: [AccountKey]) {
         let bridges = try (1...64).map { index -> RemoteCustodyBridge in
             let honest = try honestBridge(host: String(format: "h%02d-", index) + String(repeating: "x", count: 124), f: f)
             let room = RemoteCustodyBridge.maximumEncodedBytes - (try honest.encodedBytes())
@@ -353,8 +351,14 @@ final class RemoteCustodyBridgeTests: XCTestCase {
             XCTAssertEqual(try padded.encodedBytes(), RemoteCustodyBridge.maximumEncodedBytes)
             return padded
         }
-        let keys = (1...32).map { AccountKey(kid: String(format: "%02d", $0) + String(repeating: "k", count: 126),
-            k: Data(repeating: UInt8($0), count: 32)) }
+        return (bridges, (1...32).map { AccountKey(kid: String(format: "%02d", $0) + String(repeating: "k", count: 126),
+            k: Data(repeating: UInt8($0), count: 32)) })
+    }
+
+    /// The largest sealed part without credential keys, built through the encoders. It seals, travels and opens.
+    func testTheLargestSealedPartFits() throws {
+        let f = try HandoffFixture()
+        let (bridges, keys) = try largest(f)
         XCTAssertEqual(try RemoteManagerHandoff.fit(bridges, keys: keys), .init(bridges: bridges, leftOut: []))
 
         let handoff = try f.seal(keys: keys, custody: bridges)
@@ -381,6 +385,50 @@ final class RemoteCustodyBridgeTests: XCTestCase {
         XCTAssertEqual(many.bridges, bridges)
         XCTAssertEqual(many.leftOut, [.init(host: "host-65", code: "too_many"),
             .init(host: try bridges[0].host(), code: "duplicate")])
+    }
+
+    /// Beside all of that, 1,024 credential scope keys with 256-byte ids: it still seals, travels and opens within
+    /// the limits. When the room is short the custody copies give way, never the credential keys.
+    func testTheLargestSealedPartWithCredentialKeysFits() throws {
+        XCTAssertEqual(RemoteManagerHandoff.maximumPayloadBytes, 524_288)
+        XCTAssertEqual(RemoteManagerHandoff.maximumBytes, 720_896)
+        let f = try HandoffFixture()
+        let (bridges, keys) = try largest(f)
+        let credentials = RemoteCredentialKeySet.sample(repos: 1_023, idBytes: 256)
+        XCTAssertEqual(credentials.scopes.count, RemoteCredentialKeySet.maximumScopes)
+        XCTAssertEqual(try RemoteManagerHandoff.fit(bridges, keys: keys, credentials: credentials), .init(bridges: bridges, leftOut: []))
+
+        let handoff = try f.seal(keys: keys, custody: bridges, credentials: credentials)
+        let sealed = try XCTUnwrap(RemoteRecoveryKit.decodeBase64URL(handoff.ciphertext,
+            count: handoff.ciphertext.utf8.count * 3 / 4))
+        XCTAssertGreaterThan(sealed.count, 500_000)
+        XCTAssertLessThanOrEqual(sealed.count, RemoteManagerHandoff.maximumPayloadBytes + 16)
+        let json = try handoff.json()
+        XCTAssertLessThanOrEqual(json.utf8.count, RemoteManagerHandoff.maximumBytes)
+        let authority = try f.open(RemoteManagerHandoff(json: json))
+        XCTAssertEqual(authority.credentials, credentials)
+        XCTAssertEqual(authority.custody, bridges)
+        XCTAssertEqual(authority.keys.count, 32)
+
+        // Room for the keys, the credential keys and three bridges: the other 61 are left out.
+        let small = try RemoteManagerHandoff.fit(bridges, keys: keys, credentials: credentials,
+            maximum: sealed.count - 16 - 61 * (RemoteCustodyBridge.maximumEncodedBytes + 1))
+        XCTAssertEqual(small.bridges, Array(bridges.prefix(3)))
+        XCTAssertEqual(Set(small.leftOut.map(\.code)), ["too_large"])
+        XCTAssertEqual(try f.open(f.seal(keys: keys, custody: small.bridges, credentials: credentials)).credentials, credentials)
+        // The room the handoff had before credential keys holds them with no bridge at all.
+        let none = try RemoteManagerHandoff.fit(bridges, keys: keys, credentials: credentials, maximum: 163_840)
+        XCTAssertEqual(none.bridges, [])
+        XCTAssertEqual(none.leftOut.count, 64)
+
+        // Past the sealed part's limit nothing is sealed, and a wire object past its limit isn't read.
+        let kids = (0..<6_000).map { String(format: "%08x", 0x1000_0000 + $0) }
+        let over = RemoteCredentialKeySet.sample(repos: 1_023, idBytes: 256, used: kids)
+        XCTAssertThrowsError(try f.seal(keys: keys, custody: bridges, credentials: over)) {
+            XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .invalidMessage)
+        }
+        XCTAssertThrowsError(try RemoteManagerHandoff(json: json
+            + String(repeating: " ", count: RemoteManagerHandoff.maximumBytes + 1 - json.utf8.count)))
     }
 
     // MARK: Release alarms

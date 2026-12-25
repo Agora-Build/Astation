@@ -35,7 +35,7 @@ enum RemotePhoneManagerHandoffError: Error, Equatable {
 }
 
 /// A manager phone's sealed handoffs (designs/protocol/mobile-device-enrollment.md, "Activating a promoted manager"):
-/// every current account key it holds and its custody copies, sealed to another
+/// every current account key it holds, its custody copies and its credential keys, sealed to another
 /// manager as a Mac seals them. Another manager's handoff at the Station is left alone, since a Mac's may carry
 /// custody copies this phone couldn't read. This phone's own is sealed again once what it would send changes.
 @MainActor
@@ -46,18 +46,26 @@ struct RemotePhoneManagerHandoffs {
     /// hold them all.
     let keys: (MembershipLog) async throws -> [AccountKey]?
     let handover: (MembershipLog) async throws -> RemoteCustodyHanding?
+    /// This phone's credential keys (`RemoteCredentialCustodian.keySet`), or nil when it holds none.
+    let credentials: (MembershipLog) async throws -> RemoteCredentialKeySet?
     /// The marker this phone last sealed a target's handoff under, and saving it.
     let sealed: (String) throws -> String?
     let record: (String, String) throws -> Void
 
-    /// What a handoff from this phone carries apart from its custody copies: the keys, which a new `k_backup` changes.
-    static func marker(_ log: MembershipLog) -> String { log.kBackup()?.backupHash ?? "none" }
+    /// What a handoff from this phone carries apart from its custody copies: the account keys, which a new
+    /// `k_backup` changes, and its credential keys by their digest.
+    static func marker(_ log: MembershipLog, credentials: RemoteCredentialKeySet?) -> String {
+        let keys = log.kBackup()?.backupHash ?? "none"
+        return credentials.map { keys + "+" + $0.digest } ?? keys
+    }
 
     /// Hands each of `targets` that is another current manager one sealed at `log`'s verified head, when the Station
     /// holds none for it or holds this phone's under another marker. Returns those handed to.
     func handOff(to targets: [String], log: MembershipLog, check: () throws -> Void) async throws -> [String] {
         let signer = identity.publicIdentity.deviceID
-        let marker = Self.marker(log)
+        let credentials = try await credentials(log)
+        try check()
+        let marker = Self.marker(log, credentials: credentials)
         var contents: (keys: [AccountKey], handover: RemoteCustodyHanding?)?
         var sent: [String] = []
         for target in targets where target != signer && RemoteManagerHandoff.isManager(target, in: log) {
@@ -75,9 +83,9 @@ struct RemotePhoneManagerHandoffs {
             }
             guard let contents else { continue }
             let bridging = try contents.handover?.bridges(to: target, log: log) ?? .none
-            let fitted = try RemoteManagerHandoff.fit(bridging.bridges, keys: contents.keys)
+            let fitted = try RemoteManagerHandoff.fit(bridging.bridges, keys: contents.keys, credentials: credentials)
             let handoff = try RemoteManagerHandoff.seal(log: log, signer: signer, target: target, keys: contents.keys,
-                custody: fitted.bridges) { try identity.signManagerHandoff($0, log: log) }
+                custody: fitted.bridges, credentials: credentials) { try identity.signManagerHandoff($0, log: log) }
             try check()
             do { try await transport.publishManagerHandoff(handoff, log: log) }
             catch RemoteDeviceEnrollmentTransportError.conflict {

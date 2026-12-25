@@ -119,6 +119,94 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
         let device: String, devicePub: Data, scope: String?, kid: String
         init(_ g: RemoteCredentialIssuedGrant) { device = g.device; devicePub = g.devicePub; scope = g.scope; kid = g.kid }
     }
+
+    /// The committed keys, as a handoff carries them to another manager. Nil without an index key.
+    func keySet() -> RemoteCredentialKeySet? {
+        guard let index else { return nil }
+        return RemoteCredentialKeySet(index: index, scopes: scopes.keys.sorted().compactMap { scopes[$0] }, usedKids: usedKids)
+    }
+
+    /// Takes from `set` each key `directory` names that isn't held under that kid, and merges its used
+    /// kids. A set with another index kid, or of another shape, is ignored. A key held under a named
+    /// kid, the floors, the grants and a pending commit stay as they are. True when a key was added.
+    mutating func adopt(_ set: RemoteCredentialKeySet, directory: CredDirectory) -> Bool {
+        guard set.index.kid == directory.indexKid, let keys = set.records() else { return false }
+        var taken: [String] = []
+        if index?.kid != directory.indexKid {
+            index = keys.index
+            taken.append(keys.index.kid)
+        }
+        for pin in directory.entries where scopes[pin.scopeHmac]?.key.kid != pin.kid {
+            guard let record = keys.scopes[pin.scopeHmac], record.key.kid == pin.kid else { continue }
+            scopes[pin.scopeHmac] = record
+            taken.append(pin.kid)
+        }
+        var used = Set(usedKids)
+        for kid in set.usedKids + taken where used.insert(kid).inserted { usedKids.append(kid) }
+        return !taken.isEmpty
+    }
+}
+
+/// A manager's credential keys: the index key, each scope's key and the kids already used. Every
+/// manager holds them; one that makes or changes a key hands the others this set in its sealed handoff.
+public struct RemoteCredentialKeySet: Codable, Equatable, Sendable {
+    public static let maximumScopes = 1_024
+
+    public struct Key: Codable, Equatable, Sendable {
+        public let kid: String
+        /// The key's 32 bytes, base64url.
+        let key: String
+    }
+
+    public struct Scope: Codable, Equatable, Sendable {
+        /// `global`, `host`, `project` or `repo`.
+        public let kind: String
+        /// None for `global`.
+        public let id: String?
+        public let kid: String
+        /// The key's 32 bytes, base64url.
+        let key: String
+    }
+
+    public let index: Key
+    public let scopes: [Scope]
+    public let usedKids: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case index, scopes
+        case usedKids = "used_kids"
+    }
+
+    init(index: RemoteCredentialKey, scopes: [RemoteCredentialScopeRecord], usedKids: [String]) {
+        self.index = Key(kid: index.kid, key: RemoteEnrollmentCoding.text(index.key))
+        self.scopes = scopes.map { Scope(kind: $0.kind, id: $0.id, kid: $0.key.kid, key: RemoteEnrollmentCoding.text($0.key.key)) }
+        self.usedKids = usedKids
+    }
+
+    /// What identifies the set: the index kid and each scope with its kid, in any order. Never key bytes.
+    public var digest: String {
+        let lines = scopes.map { [$0.kind, $0.id ?? "", $0.kid] }.sorted { $0.lexicographicallyPrecedes($1) }
+        return hashFields(fields: (["astation-credential-key-set-v1", index.kid] + lines.flatMap { $0 }).map { Data($0.utf8) })
+    }
+
+    /// The index key and each scope's record under its `scope_hmac` by that key. Nil for a set of
+    /// another shape: over 1,024 scopes, a scope twice or outside the core's rule, a key that isn't
+    /// 32 bytes, or a kid that isn't 8 hex digits.
+    func records() -> (index: RemoteCredentialKey, scopes: [String: RemoteCredentialScopeRecord])? {
+        func key(_ kid: String, _ text: String) -> RemoteCredentialKey? {
+            guard RemoteCredentialKeystore.validKid(kid), let bytes = try? RemoteEnrollmentCoding.bytes(text, count: 32) else { return nil }
+            return RemoteCredentialKey(kid: kid, key: bytes)
+        }
+        guard scopes.count <= Self.maximumScopes, usedKids.allSatisfy(RemoteCredentialKeystore.validKid),
+              let index = key(index.kid, index.key) else { return nil }
+        var records: [String: RemoteCredentialScopeRecord] = [:]
+        for entry in scopes {
+            guard let key = key(entry.kid, entry.key), let scope = CredScope(kindName: entry.kind, id: entry.id),
+                  let scopeHmac = try? credScopeHmac(indexKey: index.key, scope: scope),
+                  records.updateValue(RemoteCredentialScopeRecord(scope, key: key), forKey: scopeHmac) == nil else { return nil }
+        }
+        return (index, records)
+    }
 }
 
 /// Where a custodian keeps its keystore (the Mac: its Keychain, per account and genesis).
@@ -134,6 +222,8 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
     case stale(String)
     case invalidStation(String)
     case takeoverRequired(signer: String?)
+    /// Another current manager made the keys and hasn't handed them to this device yet.
+    case waitingForKeys(signer: String?)
     case localProject
     case invalidProject
     case invalidName
@@ -153,6 +243,7 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
         case .stale(let detail): return "The Station's credentials are older than this Mac's record (\(detail)). Nothing was changed."
         case .invalidStation(let detail): return "The Station's credentials didn't verify (\(detail)). Nothing was trusted or changed."
         case .takeoverRequired: return "Another manager, or an earlier setup of this Mac, wrote this account's credentials. This Mac doesn't hold their keys."
+        case .waitingForKeys: return "This device is waiting for the credential keys from another manager of this account. Nothing was changed."
         case .localProject: return "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."
         case .invalidProject: return "Enter a Git remote or a project key such as github.com/owner/repo."
         case .invalidName: return "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."

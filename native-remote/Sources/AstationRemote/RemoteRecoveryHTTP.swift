@@ -909,8 +909,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     @MainActor public func managerHandoff(log: MembershipLog, target: String) async throws -> RemoteManagerHandoff? {
         let url = try managerHandoffURL(genesis: log.genesisHash(), target: target)
         let data: Data
-        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
-        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
+        do {
+            data = try await perform(url: url, method: "GET", enrollmentErrors: true,
+                maximumResponse: RemoteManagerHandoff.maximumBytes).1
+        } catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
         let handoff = try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self))
         guard handoff.target == target else { throw RemoteRecoveryTransportError.invalidResponse }
         return handoff
@@ -919,7 +921,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     /// Exact retries are idempotent. A newer handoff from any manager wins over an older head.
     @MainActor public func publishManagerHandoff(_ handoff: RemoteManagerHandoff, log: MembershipLog) async throws {
         let url = try managerHandoffURL(genesis: log.genesisHash(), target: handoff.target)
-        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true).1
+        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true,
+            maximumResponse: RemoteManagerHandoff.maximumBytes).1
         guard try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self)) == handoff else {
             throw RemoteRecoveryTransportError.invalidResponse
         }
@@ -934,7 +937,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     private func perform(url: URL, method: String, body: Data? = nil, headers: [String: String] = [:],
-        allowConflict: Bool = false, enrollmentErrors: Bool = false) async throws -> (Int, Data) {
+        allowConflict: Bool = false, enrollmentErrors: Bool = false, maximumResponse: Int = 262_144) async throws -> (Int, Data) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
@@ -1000,7 +1003,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard response.statusCode == 200 || (allowConflict && response.statusCode == 409) else { throw RemoteRecoveryTransportError.unavailable }
         var data = Data()
         for try await byte in stream {
-            guard data.count < 262_144 else { throw RemoteRecoveryTransportError.invalidResponse }
+            guard data.count < maximumResponse else { throw RemoteRecoveryTransportError.invalidResponse }
             data.append(byte)
         }
         return (response.statusCode, data)

@@ -2,7 +2,7 @@ import AtemClient
 import CryptoKit
 import Foundation
 
-/// A current manager seals the account keys and its custody copies (the bridge) to
+/// A current manager seals the account keys, its custody copies (the bridge) and its credential keys to
 /// another manager's enrolled X25519 key. Station checks the signer against the list and keeps only the latest
 /// copy per target; the target verifies everything again before use.
 public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
@@ -18,6 +18,8 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     struct Payload: Codable {
         let keys: [RemoteDeviceEnrollmentHandoff.Key]
         let custody: [RemoteCustodyBridge]
+        /// Left out when the signer holds no credential keys.
+        let credentials: RemoteCredentialKeySet?
     }
 
     let context: Context
@@ -29,10 +31,11 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     static let label = "astation-manager-handoff-v2"
     /// The list's limit on current hosts: one bridge each.
     static let maximumHosts = 64
-    /// 32 keys with 128-byte kids and 64 bridges at their largest come to about 140 KB.
-    public static let maximumPayloadBytes = 163_840
+    /// 32 keys with 128-byte kids and 64 bridges at their largest come to about 140 KB; 1,024 credential scope
+    /// keys with 256-byte ids to about 360 KB more.
+    public static let maximumPayloadBytes = 524_288
     /// The wire object: the ciphertext's base64url and the context.
-    static let maximumBytes = 229_376
+    static let maximumBytes = 720_896
     public var target: String { context.target }
     public var signer: String { context.signer }
     public var seq: UInt64 { context.seq }
@@ -49,10 +52,12 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     }
 
     /// `custody` is the bridge for `target` (`RemoteCustodyHandover.bridges`), already checked with the core and
-    /// `fit`. Account states aren't handed: the target reads them from the Station.
+    /// `fit`. `credentials` is the signer's credential key set (`RemoteCredentialCustodian.keySet`). Account states
+    /// aren't handed: the target reads them from the Station.
     @MainActor
     public static func seal(log: MembershipLog, signer: String, target: String, keys: [AccountKey],
-        custody: [RemoteCustodyBridge], sign: (Data) throws -> Data) throws -> Self {
+        custody: [RemoteCustodyBridge], credentials: RemoteCredentialKeySet? = nil,
+        sign: (Data) throws -> Data) throws -> Self {
         let head = log.head()
         guard signer != target, isManager(signer, in: log), isManager(target, in: log),
               let recipient = log.member(deviceId: target)?.encKey, recipient.alg == .x25519 else {
@@ -60,9 +65,10 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         }
         try checkKeys(keys)
         try checkCustody(custody)
+        try checkCredentials(credentials)
         let context = Context(version: version, account: log.accountId(), genesis: log.genesisHash(), signer: signer,
             target: target, seq: head.seq, head: head.hash)
-        let plaintext = try payloadBytes(keys: keys, custody: custody)
+        let plaintext = try payloadBytes(keys: keys, custody: custody, credentials: credentials)
         guard plaintext.count <= maximumPayloadBytes else { throw RemoteDeviceEnrollmentError.invalidMessage }
         var sender = try HPKE.Sender(recipientKey: Curve25519.KeyAgreement.PublicKey(rawRepresentation: recipient.raw),
             ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info(context))
@@ -74,11 +80,11 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         return sealed
     }
 
-    /// What of `custody` a handoff with `keys` can carry, in order: a bridge `checkCustody` would
-    /// refuse, or one that would take the sealed part past `maximum`, is left out with its code.
-    public static func fit(_ custody: [RemoteCustodyBridge], keys: [AccountKey],
+    /// What of `custody` a handoff with `keys` and `credentials` can carry, in order: a bridge `checkCustody`
+    /// would refuse, or one that would take the sealed part past `maximum`, is left out with its code.
+    public static func fit(_ custody: [RemoteCustodyBridge], keys: [AccountKey], credentials: RemoteCredentialKeySet? = nil,
         maximum: Int = maximumPayloadBytes) throws -> RemoteCustodyBridging {
-        var size = try payloadBytes(keys: keys, custody: []).count
+        var size = try payloadBytes(keys: keys, custody: [], credentials: credentials).count
         var hosts = Set<String>()
         var kept: [RemoteCustodyBridge] = []
         var leftOut: [RemoteCustodyRefusal] = []
@@ -104,8 +110,10 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         return .init(bridges: kept, leftOut: leftOut)
     }
 
-    private static func payloadBytes(keys: [AccountKey], custody: [RemoteCustodyBridge]) throws -> Data {
-        let payload = Payload(keys: keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) }, custody: custody)
+    private static func payloadBytes(keys: [AccountKey], custody: [RemoteCustodyBridge],
+        credentials: RemoteCredentialKeySet?) throws -> Data {
+        let payload = Payload(keys: keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) }, custody: custody,
+            credentials: credentials)
         return Data(try RemoteEnrollmentCoding.json(payload).utf8)
     }
 
@@ -126,7 +134,9 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         let keys = try payload.keys.map { AccountKey(kid: $0.kid, k: try RemoteEnrollmentCoding.bytes($0.k, count: 32)) }
         try Self.checkKeys(keys)
         try Self.checkCustody(payload.custody)
-        return RemoteManagerAuthority(handoff: self, keys: payload.keys, custody: payload.custody)
+        try Self.checkCredentials(payload.credentials)
+        return RemoteManagerAuthority(handoff: self, keys: payload.keys, custody: payload.custody,
+            credentials: payload.credentials)
     }
 
     @MainActor
@@ -188,6 +198,11 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         }) else { throw RemoteDeviceEnrollmentError.invalidMessage }
     }
 
+    /// A credential key set of the shape its custodian exports: at most 1,024 scopes, each once.
+    static func checkCredentials(_ credentials: RemoteCredentialKeySet?) throws {
+        guard credentials.map({ $0.records() != nil }) ?? true else { throw RemoteDeviceEnrollmentError.invalidMessage }
+    }
+
     private static func info(_ context: Context) -> Data {
         encodeFields(fields: ["astation-manager-handoff-hpke-v2", context.account, context.genesis, context.signer,
                               context.target].map { Data($0.utf8) })
@@ -230,6 +245,8 @@ struct RemoteManagerAuthority: Codable, Equatable {
     let keys: [RemoteDeviceEnrollmentHandoff.Key]
     /// The signer's bridge: the copies this device holds as a custodian until hosts seal it its own.
     let custody: [RemoteCustodyBridge]
+    /// The signer's credential keys, for this device's credential custodian to take.
+    let credentials: RemoteCredentialKeySet?
 
     /// The handoff was verified when opened, so it doesn't depend on its signer staying a manager: this device must
     /// still manage under its own keys and hold every key the newest `k_backup` lists, from the handoff or `held`.

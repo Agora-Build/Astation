@@ -44,6 +44,8 @@ private final class RestoredStation: @unchecked Sendable {
     var handoff: String?
     var handoffStatus: Int?
     var backupFailing = false
+    /// The handoffs this phone sealed, by target.
+    var sent: [String: String] = [:]
 
     func answer(_ request: URLRequest) throws -> (Int, Data) {
         let parts = request.url!.pathComponents
@@ -51,10 +53,16 @@ private final class RestoredStation: @unchecked Sendable {
         switch (request.httpMethod ?? "GET", kind, last) {
         case (_, _, "entries"): return (200, page)
         case ("GET", "backups", _): return backupFailing ? (500, Data()) : (200, Data(envelope.utf8))
-        case ("GET", "manager-handoffs", _):
+        case ("GET", "manager-handoffs", let target):
             if let handoffStatus { return (handoffStatus, Data()) }
-            guard let handoff else { return (404, Data(#"{"error":{"code":"manager_handoff_not_found"}}"#.utf8)) }
+            guard let handoff = sent[target] ?? handoff else {
+                return (404, Data(#"{"error":{"code":"manager_handoff_not_found"}}"#.utf8))
+            }
             return (200, Data(handoff.utf8))
+        case ("PUT", "manager-handoffs", let target):
+            let body = try JSONSerialization.data(withJSONObject: RemoteRecoveryHTTPTests.requestBody(request))
+            sent[target] = String(decoding: body, as: UTF8.self)
+            return (200, body)
         default:
             XCTFail("Unexpected \(request.httpMethod ?? "") \(request.url!.path)")
             return (500, Data())
@@ -143,6 +151,71 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
         let activation = try await f.phone().activateManager(current: { true }) { confirmed.append($0); return true }
         XCTAssertEqual(activation, .ready)
         XCTAssertTrue(confirmed.isEmpty, "no handoff was opened")
+    }
+
+    /// The credential keys a handoff carries stay with it for the phone's credential custodian, also once its
+    /// custody copies are taken and across a relaunch.
+    @MainActor
+    func testTheCredentialKeysInTheSavedHandoffAreReadForTheCustodian() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let credentials = RemoteCredentialKeySet.sample(repos: 2)
+        let storageKey = Data(repeating: 0xb1, count: 32)
+        let bridge = RemoteCustodyBridge(custody: try CustodyCopyMaker.copy(account: "account-a", genesis: f.list.log.genesisHash(),
+            host: "host-1", hostSecret: Curve25519.Signing.PrivateKey().rawRepresentation,
+            unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, custodian: "manager-a",
+            encKid: "0123456789abcdef", sealTo: f.list.managerEnc.publicKey.rawRepresentation, kid: "0a1b2c3d",
+            storageKey: storageKey, createdAt: f.list.now.wallMs, head: f.list.log.head()), storageKey: storageKey)
+        f.station.handoff = try f.list.seal(keys: [f.key], target: f.phoneID, custody: [bridge], credentials: credentials).json()
+        let phone = f.phone()
+        XCTAssertEqual(try phone.handedCredentialKeys(in: f.list.log), [], "no handoff is saved yet")
+        let activation = try await phone.activateManager(current: { true }) { _ in true }
+        XCTAssertEqual(activation, .ready)
+        XCTAssertEqual(try phone.handedCredentialKeys(in: f.list.log), [credentials])
+
+        XCTAssertEqual(try phone.custodyBridge(in: f.list.log)?.bridges, [bridge])
+        try phone.custodyBridgeTaken(in: f.list.log)
+        XCTAssertNil(try phone.custodyBridge(in: f.list.log))
+        XCTAssertEqual(try phone.handedCredentialKeys(in: f.list.log), [credentials])
+        XCTAssertEqual(try f.phone().handedCredentialKeys(in: f.list.log), [credentials])
+
+        // A newer handoff with none takes its place.
+        f.station.handoff = try f.list.seal(keys: [f.key], target: f.phoneID).json()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        XCTAssertEqual(try phone.handedCredentialKeys(in: f.list.log), [])
+    }
+
+    /// The app's credential keys go into every handoff this phone seals, and a changed set seals it again.
+    @MainActor
+    func testThePhoneSealsItsCredentialKeysIntoTheHandoffsItSends() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let managerA = RemoteDevicePublicIdentity(deviceID: "manager-a", authKey: try f.list.manager.publicKey(keyId: "key-a"),
+            encryptionKey: PublicKeyData(alg: .x25519, raw: f.list.managerEnc.publicKey.rawRepresentation))
+        func received() throws -> RemoteCredentialKeySet? {
+            let handoff = try RemoteManagerHandoff(json: XCTUnwrap(f.station.sent["manager-a"]))
+            return try f.list.open(handoff, identity: managerA, key: f.list.managerEnc).credentials
+        }
+
+        // An app with no credential keys seals none.
+        var sent = try await phone.sendMissingManagerHandoffs(current: { true })
+        XCTAssertEqual(sent, ["manager-a"])
+        XCTAssertNil(try received())
+
+        var held = RemoteCredentialKeySet.sample()
+        phone.credentialKeys = { _ in held }
+        sent = try await phone.sendMissingManagerHandoffs(current: { true })
+        XCTAssertEqual(sent, ["manager-a"])
+        XCTAssertEqual(try received(), held)
+        sent = try await phone.sendMissingManagerHandoffs(current: { true })
+        XCTAssertEqual(sent, [], "the same keys aren't sealed again")
+
+        held = .sample(repos: 1)
+        sent = try await phone.sendMissingManagerHandoffs(current: { true })
+        XCTAssertEqual(sent, ["manager-a"])
+        XCTAssertEqual(try received(), held)
     }
 
     /// A handoff that parses but carries another handoff's signature: it reads, then fails verification.
