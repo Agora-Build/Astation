@@ -91,26 +91,6 @@ class PreviewGateway implements AstationGateway {
     portalAllowed = true;
   }
 
-  @override
-  Future<MessagingProjects> messagingProjects(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open messaging projects on an enrolled manager.',
-  );
-  @override
-  Future<void> changeMessagingProject(
-    String context,
-    String account,
-    String genesis,
-    ProjectChange change,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open messaging projects on an enrolled manager.',
-  );
-
   /// The account's projects, the hosts with a messaging key on the list, and
   /// the repos the hosts report.
   List<AccountProject> projects = [];
@@ -648,55 +628,6 @@ class PreviewGateway implements AstationGateway {
     (lock) => HostLock(state: lock.state, automatic: on, request: lock.request),
   );
 
-  @override
-  Future<HostSendingAccess> hostSenders(String context, String account) async =>
-      throw const GatewayFailure(
-        'preview',
-        'Open host sending access on an enrolled manager.',
-      );
-  @override
-  Future<bool> resumeHostChange(
-    String context,
-    String account,
-    String genesis,
-    String entryHash,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
-  @override
-  Future<HostMessagingSetting> checkHostMessaging(
-    String context,
-    String account,
-    HostSender row,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
-  @override
-  Future<void> confirmHostMessagingKey(
-    String context,
-    String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  }) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
-  @override
-  Future<void> changeHostSending(
-    String context,
-    String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
   @override
   Future<void> cancelHostSendingChange(String context, int id) async {}
   PreviewGateway({this.signedIn = false, DateTime? clock})
