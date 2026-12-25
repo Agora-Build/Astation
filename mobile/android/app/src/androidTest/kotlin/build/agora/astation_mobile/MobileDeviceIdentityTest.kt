@@ -168,6 +168,59 @@ class MobileDeviceIdentityTest {
         assertThrows("oversized", MobileDeviceIdentityFailure::class.java) { identity.signRowsRequest(input(path + "a".repeat(4096))) }
     }
 
+    @Test fun credentialStatementsAreSignedByThisManagerAfterTheOwnersCheck() = runBlocking {
+        val identity = open()
+        val log = reportLog(identity)
+        var approve = false
+        val asked = mutableListOf<String>()
+        val signer = identity.credentialSigner(log, { true }) { asked += it; approve }
+        val statement = ByteArray(48) { 9 }
+        fun request(purpose: SigningPurpose, label: String = "atem-cred-row-v1") =
+            SignRequest(identity.deviceId, purpose, purpose == SigningPurpose.CREDENTIALS, label, statement, null)
+        fun verify(signature: ByteArray) =
+            MobileManagerRequest.verify(PublicKeyData(KeyAlg.P256, identity.authPublicKey), MobileManagerCoding.text(signature), statement)
+        val summary = MobileCredentialSummary("Save NPM_TOKEN in Global.", listOf("Update the list of names."))
+        try { signer.sign(listOf(request(SigningPurpose.CREDENTIALS)), summary); fail("Owner denied") }
+        catch (failure: MobileCredentialFailure) { assertEquals(MobileCredentialFailure.CANCELLED, failure.reason) }
+        approve = true
+        verify(signer.sign(listOf(request(SigningPurpose.CREDENTIALS)), summary).single())
+        assertEquals(List(2) { "Save NPM_TOKEN in Global. Update the list of names." }, asked)
+
+        // A routine commit asks nothing; a statement that needs the owner, or a grant, is never signed as one.
+        verify(signer.signRoutine(listOf(request(SigningPurpose.CREDENTIALS_ROUTINE))).single())
+        try { signer.signRoutine(listOf(request(SigningPurpose.CREDENTIALS))); fail("Unconfirmed") }
+        catch (failure: MobileCredentialFailure) { assertEquals(MobileCredentialFailure.REFUSED, failure.reason) }
+        try { signer.signRoutine(listOf(request(SigningPurpose.CREDENTIALS_ROUTINE, "atem-cred-grant-v1"))); fail("A routine grant") }
+        catch (_: MobileDeviceIdentityFailure) { }
+        try { signer.sign(listOf(request(SigningPurpose.CREDENTIALS, "atem-account-state-v2")), summary); fail("Another label") }
+        catch (_: MobileDeviceIdentityFailure) { }
+        assertEquals(2, asked.size)
+    }
+
+    @Test fun theCredentialKeystoreIsSealedPerListAndSurvivesReload() {
+        val first = open()
+        val genesis = "12".repeat(32)
+        val other = "34".repeat(32)
+        val preferences = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        fun slot(genesis: String) =
+            hashFields(listOf("astation-phone-credential-keys-v1", scope, first.deviceId, genesis).map { it.toByteArray() })
+        try {
+            val keystore = first.credentialKeystore(genesis)
+            assertNull(keystore.read())
+            val data = ByteArray(40_000) { (it % 251).toByte() }
+            keystore.write(data)
+            assertArrayEquals(data, keystore.read())
+            assertFalse("sealed", MobileCredentialWire.text(data).take(64) in preferences.getString(slot(genesis), "").orEmpty())
+            assertNull("another list's", first.credentialKeystore(other).read())
+            first.close()
+            val restored = open(existingOnly = true)
+            assertArrayEquals(data, restored.credentialKeystore(genesis).read())
+            assertThrows(Exception::class.java) { restored.credentialKeystore("not a hash") }
+        } finally {
+            preferences.edit().remove(slot(genesis)).remove(slot(other)).commit()
+        }
+    }
+
     @Test fun channelSignatureRequiresOwnerApprovalAndSDKTranscriptValidation() = runBlocking {
         val identity = open()
         var foreground = true
