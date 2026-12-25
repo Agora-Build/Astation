@@ -86,7 +86,7 @@ jobs:
       # Match the verified Apple SDK's SOURCE.json; mixed Rust runtimes fail to link.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
 
       - name: Select Xcode 26.2 (Foundation Models SDK)
         run: sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
