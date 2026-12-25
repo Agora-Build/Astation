@@ -7,6 +7,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.ClientIdentity
@@ -16,7 +18,34 @@ import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.VerifierInventory
 
 internal object MobileHostVerifierInspection {
-    internal class Link(val relay: MobileMemberRelay, val welcome: MobileMemberRelay.Welcome)
+    internal class Link(val relay: MobileMemberRelay, val welcome: MobileMemberRelay.Welcome, private val client: ClientConnection) {
+        private var reply: ((ClientEvent) -> Unit)? = null
+        private var closed: (() -> Unit)? = null
+
+        fun receive(event: ClientEvent) { reply?.invoke(event) }
+        fun close() { closed?.invoke() }
+
+        /** The host's own messaging key, asked with `host_enc_key_get` on this channel. */
+        suspend fun messagingKey(): MobileHostMessagingKey {
+            check(!relay.ended && reply == null)
+            val result = CompletableDeferred<MobileHostMessagingKey>()
+            val id = UUID.randomUUID().toString()
+            closed = { result.completeExceptionally(MobileDeviceIdentityFailure("unconfirmed_hosts")) }
+            reply = { event ->
+                if (event is ClientEvent.Error && event.re == id) closed?.invoke()
+                else if (event is ClientEvent.Family && event.family == "session" && event.op == "host_enc_key") {
+                    try { MobileHostMessagingKey.reply(event.json, id)?.let { result.complete(it) } }
+                    catch (failure: Exception) { result.completeExceptionally(failure) }
+                }
+            }
+            return try {
+                val data = JSONObject().put("v", 1).put("op", "host_enc_key_get").put("id", id)
+                relay.frame(client.sendJson(JSONObject().put("type", "session").put("data", data).toString(),
+                    SystemClock.elapsedRealtime().toULong()))
+                withTimeoutOrNull(30_000) { result.await() } ?: throw MobileDeviceIdentityFailure("unconfirmed_hosts")
+            } finally { reply = null; closed = null }
+        }
+    }
 
     internal class Links(val hosts: Set<String>, private val live: Map<String, Link>, private val member: String,
         private val current: () -> Boolean) {
@@ -29,6 +58,13 @@ internal object MobileHostVerifierInspection {
                 if (inventory(id, log) == null || info == null || "control" !in info.permissions ||
                     !info.features.containsAll(review.requiredFeatures)) throw MobileDeviceIdentityFailure("service_host_unsupported")
             }
+        }
+        /** [host]'s messaging key, asked over its verified channel. */
+        suspend fun messagingKey(host: String, log: MembershipLog): MobileHostMessagingKey {
+            val link = live[host]?.takeIf { inventory(host, log) != null } ?: throw MobileDeviceIdentityFailure("unconfirmed_hosts")
+            val key = link.messagingKey()
+            require(inventory(host, log) != null && key.host == host)
+            return key
         }
     }
     private fun matchesWelcome(reply: MobileMemberRelay.Welcome, host: String, member: String, log: MembershipLog, now: Long): Boolean {
@@ -60,14 +96,17 @@ internal object MobileHostVerifierInspection {
                         ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, member, member, null), null).use { client ->
                             try {
                                 val welcome = relay.authenticate(client, log, member, host, trust.toULong(), current, sign)
-                                live[host] = Link(relay, welcome)
+                                val link = Link(relay, welcome, client)
+                                live[host] = link
                                 waiting.getValue(host).complete(Unit)
                                 while (current()) {
                                     val frame = relay.receive()
                                     if (!current() || relay.ended) break
                                     val events = client.onFrame(frame, SystemClock.elapsedRealtime().toULong())
                                     if (events.any { it is ClientEvent.Fenced || (it is ClientEvent.MembershipHead && it.head != welcome.info.head) }) break
-                                    for (event in events) if (event is ClientEvent.Outgoing) relay.frame(event.frame)
+                                    for (event in events) {
+                                        if (event is ClientEvent.Outgoing) relay.frame(event.frame) else link.receive(event)
+                                    }
                                 }
                             } finally { client.disconnect() }
                         }
@@ -75,7 +114,7 @@ internal object MobileHostVerifierInspection {
                 } catch (_: TimeoutCancellationException) { /* No authenticated report from this host. */ }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { /* Keep the signed host in the results as unanswered. */ }
-                finally { live.remove(host); waiting.getValue(host).complete(Unit) }
+                finally { live.remove(host)?.close(); waiting.getValue(host).complete(Unit) }
             }
         }
         try {

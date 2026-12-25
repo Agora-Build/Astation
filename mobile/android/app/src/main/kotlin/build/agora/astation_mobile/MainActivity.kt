@@ -763,9 +763,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
-            // Projects on the phone is a later part: the pages read none.
-            "accountProjects" -> result.success(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(),
-                "repos" to emptyList<String>(), "revision" to ""))
+            "accountProjects", "setAccountProject" -> accountProjects(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
                 val workspace = agentWorkspace
                 fun page() = foreground && call.argument<String>("context") == contextId &&
@@ -2116,6 +2114,60 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileConnectionsPage.failure(error, saving)
+                result.error(code, message, null)
+            } finally {
+                if (saving) {
+                    managerJob = null
+                    refreshHosts()
+                }
+            }
+        }
+        // Set before the job runs, so one that fails before it first suspends still clears it.
+        if (saving) managerJob = job
+        job.start()
+    }
+
+    /**
+     * The Projects page's read and its save ([MobileProjectsPage], [MobileHomeManager.setProject]): the projects are
+     * the device list's, and a save signs one `project_set` once the owner's device check showing its reason passes.
+     */
+    private fun accountProjects(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val saving = call.method == "setAccountProject"
+        val project = if (saving) MobileAccountProject.parse(call.argument<Any>("project")) else null
+        val reason = if (saving) call.argument<String>("reason")?.takeIf { it.isNotBlank() } else null
+        val revision = if (saving) call.argument<String>("revision") else null
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
+            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            (saving && (project == null || reason == null || revision == null || managerJob != null))) {
+            result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (saving) {
+                    homeJob?.cancelAndJoin()
+                    directoryJob?.cancelAndJoin()
+                }
+                val answer = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        if (saving) {
+                            manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, confirmConnections = {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }) { current() && foreground && confirmOwner("Change projects", requireNotNull(reason)) }
+                            null
+                        } else manager.accountProjects(::current)
+                    }
+                }
+                if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
+                result.success(answer)
+            } catch (error: Exception) {
+                val (code, message) = MobileProjectsPage.failure(error, saving)
                 result.error(code, message, null)
             } finally {
                 if (saving) {
