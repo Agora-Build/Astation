@@ -1,5 +1,5 @@
 //! Golden answers: Atem's credentials vectors (`fixtures/`, copied from Atem's
-//! designs/protocol/fixtures/credentials at e88daa84; the device list unchanged
+//! designs/protocol/fixtures/credentials at 6b20a853; the device list unchanged
 //! since b8af9826), the agreed wire's examples, and the refusals of Atem's
 //! `FileStation`. The host's own read checks (`check_read`) and grant opening run
 //! over what the Station serves.

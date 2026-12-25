@@ -845,9 +845,7 @@ class MobileCredentialCustodianTest {
         assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused("local:scratch"))
         assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused(" Local:scratch"))
         assertEquals(MobileCredentialFailure.INVALID_PROJECT, refused("not a remote"))
-        // A remote whose key keeps a user name or token gives no key to write in the list of names.
-        core.repoKeys["user:TOKEN@github.com/org/repo.git"] = "user:TOKEN@github.com/org/repo"
-        core.repoKeys["https://github.com/org/repo.git?token=TOKEN"] = "github.com/org/repo?token=TOKEN"
+        // A remote whose key would keep a user name or token gives no key to write in the list of names.
         for (remote in listOf("user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN")) {
             assertEquals(remote, MobileCredentialFailure.INVALID_PROJECT, refused(remote))
         }

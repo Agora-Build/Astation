@@ -7,11 +7,9 @@ public enum RemoteProjectRepo {
     /// remote.
     public static func key(_ input: String) -> String? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.lowercased().hasPrefix("local:"),
-              let key = repoKeyOfRemote(url: text) ?? repoKeyOfRemote(url: "https://" + text),
-              // The core keeps what it can't place: `user:token@host/path` with no scheme reads as an scp remote
-              // and keeps the token, a query or fragment stays, and `file:` reads as a host.
-              !key.contains(where: { "@:?#".contains($0) }) else { return nil }
-        return key
+        guard !text.lowercased().hasPrefix("local:") else { return nil }
+        // `github.com/owner/repo`, typed with no scheme, is read as an https remote. A text with a `:` is a remote as
+        // it stands: the core gives none for `user:token@host/path`, and it isn't read again without its token.
+        return repoKeyOfRemote(url: text.contains(":") ? text : "https://" + text)
     }
 }

@@ -214,6 +214,8 @@ void main() {
         'Local:0f3a/atem',
         'https://',
         'https://github.com:atem/agora-build',
+        'https://github.com/agora-build/atem?x=1#frag',
+        'github.com/agora-build/atem@v1',
       ]) {
         expect(await gateway.repoKey(remote), isNull, reason: remote);
       }

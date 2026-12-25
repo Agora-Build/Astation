@@ -27,6 +27,7 @@ final class RemoteProjectRepoTests: XCTestCase {
         XCTAssertEqual(RemoteProjectRepo.key("https://user:TOKEN@github.com/Org/Repo.git"), "github.com/org/repo")
         XCTAssertNil(RemoteProjectRepo.key("user:TOKEN@github.com/org/repo.git"),
             "with no scheme the core reads an scp remote, and its key would hold the token")
+        XCTAssertNil(RemoteProjectRepo.key("us er:TOKEN@github.com/org/repo.git"), "nor is it read again as an https remote")
     }
 
     func testAKeyTheCoreCouldNotPlaceIsRefused() {
@@ -46,7 +47,8 @@ final class RemoteProjectRepoTests: XCTestCase {
         }
         for remote in ["", "atem", "github.com", "github.com/", "not a repo", "github.com/agora build/atem",
             "github.com/agora-build/\u{200B}atem", "local:0f3a", "Local:0f3a/atem", "https://",
-            "https://github.com:atem/agora-build"] {
+            "https://github.com:atem/agora-build", "https://github.com/agora-build/atem?x=1#frag",
+            "github.com/agora-build/atem@v1"] {
             XCTAssertNil(RemoteProjectRepo.key(remote), remote)
         }
         // Their test gateway refuses white space at the ends, which the rule trims as the screens do before asking.
