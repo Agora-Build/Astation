@@ -210,7 +210,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
             "deviceInvitationAvailable" to deviceInvitationAvailable,
             "recoveryKitAvailable" to recoveryKitAvailable,
-            "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
             "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation(deviceNames[it.device]) },
             "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
                 (managerRequestAvailable || managerOfferAvailable)),
@@ -717,8 +716,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
+            // Host sending access and Messaging projects are gone; the pages that still call these get a plain failure.
+            "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey",
+            "messagingProjects", "changeMessagingProject" -> result.error("gone", "This page is no longer available.", null)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
                 if (id != null && processInspectionId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
@@ -1691,9 +1693,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method in setOf("changeHostSending", "resumeHostChange", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
-        val checkingMessaging = call.method == "checkHostMessaging"
-        val changeId = if (changingSender || checkingMessaging) call.argument<Int>("id") else null
+        val changingIntegration = call.method in setOf("approveIntegrationAccess", "removeRevokedIntegration")
+        val changeId = if (changingIntegration) call.argument<Int>("id") else null
         val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
         val reviewed = stationServerReview
         val processes = processReview
@@ -1701,7 +1702,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
-            ((changingSender || checkingMessaging) && changeId == null) ||
+            (changingIntegration && changeId == null) ||
             (call.method == "checkMemberProcesses" && inspection == null) ||
             (needsReview && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
             (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
@@ -1715,7 +1716,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
             try {
-                if (changingSender) homeJob?.cancelAndJoin()
+                if (changingIntegration) homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 val answer = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -1751,57 +1752,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                   }) { current() && foreground && confirmOwner("Approve integration access", it) }
                               integrationReview = null
                               null
-                          }
-                          "hostSenders" -> manager.hostSenders(::current)
-                          "resumeHostChange" -> manager.resumeHostChange(requireNotNull(call.argument<String>("genesis")),
-                              requireNotNull(call.argument<String>("entryHash")), ::current)
-                          "checkHostMessaging" -> {
-                              val host = requireNotNull(call.argument<String>("host"))
-                              manager.checkHostMessaging(host, requireNotNull(call.argument<String>("genesis")),
-                                  requireNotNull(call.argument<String>("head")), ::current) {
-                                  val confirm: suspend () -> Boolean = {
-                                      current() && foreground && confirmOwner("Check messaging setting", "Connect to $host to read its setting.")
-                                  }
-                                  agentWorkspace?.confirmWhileConnected(confirm) ?: confirm()
-                              }
-                          }
-                          "messagingProjects" -> manager.messagingProjects(::current)
-                          "changeMessagingProject" -> {
-                            val review = MobileMessagingProject(requireNotNull(call.argument<String>("genesis")),
-                                requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<String>("kind")),
-                                requireNotNull(call.argument<String>("name")), requireNotNull(call.argument<List<String>>("hosts")),
-                                requireNotNull(call.argument<List<String>>("ops")))
-                            manager.changeProject(review, ::current, confirmConnections = {
-                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                            }) { detail -> current() && foreground && confirmOwner("Messaging project", detail) }
-                            null
-                          }
-                          "confirmHostMessagingKey" -> {
-                            val host = requireNotNull(call.argument<String>("host"))
-                            val previous = call.argument<String>("previousKey")
-                            manager.confirmHostMessagingKey(host, requireNotNull(call.argument<String>("genesis")),
-                                requireNotNull(call.argument<String>("head")), ::current,
-                                replacing = previous, retirePrevious = call.argument<Boolean>("retirePrevious") ?: false,
-                                confirmConnections = {
-                                    val question = if (previous == null) "Connect to your paired Atem hosts."
-                                        else "Request a replacement messaging key from $host and connect to your hosts to check compatibility?"
-                                    current() && foreground && confirmOwner("Check host compatibility", question)
-                                }, confirmKey = { question ->
-                                    current() && foreground && confirmOwner("Confirm messaging key", question)
-                                })
-                            null
-                          }
-                          "changeHostSending" -> {
-                            val host = requireNotNull(call.argument<String>("host"))
-                            val allow = requireNotNull(call.argument<Boolean>("allow"))
-                            val interrupt = requireNotNull(call.argument<Boolean>("interrupt"))
-                            require(!allow || !interrupt)
-                            val review = MobileHostSenderReview(requireNotNull(call.argument<String>("genesis")),
-                                requireNotNull(call.argument<String>("head")), host, interrupt)
-                            manager.decideMembership(review, allow, ::current, confirmConnections = {
-                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                            }) { current() && foreground && confirmOwner("Host sending access", membershipQuestion(review, allow)) }
-                            null
                           }
                           "processMembers" -> manager.processMembers(::current)
                           "checkMemberProcesses" -> manager.checkMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
@@ -1850,7 +1800,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val reason = (error as? MobileDeviceIdentityFailure)?.reason
                 val message = when {
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
-                    checkingMessaging -> "Could not check this host. Refresh host sending access and try again."
                     reason == "integration_pending" -> "Finish the saved integration approval first."
                     (error as? MobileLoginFailure)?.code == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
                     reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
@@ -1860,7 +1809,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         "A different process answered. Review this member's reported conflicts."
                     reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
                     reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
-                    reason == "messaging_unavailable" -> "Check that the selected Atem is online and has host messaging enabled."
                     reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
                     reason == "station_sign_in_required" -> "Open Account, review Station servers and sign in to each listed Station."
                     call.method == "authorizeVerifierStation" -> (error as? MobileLoginFailure)?.message ?: "Reopen the Station server review and sign in again."
@@ -1870,8 +1818,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
                     call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
                     call.method == "removeRevokedIntegration" -> "Refresh integrations to check the current access on this device list."
-                    call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
-                    changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
                     else -> "Reopen the review to check the current Station servers."
@@ -1975,7 +1921,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun membershipQuestion(row: MobileDeviceReview, allow: Boolean) = when (row) {
-        is MobileHostKeyReview -> "Confirm messaging key ${uniffi.atem_client_ffi.encKid(row.key.publicKey)} for ${row.device}?"
         is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
         is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
@@ -1986,9 +1931,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             MobileTrustedDevice.Role.CONTROL -> if (allow) "Allow ${row.device} to control agents and answer their approval requests?"
                 else "Remove ${row.device}'s permission to control agents and answer their approval requests?"
         }
-        is MobileHostSenderReview -> if (allow) "Readmit ${row.device} to send messages to agents?"
-            else "Revoke agent messaging from ${row.device} and " +
-                (if (row.interrupt) "interrupt running work?" else "let running work finish?")
     }
 
     private fun decideMembership(call: MethodCall, result: MethodChannel.Result) {
@@ -2653,7 +2595,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         processReview = null
         retireVerifierCheck()
         foreground = false
-        if (credential == null || (!agentConfirming && agentWorkspace?.awaitingManagerCredential != true)) {
+        if (credential == null || !agentConfirming) {
             disconnectAgents(); publish()
         }
         directoryJob?.cancel()
