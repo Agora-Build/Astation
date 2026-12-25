@@ -57,17 +57,36 @@ final class CredentialPages: ObservableObject {
     }
 }
 
-/// Settings › Credentials on the hub's hosts and the account's credentials. Projects, and agents' requests and
-/// sessions, wait for Atem.
-struct CredentialsPane: View {
+/// Settings › Projects on the account's device list.
+struct ProjectsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
+    @ObservedObject var projects: AccountProjects
+    var showAgents: (String?) -> Void = { _ in }
     var showConnections: () -> Void = {}
 
     var body: some View {
-        AccountCredentialsView(projects: [], hosts: hubManager.pairedHosts, connections: hubManager.accountConnections(saved: pages.saved),
-            store: pages.credentials, showConnections: showConnections)
-            .task { await pages.refresh() }
+        ProjectsPage(hubManager: hubManager, projects: projects.projects, hostKeys: projects.hostKeys, saving: projects.saving,
+            connections: hubManager.accountConnections(saved: pages.saved), items: pages.credentials,
+            showAgents: showAgents, showConnections: showConnections)
+            // As this Mac last committed the list, then again once the credentials have read it from the Station.
+            .task { await projects.refresh(); await pages.refresh(); await projects.refresh() }
+    }
+}
+
+/// Settings › Credentials on the hub's hosts, the account's projects and its credentials. Agents' requests and
+/// sessions wait for Atem.
+struct CredentialsPane: View {
+    @ObservedObject var hubManager: AstationHubManager
+    @ObservedObject var pages: CredentialPages
+    @ObservedObject var projects: AccountProjects
+    var showConnections: () -> Void = {}
+
+    var body: some View {
+        AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
+            connections: hubManager.accountConnections(saved: pages.saved), store: pages.credentials, showConnections: showConnections)
+            // The credentials read the list from the Station; the projects are read as this Mac then committed it.
+            .task { await pages.refresh(); await projects.refresh() }
     }
 }
 
@@ -75,11 +94,12 @@ struct CredentialsPane: View {
 struct ConnectionsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
+    @ObservedObject var projects: AccountProjects
     var showCredentials: () -> Void = {}
 
     var body: some View {
-        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: [], saving: pages.connections,
-            showCredentials: showCredentials)
-            .task { await pages.refresh() }
+        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
+            saving: pages.connections, showCredentials: showCredentials)
+            .task { await pages.refresh(); await projects.refresh() }
     }
 }
