@@ -53,7 +53,7 @@ import uniffi.atem_client_ffi.SigningPurpose
  * fields of, a sealed text one it remembers the key and content of, and a signature the statement's digest twice. Its
  * commit builder follows the core's shape only as far as the custodian depends on it: versions and counters rise, a
  * touched scope gets a manifest at the directory's counter, a row to delete or take sessions from must be listed, and
- * a commit is routine when it only puts a connection's new version over its committed row or removes sessions.
+ * a commit is routine when it only puts a connection's new secret over its committed row or removes sessions.
  */
 internal class CredentialStandIn(private val account: String = "acct-1") : MobileCredentialCore() {
     var frozen = false
@@ -203,6 +203,9 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     override fun keyValid(value: String) = value.length in 1..4096 && value.all { it.code in 0x21..0x7e }
 
+    /** The core's rule as far as the store's cases go: 1 to 64 characters, none of them a control. */
+    override fun displayName(input: String) = input.takeIf { it.length in 1..64 && it.none(Char::isISOControl) }
+
     override fun keyToGrantIndex(log: MembershipLog, floor: CredFloor, directory: CredSigned): CredKeyToGrant {
         val held = directoryOf(directory.statement)
         return CredKeyToGrant(CredGrantType.INDEX, null, null, held.indexKid, held.counter)
@@ -302,7 +305,9 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         val (scopeHmac, into) = given(change.scope)
                         val name = nameHmac(input.index.key, scopeHmac, change.reference)
                         val old = into.entries[name]
-                        if (old == null || name !in into.stored || ':' !in change.reference) routine = false
+                        val was = into.stored[name]?.let { open(into.key.key, into.key.kid, it.valueC1) as? CredContent.Connection }
+                        if (old == null || was == null || was.publicFields != (change.content as? CredContent.Connection)?.publicFields)
+                            routine = false
                         put(scopeHmac, into, change.reference, change.content, (old?.version ?: 0uL) + 1uL)
                     }
                     is CredChange.Delete -> {

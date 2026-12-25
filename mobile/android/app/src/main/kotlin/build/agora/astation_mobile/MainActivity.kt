@@ -760,6 +760,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem" -> scopedItems(call, result)
+            "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
+            // Projects on the phone is a later part: the pages read none.
+            "accountProjects" -> result.success(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(),
+                "repos" to emptyList<String>(), "revision" to ""))
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
                 val workspace = agentWorkspace
                 fun page() = foreground && call.argument<String>("context") == contextId &&
@@ -2107,6 +2111,67 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(items?.let { mapOf("items" to it) })
             } catch (error: Exception) {
                 val (code, message) = MobileCredentialStore.failure(error, saving)
+                result.error(code, message, null)
+            } finally {
+                if (saving) {
+                    managerJob = null
+                    refreshHosts()
+                }
+            }
+        }
+        // Set before the job runs, so one that fails before it first suspends still clears it.
+        if (saving) managerJob = job
+        job.start()
+    }
+
+    /**
+     * The Connections page's list and its changes, as on the Mac ([MobileConnectionsPage]): this phone reads Agora
+     * Console's projects through the Portal and keeps what is chosen for them in Atem's credentials. A change is signed
+     * after one device check; a read brings the saved certificates up to date with none.
+     */
+    private fun accountConnections(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val saving = call.method == "saveAccountConnections"
+        val connections = if (saving) call.argument<List<Any?>>("connections")?.map(MobileAccountConnection::parse) else null
+        val names = if (saving) MobileConnectionNames.parse(call.argument<Any>("names")) else null
+        val revision = if (saving) call.argument<String>("revision") else null
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
+            !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            (saving && (connections == null || null in connections || names == null || revision == null || managerJob != null))) {
+            result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
+        }
+        if (!saving && !active.hasIntegrationAccess) {
+            result.error(MobileConnectionsPage.NEEDS_CONSENT, MobileConnectionsPage.NEEDS_CONSENT_TEXT, null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (saving) {
+                    homeJob?.cancelAndJoin()
+                    directoryJob?.cancelAndJoin()
+                }
+                val answer = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(::current,
+                            inFront = { current() && foreground },
+                            confirm = { summary -> saving && current() && foreground && confirmOwner("Change Atem credentials", summary) },
+                            keysChanged = ::handOnCredentialKeys) { custodian ->
+                            val page = MobileConnectionsPage(MobileCredentialStore(custodian), active.agoraPortal(owner, ::current))
+                            if (saving) {
+                                page.save(connections.orEmpty().filterNotNull(), requireNotNull(names), requireNotNull(revision))
+                                null
+                            } else page.read()
+                        }
+                    }
+                }
+                if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
+                result.success(answer)
+            } catch (error: Exception) {
+                val (code, message) = MobileConnectionsPage.failure(error, saving)
                 result.error(code, message, null)
             } finally {
                 if (saving) {
