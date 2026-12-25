@@ -228,6 +228,11 @@ internal object MobileDecisionJournal {
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
             "remove_host" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")))
+            "project_set" -> MobileProjectSet.read(body)
+            "host_enc_key" -> {
+                require(!body.has("retire_previous"))
+                MobileHostMessagingKey.fields(body)
+            }
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
                 if (roles == listOf("service")) {

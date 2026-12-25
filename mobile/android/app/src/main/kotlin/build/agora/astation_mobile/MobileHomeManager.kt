@@ -1616,8 +1616,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
 
     private suspend fun <T> withHostVerifierLinks(log: MembershipLog, current: () -> Boolean, confirm: suspend () -> Boolean,
-        use: suspend (MobileHostVerifierInspection.Links) -> T): T {
-        val targets = hosts(log)
+        targets: Map<String, Long> = hosts(log), use: suspend (MobileHostVerifierInspection.Links) -> T): T {
         if (targets.isEmpty()) return use(MobileHostVerifierInspection.Links(emptySet(), emptyMap(), identity.deviceId, current))
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
         val approvedAt = SystemClock.elapsedRealtime()
@@ -1635,6 +1634,72 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 sign = { request -> check(approved()); signer.sign(request, current) },
                 use = use)
         } finally { signer.invalidate() }
+    }
+
+    private fun projectList(state: JSONObject, log: MembershipLog): MobileProjectList {
+        // A `project_set` this phone signed at this head and couldn't send: a retry signs nothing new.
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.takeIf { it.expected == log.head() }
+            ?.let { JSONObject(signedObjectInfo(it.entryJson).bodyJcs) }?.takeIf { it.opt("action") == "project_set" }
+            ?.let(MobileProjectSet::read)
+        // The list answers no key for a host verified again since its last one.
+        return MobileProjectList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet(), pending)
+    }
+
+    private fun projectRepos() = MobileProjectRepos(station, { auth.custodyToken(owner) })
+
+    private suspend fun readProjectRepos(project: String, reposHash: String, current: () -> Boolean): List<String>? =
+        withList(current, refresh = false) { state, log ->
+            val held = heldKeys(state, log)
+            try { projectRepos().read(project, reposHash, held, log.genesisHash(), identity.deviceId) }
+            finally { held.forEach { it.k.fill(0) } }
+        }
+
+    /** `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. */
+    suspend fun accountProjects(current: () -> Boolean): Map<String, Any> =
+        MobileProjectsPage.read(withList(current) { state, log -> projectList(state, log) }) { project, reposHash ->
+            readProjectRepos(project, reposHash, current)
+        }
+
+    /**
+     * `setAccountProject` ([MobileProjectSaving]) of the page's [project], read at the list head [revision]. [confirm]
+     * shows the owner what changes; one answer covers the entries signed while [MobileOwnerConfirmation.covers] holds.
+     * It is asked before this phone connects to the hosts whose messaging key it needs, and `project_set` goes through
+     * the device check of [decideMembership], which asks [confirmConnections] before it connects to the paired hosts.
+     */
+    suspend fun setProject(project: MobileAccountProject, revision: String, current: () -> Boolean,
+        confirmConnections: suspend () -> Boolean, confirm: suspend () -> Boolean) {
+        var confirmed: HostClock? = null
+        suspend fun asked() = confirm().also { if (it) confirmed = now() }
+        MobileProjectSaving(
+            list = { withList(current) { state, log -> projectList(state, log) } },
+            askKeys = { lacking ->
+                withList(current) { _, log ->
+                    val targets = hosts(log).filterKeys { it in lacking }
+                    require(targets.size == lacking.size)
+                    withHostVerifierLinks(log, current, ::asked, targets) { links -> lacking.map { links.messagingKey(it, log) } }
+                }
+            },
+            setKey = { key ->
+                val review = withList(current) { _, log -> MobileHostKeyReview(log.genesisHash(), log.head().hash, key) }
+                decideMembership(review, true, current, reusing = confirmed, confirm = ::asked)
+            },
+            readRepos = { id, reposHash -> readProjectRepos(id, reposHash, current) },
+            saveRepos = { id, repos ->
+                withList(current, refresh = false) { state, log ->
+                    val held = heldKeys(state, log)
+                    try {
+                        val kid = keyCurrentKid(log)
+                        val key = held.firstOrNull { it.kid == kid } ?: throw MobileProjectReposFailure("missing_key", kid = kid)
+                        projectRepos().save(id, repos, key, log.genesisHash(), identity.deviceId, System.currentTimeMillis(),
+                            identity::signRowsRequest)
+                    } finally { held.forEach { it.k.fill(0) } }
+                }
+            },
+            setProject = { info ->
+                val review = withList(current) { _, log -> MobileProjectSet(log.genesisHash(), log.head().hash, info) }
+                decideMembership(review, true, current, confirmConnections, reusing = confirmed, confirm = ::asked)
+            },
+        ).save(project, revision)
     }
 
     suspend fun acceptStationServers(review: MobileStationServerReview, current: () -> Boolean,
