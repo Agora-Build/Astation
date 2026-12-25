@@ -54,8 +54,8 @@ assert.doesNotMatch(config, /upstream\s+station_relay_upstream|\szone\s/,
 assert.match(config, /resolver_timeout\s+1s;/,
   "DNS lookup must fit inside the client connection budget");
 const wsLocation = config.match(/location\s*=\s*\/ws\s*\{([\s\S]*?)\}/);
-assert.match(wsLocation[1], /proxy_pass\s+http:\/\/\$station_relay\/ws\$is_args\$args;/,
-  "normalized WebSocket paths must retain their query parameters");
+assert.match(wsLocation[1], /proxy_pass\s+http:\/\/\$station_relay;/,
+  "forward the original URI including the role and code query");
 
 const vaultRewrite = config.match(/location\s+~\s+\^\/api\/vault\/\[\^\/\]\+\/encryption\$\s*\{([^}]+)\}/);
 assert.ok(vaultRewrite, "a migration's vault rewrite needs its own body limit");

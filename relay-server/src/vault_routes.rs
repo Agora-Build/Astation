@@ -387,11 +387,9 @@ pub async fn rewrite_encryption_handler(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::auth::{create_session, SessionStatus};
     use crate::identity_store::IdentityError;
     use crate::relay::RelayHub;
     use crate::rtc_session::RtcSessionStore;
-    use crate::session_store::SessionStore;
     use crate::vault_store::InMemoryVaultStore;
     use axum::body::Body;
     use axum::http::Request;
@@ -626,7 +624,6 @@ pub(crate) mod tests {
     fn unbound_state() -> AppState {
         AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
@@ -634,20 +631,6 @@ pub(crate) mod tests {
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: Arc::new(crate::account_store::InMemoryAccountStore::default()),
         }
-    }
-
-    /// A granted SessionStore session (even one carrying an astation_id)
-    /// authorizes nothing without an identity binding.
-    #[tokio::test]
-    async fn granted_but_unbound_session_is_401() {
-        let state = unbound_state();
-        let mut session = create_session("host");
-        session.status = SessionStatus::Granted;
-        session.astation_id = Some("ws-1".to_string());
-        let sess = session.id.clone();
-        state.sessions.create(session).await.unwrap();
-        let resp = app(state).oneshot(req("POST", "/api/vault?id=host-1", &sess, r#"{"scope":"global"}"#)).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

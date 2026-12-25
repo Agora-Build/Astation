@@ -155,7 +155,7 @@ struct Replica {
     ws: String,
     proxy: CutProxy,
     server: JoinHandle<()>,
-    /// The 60 s sweeps `main` runs (sessions, rooms, RTC).
+    /// The 60 s sweeps `main` runs (rooms, RTC).
     upkeep: Vec<(&'static str, JoinHandle<()>)>,
 }
 
@@ -207,13 +207,11 @@ async fn start_replica(shared: &Shared) -> Replica {
     .expect("start replica");
     let upkeep = crate::spawn_upkeep(
         &cluster.relay,
-        &cluster.sessions,
         &cluster.rtc_sessions,
         &shared.accounts,
     );
     let state = AppState {
         recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-        sessions: cluster.sessions.clone(),
         relay: cluster.relay.clone(),
         rtc_sessions: cluster.rtc_sessions.clone(),
         vault: shared.vault.clone(),
@@ -560,33 +558,6 @@ async fn redis_racing_astations_leave_exactly_one_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
-async fn redis_pairing_session_create_grant_and_poll_across_replicas() {
-    let _guard = REDIS_LOCK.lock().await;
-    let (_shared, one, two) = two_replicas().await;
-    let (status, created) = http(&one.state, "POST", "/api/sessions", r#"{"hostname":"mac"}"#, &[]).await;
-    assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap().to_string();
-    let otp = created["otp"].as_str().unwrap().to_string();
-    let grant_uri = format!("/api/sessions/{id}/grant");
-    let grant_body = serde_json::json!({ "otp": otp }).to_string();
-
-    // Two clicks on different replicas: exactly one applies.
-    let (on_two, on_one) = tokio::join!(
-        http(&two.state, "POST", &grant_uri, &grant_body, &[]),
-        http(&one.state, "POST", &grant_uri, &grant_body, &[]),
-    );
-    let mut statuses = vec![on_two.0, on_one.0];
-    statuses.sort();
-    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
-
-    let (status, polled) = http(&one.state, "GET", &format!("/api/sessions/{id}/status"), "", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(polled["status"], "granted");
-    assert_eq!(polled["token"].as_str().map(str::len), Some(64));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
 async fn redis_concurrent_rtc_joins_across_replicas_hold_the_cap() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
@@ -791,7 +762,6 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
 
     for (method, uri, body, error) in [
         ("POST", "/api/pair", r#"{"hostname":"h"}"#, serde_json::json!({"error": "relay state unavailable"})),
-        ("POST", "/api/sessions", r#"{"hostname":"h"}"#, serde_json::json!({"error": "Temporarily unavailable"})),
         (
             "POST",
             "/api/rtc-sessions",

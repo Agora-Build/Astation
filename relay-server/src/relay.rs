@@ -4218,7 +4218,6 @@ pub(crate) mod tests {
     fn create_relay_app() -> Router {
         let state = crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -4587,7 +4586,6 @@ pub(crate) mod tests {
     async fn test_pair_status_shows_unpaired_then_paired() {
         let state = crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -4762,7 +4760,6 @@ pub(crate) mod tests {
     fn identity_state(identity: std::sync::Arc<dyn crate::identity_store::IdentityStore>) -> crate::AppState {
         crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -4806,7 +4803,6 @@ pub(crate) mod tests {
         );
         crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault,
@@ -5556,15 +5552,11 @@ pub(crate) mod tests {
     }
 
     /// Vault and knowledge routes: 401 until the verified Astation binds the
-    /// session, 200 after, 401 again once it is unbound. A granted
-    /// SessionStore session alone authorizes nothing.
+    /// session, 200 after, 401 again once it is unbound.
     #[tokio::test]
     async fn vault_and_knowledge_routes_need_a_binding() {
         let state = memory_identity_state();
-        let mut granted = crate::auth::create_session("host");
-        granted.status = crate::auth::SessionStatus::Granted;
-        let session_id = granted.id.clone();
-        state.sessions.create(granted).await.unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-routes";
         list_host_1(&state, code);
@@ -6120,10 +6112,7 @@ pub(crate) mod tests {
         state.accounts.register(requester_id, "agora-user", "Mac A", now).await.unwrap();
         state.accounts.register(removed_id, "agora-user", "Mac B", now).await.unwrap();
 
-        let mut granted = crate::auth::create_session("removed-session");
-        granted.status = crate::auth::SessionStatus::Granted;
-        let session_id = granted.id.clone();
-        state.sessions.create(granted).await.unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
 
         let (base_url, server) = spawn_relay(state.clone()).await;
         let requester_key = TestKey::generate();

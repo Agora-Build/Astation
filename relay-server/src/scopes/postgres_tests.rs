@@ -37,7 +37,6 @@ impl Stored {
         f.add_native("desk", &signing::secret("desk"), &[Control, Manage, View]);
         let state = AppState {
             recovery: RecoveryStore::postgres(pool.clone()),
-            sessions: crate::session_store::SessionStore::new(),
             relay: crate::relay::RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             identity: Arc::new(PgIdentityStore::new(pool.clone())),

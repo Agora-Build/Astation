@@ -102,9 +102,7 @@ platform removes or replaces it. This does not enable replay of an accepted
 POST: normal nginx retry rules still apply, and `non_idempotent` is never enabled.
 The maintained real-nginx tests cover a DNS change during stalled connections,
 immediate peer recovery, lost replies, busy responses, and unsafe/shared-upstream
-negative controls. Established WebSockets keep their existing timeouts. The
-explicit `/ws` target preserves query parameters and normalizes legacy `//ws`
-without changing the selected Station or authorization headers.
+negative controls. Established WebSockets keep their existing timeouts.
 
 `RELAY_DEPLOY_HOOKS` is required: if it is empty or unset the run fails
 before calling anything. One relay is one line.
@@ -447,8 +445,8 @@ authorized by adding configuration/examples to this document.
 
 #### Relay replicas and Valkey
 
-Each relay replica keeps only its own WebSockets. Rooms, pairing/OTP
-sessions, RTC sessions, and the shared rate-limit counters live in
+Each relay replica keeps only its own WebSockets. Rooms, RTC sessions, and
+the shared rate-limit counters live in
 Valkey (`REDIS_URL`), and replicas deliver frames to each other through Valkey
 pub/sub. Postgres stays the only durable store. Design:
 `docs/specs/2026-09-30-relay-multi-replica.md`.
@@ -469,7 +467,7 @@ pub/sub. Postgres stays the only durable store. Design:
 nginx (`webapp/nginx.conf`) retries `/ws` and `/health` on another replica
 after a connection error, a timeout, a `502` or a `503` (at most 3 tries), and
 skips a replica that failed that way for about 10 s. `502`/`503` are retried
-only on these two locations. Everything else (`/api/*`, `/auth`)
+only on these two locations. Everything else (`/api/*`)
 uses nginx's default: retry only on a connection error or timeout, and never
 retry a request with a non-idempotent method (POST) once it has been sent to a
 relay.

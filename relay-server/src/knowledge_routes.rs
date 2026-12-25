@@ -809,7 +809,6 @@ mod tests {
     use crate::relay::RelayHub;
     use crate::rtc_session::RtcSessionStore;
     use crate::scopes::Reach;
-    use crate::session_store::SessionStore;
     use crate::vault_store::{InMemoryVaultStore, VaultStore};
     use axum::body::Body;
     use axum::http::Request;
@@ -823,7 +822,6 @@ mod tests {
     pub(super) async fn test_state(astation_id: &str) -> (AppState, String) {
         let mut state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
@@ -1555,7 +1553,6 @@ mod tests {
         let accounts = Arc::new(InMemoryAccountStore::default());
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: Arc::new(InMemoryVaultStore::new()),
@@ -1684,7 +1681,6 @@ mod tests {
         let accounts = Arc::new(InMemoryAccountStore::new(knowledge.clone(), vault.clone()));
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: vault.clone(),
@@ -1746,7 +1742,6 @@ mod tests {
         let accounts = Arc::new(InMemoryAccountStore::new(knowledge.clone(), vault.clone()));
         let state = AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: RtcSessionStore::new(),
             vault: vault.clone(),
