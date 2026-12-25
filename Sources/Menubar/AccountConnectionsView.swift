@@ -7,6 +7,8 @@ struct AccountConnectionsPage: View {
     @ObservedObject var hubManager: AstationHubManager
     /// What was saved for Agora Console; nil until something is.
     let saved: AccountConnection?
+    /// Why what was saved can't be read now.
+    var unread: String?
     let projects: [AccountProject]
     let saving: ConnectionSaving
     var requests: AgentRequests?
@@ -21,7 +23,8 @@ struct AccountConnectionsPage: View {
 
     var body: some View {
         AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), projects: projects,
-            hosts: hubManager.pairedHosts, saving: saving, requests: requests, openPortal: openPortal, showCredentials: showCredentials)
+            hosts: hubManager.pairedHosts, saving: saving, unread: unread, requests: requests, openPortal: openPortal,
+            showCredentials: showCredentials)
     }
 }
 
@@ -52,6 +55,8 @@ struct AccountConnectionsView: View {
     /// Every paired host.
     let hosts: [ProjectHost]
     let saving: ConnectionSaving
+    /// Why what was saved can't be read now, shown under the header.
+    var unread: String?
     /// Agents' requests for a connection, above the list.
     var requests: AgentRequests?
     /// Opens Agora.Build, where you sign in to a service and out of it. nil while this Mac can't.
@@ -82,6 +87,7 @@ struct AccountConnectionsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                if let unread { Text(unread).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if let requests { AgentRequestRows(requests: requests, page: .connections, projects: projects, hosts: hosts) }
                 if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
                 ForEach(connections, content: service)

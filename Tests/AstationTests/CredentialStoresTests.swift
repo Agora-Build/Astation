@@ -1014,13 +1014,16 @@ final class CredentialPagesTests: XCTestCase {
             XCTFail("read while signed out")
         } catch let error as AtemCredentialServiceError { XCTAssertEqual(error, .signedOut) }
         XCTAssertNotNil(pages.saved, "a refresh the page asked for itself keeps what it shows")
+        XCTAssertNil(pages.unread)
         await pages.refresh()
         XCTAssertNil(pages.saved)
+        XCTAssertEqual(pages.unread, AtemCredentialServiceError.signedOut.localizedDescription, "Connections says why")
 
         // Another account has its own.
         account = second
         await pages.refresh()
         XCTAssertEqual(pages.saved?.shown, [])
+        XCTAssertNil(pages.unread)
         let named = try await pages.credentials.read(.credential)
         XCTAssertEqual(named, [])
         XCTAssertEqual(second.station.commits, 0)

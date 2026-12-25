@@ -7,6 +7,8 @@ import SwiftUI
 final class CredentialPages: ObservableObject {
     /// nil until it is read, and when it can't be.
     @Published private(set) var saved: AccountConnection?
+    /// Why what was saved can't be read now; nil while it can.
+    @Published private(set) var unread: String?
     private let custodian: @MainActor () throws -> RemoteCredentialCustodian
     private let projects: @MainActor () -> [AgoraProject]
     private let key: @MainActor (String) async throws -> AgoraProject
@@ -40,7 +42,7 @@ final class CredentialPages: ObservableObject {
     }
 
     private func agora() throws -> ConnectionSaving {
-        .agora(try custodian(), projects: projects, key: key, read: { self.saved = $0 })
+        .agora(try custodian(), projects: projects, key: key, read: { self.saved = $0; self.unread = nil })
     }
 
     /// A page appeared. What was saved for another account, or can't be read now, isn't shown.
@@ -49,6 +51,7 @@ final class CredentialPages: ObservableObject {
         do { try await connections.refresh() } catch {
             guard !Task.isCancelled else { return }
             saved = nil
+            unread = error.localizedDescription
             Log.info("[Connections] What was saved couldn't be read: \(error.localizedDescription)")
         }
     }
@@ -75,7 +78,7 @@ struct ConnectionsPane: View {
     var showCredentials: () -> Void = {}
 
     var body: some View {
-        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, projects: [], saving: pages.connections,
+        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: [], saving: pages.connections,
             showCredentials: showCredentials)
             .task { await pages.refresh() }
     }
