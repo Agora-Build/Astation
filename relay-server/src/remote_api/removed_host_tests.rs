@@ -3,8 +3,8 @@ use crate::{
     cluster::{local::SocketRole, ConnRef},
     relay::{
         tests::{
-            assert_closed, assert_silent, connect_atem, next_client_json, send_json, spawn_relay,
-            verified_astation, TestKey, TestSocket,
+            assert_closed, assert_silent, connect_astation, connect_atem, next_client_json, send_json,
+            spawn_relay, verified_astation, TestKey, TestSocket,
         },
         RelayHub,
     },
@@ -338,19 +338,63 @@ async fn every_other_refusal_closes_the_link_at_once() {
     server.abort();
 }
 
-/// The relay refuses no host on its Astation's own link, so nothing changes there.
+/// Its Astation's room lists the link before the proof comes. The refusal takes it
+/// out, so the host is told as on any other link, and nothing passes between them.
 #[tokio::test]
-async fn a_removed_host_whose_astation_is_connected_keeps_the_link_it_had() {
+async fn a_removed_host_is_told_while_its_astation_is_connected() {
     let store = delegated_store().await;
     let list = removed(&store).await;
-    let (base, server) = spawn_relay(app(store, RelayHub::new())).await;
+    let state = app(store, RelayHub::new());
+    let (base, server) = spawn_relay(state.clone()).await;
     let mut owner = verified_astation(&base, "phone", &TestKey::generate(), "registered").await;
     let mut host = connect_atem(&base, "phone", "host-a").await;
-    assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
+    let connected = next_client_json(&mut owner).await;
+    assert_eq!(connected["relay_event"], "connected");
     list.answer_challenge(&mut host).await;
-    send_json(&mut host, fetch(0)).await;
-    assert_eq!(next_client_json(&mut host).await["op"], "membership_fetch_refused");
+    assert_eq!(next_client_json(&mut host).await, unknown_host());
+    let left = next_client_json(&mut owner).await;
+    assert_eq!((&left["relay_event"], &left["connection_id"]), (&json!("disconnected"), &connected["connection_id"]));
+    assert!(state.relay.room("phone").await.unwrap().unwrap().atems.is_empty());
+
+    let auth = json!({"type":"auth_required","nonce":"owner"});
+    let targeted = json!({"atem_id":"host-a","connection_id":connected["connection_id"],"payload":auth});
+    for frame in [auth, targeted] {
+        send_json(&mut owner, frame).await;
+    }
+    send_json(&mut host, json!({"type":"auth_request","nonce":"host"})).await;
+    assert_silent(&mut owner, 200).await;
+    list.reads(&mut host, 0).await;
+    pass(REMOVED_HOST_READ).await;
+    assert_closed(&mut host).await;
+    server.abort();
+}
+
+/// Pairing again: a pairing code's link takes no proof, and `atem unpair` left the
+/// host no list, so its link to the Astation it paired with answers no challenge.
+#[tokio::test]
+async fn a_removed_host_pairs_again() {
+    let store = delegated_store().await;
+    let list = removed(&store).await;
+    let state = app(store, RelayHub::new());
+    let code = state.relay.create_pair_room("host-a", chrono::Utc::now().timestamp(), || "PAIR-CODE".into());
+    let code = code.await.unwrap().unwrap();
+    let (base, server) = spawn_relay(state).await;
+    let (mut owner, _) = connect_astation(&base, &code).await;
+    let mut host = connect_atem(&base, &code, "host-a").await;
+    assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
+    // A proof nobody asked for changes nothing.
+    let challenge = HostChallenge::new(&code);
+    send_json(&mut host, proof(&list.f.keys, &list.f.host_key, &list.held, &challenge, "host-a")).await;
     send_json(&mut host, json!({"type":"auth_request","nonce":"pair-again"})).await;
     assert_eq!(next_client_json(&mut owner).await["payload"]["nonce"], "pair-again");
+    send_json(&mut owner, json!({"type":"auth_required","nonce":"owner"})).await;
+    assert_eq!(next_client_json(&mut host).await["nonce"], "owner");
+
+    let mut owner = verified_astation(&base, "phone", &TestKey::generate(), "registered").await;
+    let mut host = connect_atem(&base, "phone", "host-a").await;
+    assert_eq!(next_client_json(&mut host).await["op"], "host_challenge");
+    assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
+    send_json(&mut host, json!({"type":"auth_request","nonce":"paired"})).await;
+    assert_eq!(next_client_json(&mut owner).await["payload"]["nonce"], "paired");
     server.abort();
 }

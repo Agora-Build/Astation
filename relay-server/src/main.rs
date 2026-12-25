@@ -586,8 +586,8 @@ async fn shutdown_signal() -> i32 {
 
 /// Serve until `signal`, then drain (fail /health, close sockets with
 /// 1012, leave rooms, withdraw presence) and let in-flight HTTP requests
-/// finish, for at most `grace` after the drain: a long poll (LLM proxy, up
-/// to 30 s) must not hold up a redeploy.
+/// finish, for at most `grace` after the drain: a slow one must not hold up a
+/// redeploy.
 async fn serve_with_drain<S>(
     listener: tokio::net::TcpListener,
     app: Router,

@@ -51,7 +51,6 @@ pub struct WriteResult {
 #[derive(Debug, Clone)]
 pub struct VaultMeta {
     pub work_session_id: String,
-    pub writer_list: Vec<String>,
     /// Covers all the vault's entries.
     pub scope: Scope,
 }
@@ -175,8 +174,6 @@ pub trait VaultStore: Send + Sync {
 
     async fn get_meta(&self, vault_id: &str) -> Result<Option<VaultMeta>, VaultError>;
 
-    async fn add_writer(&self, vault_id: &str, client_id: &str) -> Result<(), VaultError>;
-
     /// DB-less account merge hook. The Postgres account store updates vaults
     /// in the same transaction as account membership and knowledge rows.
     async fn merge_accounts(
@@ -232,7 +229,6 @@ struct VaultRow {
     work_session_id: String,
     #[allow(dead_code)]
     created_by: String,
-    writer_list: Vec<String>,
     next_entry_no: i32,
     entries: Vec<VaultEntry>,
 }
@@ -293,7 +289,6 @@ impl VaultStore for InMemoryVaultStore {
                 scope: scope.clone(),
                 work_session_id: work_session_id.to_string(),
                 created_by: created_by.to_string(),
-                writer_list: Vec::new(),
                 next_entry_no: 1,
                 entries: Vec::new(),
             },
@@ -480,18 +475,8 @@ impl VaultStore for InMemoryVaultStore {
         let vaults = self.vaults.read().await;
         Ok(vaults.get(vault_id).map(|v| VaultMeta {
             work_session_id: v.work_session_id.clone(),
-            writer_list: v.writer_list.clone(),
             scope: v.scope.clone(),
         }))
-    }
-
-    async fn add_writer(&self, vault_id: &str, client_id: &str) -> Result<(), VaultError> {
-        let mut vaults = self.vaults.write().await;
-        let row = vaults.get_mut(vault_id).ok_or(VaultError::NotFound)?;
-        if !row.writer_list.iter().any(|w| w == client_id) {
-            row.writer_list.push(client_id.to_string());
-        }
-        Ok(())
     }
 
     async fn merge_accounts(
@@ -1010,32 +995,17 @@ impl VaultStore for PgVaultStore {
     }
 
     async fn get_meta(&self, vault_id: &str) -> Result<Option<VaultMeta>, VaultError> {
-        let row: Option<(String, Vec<String>, String, String, String, String)> = sqlx::query_as(
-            "SELECT work_session_id, writer_list, scope, host, project, repo FROM vaults WHERE vault_id = $1",
+        let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT work_session_id, scope, host, project, repo FROM vaults WHERE vault_id = $1",
         )
         .bind(vault_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        Ok(row.map(|(work_session_id, writer_list, scope, host, project, repo)| VaultMeta {
+        Ok(row.map(|(work_session_id, scope, host, project, repo)| VaultMeta {
             work_session_id,
-            writer_list,
             scope: Scope { scope, host, project, repo },
         }))
-    }
-
-    async fn add_writer(&self, vault_id: &str, client_id: &str) -> Result<(), VaultError> {
-        // array_append only if not already present (dedup).
-        sqlx::query(
-            "UPDATE vaults SET writer_list = array_append(writer_list, $2) \
-             WHERE vault_id = $1 AND NOT ($2 = ANY(writer_list))",
-        )
-        .bind(vault_id)
-        .bind(client_id)
-        .execute(&self.pool)
-        .await
-        .map_err(db_err)?;
-        Ok(())
     }
 
     async fn encryption_counts(
@@ -1205,24 +1175,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writer_list_dedups() {
-        let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", &Scope::global(), "").await.unwrap();
-        store.add_writer(&id, "client-x").await.unwrap();
-        store.add_writer(&id, "client-x").await.unwrap();
-        let meta = store.get_meta(&id).await.unwrap().unwrap();
-        assert_eq!(meta.writer_list, vec!["client-x".to_string()]);
-        assert_eq!(meta.work_session_id, "ws-1");
-    }
-
-    #[tokio::test]
     async fn list_readable_is_this_account_only() {
         let store = InMemoryVaultStore::new();
-        let id = store.create_vault("ws-1", "a", &Scope::global(), "vault one").await.unwrap();
-        store.add_writer(&id, "past-writer").await.unwrap();
+        store.create_vault("ws-1", "a", &Scope::global(), "vault one").await.unwrap();
 
         assert_eq!(store.list_readable("ws-1", &Reach::Manager).await.unwrap().len(), 1);
-        // Having written to it doesn't list it in another account.
         assert_eq!(store.list_readable("ws-other", &Reach::Manager).await.unwrap().len(), 0);
     }
 
@@ -1280,7 +1237,6 @@ mod tests {
         assert!(matches!(store.append("ws-1", "nope", "a", "x").await, Err(VaultError::NotFound)));
         assert!(matches!(store.override_entry("ws-1", "nope", 1, "a", "x").await, Err(VaultError::NotFound)));
         assert!(matches!(store.set_summary("ws-1", "nope", "x").await, Err(VaultError::NotFound)));
-        assert!(matches!(store.add_writer("nope", "a").await, Err(VaultError::NotFound)));
         assert!(store.get_meta("nope").await.unwrap().is_none());
     }
 

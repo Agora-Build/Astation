@@ -19,7 +19,7 @@ pub(crate) fn err(status: StatusCode, msg: &str) -> ErrResp {
     (status, Json(json!({ "error": msg })))
 }
 
-fn vault_write_error(error: VaultError) -> ErrResp {
+fn vault_error(error: VaultError) -> ErrResp {
     match error {
         VaultError::NotFound => err(StatusCode::NOT_FOUND, "vault not found"),
         VaultError::EncryptionConflict => err(
@@ -54,7 +54,7 @@ async fn load_meta(state: &AppState, caller: &RowsCaller, vault_id: &str, refusa
         .vault
         .get_meta(vault_id)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        .map_err(vault_error)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "vault not found"))?;
     if caller.account != meta.work_session_id {
         return Err(err(StatusCode::FORBIDDEN, refusal));
@@ -182,7 +182,7 @@ pub async fn create_vault_handler(
         .vault(&state)
         .create_vault(&caller.account, &caller.id, &scope, &body.summary)
         .await
-        .map_err(vault_write_error)?;
+        .map_err(vault_error)?;
     Ok(Json(json!({ "vault_id": vault_id })))
 }
 
@@ -201,7 +201,7 @@ pub async fn set_scope_handler(
     load_meta(&state, &caller, &vault_id, "not authorized to write this vault").await?;
     let encryption = encryption_state(&state, &caller.account).await?;
     let scope = body.writable(&caller, &encryption)?;
-    caller.vault(&state).set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_write_error)?;
+    caller.vault(&state).set_scope(&caller.account, &vault_id, &scope).await.map_err(vault_error)?;
     Ok(Json(json!({})))
 }
 
@@ -218,7 +218,7 @@ pub async fn delete_vault_handler(
         return Err(err(StatusCode::FORBIDDEN, "only a manager's app deletes a vault"));
     }
     load_meta(&state, &caller, &vault_id, "not authorized for this vault").await?;
-    caller.vault(&state).delete_vault(&caller.account, &vault_id).await.map_err(vault_write_error)?;
+    caller.vault(&state).delete_vault(&caller.account, &vault_id).await.map_err(vault_error)?;
     Ok(Json(json!({})))
 }
 
@@ -234,7 +234,7 @@ pub async fn list_vaults_handler(
         .vault
         .list_readable(&caller.account, &caller.reach)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(vault_error)?;
     Ok(Json(serde_json::to_value(items).unwrap()))
 }
 
@@ -252,7 +252,7 @@ pub async fn read_vault_handler(
         .vault
         .read(&vault_id, query.since, query.history.unwrap_or(false))
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        .map_err(vault_error)?;
     Ok(Json(serde_json::to_value(entries).unwrap()))
 }
 
@@ -289,14 +289,7 @@ pub async fn write_vault_handler(
     } else {
         store.append(&caller.account, &vault_id, &caller.id, &body.text).await
     }
-    .map_err(vault_write_error)?;
-
-    // Record the content writer (dedup).
-    state
-        .vault
-        .add_writer(&vault_id, &caller.id)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    .map_err(vault_error)?;
 
     Ok(Json(json!({
         "entry_no": result.entry_no,
@@ -333,7 +326,7 @@ pub async fn set_summary_handler(
         .vault(&state)
         .set_summary(&caller.account, &vault_id, &body.text)
         .await
-        .map_err(vault_write_error)?;
+        .map_err(vault_error)?;
     Ok(Json(json!({})))
 }
 
@@ -397,7 +390,7 @@ pub async fn rewrite_encryption_handler(
             &body.entries,
         )
         .await
-        .map_err(vault_write_error)?;
+        .map_err(vault_error)?;
     Ok(Json(json!({})))
 }
 
@@ -592,6 +585,25 @@ pub(crate) mod tests {
         // Write FORBIDDEN.
         let write = app.clone().oneshot(req("POST", &format!("/api/vault/{}?id=host-1", vault_id), &sess2, r#"{"text":"y"}"#)).await.unwrap();
         assert_eq!(write.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_database_error_is_never_sent_to_the_caller() {
+        let (mut state, sess) = test_state("ws-1").await;
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1/none").unwrap();
+        pool.close().await;
+        state.vault = std::sync::Arc::new(crate::vault_store::PgVaultStore::new(pool));
+        let app = app(state);
+        for (method, path, body) in [
+            ("GET", "/api/vault", ""),
+            ("GET", "/api/vault/v-1", ""),
+            ("POST", "/api/vault", r#"{"scope":"global"}"#),
+            ("POST", "/api/vault/v-1", r#"{"text":"x"}"#),
+        ] {
+            let resp = app.clone().oneshot(req(method, &format!("{path}?id=host-1"), &sess, body)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{method} {path}");
+            assert_eq!(body_json(resp).await, json!({"error": "temporarily unavailable"}), "{method} {path}");
+        }
     }
 
     #[tokio::test]
@@ -842,7 +854,6 @@ pub(crate) mod tests {
         s.call("h1", "POST", &format!("/api/vault/{vault_id}"), json!({"text": "from the host"})).await;
         let (_, entries) = s.call("h2", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await;
         assert_eq!((&entries[0]["writer_id"], &entries[1]["writer_id"]), (&json!("ws-1"), &json!("host-1")));
-        assert_eq!(s.state.vault.get_meta(&vault_id).await.unwrap().unwrap().writer_list, ["ws-1", "host-1"]);
 
         // Another login, a device the list doesn't name, a host's id, another list.
         let list = genesis("ws-1");

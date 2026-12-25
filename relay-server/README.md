@@ -137,8 +137,9 @@ A host the device list doesn't name as current gets `host_route_refused` with
 link stays open for 60 seconds and answers `membership_fetch` up to and
 including the entry that removed the host; every other frame is ignored. The
 link is no route: rooms, presence and the host's recorded network know nothing
-of it. It counts toward `RELAY_WS_MAX_PER_IP`. While the room's Astation is
-connected the relay sends a host no refusal, so there is no such link.
+of it, and a room whose Astation is connected drops it at the refusal. It counts
+toward `RELAY_WS_MAX_PER_IP`. Every other refusal is silent while the room's
+Astation is connected, because that Astation may be pairing the host.
 
 ### Astation relay identity + session bindings
 Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
@@ -186,8 +187,8 @@ is authoritative); its proof is then checked against the database. Registered ke
 through on registration): connects do no database I/O and a cached key
 verifies even while the database is down; a different key forces a re-read
 (admin reset) before rejection. Bindings live in Postgres (`astation_keys`, `session_bindings`) and are
-the only thing `resolve_caller` (vault + Atem Memory) accepts; they expire
-after 7 days without use.
+the only sessions a host's calls accept (memory, skills, vaults, repos documents
+and credentials); they expire after 7 days without use.
 
 ### RTC Sessions
 Web screen sharing with up to 8 participants.
@@ -228,10 +229,9 @@ the memory, skill and vault tables empty.
   `?id=<device id>&genesis=<its device list>` and its device's signature
   (below). The login must own that list, and the list must name the device as
   a manager in effect.
-- `401` without a bound session or a login (the body isn't read), `400`
-  without `?id=` (or an app's `genesis`), `403` otherwise. Nothing is read or
-  written before this passes. The id is recorded as a vault's `created_by` and
-  an entry's `writer_id`.
+- `401` without a bound session or a login, `400` without `?id=` (or an app's
+  `genesis`), `403` otherwise. No row is read or written before this passes.
+  The id is recorded as a vault's `created_by` and an entry's `writer_id`.
 
 **Calls from an app** carry its device's signature: every memory, skill and
 vault call, reads and writes alike, and `PUT /api/project-repos/:repos_hash`.
@@ -294,7 +294,9 @@ leaves no deletion rows.
 **Account key change.** A memory `rewrite` op carries the row's new `repo`
 hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
 for the stored hash and `repo` for the new one. `repo` hashes count toward the
-fields that must be under the new key before `on`.
+fields that must be under the new key before `on`. A memory that a live row
+already equals under the new key is deleted instead, and its op is `ok`. A skill
+version whose number the new key already has is refused alone: `version_conflict`.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
@@ -346,7 +348,8 @@ proved link it replaces pings that link once before evicting it. If the pong
 comes within 2 s, Station marks the host: `copies` is `true` in the link read,
 and `GET /hosts/presence` lists the host in `"copies":[…]` beside `connected`.
 An ordinary reconnect leaves the earlier link gone or silent, so it marks
-nothing. Storing a later statement with `locked` clear ends the mark.
+nothing. The mark ends when a statement with `locked` clear is stored after one
+that had it set.
 
 ### Messages to Astation (Atem v0.20.0)
 Atem's `messages.md` (section 4.3) is the contract: a host sends one sealed
@@ -407,7 +410,7 @@ unauthenticated client can't make the relay buffer a large body), then:
 |-----------|----------|
 | Missing/invalid/unbound session | 401 (body never read) |
 | Missing `?id=` | 400 |
-| A caller the device list doesn't admit | 403 (body never read) |
+| A caller the device list doesn't admit | 403 |
 | Body over the byte limit | 413 |
 | Over the op cap | 413 `{"error":"too many ops"}` |
 | Malformed body or an unknown `op` | 400 for the whole batch (the atem client never sends unknown ops) |
@@ -415,9 +418,9 @@ unauthenticated client can't make the relay buffer a large body), then:
 | Per-op input problem | 200, that op's result is `{ok:false,error:"..."}`; the rest still apply |
 
 A 503 is transient: atem keeps every op queued and retries, which is safe
-(add is idempotent by id, delete/invalidate/purge are idempotent, a retried skill push
-appends a harmless duplicate version). Per-op refusals are permanent (atem
-acks them), so they are only ever input problems:
+(add is idempotent by id, delete/invalidate/purge are idempotent, a skill push
+that was stored is `version_conflict` when it is sent again). Per-op refusals
+are permanent (atem acks them), so they are only ever input problems:
 
 - a credential-shaped value (`knowledge_secrets::find_secrets`/`check_bytes`)
   → `possible credential: ...`; the reserved `atem:memory:` token →
@@ -437,8 +440,9 @@ server-side (no `base64` crate — a small hand-rolled RFC 4648 decoder in
 `knowledge_routes.rs`). Dedup, tombstones, and purge semantics are
 implemented by `KnowledgeStore` (`knowledge_store.rs`).
 
-Production nginx (`webapp/nginx.conf`) raises its 1 MB body cap to 16 MB for
-`/api/skills/batch` and 2 MB for `/api/memory/batch` only.
+Production nginx (`webapp/nginx.conf`) raises its 1 MB body cap to 2 MB for
+`/api/memory/batch`, and to 16 MB for `/api/skills/batch`,
+`/api/vault/:id/encryption` and a list's `/cred/commit` and `/cred/grants`.
 The skill-history GETs need no nginx change: they fall under `location /api/`, and the body cap applies to requests only.
 
 Rollback: after migration 0004 the `memories.deleted` column is gone, so a
@@ -671,7 +675,7 @@ disconnect that Astation's verified socket at once (runbook: `../DEPLOY.md`,
 ## Troubleshooting
 
 - **CORS errors**: Set `CORS_ORIGIN` env var to match your domain
-- **429 Rate limit**: Normal - client exceeded 60/600 req/min limit
+- **429 Rate limit**: Normal - client exceeded 600 requests a minute
 - **429 on `/ws` "Too many WebSocket connections from this address"**: that IP already has `RELAY_WS_MAX_PER_IP` (200) sockets open on the replica; raise it for load tests
 - **404 Session not found**: Session expired, or the relay restarted in in-memory mode (or Valkey restarted)
 - **503 "Relay state unavailable"**: the relay can't reach Redis (`REDIS_URL`); `/health` shows `"redis":"unavailable"`
