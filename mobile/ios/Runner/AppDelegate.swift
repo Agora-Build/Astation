@@ -667,6 +667,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return applicant
   }
 
+  /// Only the alert's buttons hold it, so an alert that goes without a choice answers no.
+  private final class AlertAnswer {
+    private var answer: CheckedContinuation<Bool, Never>?
+    init(_ answer: CheckedContinuation<Bool, Never>) { self.answer = answer }
+    func give(_ yes: Bool) {
+      answer?.resume(returning: yes)
+      answer = nil
+    }
+    deinit { answer?.resume(returning: false) }
+  }
+
   /// The separate confirmation of a key copy older than 7 days, after the owner's check.
   private func confirmOldKey(_ host: String, _ stale: UnlockStaleKey) async -> Bool {
     let generation = homeGeneration, deadline = ContinuousClock.now + .seconds(2)
@@ -675,10 +686,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       try? await Task.sleep(for: .milliseconds(50))
     }
     guard homeGeneration == generation, let presenter = foregroundPresenter() else { return false }
-    let released = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
+    let released = await withCheckedContinuation { continuation in
       let alert = UIAlertController(title: "Unlock \(host)?", message: stale.text, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.resume(returning: false) })
-      alert.addAction(UIAlertAction(title: "Release Old Key", style: .default) { _ in answer.resume(returning: true) })
+      let answer = AlertAnswer(continuation)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.give(false) })
+      alert.addAction(UIAlertAction(title: "Release Old Key", style: .default) { _ in answer.give(true) })
       presenter.present(alert, animated: true)
     }
     return released && homeGeneration == generation
@@ -1601,7 +1613,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if case .failure(let error) = answer { failed(error) } else { reply(nil) }
         }
       }
-    case "scopedItems", "saveScopedItem":
+    case "scopedItems", "saveScopedItem", "finishCredentials":
       guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
@@ -1621,6 +1633,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }
             try await RemotePhoneCredentialPage.save(args["change"], in: store)
             return nil
+          }
+          if call.method == "finishCredentials" {
+            try await device.withCredentials(current: current) { _ = try await $0.finish() }
+            guard current() else { throw AccountLoginError.changed }
+            reply(nil)
+            return
           }
           let kind = args["kind"] ?? ((args["change"] as? [String: Any])?["item"] as? [String: Any])?["kind"]
           let answer: [String: Any]?

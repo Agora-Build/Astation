@@ -99,7 +99,11 @@ extension RemoteConnectionNames {
 extension ScopedItemStore {
     /// The account's named values.
     static func credentials(_ custodian: RemoteCredentialCustodian) -> ScopedItemStore {
-        ScopedItemStore(RemoteCredentialStore(custodian))
+        let credentials = RemoteCredentialStore(custodian)
+        var store = ScopedItemStore(credentials)
+        store.unfinished = { try await credentials.unfinished() }
+        store.finish = { try await credentials.finish() }
+        return store
     }
 
     init(_ store: some RemoteScopedStore) {

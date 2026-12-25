@@ -157,7 +157,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertTrue(declined.missed)
         XCTAssertEqual(f.keys, before)
         XCTAssertThrowsError(try declined.check("The device list was changed.")) {
-            XCTAssertEqual($0.localizedDescription, "The device list was changed. The credentials weren’t changed.")
+            XCTAssertEqual($0.localizedDescription, "The device list was changed. The credentials weren’t changed. Open Credentials to finish.")
         }
 
         asked = f.check.shown.count
@@ -168,6 +168,29 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertEqual(f.confirmations, 2)
         XCTAssertEqual(f.check.shown.count, asked + 1)
         XCTAssertNotEqual(f.keys, before)
+        try await f.settle()
+    }
+
+    /// The owner declined the new keys. The Credentials page's Update makes them.
+    func testTheCredentialsPageFinishesAMissedChange() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), before = try await f.fill(phone)
+        f.phones.station.beforeAppend = { [f] in DispatchQueue.main.sync { MainActor.assumeIsolated {
+            f.clock = HostClock(wallMs: f.clock.wallMs + 26_000, monoMs: f.clock.monoMs + 26_000, bootId: f.clock.bootId)
+        } } }
+        f.check.allow = false
+        let declined = try await f.remove("host-b", from: phone)
+        XCTAssertTrue(declined.missed)
+        let store = RemoteCredentialStore(try phone.credentials())
+        var open = try await store.unfinished()
+        XCTAssertTrue(open)
+
+        f.check.allow = true
+        try await phone.withCredentials(current: { true }) { _ = try await $0.finish() }
+        for (scope, kid) in before { XCTAssertNotEqual(f.keys[scope], kid) }
+        open = try await store.unfinished()
+        XCTAssertFalse(open)
         try await f.settle()
     }
 

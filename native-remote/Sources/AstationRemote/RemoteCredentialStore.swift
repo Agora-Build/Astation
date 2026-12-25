@@ -236,7 +236,7 @@ public enum RemoteCredentialStoreError: Error, Equatable {
 private func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
 
 /// A `:` makes a reference a connection's.
-private func isConnection(_ reference: String) -> Bool { reference.contains(":") }
+func isConnection(_ reference: String) -> Bool { reference.contains(":") }
 
 /// A place as the scope of a row. One that names no scope is refused.
 private func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
@@ -261,9 +261,20 @@ private extension RemoteCredentialCustodian {
         return overview
     }
 
-    /// One commit. The core says whether the owner confirms it, and one they don't confirm throws `CancellationError`.
-    func commit(_ changes: [RemoteCredentialChange]) async throws {
-        do { try await apply(changes) } catch RemoteCredentialError.cancelled { throw CancellationError() }
+    /// One commit, made from what was read at the directory's `counter`. The core says whether the owner confirms it,
+    /// and one they don't confirm throws `CancellationError`.
+    func commit(_ changes: [RemoteCredentialChange], readAt counter: UInt64) async throws {
+        do { try await apply(changes, readAt: counter) } catch RemoteCredentialError.cancelled { throw CancellationError() }
+    }
+}
+
+private extension RemoteConnectionNames {
+    /// The names without the scopes that went.
+    func without(_ gone: [CredScope]) -> Self {
+        let gone = Set(gone.compactMap { RemoteConnectionPlace($0) })
+        return Self(entries: entries.map { entry in
+            Entry(ref: entry.ref, description: entry.description, scopes: entry.scopes.filter { !gone.contains($0) })
+        }, defaults: defaults.filter { !gone.contains(RemoteConnectionPlace(scope: "project", id: $0.projectID)) })
     }
 }
 
@@ -279,6 +290,18 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     private let custodian: RemoteCredentialCustodian
 
     public init(_ custodian: RemoteCredentialCustodian) { self.custodian = custodian }
+
+    // MARK: - A change to the device list that the credentials missed
+
+    /// Whether the credentials weren't fully updated after a change to the hosts or projects made on this device.
+    public func unfinished() async throws -> Bool { try await custodian.unfinished() }
+
+    /// Updates them. Every save does it first, so a value is never sealed to a host that lost its access. One the
+    /// owner doesn't confirm throws `CancellationError`. The answer is the scopes that went.
+    @discardableResult
+    public func finish() async throws -> [CredScope]? {
+        do { return try await custodian.finish()?.deleted } catch RemoteCredentialError.cancelled { throw CancellationError() }
+    }
 
     // MARK: - Credentials
 
@@ -312,7 +335,9 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
 
     /// One change, as one commit.
     public func save(_ change: RemoteScopedChange) async throws {
-        try await custodian.commit(changes(change))
+        try await finish()
+        let (list, counter) = try await custodian.namesRead()
+        try await custodian.commit(changes(change, list), readAt: counter)
     }
 
     /// What a host's `credentials` launch mode refuses, refused before it is saved: a base URL or a key that it
@@ -329,11 +354,11 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     }
 
     /// One change as the rows it writes and the list of names that describes them.
-    private func changes(_ change: RemoteScopedChange) async throws -> [RemoteCredentialChange] {
+    private func changes(_ change: RemoteScopedChange, _ stored: CredNamesList) async throws -> [RemoteCredentialChange] {
         let item = change.item
         guard item.kind == .credential else { throw RemoteChannelError.invalidInput }
         let own = try scope(item.scope)
-        var list = try await custodian.names()
+        var list = stored
         /// Where the item's entry is in the list: a named value's one scope finds it.
         func index() throws -> Int {
             guard let index = list.entries.firstIndex(where: { key($0.reference) == key(item.name) && $0.scopes == [own] }) else {
@@ -426,9 +451,14 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     /// `RemoteCredentialStoreError.stale` and writes nothing.
     public func save(_ connections: [RemoteAccountConnection], names: RemoteConnectionNames, revision: String?,
         key fetch: (_ id: String) async throws -> RemoteAgoraKey) async throws {
-        let overview = try await custodian.readable()
+        var overview = try await custodian.readable(), names = names
         guard revision == Self.revision(overview) else { throw RemoteCredentialStoreError.stale }
-        try await custodian.commit(changes(connections, names, stored: overview.names, key: fetch))
+        if let gone = try await finish() {
+            overview = try await custodian.readable()
+            names = names.without(gone)
+        }
+        try await custodian.commit(changes(connections, names, stored: overview.names, key: fetch),
+            readAt: overview.directoryCounter ?? 0)
     }
 
     /// Brings the stored keys up to date with nobody asked, because who can use them doesn't change. `connections`
@@ -461,7 +491,7 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
             }
             updated += 1
         }
-        if !rows.isEmpty { try await custodian.apply(rows, routineOnly: true) }
+        if !rows.isEmpty { try await custodian.apply(rows, readAt: overview.directoryCounter ?? 0, routineOnly: true) }
         return updated
     }
 

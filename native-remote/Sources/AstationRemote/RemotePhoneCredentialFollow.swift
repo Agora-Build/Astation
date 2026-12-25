@@ -6,7 +6,7 @@ import Foundation
 /// way, so nothing here fails them.
 @MainActor
 public final class RemotePhoneCredentialFollow {
-    public nonisolated static let unchanged = "The credentials weren’t changed."
+    public nonisolated static let unchanged = "The credentials weren’t changed. Open Credentials to finish."
 
     /// What the page that made the change says when its credentials weren't changed.
     public struct Unchanged: LocalizedError {

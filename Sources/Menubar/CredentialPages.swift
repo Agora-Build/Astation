@@ -35,7 +35,8 @@ final class CredentialPages: ObservableObject {
 
     /// The named values, the memory and the vaults, each in the store of its kind.
     var items: ScopedItemStore {
-        ScopedItemStore(read: { try await self.store($0).read($0) }, save: { try await self.store($0.item.kind).save($0, $1) })
+        ScopedItemStore(read: { try await self.store($0).read($0) }, save: { try await self.store($0.item.kind).save($0, $1) },
+            unfinished: { try await self.store(.credential).unfinished() }, finish: { try await self.store(.credential).finish() })
     }
 
     private func store(_ kind: ScopedItem.Kind) throws -> ScopedItemStore {

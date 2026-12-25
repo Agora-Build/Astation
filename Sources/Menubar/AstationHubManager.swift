@@ -1220,17 +1220,15 @@ class AstationHubManager: ObservableObject {
                         }
                     }, cancel: {
                         publishing?.cancel()
-                        Task { @MainActor in
-                            do { try coordinator.cancelUnsignedHost(request: approval.review.addHost) }
-                            catch { Log.warn("[Recovery] Membership preparation could not be reconciled: \(error.localizedDescription)") }
-                        }
+                        Task { @MainActor in coordinator.cancelUnsignedHost(request: approval.review.addHost) }
                     }, membership: approval, projects: projects)))
                 } catch { completion(.failure(error)) }
             }
         },
-        verified: { [weak self] account, genesis, host, certificate in
+        verified: { [weak self] account, genesis, host, certificate, confirmedAt in
             MainActor.assumeIsolated {
-                self?.atemCredentials.hostVerified(account: account, genesis: genesis, host: host, certificate: certificate)
+                self?.atemCredentials.hostVerified(account: account, genesis: genesis, host: host, certificate: certificate,
+                    confirmedAt: confirmedAt)
                 self?.atemCustody.paired(host: host, account: account, genesis: genesis)
             }
         },
@@ -1256,7 +1254,7 @@ class AstationHubManager: ObservableObject {
         repos: { [weak self] project, hash, log in
             guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
             return try await self.accountProjects.document(hash, of: project, in: log)
-        })
+        }, hostName: { [weak self] in self?.name(of: $0) ?? $0 })
     /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
     @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())

@@ -2657,8 +2657,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(time, "a declined question gives no answer to reuse")
     }
 
-    /// The credentials read the list once the change that holds the account lock is over, except for a manager
-    /// handoff: it holds the lock until it has their keys.
+    /// The credentials read the list once the change that holds the account lock is over. A manager handoff holds the
+    /// lock until it has their keys, so it takes the saved ones, and what waits for the lock goes on waiting.
     func testTheCredentialsWaitForTheAccountLockAndAManagerHandoffDoesNotWaitForThem() async throws {
         final class Item: RemoteCredentialKeystoreStorage, @unchecked Sendable {
             var data: Data?
@@ -2688,23 +2688,50 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertNil(error, "still waiting for the lock")
 
-        // The handoff asks behind that read, which gives up its turn for it.
         let start = AstationRecoveryCoordinator.clock().monoMs
         _ = await service.keysToHand(at: log)
         XCTAssertLessThan(AstationRecoveryCoordinator.clock().monoMs - start, 5_000)
-        await read.value
-        XCTAssertEqual(error as? RemoteRecoveryError, .busy)
-
-        error = nil
-        let again = Task { @MainActor in
-            do { _ = try await service.custodian().overview() } catch let thrown { error = thrown }
-        }
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertNil(error)
+        XCTAssertNil(error, "the handoff ended nobody's wait")
         release?.resume(returning: true)
         _ = try await change.value
-        await again.value
+        await read.value
         XCTAssertEqual(error as? AtemCredentialServiceError, .signedOut, "the list was read, and the Station came next")
+    }
+
+    /// A paired host's credentials wait until it verified: its certificate is kept first. What then fails is kept as
+    /// missed, to be made up for later.
+    func testAPairedHostsCredentialsFollowOnceItVerified() async throws {
+        final class Item: RemoteCredentialKeystoreStorage, @unchecked Sendable {
+            var data: Data?
+            func read() throws -> Data? { data }
+            func write(_ data: Data) throws { self.data = data }
+        }
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(), keystore = Item(), kept = Item()
+        _ = try await coordinator.setup()
+        let start = try coordinator.custodyMembership(), genesis = start.genesisHash()
+        let service = AtemCredentialService(identity: h.identity, managerID: coordinator.managerID,
+            context: { (.init(account: coordinator.accountID, genesis: genesis, relayURL: coordinator.relayURL), coordinator) },
+            accessToken: { _ in { throw AtemCredentialServiceError.signedOut } }, repos: { _, _, _ in [] }, storage: { _ in keystore },
+            ceremonies: { AtemHostCeremonyStore(account: $0, storage: kept) },
+            authenticate: { _, _ in XCTFail("asked the owner"); return {} })
+        coordinator.onListEntry = { service.listEntryApplied(before: $0, after: $1, confirmedAt: $2) }
+        _ = try await pairedHosts(["host-a"], keyed: [], h, coordinator)
+        var followed = await service.followed(since: start)
+        XCTAssertTrue(followed)
+        XCTAssertNil(keystore.data, "nothing is changed before the host verified")
+
+        let certificate = RemoteCredentialCertificate(hostTrustGen: 1,
+            certificate: RemoteCredentialSigned(statement: Data("statement".utf8), signature: Data(repeating: 1, count: 64)),
+            hostChannelPub: Data(repeating: 2, count: 32), nonceA: Data(repeating: 3, count: 32), nonceS: Data(repeating: 4, count: 32))
+        service.hostVerified(account: coordinator.accountID, genesis: genesis, host: "host-a", certificate: certificate,
+            confirmedAt: AstationRecoveryCoordinator.clock().monoMs)
+        followed = await service.followed(since: start)
+        XCTAssertFalse(followed, "the Station can't be reached")
+        XCTAssertEqual(try AtemHostCeremonyStore(account: "account-a", storage: kept).certificates(genesis: genesis), ["host-a": certificate])
+        let saved = try JSONSerialization.jsonObject(with: XCTUnwrap(keystore.data)) as? [String: Any]
+        let place = try coordinator.custodyMembership().entries().lastIndex { $0.contains("add_host") }
+        XCTAssertEqual(saved?["behind"] as? Int, place)
     }
 
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {
@@ -2748,7 +2775,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(try checkpoint(h.store)["publication"])
     }
 
-    func testHostHigherGenerationPreservesEvidenceOfInvalidSignedDuplicate() async throws {
+    func testAHigherGenerationReplacesASignedDuplicateTheListRefuses() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
         let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1)
@@ -2771,8 +2798,103 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let (replacement, replacementReveal, replacementKeys) = try await hostAttempt(coordinator!, generation: 2)
         let draft = try await coordinator!.prepareHost(commit: replacement, reveal: replacementReveal, keys: replacementKeys)
         _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        XCTAssertEqual((try checkpoint(h.store)["supersededHostPublications"] as? [Data])?.count, 1)
+        XCTAssertNil(try checkpoint(h.store)["publication"])
         XCTAssertEqual(try coordinator!.channelMembership(hostID: "host-a").host(hostId: "host-a")?.hostTrustGen, 2)
+    }
+
+    /// The owner confirmed a pairing whose entry never arrived. A change made after it sends that entry first, and asks
+    /// only for itself.
+    func testASignedPairingThatNeverArrivedGoesBeforeTheNextChange() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
+        _ = try await pairedHosts(["host-b"], keyed: [], h, coordinator!)
+        /// Pairs `host` with an entry that is signed and refused by the network.
+        func lose(_ host: String) async throws {
+            let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1, hostID: host)
+            let draft = try await coordinator!.prepareHost(commit: commit, reveal: reveal, keys: keys)
+            await h.relay.failNextAppend()
+            do {
+                _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+                XCTFail("the entry never arrived")
+            } catch {}
+            coordinator!.cancelUnsignedHost(request: draft)
+            XCTAssertNotNil(try checkpoint(h.store)["hostBody"], "a signed one waits")
+        }
+        try await lose("host-a")
+        coordinator = nil
+        coordinator = try h.coordinator()
+        XCTAssertNotNil(try checkpoint(h.store)["hostBody"], "it can still be sent")
+        let prompts = h.ownerRequests.count, removed = try await coordinator!.removeHost("host-b", generation: 1, current: { true })
+        XCTAssertTrue(removed)
+        XCTAssertEqual(h.ownerRequests.count, prompts + 1)
+        var log = try coordinator!.custodyMembership()
+        XCTAssertNotNil(log.host(hostId: "host-a"))
+        XCTAssertNil(log.host(hostId: "host-b"))
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+
+        // A project saved at the head its page showed goes on after that entry.
+        try await lose("host-c")
+        let site = ProjectInfo(id: UUID().uuidString.lowercased(), name: "Site", address: "site", hosts: [], messaging: false, reposHash: nil)
+        var asked = 0
+        _ = try await coordinator!.signProject(.set(site), adding: [], expected: XCTUnwrap(coordinator!.committedHead),
+            reach: { hosts, _ in try h.welcome(Array(hosts), to: coordinator!) }, current: { true },
+            confirm: { asked += 1; return AstationRecoveryCoordinator.clock().monoMs })
+        XCTAssertEqual(asked, 1)
+        log = try coordinator!.custodyMembership()
+        XCTAssertNotNil(log.host(hostId: "host-c"))
+        XCTAssertEqual(log.projects(), [site])
+
+        // So does another host's pairing.
+        try await lose("host-d")
+        let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1, hostID: "host-e")
+        let draft = try await coordinator!.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        log = try coordinator!.custodyMembership()
+        XCTAssertNotNil(log.host(hostId: "host-d"))
+        XCTAssertNotNil(log.host(hostId: "host-e"))
+    }
+
+    /// A pairing that was never signed, or whose entry the list went past, is dropped.
+    func testAnUnfinishedPairingThatCannotBeSentIsDropped() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
+        _ = try await pairedHosts(["host-b"], keyed: [], h, coordinator!)
+        let (commit, reveal, keys) = try await hostAttempt(coordinator!, generation: 1)
+        _ = try await coordinator!.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        XCTAssertNotNil(try checkpoint(h.store)["hostBody"])
+        coordinator = nil
+        coordinator = try h.coordinator()
+        XCTAssertNil(try checkpoint(h.store)["hostBody"], "it doesn't outlive the app")
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+
+        // Its answer was lost: the list has it already, and nothing is sent twice.
+        let draft = try await coordinator!.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        await h.relay.dropNextAppendReply()
+        do {
+            _ = try await coordinator!.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+            XCTFail("lost reply")
+        } catch {}
+        let appends = await h.relay.appends.count
+        _ = try await coordinator!.removeHost("host-b", generation: 1, current: { true })
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, appends + 1)
+        XCTAssertNotNil(try coordinator!.custodyMembership().host(hostId: "host-a"))
+        XCTAssertNil(try checkpoint(h.store)["hostBody"])
+    }
+
+    /// The link of a pairing closes while the coordinator is at work: its draft goes once that ends.
+    func testAPairingCancelledDuringOtherWorkIsDroppedAfterIt() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
+        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        await h.relay.whenEntriesReply { @MainActor in
+            XCTAssertTrue(coordinator.isBusy)
+            coordinator.cancelUnsignedHost(request: draft)
+            XCTAssertNotNil(try? self.checkpoint(h.store)["hostBody"])
+        }
+        _ = try await coordinator.refreshCustodyMembership()
+        XCTAssertNil(try checkpoint(h.store)["hostBody"])
+        XCTAssertNil(try checkpoint(h.store)["publication"])
     }
 
     func testAccountSecurityRequiresExplicitSetupAndSavedKit() async throws {

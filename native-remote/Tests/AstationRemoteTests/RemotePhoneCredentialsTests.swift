@@ -179,11 +179,12 @@ final class RemotePhoneCredentialsTests: XCTestCase {
     // MARK: - The page's calls
 
     /// acct-1 of the core's vectors, managed by mgr-1, on a Station in memory.
-    private func store(_ signer: CredTestSigner = CredTestSigner()) throws -> (store: RemoteCredentialStore, station: CredMemoryStation) {
+    private func store(_ signer: CredTestSigner = CredTestSigner(),
+        storage: CredMemoryStorage = CredMemoryStorage()) throws -> (store: RemoteCredentialStore, station: CredMemoryStation) {
         let (log, genesis, now) = try CredVectors.list()
         let station = CredMemoryStation(log: log)
         let custodian = RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: "mgr-1",
-            keyID: signer.keyID, station: station, storage: CredMemoryStorage(), membership: { log }, signing: signer,
+            keyID: signer.keyID, station: station, storage: storage, membership: { log }, signing: signer,
             clock: { now })
         return (RemoteCredentialStore(custodian), station)
     }
@@ -223,6 +224,21 @@ final class RemotePhoneCredentialsTests: XCTestCase {
         try await RemotePhoneCredentialPage.save(["op": "delete", "item": saved], in: store)
         let after = try await RemotePhoneCredentialPage.items("credential", in: store)
         XCTAssertEqual(after["items"] as? NSArray, [])
+    }
+
+    /// The page says so while a change to the device list isn't in the credentials yet, and only then.
+    func testThePageLearnsOfAMissedChange() async throws {
+        let storage = CredMemoryStorage(), store = try store(storage: storage).store
+        try await RemotePhoneCredentialPage.save(change("add", value: "test-value"), in: store)
+        var page = try await RemotePhoneCredentialPage.items("credential", in: store)
+        XCTAssertNil(page["unfinished"])
+        try storage.edit { $0.behind = 1 }
+        page = try await RemotePhoneCredentialPage.items("credential", in: store)
+        XCTAssertEqual(page["unfinished"] as? Bool, true)
+        XCTAssertEqual((page["items"] as? NSArray)?.count, 1)
+        try await store.finish()
+        page = try await RemotePhoneCredentialPage.items("credential", in: store)
+        XCTAssertNil(page["unfinished"])
     }
 
     func testMemoryAndVaultsPagesUseTheSameJSON() async throws {

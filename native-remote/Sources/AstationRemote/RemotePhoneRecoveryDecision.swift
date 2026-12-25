@@ -303,7 +303,6 @@ struct RemotePhoneDecisionPublisher {
     let write: (Data) throws -> Void
     let readServiceReceipt: () throws -> Data?
     let writeServiceReceipt: (Data) throws -> Void
-    let archiveSupersededHostEntry: (Data) throws -> Void
 
     // Keep the Portal receipt after the append slot becomes available to other manager actions.
     func pendingService(in log: MembershipLog) throws -> RemotePhoneIntegrationGrant? {
@@ -346,12 +345,11 @@ struct RemotePhoneDecisionPublisher {
         return host
     }
 
-    /// The owner gave up on a signed `remove_host`. It is kept as evidence: the Station may hold it.
+    /// The owner gave up on a signed `remove_host`.
     func cancelHostRemoval(_ host: String, in log: MembershipLog) throws {
         guard let data = try read(), !data.isEmpty else { return }
         let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
         guard case .removeHost(host) = saved.decision else { throw RemoteRecoveryError.requiresReview }
-        try archiveSupersededHostEntry(Data(saved.request.entryJson.utf8))
         try write(Data())
     }
 
@@ -382,16 +380,17 @@ struct RemotePhoneDecisionPublisher {
 
     /// `reusing`: the owner's confirmation of the action this entry completes, read when the owner would be asked
     /// and asked again once it no longer `covers`. `credentials` learns the confirmation it was signed under, and the
-    /// entries now on the list: this one, and an earlier one whose answer was lost.
+    /// entries now on the list: this one, and an earlier one whose answer was lost. An earlier one that never arrived
+    /// is sent first; `validate` is `sendSaved`'s.
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         deviceCheck: DeviceCheck? = nil,
-        validatePolicy: () async throws -> Void = {},
+        validate: (RemotePhoneMemberDecision) async throws -> Void = { _ in },
         reusing confirmation: @autoclosure () -> HostClock? = nil,
         credentials: RemotePhoneCredentialFollow? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
-        var log = try await verified()
+        var log = try await verified(), head = head
         if case .service(let grant) = decision {
             if let pending = try pendingService(in: log) {
                 guard pending == grant else { throw RemotePhoneDecisionError.previousDecisionPending }
@@ -404,8 +403,18 @@ struct RemotePhoneDecisionPublisher {
             let pending = saved.request
             let same = saved.decision == decision && pending.expected.hash == head
             if log.head() == pending.expected {
-                guard same, log.head().hash == head else { throw RemotePhoneDecisionError.previousDecisionPending }
-                request = pending
+                if same {
+                    if case .service = decision,
+                       (try? decision.body(in: log, manager: deviceID, signedAt: now().wallMs, now: now())) == nil {
+                        // The approval's time ran out before it was sent: the owner reviews the request again.
+                        try write(Data())
+                        throw AccountLoginError.changed
+                    }
+                    request = pending
+                } else {
+                    (log, head) = try await sendSaved(in: log, reviewed: head, verified: verified, check: check,
+                        validate: validate, credentials: credentials)
+                }
             } else {
                 let satisfied = try reconcile(pending, decision: saved.decision, in: log)
                 if satisfied { credentials?.landed(pending, saved.decision) }
@@ -426,7 +435,7 @@ struct RemotePhoneDecisionPublisher {
                 _ = try await deviceCheck(need, log)
             }
             try check()
-            try await validatePolicy()
+            try await validate(decision)
             let confirmed: HostClock
             if let earlier = confirmation(), Self.covers(earlier, now: now()) { confirmed = earlier }
             else {
@@ -437,7 +446,7 @@ struct RemotePhoneDecisionPublisher {
             log = try await verified()
             var authorize: ((MembershipLog) throws -> Void)?
             if let need, let deviceCheck { authorize = try await deviceCheck(need, log) }
-            try await validatePolicy()
+            try await validate(decision)
             if case .removeService = decision { log = try await verified() }
             else if case .service = decision { log = try await verified() }
             else if authorize != nil { log = try await verified() }
@@ -456,11 +465,39 @@ struct RemotePhoneDecisionPublisher {
             } else { try write(Data(append.entryJson.utf8)) }
         }
         try check()
-        try await validatePolicy()
+        try await validate(decision)
         guard try await finishSigned(append, decision: decision, in: log, verified: verified, check: check) else {
             throw RemoteRecoveryError.requiresReview
         }
         credentials?.landed(append, decision)
+    }
+
+    /// Sends the entry the owner confirmed earlier, if it is still the list's next one: nothing else can be signed
+    /// before it. Returns the list then, and the head at which what the owner reviewed at `head` holds: only that
+    /// entry came after it. `unless`: the entry is the caller's own to publish. One that can't be accepted any more is
+    /// dropped, as one that `validate` refuses is, an approval whose time ran out say.
+    func sendSaved(in log: MembershipLog, reviewed head: String, unless own: (RemotePhoneMemberDecision) -> Bool = { _ in false },
+        verified: () async throws -> MembershipLog, check: () throws -> Void,
+        validate: (RemotePhoneMemberDecision) async throws -> Void,
+        credentials: RemotePhoneCredentialFollow?) async throws -> (log: MembershipLog, head: String) {
+        guard let data = try read(), !data.isEmpty else { return (log, head) }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard saved.request.expected == log.head(), !own(saved.decision) else { return (log, head) }
+        do {
+            guard try log.snapshot().extend(entries: [saved.request.entryJson], now: now()).appended == 1 else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            try await validate(saved.decision)
+        } catch {
+            try check()
+            try write(Data())
+            return (log, head)
+        }
+        let landed = try await finishSigned(saved.request, decision: saved.decision, in: log, verified: verified, check: check)
+        if landed { credentials?.landed(saved.request, saved.decision) }
+        let latest = try await verified(), expected = saved.request.expected
+        let holds = landed && head == expected.hash && latest.head().seq == expected.seq + 1
+        return (latest, holds ? latest.head().hash : head)
     }
 
     /// This phone's own saved entry when it is on `log` after all, its answer lost. Its slot is freed.
@@ -496,16 +533,11 @@ struct RemotePhoneDecisionPublisher {
         }
         var satisfied = committed
         if !committed, case .removeService(let removal) = decision {
-            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
             if let member = log.member(deviceId: removal.device), member.kind == "service", member.status == .removed {
                 satisfied = try RemoteServiceKeyFingerprint.compute(member.authKey) == removal.fingerprint
             }
         }
-        if !committed, case .project = decision {
-            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
-        }
         if !committed, case .hostKey(let key) = decision {
-            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
             let current = log.hostEncKey(hostId: key.hostID)?.current
             satisfied = try current?.hostTrustGen == key.generation && current?.key == key.publicKey
         }

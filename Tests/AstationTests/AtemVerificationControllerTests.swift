@@ -135,7 +135,9 @@ private final class VerificationHarness {
                 } catch { completion(.failure(error)) }
             }
             if deferPreparation { pendingPreparation = finish } else { finish() }
-        }, now: { [unowned self] in time }, verified: { [unowned self] in verifiedHosts.append(($0, $1, $2, $3)) },
+        }, now: { [unowned self] in time }, verified: { [unowned self] account, genesis, host, certificate, _ in
+            verifiedHosts.append((account, genesis, host, certificate))
+        },
         addToProject: { [unowned self] in chosen.append(($0.deviceId, $1, $2)) })
 
     func begin() throws {

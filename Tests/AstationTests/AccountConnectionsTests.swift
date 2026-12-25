@@ -125,7 +125,7 @@ final class AccountConnectionsTests: XCTestCase {
     func testTheListOfNamesHasAnEntryForEachItemAtemSeesAndTheDefaults() {
         var both = playground
         both.places = [.global, .project("p1"), .host("Genie-3c4d"), .repo(atem)]
-        let names = ConnectionNames([agora(items: [dev, both, production, billing])], projects: projects, hosts: hosts)
+        let names = ConnectionNames([agora(items: [dev, both, production, billing])])
         XCTAssertEqual(names.entries, [
             .init(ref: "Agora:Astation dev", description: "Test calls for Astation", scopes: [.project("p1")]),
             .init(ref: "Agora:Playground", description: "Demos and experiments",
@@ -139,11 +139,11 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(names.entries[1].scopes.map(\.scope), ["global", "project", "host", "repo"])
         XCTAssertEqual(names.entries[1].scopes.map(\.id), [nil, "p1", "Genie-3c4d", atem])
 
-        XCTAssertEqual(ConnectionNames([agora(only: [])], projects: projects, hosts: hosts),
-            ConnectionNames([], projects: projects, hosts: hosts))
+        XCTAssertEqual(ConnectionNames([agora(only: [])]), ConnectionNames([]))
     }
 
-    func testTheListOfNamesNamesOnlyPlacesThatStillExist() {
+    /// The lists this Mac shows may be old or not read yet: what they don't have isn't shown, and a save keeps it.
+    func testTheListOfNamesKeepsPlacesThisMacDoesNotList() {
         var item = dev
         item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .host("Mini-5e6f"), .repo(astation),
             .repo("git.example.com/team/tool"), .global]
@@ -155,18 +155,9 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertFalse(ConnectionPlace.project("deleted").isLive(projects: projects, hosts: hosts))
         XCTAssertTrue(ConnectionPlace.global.isLive(projects: [], hosts: []))
 
-        let names = ConnectionNames([connection], projects: projects, hosts: hosts)
-        XCTAssertEqual(names.entries.map(\.scopes), [[.project("p1"), .host("Mini-5e6f"), .repo(astation), .global]])
-        XCTAssertEqual(names.defaults, [
-            .init(service: "Agora", ref: "Agora:Astation dev", projectID: nil),
-            .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p2"),
-        ], "a deleted project has no default")
-
-        // What is saved next to the list drops them too, so a dead place can't come back with a later project.
-        let live = connection.live(projects: projects, hosts: hosts)
-        XCTAssertEqual(live.items[0].places, [.project("p1"), .host("Mini-5e6f"), .repo(astation), .global])
-        XCTAssertEqual(live.items[0].defaultIn, ["p2"])
-        XCTAssertEqual(agora().live(projects: projects, hosts: hosts), agora(), "nothing else changes")
+        let names = ConnectionNames([connection])
+        XCTAssertEqual(names.entries.map(\.scopes), [item.places])
+        XCTAssertEqual(names.defaults.map(\.projectID), [nil, "deleted", "p2"])
     }
 
     func testTheListOfNamesCleansADescriptionWhereverItCameFrom() {
@@ -174,7 +165,7 @@ final class AccountConnectionsTests: XCTestCase {
         item.description = " Voice\ncalls\u{0} for\u{200B} the app\t"
         var long = playground
         long.description = String(repeating: "語", count: 120)
-        let names = ConnectionNames([agora(items: [item, long])], projects: projects, hosts: hosts)
+        let names = ConnectionNames([agora(items: [item, long])])
         XCTAssertEqual(names.entries.map(\.description), ["Voice calls for the app", String(repeating: "語", count: 85)],
             "one line of at most 256 bytes with no control or format character")
         XCTAssertEqual(ConnectionDescription.listed(String(repeating: "a", count: 200)).count, 200,
@@ -187,7 +178,7 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(connection.shown.map(\.name), ["Playground", "Billing"])
         XCTAssertEqual(connection.items[0], Item(id: "a1", name: "Astation dev", description: "Test calls for Astation"))
         XCTAssertEqual(connection.items[1], playground)
-        XCTAssertEqual(ConnectionNames([connection], projects: projects, hosts: hosts).defaults,
+        XCTAssertEqual(ConnectionNames([connection]).defaults,
             [.init(service: "Agora", ref: "Agora:Playground", projectID: "p2")])
     }
 
@@ -207,7 +198,7 @@ final class AccountConnectionsTests: XCTestCase {
         connection.makeDefault("a1", in: "p1")
         connection.makeDefault("a1", in: "p1")
         XCTAssertEqual(connection.items.map(\.defaultIn), [["p2", "p1"], [], [], []])
-        XCTAssertEqual(ConnectionNames([connection], projects: projects, hosts: hosts).defaults, [
+        XCTAssertEqual(ConnectionNames([connection]).defaults, [
             .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p2"),
             .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p1"),
             .init(service: "Agora", ref: "Agora:Production", projectID: nil),
@@ -237,7 +228,7 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(ConnectionPage.pills(item, projects: projects, hosts: hosts),
             ["Default in \(truckGenie.name), on \(name)", "Default on \(name)"])
         XCTAssertEqual(shown.items.filter { !$0.hostDefaults.isEmpty }.map(\.name), ["Production"])
-        XCTAssertEqual(ConnectionNames([shown], projects: projects, hosts: hosts), ConnectionNames([connection], projects: projects, hosts: hosts),
+        XCTAssertEqual(ConnectionNames([shown]), ConnectionNames([connection]),
             "a host's own default isn't in the list of names")
     }
 
@@ -361,7 +352,12 @@ final class AccountConnectionsTests: XCTestCase {
         let access = ConnectionAccess(item, of: agora(), projects: projects, hosts: hosts)
         XCTAssertEqual(access.ticked(item), [.project("p1"), .repo(atem)])
         XCTAssertEqual(access.groups[3].rows.map(\.title), ["agora-build/astation", "agora-build/atem"],
-            "a repo no project holds any more isn't offered, so saving can't keep it")
+            "a repo no project holds any more isn't offered")
+        XCTAssertEqual(access.places([.repo(atem)]),
+            [.repo(atem), .project("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool")],
+            "what the sheet couldn't show stays as it was")
+        XCTAssertEqual(access.note([]), "", "it can still be used where the sheet doesn't show")
+        XCTAssertEqual(access.places([.global]), [.global])
         XCTAssertEqual(ConnectionPage.repos(projects: projects), [astation, atem])
     }
 
@@ -383,9 +379,9 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(access.places([.global, .project("p1"), .host("Truck-1a2b")]), [.global], "every host covers the rest")
         XCTAssertEqual(access.places([]), [])
 
-        XCTAssertEqual(ConnectionAccess.note([]), "No agent will be able to use it.")
-        XCTAssertEqual(ConnectionAccess.note([.global, .project("p1")]), "Every host already covers the rest.")
-        XCTAssertEqual(ConnectionAccess.note([.project("p1")]), "")
+        XCTAssertEqual(access.note([]), "No agent will be able to use it.")
+        XCTAssertEqual(access.note([.global, .project("p1")]), "Every host already covers the rest.")
+        XCTAssertEqual(access.note([.project("p1")]), "")
     }
 
     // MARK: - Make Default and Edit Description

@@ -290,13 +290,55 @@ final class RemoteHostItemsTests: XCTestCase {
     func testATaskTheHostDoesntTakeFailsWithTheReason() {
         let f = ItemsFixture()
         var sent: [Result<ActivityEntry, RemoteHostReadError>] = []
-        enqueue(f) { sent.append($0) }
+        enqueue(f, "Not taken") { sent.append($0) }
         XCTAssertTrue(f.items.receive(refusal("busy", re: f.nextID)))
-        enqueue(f) { sent.append($0) }
+        enqueue(f, "Not taken") { sent.append($0) }
         f.time += 15_000; f.items.tick()
         f.failSend = true
-        enqueue(f) { sent.append($0) }
+        enqueue(f, "Not taken") { sent.append($0) }
         XCTAssertEqual(sent, [.failure(.refused("busy")), .failure(.timedOut), .failure(.unavailable)])
+    }
+
+    /// The host may have a task whose answer was lost, and runs a task ID once: the same words to the same session are
+    /// that very request again, on a later channel too, until the host answers or the task expires.
+    @MainActor
+    func testATaskWhoseAnswerWasLostGoesAgainAsItWas() throws {
+        var f = ItemsFixture(), sent: [Result<ActivityEntry, RemoteHostReadError>] = [], number = 0
+        /// The wire of one more send, each new ID unlike the others.
+        func send(_ prompt: String = "Run the migration") throws -> String {
+            number += 1
+            f.nextID = String(format: "11111111-1111-4111-8111-%012d", number)
+            enqueue(f, prompt) { sent.append($0) }
+            guard case .message(let wire)? = f.sent.last else { return "" }
+            return wire
+        }
+        func id(_ wire: String) throws -> String {
+            try XCTUnwrap(((JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["data"] as? [String: Any])?["id"] as? String)
+        }
+        let first = try send()
+        f.time += 15_000; f.items.tick()
+        XCTAssertEqual(sent, [.failure(.timedOut)])
+        XCTAssertNotEqual(try send("Run the tests"), first, "other words are another task")
+
+        let time = f.time
+        f = ItemsFixture()
+        f.time = time + 60_000
+        XCTAssertEqual(try send(), first)
+        f.items.disconnected()
+        XCTAssertEqual(try send(), first)
+        XCTAssertTrue(f.items.receive(try answer(["re": id(first), "result": ["work": ["state": "running"]]]).event))
+        let task = try XCTUnwrap(sent.last).get()
+        XCTAssertTrue(first.contains(task.id))
+
+        // The host answered, so the same words are a new task, and so they are once an unanswered one expired.
+        let second = try send()
+        XCTAssertNotEqual(second, first)
+        f.items.disconnected()
+        f.time += 3_600_000
+        let third = try send()
+        XCTAssertNotEqual(third, second)
+        XCTAssertTrue(f.items.receive(refusal("busy", re: try id(third))))
+        XCTAssertNotEqual(try send(), third, "refused, it is over")
     }
 
     @MainActor

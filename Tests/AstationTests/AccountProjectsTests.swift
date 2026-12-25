@@ -389,7 +389,7 @@ final class AccountProjectsTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AccountProjectsError, .credentialsNotUpdated)
             XCTAssertEqual(error.localizedDescription,
-                "The project is saved, but its hosts’ access to credentials wasn’t fully updated.")
+                "The project is saved, but its hosts’ access to credentials wasn’t fully updated. Open Credentials to finish.")
         }
         XCTAssertEqual(list.log.project(projectId: builders.id)?.hosts, ["truck"])
         XCTAssertEqual(projects.projects.first?.hosts, ["truck"], "the page shows the project as it was saved")

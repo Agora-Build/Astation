@@ -42,7 +42,7 @@ public enum RemoteCredentialHostCheck {
 
     private struct Refusal: Error { let reason: String }
 
-    private static func body(_ entry: String) throws -> [String: Any] {
+    static func body(_ entry: String) throws -> [String: Any] {
         guard let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8))
             as? [String: Any] else { throw Refusal(reason: "an unreadable device-list entry") }
         return body

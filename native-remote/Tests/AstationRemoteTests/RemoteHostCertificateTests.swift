@@ -61,6 +61,49 @@ private final class Refusals: @unchecked Sendable {
 }
 
 final class RemoteHostCertificateTests: XCTestCase {
+    /// The owner confirmed a pairing on this phone whose entry never arrived. The next change sends it first and asks
+    /// only for itself; one the list went past is dropped.
+    @MainActor
+    func testAPairingThatNeverArrivedHoldsUpNoOtherChange() async throws {
+        for passed in [false, true] {
+            let f = try RotatingPhoneFixture()
+            defer { f.close() }
+            for host in passed ? ["host-b", "host-c"] : ["host-b"] {
+                try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
+                    "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
+            }
+            f.station.entries = f.list.log.entries()
+            let phone = f.phone(), pairing = try PhoneHostPairing(identity: f.identity, list: f.list)
+            _ = try await phone.activateManager(current: { true }) { _ in true }
+            let authority = try phone.authority(for: f.station.log())
+            // The ceremony ends here: the core lets a device hold one open entry at a time.
+            do {
+                let keys = try await authority.keys(for: pairing.commit, current: { true })
+                let review = try await authority.prepare(commit: pairing.commit, keys: keys, reveal: pairing.reveal, current: { true })
+                f.station.beforeAppend = { throw URLError(.networkConnectionLost) }
+                _ = try await authority.complete(review, confirmedAt: f.list.now.monoMs, current: { true })
+                XCTFail("the entry never arrived")
+            } catch {}
+            XCTAssertTrue(try authority.hasOutstanding(in: f.station.log()))
+            XCTAssertTrue(f.station.appended.isEmpty)
+            if passed {
+                try f.list.append(["action": "remove_host", "host_id": "host-c"])
+                f.station.entries = f.list.log.entries()
+            }
+
+            var asked = 0
+            let log = try f.station.log()
+            try await phone.removeHost(genesis: log.genesisHash(), head: log.head().hash, host: "host-b", generation: 1,
+                current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }), confirm: { asked += 1; return true })
+            XCTAssertEqual(asked, 1)
+            let after = try f.station.log()
+            XCTAssertEqual(after.host(hostId: "host-a") == nil, passed)
+            XCTAssertNil(after.host(hostId: "host-b"))
+            XCTAssertFalse(try authority.hasOutstanding(in: after))
+            try await f.settle()
+        }
+    }
+
     /// The certificate is the Mac's (`AtemVerificationController.reveal`) from the same values: the statement and
     /// signature the host is sent, with the ceremony's trust generation, channel key and nonces.
     @MainActor

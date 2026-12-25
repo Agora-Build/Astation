@@ -86,7 +86,7 @@ private final class PhoneManagerFixture {
             XCTAssertEqual(change.appended, 1)
             return .stored
         }, now: { [self] in clock }, read: { [self] in saved }, write: { [self] in saved = $0 },
-            readServiceReceipt: { nil }, writeServiceReceipt: { _ in }, archiveSupersededHostEntry: { _ in })
+            readServiceReceipt: { nil }, writeServiceReceipt: { _ in })
         try await publisher.publish(head: reviewed.head().hash, decision: change, verified: { [self] in log.snapshot() },
             check: {}, reusing: confirmation, confirm: { _ in await confirm() })
     }

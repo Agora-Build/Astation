@@ -37,16 +37,6 @@ extension CredScope {
         return .repo(key)
     }
 
-    /// `Global`, a repo's key, or a host's or project's id.
-    public var plainName: String {
-        switch kind {
-        case .global: return "Global"
-        case .host: return "host \(id ?? "")"
-        case .project: return "project \(id ?? "")"
-        case .repo: return id ?? ""
-        }
-    }
-
     var kindName: String {
         switch kind {
         case .global: return "global"
@@ -206,6 +196,8 @@ public actor RemoteCredentialCustodian {
     private let clock: @Sendable () -> HostClock
     private let handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])?
     private let keysChanged: (@Sendable () -> Void)?
+    private let certificates: @Sendable () async throws -> [String: RemoteCredentialCertificate]
+    private let hostName: @Sendable (String) async -> String
     /// The operations that use the keystore run one at a time: an actor's calls interleave at every await.
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -216,7 +208,8 @@ public actor RemoteCredentialCustodian {
     /// key sets other managers handed to this device, asked when a key of the Station's directory
     /// isn't here. `keysChanged` runs after this device's key set changed and was saved (a commit
     /// that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand
-    /// the set on; it runs inside an operation, so it only starts that work.
+    /// the set on; it runs inside an operation, so it only starts that work. `certificates` are those of
+    /// the hosts paired on this device, and `hostName` is what the owner knows a host by, else its id.
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
         listView: @escaping @Sendable (MembershipLog) async throws -> CredListView = {
@@ -225,7 +218,9 @@ public actor RemoteCredentialCustodian {
         signing: RemoteCredentialSigning, random: @escaping @Sendable (Int) throws -> Data = { try RemoteCredentialCustodian.secureRandom($0) },
         clock: @escaping @Sendable () -> HostClock = { RemoteSystemClock.now() },
         handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])? = nil,
-        keysChanged: (@Sendable () -> Void)? = nil) {
+        keysChanged: (@Sendable () -> Void)? = nil,
+        certificates: @escaping @Sendable () async throws -> [String: RemoteCredentialCertificate] = { [:] },
+        hostName: @escaping @Sendable (String) async -> String = { $0 }) {
         self.account = account
         self.genesis = genesis
         self.signer = signer
@@ -239,6 +234,8 @@ public actor RemoteCredentialCustodian {
         self.clock = clock
         self.handedKeys = handedKeys
         self.keysChanged = keysChanged
+        self.certificates = certificates
+        self.hostName = hostName
     }
 
     private func enter() async {
@@ -328,12 +325,15 @@ public actor RemoteCredentialCustodian {
     }
 
     /// The list of names: global's `atem.names` row, empty when it has none yet.
-    public func names() async throws -> CredNamesList {
+    public func names() async throws -> CredNamesList { try await namesRead().list }
+
+    /// The list of names with the directory's counter, 0 while there is none, for the save made from it.
+    public func namesRead() async throws -> (list: CredNamesList, counter: UInt64) {
         await enter()
         defer { leave() }
         let loaded = try await load()
         if let waiting = loaded.base.waiting { throw waiting }
-        return try await names(loaded)
+        return (try await names(loaded), loaded.base.directoryCounter ?? 0)
     }
 
     /// One credential's content, opened with this manager's scope key after the core checks its row.
@@ -371,6 +371,9 @@ public actor RemoteCredentialCustodian {
         return (keys, own)
     }
 
+    /// The keys as they are saved, without a turn: for a handoff that holds the lock other operations wait for.
+    public func savedKeys() -> RemoteCredentialKeySet? { try? readKeystore().keySet() }
+
     /// Every fetch-log entry (a few pages at most).
     public func fetchLog() async throws -> [RemoteCredentialFetch] {
         var all: [RemoteCredentialFetch] = []
@@ -393,58 +396,60 @@ public actor RemoteCredentialCustodian {
 
     /// The changes as one commit, built by the core from the verified state. The core says which
     /// confirmation it asks: a routine one is signed with no prompt, a fresh one asks the owner.
-    /// A conflict whose directory moved re-reads, checks against the floor and builds again.
+    /// `counter` is the directory's when what the change is made from was read, 0 for none. When another
+    /// manager changed the credentials since, it throws `RemoteCredentialStoreError.stale`: nothing is
+    /// built again on what the owner hasn't seen.
     /// `routineOnly` is for a change made with nobody there to confirm it: a commit that asks the
     /// owner throws instead, with nothing signed or written.
-    public func apply(_ changes: [RemoteCredentialChange], routineOnly: Bool = false) async throws {
+    public func apply(_ changes: [RemoteCredentialChange], readAt counter: UInt64? = nil, routineOnly: Bool = false) async throws {
         await enter()
         defer { leave() }
-        try await write(changes, routineOnly: routineOnly)
+        let loaded = try await load()
+        if let counter, counter != loaded.base.directoryCounter ?? 0 { throw RemoteCredentialStoreError.stale }
+        guard try await write(changes, on: loaded, routineOnly: routineOnly) else { throw RemoteCredentialStoreError.stale }
     }
 
-    private func write(_ changes: [RemoteCredentialChange], routineOnly: Bool = false) async throws {
-        for attempt in 0..<Self.maxCommitAttempts {
-            let loaded = try await load()
-            let draft = try await build(changes, loaded: loaded, retry: attempt > 0)
-            let requests = draft.commit.signRequests()
-            let signatures: [Data]
-            var grants: [GrantDraft] = []
-            switch draft.commit.confirmation() {
-            case .routine:
-                // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
-                signatures = try await signing.signRoutine(requests)
-            case .fresh:
-                guard !routineOnly else {
-                    throw RemoteCredentialError.refused("This change needs the owner's confirmation. Nothing was changed.")
-                }
-                grants = draft.grants
-                signatures = try await signing.sign(requests + grants.map { $0.request.signRequest() }, summary: draft.summary)
+    /// Commits `changes` on `loaded`. False, with nothing changed, when another manager's commit came first.
+    /// `named` are earlier lists, which name the projects that the current one no longer has.
+    private func write(_ changes: [RemoteCredentialChange], on loaded: Loaded, named: [MembershipLog] = [],
+        routineOnly: Bool = false, retry: Bool = false) async throws -> Bool {
+        let draft = try await build(changes, loaded: loaded, named: named, retry: retry)
+        let requests = draft.commit.signRequests()
+        let signatures: [Data]
+        var grants: [GrantDraft] = []
+        switch draft.commit.confirmation() {
+        case .routine:
+            // Only a secret, ended sessions or a ticked connection: no key is made, so no grant.
+            signatures = try await signing.signRoutine(requests)
+        case .fresh:
+            guard !routineOnly else {
+                throw RemoteCredentialError.refused("This change needs the owner's confirmation. Nothing was changed.")
             }
-            guard signatures.count == requests.count + grants.count else { throw RemoteCredentialError.cancelled }
-            let signed = try Self.core { try draft.commit.finish(signatures: Array(signatures.prefix(requests.count))) }
-            let grantWires = try zip(grants, signatures.dropFirst(requests.count)).map { try $0.wire(signature: $1) }
-            let body = try draft.body(signed, grants: grantWires)
-            // Bytes the Station can never take are never kept to resend.
-            guard body.count <= RemoteCredentialWire.maxCommit else { throw RemoteCredentialStationError.tooLarge }
-            let pending = try draft.pending(body: body, grants: grants.map(\.issued))
-            var next = loaded.keystore
-            next.usedKids = draft.usedKids
-            next.pending = pending
-            try save(next)
-            switch try await send(pending, of: &next) {
-            case .landed:
-                return
-            case .refused(let error):
-                throw error
-            case .conflict(let state, let detail):
-                // Nothing moved, so building again would sign other bytes at the same counters: the caller's to decide.
-                guard state.directory?.hash != draft.base else {
-                    throw RemoteCredentialError.refused("The Station refused this change\(detail.isEmpty ? "" : " (\(detail))"). "
-                        + "Its credentials are as they were; nothing was saved.")
-                }
-            }
+            grants = draft.grants
+            signatures = try await signing.sign(requests + grants.map { $0.request.signRequest() }, summary: draft.summary)
         }
-        throw RemoteCredentialError.stationKeptChanging
+        guard signatures.count == requests.count + grants.count else { throw RemoteCredentialError.cancelled }
+        let signed = try Self.core { try draft.commit.finish(signatures: Array(signatures.prefix(requests.count))) }
+        let grantWires = try zip(grants, signatures.dropFirst(requests.count)).map { try $0.wire(signature: $1) }
+        let body = try draft.body(signed, grants: grantWires)
+        // Bytes the Station can never take are never kept to resend.
+        guard body.count <= RemoteCredentialWire.maxCommit else { throw RemoteCredentialStationError.tooLarge }
+        let pending = try draft.pending(body: body, grants: grants.map(\.issued))
+        var next = loaded.keystore
+        next.usedKids = draft.usedKids
+        next.pending = pending
+        try save(next)
+        switch try await send(pending, of: &next) {
+        case .landed: return true
+        case .refused(let error): throw error
+        case .conflict(let state, let detail):
+            // Nothing moved, so building again would sign other bytes at the same counters: the caller's to decide.
+            guard state.directory?.hash != draft.base else {
+                throw RemoteCredentialError.refused("The Station refused this change\(detail.isEmpty ? "" : " (\(detail))"). "
+                    + "Its credentials are as they were; nothing was saved.")
+            }
+            return false
+        }
     }
 
     private enum Sent {
@@ -526,7 +531,7 @@ public actor RemoteCredentialCustodian {
             }
         }
         guard !grants.isEmpty else { return 0 }
-        let summary = RemoteCredentialSummary(title: "Grant access to Atem credentials.", details: Self.grantDetails(grants))
+        let summary = RemoteCredentialSummary(title: "Grant access to Atem credentials.", details: await grantDetails(grants, in: [loaded.log]))
         let signatures = try await signing.sign(grants.map { $0.request.signRequest() }, summary: summary)
         guard signatures.count == grants.count else { throw RemoteCredentialError.cancelled }
         let wires = try zip(grants, signatures).map { try $0.wire(signature: $1) }
@@ -545,52 +550,142 @@ public actor RemoteCredentialCustodian {
     /// the owner throws with nothing changed, and no grant is sent.
     @discardableResult
     public func listChanged(before: CredListView, after: CredListView, routineOnly: Bool = false) async throws -> CredKeyChanges {
-        try await listChanged(routineOnly: routineOnly) { (before, after) }
+        await enter()
+        defer { leave() }
+        return try await changeKeys(routineOnly: routineOnly) { _, scopes in
+            (try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) }, [])
+        }
     }
 
     /// The same for the lists themselves, read through this client's `listView`.
     @discardableResult
     public func listChanged(before: MembershipLog, after: MembershipLog, routineOnly: Bool = false) async throws -> CredKeyChanges {
-        let listView = listView
-        return try await listChanged(routineOnly: routineOnly) { (try await listView(before), try await listView(after)) }
-    }
-
-    /// `views` is asked only once there are credentials to change.
-    private func listChanged(routineOnly: Bool,
-        views: @Sendable () async throws -> (before: CredListView, after: CredListView)) async throws -> CredKeyChanges {
         await enter()
         defer { leave() }
-        let loaded = try await load()
-        switch loaded.base {
-        case .mine: break
-        case .empty: return CredKeyChanges(indexKey: false, newKeys: [], deleted: [])
-        case .waiting(_, let other): throw RemoteCredentialError.waitingForKeys(signer: other)
-        case .foreign(_, let other): throw RemoteCredentialError.takeoverRequired(signer: other)
+        return try await changeKeys(routineOnly: routineOnly) { _, scopes in
+            (try await self.calls(before: before, after: after, scopes: scopes), [before])
         }
-        let (before, after) = try await views()
-        let calls = try Self.core {
-            try credChangeCallsFor(before: before, after: after, scopes: loaded.keystore.scopes.values.compactMap(\.scope))
+    }
+
+    /// The same for an entry signed on this device: the one after the first `place` entries of `after`. It starts
+    /// from an earlier one that the credentials didn't follow, if there is one, and what fails here is made up for
+    /// by the next, or by `finish`.
+    @discardableResult
+    public func listChanged(signedAt place: Int, in after: MembershipLog) async throws -> CredKeyChanges {
+        await enter()
+        defer { leave() }
+        var keystore = try readKeystore()
+        let behind = min(keystore.behind ?? place, place)
+        if keystore.behind != behind {
+            keystore.behind = behind
+            try save(keystore)
         }
-        var changes = calls.newKeys.map(RemoteCredentialChange.newKey) + calls.deleted.map(RemoteCredentialChange.deleteScope)
-        if !calls.deleted.isEmpty {
-            let list = try await names(loaded)
-            let without = Self.removing(calls.deleted, from: list)
-            if without != list { changes.append(.names(without)) }
+        return try await follow(from: behind, to: after)
+    }
+
+    /// Whether the credentials haven't followed an entry signed on this device.
+    public func unfinished() async throws -> Bool {
+        await enter()
+        defer { leave() }
+        return try readKeystore().behind != nil
+    }
+
+    /// Makes the credentials follow the entries signed on this device that they didn't, up to the list as it is now.
+    /// Nil when there are none.
+    @discardableResult
+    public func finish() async throws -> CredKeyChanges? {
+        await enter()
+        defer { leave() }
+        guard let behind = try readKeystore().behind else { return nil }
+        return try await follow(from: behind, to: nil)
+    }
+
+    /// `list`: nil for the one as it is now. Each entry signed on this device is asked about alone, since a host that
+    /// was removed and paired again is in both ends of the list. The device that signed another makes its change.
+    private func follow(from behind: Int, to list: MembershipLog?) async throws -> CredKeyChanges {
+        let calls = try await changeKeys(routineOnly: false) { log, scopes in
+            let entries = (list ?? log).entries()
+            var all = CredKeyChanges(indexKey: false, newKeys: [], deleted: []), lists: [MembershipLog] = []
+            let after = try MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
+                entries: Array(entries.prefix(behind)), now: self.clock())
+            for entry in entries.dropFirst(behind) {
+                let before = after.snapshot()
+                guard try after.extend(entries: [entry], now: self.clock()).appended == 1 else {
+                    throw RemoteCredentialError.refused("An entry of the device list couldn't be read again.")
+                }
+                guard try RemoteCredentialHostCheck.body(entry)["signer"] as? String == self.signer else { continue }
+                let one = try await self.calls(before: before, after: after, scopes: scopes)
+                all.indexKey = all.indexKey || one.indexKey
+                all.deleted += one.deleted.filter { !all.deleted.contains($0) }
+                all.newKeys += one.newKeys.filter { !all.newKeys.contains($0) }
+                lists.append(before)
+            }
+            all.newKeys.removeAll(where: all.deleted.contains)
+            return (all, lists)
         }
-        if !changes.isEmpty { try await write(changes, routineOnly: routineOnly) }
-        if !routineOnly { _ = try await sendGrants() }
+        var keystore = try readKeystore()
+        keystore.behind = nil
+        try save(keystore)
         return calls
     }
 
-    /// The list without the deleted scopes: an entry left with no scope goes, and so does a
-    /// default whose credential or project went.
+    /// What one entry calls for among `scopes`, by the core.
+    private func calls(before: MembershipLog, after: MembershipLog, scopes: [CredScope]) async throws -> CredKeyChanges {
+        let (before, after) = (try await listView(before), try await listView(after))
+        return try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) }
+    }
+
+    /// `ask` says what is called for among the scopes the directory holds, with lists that name the projects the
+    /// current one no longer has. It is asked only once there are credentials to change, and again when another
+    /// manager changed them first.
+    private func changeKeys(routineOnly: Bool, ask: (_ log: MembershipLog, _ scopes: [CredScope]) async throws
+        -> (calls: CredKeyChanges, named: [MembershipLog])) async throws -> CredKeyChanges {
+        for attempt in 0..<Self.maxCommitAttempts {
+            let loaded = try await load()
+            if !routineOnly { try await certify(loaded.log) }
+            switch loaded.base {
+            case .mine: break
+            case .empty: return CredKeyChanges(indexKey: false, newKeys: [], deleted: [])
+            case .waiting(_, let other): throw RemoteCredentialError.waitingForKeys(signer: other)
+            case .foreign(_, let other): throw RemoteCredentialError.takeoverRequired(signer: other)
+            }
+            let (calls, named) = try await ask(loaded.log, loaded.keystore.scopes.values.compactMap(\.scope))
+            var changes = calls.newKeys.map(RemoteCredentialChange.newKey) + calls.deleted.map(RemoteCredentialChange.deleteScope)
+            if !calls.deleted.isEmpty {
+                let list = try await names(loaded)
+                let without = Self.removing(calls.deleted, from: list)
+                if without != list { changes.append(.names(without)) }
+            }
+            if !changes.isEmpty {
+                guard try await write(changes, on: loaded, named: named, routineOnly: routineOnly, retry: attempt > 0) else { continue }
+            }
+            if !routineOnly { _ = try await sendGrants() }
+            return calls
+        }
+        throw RemoteCredentialError.stationKeptChanging
+    }
+
+    /// Gives the Station the certificate of each host paired on this device that it lacks: a key is sealed only to
+    /// a host whose certificate it has.
+    private func certify(_ log: MembershipLog) async throws {
+        let held = try await certificates()
+        guard !held.isEmpty else { return }
+        for (host, state) in try await hostStates(log) where state.devicePub == nil {
+            guard let certificate = held[host], RemoteCredentialHostCheck.check(log: log, hostID: host, certificate: certificate,
+                now: clock()).devicePub != nil else { continue }
+            try await station.putDevice(genesis: genesis, device: host, body: certificate.uploadBody())
+        }
+    }
+
+    /// The list without the deleted scopes: a named value left with no scope goes, and so does a default whose
+    /// credential or project went. A connection left with none stays listed.
     static func removing(_ deleted: [CredScope], from list: CredNamesList) -> CredNamesList {
         func key(_ reference: String) -> String { (try? credReference(reference: reference))?.key ?? reference }
         var entries: [CredListEntry] = []
         for var entry in list.entries {
             let had = entry.scopes.count
             entry.scopes.removeAll(where: deleted.contains)
-            if entry.scopes.count == had || !entry.scopes.isEmpty { entries.append(entry) }
+            if entry.scopes.count == had || !entry.scopes.isEmpty || isConnection(entry.reference) { entries.append(entry) }
         }
         let kept = Set(entries.map { key($0.reference) })
         let projects = Set(deleted.filter { $0.kind == .project }.compactMap(\.id))
@@ -894,7 +989,7 @@ public actor RemoteCredentialCustodian {
     /// The core's commit for `changes` on the verified state: the scopes it touches with the
     /// stored rows the core asks for, a new key for each scope added or given one, and the
     /// grants of the keys it makes to the hosts the device list gives them to.
-    private func build(_ changes: [RemoteCredentialChange], loaded: Loaded, retry: Bool) async throws -> Draft {
+    private func build(_ changes: [RemoteCredentialChange], loaded: Loaded, named: [MembershipLog], retry: Bool) async throws -> Draft {
         var used = Set(loaded.keystore.usedKids)
         var drawn: [String] = []
         func fresh() throws -> RemoteCredentialKey {
@@ -944,6 +1039,7 @@ public actor RemoteCredentialCustodian {
             }
             return scopeHmac
         }
+        let lists = [loaded.log] + named
         func held(_ scope: CredScope) throws -> String {
             let scopeHmac = try hmac(scope)
             guard mine?.manifests[scopeHmac] != nil, scopes[scopeHmac] != nil else { throw RemoteCredentialError.noScope }
@@ -956,20 +1052,20 @@ public actor RemoteCredentialCustodian {
                 // The committed row lets the core see that only a connection's secret changed.
                 if let name = try listed(scopeHmac, reference) { states[scopeHmac]?.insert(name) }
                 core.append(.put(scope: scope, reference: reference, content: content))
-                lines.append("Save \(reference) in \(scope.plainName).")
+                lines.append("Save \(reference) in \(await title(scope, in: lists)).")
                 needsList = true
             case .delete(let scope, let reference):
                 let scopeHmac = try held(scope)
                 if states[scopeHmac] == nil { states[scopeHmac] = [] }
                 core.append(.delete(scope: scope, reference: reference))
-                lines.append("Delete \(reference) from \(scope.plainName).")
+                lines.append("Delete \(reference) from \(await title(scope, in: lists)).")
                 needsList = true
             case .deleteScope(let scope):
                 let scopeHmac = try held(scope)
                 scopes.removeValue(forKey: scopeHmac)
                 states.removeValue(forKey: scopeHmac)
                 core.append(.deleteScope(scope: scope))
-                lines.append("Delete \(scope.plainName) and its credentials.")
+                lines.append("Delete \(await title(scope, in: lists)) and its credentials.")
                 needsList = true
             case .newKey(let scope):
                 let scopeHmac = try held(scope)
@@ -977,7 +1073,7 @@ public actor RemoteCredentialCustodian {
                 scopes[scopeHmac] = RemoteCredentialScopeRecord(scope, key: key)
                 states[scopeHmac] = Set(mine?.manifests[scopeHmac]?.manifest.entries.map(\.nameHmac) ?? [])
                 core.append(.newKey(scope: scope, key: key.cred))
-                lines.append("Give \(scope.plainName) a new key and seal its credentials again.")
+                lines.append("Give \(await title(scope, in: lists)) a new key and seal its credentials again.")
             case .names(let list):
                 _ = try target(.global)
                 core.append(.names(list: list))
@@ -988,7 +1084,7 @@ public actor RemoteCredentialCustodian {
                 guard let name = try listed(scopeHmac, reference) else { throw RemoteCredentialError.notFound }
                 states[scopeHmac, default: []].insert(name)
                 core.append(.removeSessions(scope: scope, reference: reference, sessions: sessions))
-                lines.append("End \(sessions.count) session(s) of \(reference) on \(scope.plainName).")
+                lines.append("End \(sessions.count) session(s) of \(reference) on \(await title(scope, in: lists)).")
             }
         }
         if needsList {
@@ -1029,7 +1125,7 @@ public actor RemoteCredentialCustodian {
                 }
             }
         }
-        var details = Array(lines.dropFirst()) + Self.grantDetails(grants)
+        var details = Array(lines.dropFirst()) + (await grantDetails(grants, in: lists))
         if retry { details.insert("The Station changed while saving; approve again.", at: 0) }
         return Draft(commit: commit, base: loaded.state.directory?.hash, index: index, scopes: scopes,
             usedKids: loaded.keystore.usedKids + drawn, grants: grants,
@@ -1048,12 +1144,31 @@ public actor RemoteCredentialCustodian {
             kid: grant.kid, dirCounter: grant.dirCounter), scope: grant.scope)
     }
 
-    static func grantDetails(_ grants: [GrantDraft]) -> [String] {
+    private func grantDetails(_ grants: [GrantDraft], in lists: [MembershipLog]) async -> [String] {
         var byHost: [String: [String]] = [:]
         for grant in grants {
-            byHost[grant.issued.device, default: []].append(grant.scope?.plainName ?? "the credential index")
+            var title = "the credential index"
+            if let scope = grant.scope { title = await self.title(scope, in: lists) }
+            byHost[grant.issued.device, default: []].append(title)
         }
-        return byHost.keys.sorted().map { "Grants \($0): \(byHost[$0]!.joined(separator: ", "))." }
+        var lines: [String] = []
+        for host in byHost.keys.sorted() {
+            lines.append("Grants \(await hostName(host)): \(byHost[host]!.joined(separator: ", ")).")
+        }
+        return lines
+    }
+
+    /// A scope as the owner knows it: `Global`, a repo's key, or a host or a project by name, else by its id.
+    private func title(_ scope: CredScope, in lists: [MembershipLog]) async -> String {
+        let id = scope.id ?? ""
+        switch scope.kind {
+        case .global: return "Global"
+        case .host: return "host \(await hostName(id))"
+        case .project:
+            let name = lists.lazy.compactMap { $0.projects().first { $0.id == id }?.name }.first
+            return "project \(name ?? id)"
+        case .repo: return id
+        }
     }
 
     // MARK: - The keystore

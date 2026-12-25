@@ -182,7 +182,6 @@ final class AstationRecoveryCoordinator {
         var publication: Data?
         var hostBody: String?
         var pendingPairingKey: PendingPairingKey?
-        var supersededHostPublications: [Data]?
         var serviceApproval: Data?
         var supersededServiceReviews: [Data]?
         var serviceRemoval: Data?
@@ -309,8 +308,10 @@ final class AstationRecoveryCoordinator {
     private var ownerAnswers: [String: UInt64] = [:]
     private var sweepingHostPins = false
     private var busy = false {
-        didSet { notifyMembershipCommit(); sweepHostPins() }
+        didSet { dropCancelledHost(); notifyMembershipCommit(); sweepHostPins() }
     }
+    /// The body of a pairing that was cancelled, until its draft can go.
+    private var cancelledHost: String?
     private var uncertain = false
 
     convenience init(accountID: String, managerID: String, identity: AtemE2EIdentity, relayURL: String,
@@ -416,6 +417,7 @@ final class AstationRecoveryCoordinator {
             let log = try RemoteMembershipCheckpoint.load(accountID: accountID, genesisHash: genesis,
                 entries: saved.entries, storedJSON: saved.membership, now: now())
             try commitLog(log)
+            if let draft = try hostDraft(), draft.entry?.expected != log.head() { try dropHostDraft() }
         } else if saved.membership != nil { throw RemoteRecoveryError.invalidCheckpoint }
         checkpointTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -737,31 +739,23 @@ final class AstationRecoveryCoordinator {
         try requireNoPendingRemoval()
         guard saved.serviceApproval == nil, saved.serviceRemoval == nil else { throw RemoteRecoveryError.busy }
         guard let genesis = keys.genesisHash else { throw AtemIdentityError.invalidState }
-        let log = try await refreshedLog(genesis: genesis)
-        try requireManager(log)
+        publication = nil
+        let latest = try await refreshedLog(genesis: genesis)
+        try requireManager(latest)
+        // This pairing's own signed entry goes again as it is; another one's goes first.
+        if let body = saved.hostBody, try hostDraft()?.entry?.expected == latest.head() {
+            let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            let host = object?["host"] as? [String: Any], key = host?["host_key"] as? [String: Any]
+            if host?["host_id"] as? String == commit.context.hostID,
+               (host?["host_trust_gen"] as? NSNumber)?.uint64Value == commit.hostTrustGeneration,
+               key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString(), reveal.machineMatches(host) {
+                return try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
+            }
+        }
+        try await settleHostDraft(current: { true })
+        let log = try custodyMembership()
         guard log.host(hostId: commit.context.hostID).map({ $0.hostTrustGen < commit.hostTrustGeneration }) ?? true else {
             throw AstationHostEnrollmentError.generationNotAdvanced
-        }
-        if let checkpoint = saved.publication {
-            publication = nil
-            publication = try RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
-                genesisHash: log.genesisHash(), now: now(), persist: { [unowned self] bytes in try self.persist { $0.publication = bytes } })
-            if let body = saved.hostBody, let outstanding = try publication?.outstanding(),
-               try !archiveInvalidHostDraft(body: body, outstanding: outstanding, checkpoint: checkpoint,
-                   log: log, hostID: commit.context.hostID) {
-                let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
-                let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-                let host = object?["host"] as? [String: Any]
-                let key = host?["host_key"] as? [String: Any]
-                guard host?["host_id"] as? String == commit.context.hostID,
-                      (host?["host_trust_gen"] as? NSNumber)?.uint64Value == commit.hostTrustGeneration,
-                      key?["pub"] as? String == reveal.hostChannelPublicKey.base64URLEncodedString(),
-                      reveal.machineMatches(host) else {
-                    throw RemoteRecoveryError.requiresReview
-                }
-                return request
-            }
-            publication = nil
         }
         let publisher = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in try self.persist { $0.publication = bytes } })
         publication = publisher
@@ -770,35 +764,6 @@ final class AstationRecoveryCoordinator {
             signer: managerID, signedAt: now().wallMs)
         try persist { $0.hostBody = body }
         return try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
-    }
-
-    private func archiveInvalidHostDraft(body: String, outstanding: AppendRequest, checkpoint: Data,
-        log: MembershipLog, hostID: String) throws -> Bool {
-        guard try signedObjectInfo(json: outstanding.entryJson).bodyJcs == body else { throw RemoteRecoveryError.requiresReview }
-        if try log.entries().contains(where: { try signedObjectInfo(json: $0).entryHash == outstanding.entryHash }) {
-            try persist { $0.publication = nil; $0.hostBody = nil }
-            publication = nil
-            return true
-        }
-        let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-        let host = object?["host"] as? [String: Any]
-        guard object?["action"] as? String == "add_host", object?["signer"] as? String == managerID,
-              host?["host_id"] as? String == hostID, let generation = host?["host_trust_gen"] as? NSNumber,
-              let currentHost = log.host(hostId: hostID), generation.uint64Value <= currentHost.hostTrustGen,
-              outstanding.expected == log.head(), try signedObjectInfo(json: outstanding.entryJson).bodyJcs == body else { return false }
-        let evaluation = try log.snapshot().extend(entries: [outstanding.entryJson], now: now())
-        guard evaluation.appended == 0, case .invalid(_, let code) = evaluation.stop,
-              code == "host_trust_gen_not_increasing" else { return false }
-        guard (saved.supersededHostPublications?.count ?? 0) < 16 else { throw RemoteRecoveryError.requiresReview }
-        // Only the anchored verifier can prove this signed draft invalid.
-        // Preserve its evidence before preparing a higher-generation replacement.
-        let evidence = try PropertyListEncoder().encode(["publication": checkpoint, "body": Data(body.utf8)])
-        try persist {
-            $0.supersededHostPublications = ($0.supersededHostPublications ?? []) + [evidence]
-            $0.publication = nil; $0.hostBody = nil
-        }
-        publication = nil
-        return true
     }
 
     func commitHost(request: SignRequest, confirmedAt: UInt64, current: () -> Bool) async throws -> [String] {
@@ -830,10 +795,65 @@ final class AstationRecoveryCoordinator {
         return entries
     }
 
-    func cancelUnsignedHost(request: SignRequest) throws {
-        guard !busy, saved.hostBody == request.bodyJson, try publication?.outstanding() == nil else { return }
+    /// The draft of a pairing that ended goes unless it was signed: now, or once the operation under way ends.
+    func cancelUnsignedHost(request: SignRequest) {
+        cancelledHost = request.bodyJson
+        dropCancelledHost()
+    }
+
+    private func dropCancelledHost() {
+        guard !busy, let body = cancelledHost else { return }
+        cancelledHost = nil
+        guard saved.hostBody == body else { return }
+        do { if let draft = try hostDraft(), draft.entry == nil { try dropHostDraft() } } catch {
+            Log.warn("[Recovery] The draft of a cancelled pairing couldn't be dropped: \(error.localizedDescription)")
+        }
+    }
+
+    /// A pairing that isn't finished, with its entry once that is signed and can still be sent.
+    private func hostDraft() throws -> (publication: RemoteMembershipPublication, entry: AppendRequest?)? {
+        guard saved.hostBody != nil, let checkpoint = saved.publication, let kit = try currentKit() else { return nil }
+        let draft = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
+            genesisHash: kit.genesisHash, now: now(), persist: { [unowned self] bytes in
+                try self.persist { $0.publication = bytes }
+            })
+        publication = draft
+        return (draft, draft.requiresRefresh ? nil : try draft.outstanding())
+    }
+
+    private func dropHostDraft() throws {
         try persist { $0.publication = nil; $0.hostBody = nil }
         publication = nil
+    }
+
+    /// A pairing that isn't finished holds up no other change. Its entry is sent first when the owner's confirmation
+    /// signed it and it is still the list's next one: the answer is the head it followed and the one it made. Else its
+    /// draft goes.
+    @discardableResult
+    private func settleHostDraft(current: () -> Bool) async throws -> (before: LogHead, after: LogHead)? {
+        guard let draft = try hostDraft() else { return nil }
+        guard current() else { throw RemoteChannelError.staleLink }
+        guard let entry = draft.entry, let kit = try currentKit() else { try dropHostDraft(); return nil }
+        let log = try await refreshedLog(genesis: kit.genesisHash)
+        guard current() else { throw RemoteChannelError.staleLink }
+        guard entry.expected == log.head(),
+              try log.snapshot().extend(entries: [entry.entryJson], now: now()).appended == 1 else {
+            try dropHostDraft()
+            return nil
+        }
+        var sent = false
+        switch try await http.append(genesisHash: kit.genesisHash, request: entry) {
+        case .stored:
+            guard case .committed = try draft.publication.relayStored(now: now()) else { throw RemoteRecoveryError.requiresReview }
+            sent = true
+        case .conflict(let page):
+            _ = try draft.publication.relayConflict(head: page.head, entries: page.entries, more: page.more, now: now())
+        }
+        let committed = try draft.publication.committedLog()
+        try commitLog(committed) { $0.publication = nil; $0.hostBody = nil }
+        publication = nil
+        guard current() else { throw RemoteChannelError.staleLink }
+        return sent ? (entry.expected, committed.head()) : nil
     }
 
     func prepareHostApproval(commit: RemotePairingCommit, reveal: RemotePairingReveal,
@@ -843,7 +863,7 @@ final class AstationRecoveryCoordinator {
             let review = try RemotePairingMembershipReview(addHost: host, commit: commit, keys: keys.remote(), reveal: reveal)
             return AtemPairingMembershipApproval(review: review, includesEncryptionKey: includeMessagingKey)
         } catch {
-            try cancelUnsignedHost(request: host)
+            cancelUnsignedHost(request: host)
             throw error
         }
     }
@@ -907,9 +927,11 @@ final class AstationRecoveryCoordinator {
         reach: ReachHosts, current: @escaping () -> Bool, confirm: () async -> UInt64?) async throws -> MembershipLog {
         try begin(); defer { busy = false }
         try requireNoPendingRemoval()
+        let pairing = try await settleHostDraft(current: current)
         guard current(), let kit = try currentKit(),
               saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.requiresReview }
-        var head = expected
+        // What the owner saw at `expected` holds: only the pairing's own entry came after it.
+        var head = pairing.map { $0.before == expected ? $0.after : expected } ?? expected
         func latest() async throws -> MembershipLog {
             let log = try await refreshedLog(genesis: kit.genesisHash)
             guard log.head() == head else { throw StaleRevision() }
@@ -1182,6 +1204,7 @@ final class AstationRecoveryCoordinator {
         confirm: () async throws -> Void) async throws -> ManagerOfferStatus {
         try begin(); defer { busy = false }
         guard saved.managerPromotion == nil else { throw RemoteRecoveryError.busy }
+        try await settleHostDraft(current: current)
         let (station, log) = try await managerAccessContext(current: current)
         let body = try RemoteManagerOffer.draft(station: station.controlStationOrigin, log: log, manager: managerID,
             target: target, name: name, now: now().wallMs)
@@ -1539,6 +1562,7 @@ final class AstationRecoveryCoordinator {
         current: () -> Bool) async throws -> RemoteDeviceEnrollmentInvitation {
         try begin(nativeDevice: true); defer { busy = false }
         try requireNoPendingRemoval()
+        try await settleHostDraft(current: current)
         guard current(), let kit = try currentKit(), saved.hostBody == nil,
               saved.serviceApproval == nil, saved.serviceRemoval == nil,
               saved.publication == nil || saved.deviceReview != nil else { throw RemoteRecoveryError.busy }
@@ -1586,6 +1610,7 @@ final class AstationRecoveryCoordinator {
     func prepareDeviceEnrollment(issuer: String, owner: String, request: RemoteDeviceEnrollmentRequest,
         current: () -> Bool) async throws -> RemoteNativeEnrollment {
         try begin(nativeDevice: true); defer { busy = false }
+        try await settleHostDraft(current: current)
         guard current(), saved.hostBody == nil, saved.serviceApproval == nil,
               saved.serviceRemoval == nil else { throw RemoteRecoveryError.busy }
         let session = try deviceSession(issuer: issuer, owner: owner)
@@ -1810,6 +1835,7 @@ final class AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         if approval.sdkPublicKeyJSON != nil, !sdkVerifierEnrollmentAvailable { throw AstationDelegatedControlError.notVerified }
         try requireNoPendingRemoval()
+        try await settleHostDraft(current: { true })
         guard saved.hostBody == nil, saved.serviceRemoval == nil,
               let kit = try currentKit(), kit.genesisHash == approval.genesisHash else {
             throw RemoteRecoveryError.busy
@@ -2013,6 +2039,7 @@ final class AstationRecoveryCoordinator {
         portal: PortalIntegrationHTTP, current: @escaping () -> Bool) async throws {
         try begin(); defer { busy = false }
         try requireNoPendingRemoval()
+        try await settleHostDraft(current: current)
         guard current(), portal.ownerAccount == ownerAccount,
               record.stationOrigin == relayURL, ["revoking", "revoked"].contains(record.state),
               let fingerprint = record.r9Svc, saved.hostBody == nil, saved.serviceApproval == nil,
@@ -2161,6 +2188,7 @@ final class AstationRecoveryCoordinator {
     @discardableResult
     func removeHost(_ hostID: String, generation: UInt64, current: () -> Bool) async throws -> Bool {
         try begin(); defer { busy = false }
+        try await settleHostDraft(current: current)
         guard current(), saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil,
               let kit = try currentKit() else { throw RemoteRecoveryError.requiresReview }
         if let change = try pendingDeviceChange() { throw change.pending }
@@ -2423,6 +2451,7 @@ final class AstationRecoveryCoordinator {
         confirm: () async throws -> Void) async throws {
         try begin(); defer { busy = false }
         if let host = try pendingHostRemoval() { throw HostRemovalError.pending(host.hostID) }
+        try await settleHostDraft(current: current)
         guard current(), saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil,
               saved.managerPromotion == nil, let kit = try currentKit() else {
             throw RemoteRecoveryError.busy

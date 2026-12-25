@@ -43,6 +43,8 @@ struct ScopedItemsView: View {
 
     /// nil until the list is read.
     @State private var items: [ScopedItem]?
+    /// The account's credentials missed a change to the hosts or projects.
+    @State private var unfinished = false
     @State private var filter: String?
     @State private var sheet: ScopePick?
     /// The credential that Change Value… is open for.
@@ -58,6 +60,7 @@ struct ScopedItemsView: View {
         let connected = kind == .credential && filter == nil
             ? ScopedList.connected(connections, in: project, projects: projects, hosts: hosts) : []
         VStack(alignment: .leading, spacing: 18) {
+            if unfinished { update }
             lead
             if let requests {
                 AgentRequestRows(requests: requests, page: .credentials, projects: projects, hosts: hosts,
@@ -93,6 +96,13 @@ struct ScopedItemsView: View {
         .alert("Couldn’t Save the Change", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(failure ?? "") }
+    }
+
+    private var update: some View {
+        HStack(spacing: 10) {
+            Text(ScopedList.unfinished).fixedSize(horizontal: false, vertical: true)
+            Button("Update") { working { try await store.finish() } }.disabled(busy)
+        }
     }
 
     private var lead: some View {
@@ -232,7 +242,9 @@ struct ScopedItemsView: View {
     /// A list that can't be read takes the one shown with it, so nothing is added or changed from stale items.
     private func read() async {
         do {
-            items = try await store.read(kind)
+            let read = try await store.read(kind)
+            unfinished = kind == .credential && project == nil ? try await store.unfinished() : false
+            items = read
             unread = nil
         } catch is CancellationError {} catch {
             items = nil
@@ -246,14 +258,21 @@ struct ScopedItemsView: View {
         let need = need
         sheet = nil
         changing = nil
+        working {
+            try await store.save(change, reason)
+            if let need, case .add(let item, _) = change {
+                await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
+            }
+        }
+    }
+
+    /// Runs `work` with the page busy, then reads the list again.
+    private func working(_ work: @escaping @MainActor () async throws -> Void) {
         busy = true
         Task { @MainActor in
             defer { busy = false }
             do {
-                try await store.save(change, reason)
-                if let need, case .add(let item, _) = change {
-                    await requests?.reply(need, AgentReply.added(item, projects: projects, hosts: hosts))
-                }
+                try await work()
                 await read()
             } catch is CancellationError {} catch is StaleRevision {
                 await read()
