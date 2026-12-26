@@ -18,9 +18,6 @@ class _Gateway extends ManagerGateway {
   String? setup;
   final calls = <String>[];
 
-  /// The trusted devices, in place of the one the base gateway lists.
-  List<TrustedDevice>? devices;
-
   @override
   WorkspaceSnapshot state() {
     final base = super.state();
@@ -41,7 +38,7 @@ class _Gateway extends ManagerGateway {
       managerRequestAvailable: !manager,
       managerSetup: setup,
       managesDeviceList: manager,
-      trustedDevices: manager ? devices ?? base.trustedDevices : const [],
+      trustedDevices: manager ? base.trustedDevices : const [],
       managerRequests: manager ? requests : const [],
       hosts: base.hosts,
       agents: base.agents,

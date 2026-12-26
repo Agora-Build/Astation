@@ -30,6 +30,15 @@ class MobileHostPresenceTest {
         assertEquals(listOf("connected", "connecting", "disconnected", "available", "offline"), MobileHostStatus.entries.map { it.wire })
     }
 
+    @Test fun whoAddedAHostIsItsNewestAddHosts() {
+        fun paired(host: String, by: String, machine: String?) = JSONObject().put("action", "add_host").put("signer", by)
+            .put("host", JSONObject().put("host_id", host).apply { machine?.let { put("machine", JSONObject().put("kind", it)) } })
+        val removed = JSONObject().put("action", "remove_host").put("signer", "dev-mac").put("host_id", "atem-truck")
+        assertEquals(mapOf("atem-truck" to MobileAddedHost("dev-phone", "secure_enclave"), "atem-genie" to MobileAddedHost("dev-mac", null)),
+            MobileAddedHost.read(listOf(paired("atem-truck", "dev-mac", "fingerprint"), paired("atem-genie", "dev-mac", null), removed,
+                paired("atem-truck", "dev-phone", "secure_enclave"))))
+    }
+
     @Test fun parseAcceptsOnlyTheExactSortedReply() {
         fun answer(connected: String, copies: String) =
             MobileHostPresence.parse(JSONObject("""{"connected":$connected,"copies":$copies}"""))

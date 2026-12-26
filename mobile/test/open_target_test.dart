@@ -38,6 +38,14 @@ class ManagerGateway extends PreviewGateway {
   final removed = <String>{};
   String accountId = 'preview-account';
   String deviceId = 'preview-device';
+
+  /// The other devices on it.
+  List<TrustedDevice> devices = [
+    TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
+      'view',
+      'control',
+    ]),
+  ];
   final actions = <String>[];
 
   @override
@@ -59,13 +67,7 @@ class ManagerGateway extends PreviewGateway {
       enrollmentAvailable: true,
       managerRequestAvailable: listLoaded && managerRequest,
       managesDeviceList: listLoaded && managesList,
-      trustedDevices: [
-        if (listLoaded)
-          TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
-            'view',
-            'control',
-          ]),
-      ],
+      trustedDevices: listLoaded ? devices : const [],
       hosts: [
         if (listLoaded)
           for (final host in base.hosts)

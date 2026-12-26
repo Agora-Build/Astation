@@ -713,6 +713,7 @@ class MobileCustodyTest {
         custody.secondCopies(setOf("host-a"))
         settle { station.lock != null && custody.notices.isNotEmpty() }
         assertEquals("Another machine says it is this host.", custody.notices.single().text)
+        assertEquals("its page says so too", true, custody.hostLock("host-a")["copied"])
         custody.secondCopies(setOf("host-a"))
         repeat(50) { yield() }
         assertEquals("once", Triple(1, true, true), held())
@@ -728,6 +729,8 @@ class MobileCustodyTest {
         settle { custody.requests.size == 1 }
         val page = custody.hostLock("host-a")
         assertEquals("locked", (page["state"] as Map<*, *>)["state"])
+        assertEquals("dev-phone", (page["state"] as Map<*, *>)["by"])
+        assertFalse("copied" in page)
         assertEquals(true, page["automatic"])
         assertEquals(mapOf("id" to first, "by" to "auto", "change" to "unchecked"), page["request"])
 

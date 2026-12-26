@@ -211,7 +211,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
+    data class Directory(val hosts: Map<String, Long>, val added: Map<String, MobileAddedHost>, val genesis: String,
+        val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val keyCurrent: String?, val keyListed: Int, val keyDue: Boolean,
         val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
@@ -454,7 +455,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val requestable = state.optBoolean("joined") && !manages && log.member(identity.deviceId)?.let {
             it.kind == "native" && it.authKey.alg == KeyAlg.P256
         } == true
-        Directory(hosts, log.genesisHash(), log.head().hash,
+        Directory(hosts, MobileAddedHost.read(log.entries().map { JSONObject(signedObjectInfo(it).bodyJcs) }),
+            log.genesisHash(), log.head().hash,
             canPair(state, log), if (manages) hosts.keys.filter { MobileHostPins.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             keyCurrentKid(log), keyListedKids(log).size, manages && MobileKeyRotation.due(log, now()),
             if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),

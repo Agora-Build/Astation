@@ -205,6 +205,7 @@ class HostSummary {
     this.attachment,
     this.hostName,
     this.pairedOn,
+    this.machineProof,
   });
   final String id;
   final String name;
@@ -227,6 +228,10 @@ class HostSummary {
   /// The device that paired the host, as "Paired on …" names it: a device's
   /// name, or "this phone".
   final String? pairedOn;
+
+  /// The kind of the machine proof it gave when it was paired, as the device
+  /// list has it. Null without one.
+  final String? machineProof;
 
   /// The host as a sentence names it: its own name, else the one it paired
   /// under.
@@ -279,6 +284,7 @@ class HostSummary {
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
     hostName: json['hostName'] as String?,
     pairedOn: json['pairedOn'] as String?,
+    machineProof: json['machineProof'] as String?,
   );
 }
 

@@ -83,6 +83,7 @@ class HostLockState {
     required this.state,
     required this.since,
     required this.cause,
+    this.by,
     this.sessions = const [],
   });
 
@@ -92,20 +93,26 @@ class HostLockState {
   final DateTime since;
   final HostLockCause cause;
 
+  /// The manager device whose lock or unlock caused it, by its ID.
+  final String? by;
+
   /// The sessions the host is unlocked for.
   final List<HostLockSession> sessions;
 
   /// `since` is in milliseconds.
   factory HostLockState.fromJson(Map<String, Object?> json) {
-    final state = json['state'], cause = json['cause'];
+    final state = json['state'], cause = json['cause'], by = json['by'];
     final sessions = json['sessions'] ?? const <Object?>[];
     final mode = HostLockMode.values.where((value) => value.name == state);
     final why = HostLockCause.values.where((value) => value.wire == cause);
-    if (mode.isEmpty || why.isEmpty || sessions is! List) throw _invalid;
+    if (mode.isEmpty || why.isEmpty || by is! String? || sessions is! List) {
+      throw _invalid;
+    }
     return HostLockState(
       state: mode.first,
       since: _time(json['since']),
       cause: why.first,
+      by: by,
       sessions: [
         for (final row in sessions) HostLockSession.fromJson(_map(row)),
       ],
@@ -219,7 +226,12 @@ class HostUnlockRequest {
 /// What the phone reads of a host's lock.
 @immutable
 class HostLock {
-  const HostLock({this.state, this.automatic = true, this.request});
+  const HostLock({
+    this.state,
+    this.automatic = true,
+    this.request,
+    this.copied = false,
+  });
 
   /// Null until the host has reported one to this phone.
   final HostLockState? state;
@@ -230,6 +242,9 @@ class HostLock {
   /// The unlock that waits for the owner.
   final HostUnlockRequest? request;
 
+  /// Another machine says it is this host, so Astation locked it by itself.
+  final bool copied;
+
   /// Null while nothing says. A host that asks to be unlocked is locked,
   /// whatever it last reported.
   bool? get isLocked {
@@ -239,7 +254,8 @@ class HostLock {
   }
 
   /// The same lock once its request has an answer.
-  HostLock get answered => HostLock(state: state, automatic: automatic);
+  HostLock get answered =>
+      HostLock(state: state, automatic: automatic, copied: copied);
 
   /// What doesn't apply is absent: `state` until the host reports one,
   /// `automatic` while the host has no lock statement, and `request` while
@@ -254,6 +270,7 @@ class HostLock {
       request: request == null
           ? null
           : HostUnlockRequest.fromJson(_map(request)),
+      copied: json['copied'] == true,
     );
   }
 }
@@ -324,6 +341,38 @@ abstract final class HostLockPage {
       _ => at[0].toUpperCase() + at.substring(1),
     };
   }
+
+  /// The host's sheet, of the latest change: when and why, and by whom.
+  /// [device] is the manager's name, when a manager's lock or unlock caused
+  /// it.
+  static String changed(
+    HostLockState state,
+    String Function(DateTime) when, {
+    String? device,
+    bool copied = false,
+  }) {
+    final at = when(state.since), from = device == null ? '' : ' from $device';
+    if (state.state == HostLockMode.session) return 'Last unlocked $at$from.';
+    if (state.state == HostLockMode.unlocked) return 'Unlocked $at$from.';
+    return switch (state.cause) {
+      HostLockCause.start => 'Locked $at, when it restarted.',
+      HostLockCause.manager when copied =>
+        'Locked by Astation $at, because another machine says it is this host.',
+      HostLockCause.manager => 'Locked by you $at$from.',
+      HostLockCause.command => 'Locked $at with atem cred lock.',
+      HostLockCause.sessionEnd =>
+        'Locked $at, when the agent it was unlocked for stopped.',
+      HostLockCause.removed || HostLockCause.grant => 'Locked $at.',
+    };
+  }
+
+  /// The machine proof the host gives, from its [kind] in the device list.
+  static String? machineProof(String? kind) => switch (kind) {
+    'secure_enclave' => 'Machine proof: Secure Enclave',
+    'tpm2' => 'Machine proof: TPM',
+    'fingerprint' => 'Machine proof: Fingerprint (weaker)',
+    _ => null,
+  };
 
   static String lockTitle(String host) => 'Lock $host?';
 

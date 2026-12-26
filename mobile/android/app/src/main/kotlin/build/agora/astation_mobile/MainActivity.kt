@@ -68,6 +68,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
+    private var addedHosts = emptyMap<String, MobileAddedHost>()
     private val hostNames by lazy { MobileHostNames(this) }
     private var deviceListGenesis: String? = null
     private var deviceListHead: String? = null
@@ -241,7 +242,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
-                    "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
+                    "profileReconnectRequired" to (workspace?.profileReconnectRequired == true),
+                    "pairedOn" to addedHosts[id]?.by?.let { if (it == localDeviceID) "this phone" else stationDevices[it]?.name },
+                    "machineProof" to addedHosts[id]?.machine)
             },
             "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
             "savedChats" to account?.subject?.takeIf { managerAccess == "enrolled" && foreground }?.let { owner ->
@@ -426,6 +429,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     managerAccess = "enrolled"
                     hostDirectory = directory.hosts
+                    addedHosts = directory.added
                     if (chatChange == recentChatsChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
                         recentChats = directory.recentChats
                     deviceListGenesis = directory.genesis

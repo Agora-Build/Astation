@@ -53,6 +53,17 @@ class HostLocks extends ChangeNotifier {
   /// The host as a sentence names it.
   String name(HostSummary host) => hostTitle(host, _hosts);
 
+  /// A manager device as a sentence names it. Null without a name.
+  String? deviceName(String? id) {
+    final state = controller.snapshot;
+    if (id == null || state == null) return null;
+    if (id == state.deviceId) return 'this phone';
+    for (final device in state.trustedDevices) {
+      if (device.device == id && device.name.isNotEmpty) return device.name;
+    }
+    return null;
+  }
+
   /// The paired hosts whose unlock waits for the owner.
   List<HostSummary> get asking => [
     for (final host in _hosts)
@@ -589,6 +600,20 @@ class _HostSheet extends StatelessWidget {
     builder: (context, _) {
       final lock = locks.of(host), locked = HostLockPage.locked(lock);
       final automatic = locks.automatic(host);
+      final now = locks.now(), dates = MaterialLocalizations.of(context);
+      final lines = {
+        if (host.pairedOn case final device?)
+          'host-paired': 'Paired on $device',
+        'host-machine': ?HostLockPage.machineProof(host.machineProof),
+        'host-locked': ?locked,
+        if (lock?.state case final state?)
+          'host-changed': HostLockPage.changed(
+            state,
+            (date) => lockTime(date, now, dates),
+            device: locks.deviceName(state.by),
+            copied: lock!.copied,
+          ),
+      };
       VoidCallback pick(_HostAction action) =>
           () => Navigator.pop(context, action);
       return SingleChildScrollView(
@@ -598,17 +623,9 @@ class _HostSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(locks.name(host), style: sheetTitleText),
-            if (host.pairedOn case final device?) ...[
+            for (final MapEntry(:key, value: line) in lines.entries) ...[
               const SizedBox(height: 8),
-              Text('Paired on $device', style: mutedText),
-            ],
-            if (locked != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                locked,
-                key: const ValueKey('host-locked'),
-                style: mutedText,
-              ),
+              Text(line, key: ValueKey(key), style: mutedText),
             ],
             const SizedBox(height: 14),
             if (locked == null)
