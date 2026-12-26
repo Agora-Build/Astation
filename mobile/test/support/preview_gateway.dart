@@ -1461,12 +1461,14 @@ class PreviewGateway implements AstationGateway {
           id: 'ws-aaaaaaaaaaaa',
           root: 'Dev',
           path: 'Agora.Build/Astation',
+          repo: 'agora-build/astation',
         ),
         LaunchWorkspace(
           host: scope.host,
           id: 'ws-bbbbbbbbbbbb',
           root: 'Dev',
           path: 'Agora.Build/Atem',
+          repo: 'agora-build/atem',
         ),
       ],
     );

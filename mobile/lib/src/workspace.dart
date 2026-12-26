@@ -25,6 +25,7 @@ import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
 import 'projects.dart';
+import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
 
@@ -1451,16 +1452,33 @@ Future<void> showLaunchAgent(
   var checking = false;
   // Without the projects the field stays away, and the host goes by the folder.
   final projects = !managesAccount(controller, reviewed)
-      ? Future.value(const <AccountProject>[])
+      ? Future<List<AccountProject>?>.value()
       : controller.gateway
             .accountProjects(reviewed.context, reviewed.account!.id)
-            .then(
+            .then<List<AccountProject>?>(
               (read) => [
                 for (final project in read.projects)
                   if (project.hosts.contains(host.id)) project,
               ],
-              onError: (_) => const <AccountProject>[],
+              onError: (_) => null,
             );
+  Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
+    try {
+      final own = await projects;
+      if (own == null) return null;
+      final read = await controller.gateway.scopedItems(
+        reviewed.context,
+        reviewed.account!.id,
+        ScopedKind.credential,
+      );
+      return (own, read.items);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Read for the first profile that offers Atem Credentials.
+  late final credentials = readCredentials();
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1844,13 +1862,30 @@ Future<void> showLaunchAgent(
                             }),
                     ),
                   if (profile != null)
-                    LaunchOptions(
-                      profile: profile,
-                      auth: auth,
-                      model: model,
-                      enabled: !submitted,
-                      onAuth: (value) => setState(() => authChoice = value),
-                      onModel: (value) => setState(() => modelChoice = value),
+                    FutureBuilder(
+                      future: modes.contains('credentials')
+                          ? credentials
+                          : null,
+                      builder: (_, read) => LaunchOptions(
+                        profile: profile,
+                        auth: auth,
+                        model: model,
+                        keyLine: switch ((choice, read.data)) {
+                          (final choice?, (final own, final items)) =>
+                            launchKeyLine(
+                              profile.provider,
+                              choice,
+                              host.shortName,
+                              project,
+                              own,
+                              items,
+                            ),
+                          _ => null,
+                        },
+                        enabled: !submitted,
+                        onAuth: (value) => setState(() => authChoice = value),
+                        onModel: (value) => setState(() => modelChoice = value),
+                      ),
                     ),
                   if (profile != null)
                     LaunchProject(

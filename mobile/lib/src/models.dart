@@ -1001,18 +1001,23 @@ class LaunchWorkspace {
     required String this.id,
     required this.root,
     required this.path,
+    this.repo,
   }) : browseScope = null;
   LaunchWorkspace._folder(
     WorkspaceBrowseScope scope,
     this.root,
-    this.path, [
+    this.path, {
     this.id,
-  ]) : host = scope.host,
+    this.repo,
+  }) : host = scope.host,
        browseScope = scope;
   final String host;
   final String? id;
   final String root;
   final String path;
+
+  /// The key of the repo it is in, or null.
+  final String? repo;
   final WorkspaceBrowseScope? browseScope;
   Map<String, String> get selection =>
       id == null ? {'root': root, 'path': path} : {'id': id!};
@@ -1075,6 +1080,7 @@ class WorkspaceCatalog {
           id: _string(row, 'id'),
           root: _string(row, 'root'),
           path: _string(row, 'path'),
+          repo: row['project'] as String?,
         ),
     ];
     final unavailable = rows.where((row) => row['state'] != 'ready');
@@ -1139,21 +1145,31 @@ class WorkspaceDirectory {
   final List<WorkspaceFolder> folders;
   final bool more;
 
-  LaunchWorkspace child(WorkspaceFolder folder) => LaunchWorkspace._folder(
-    workspace.browseScope!,
-    workspace.root,
-    workspace.path.isEmpty ? folder.name : '${workspace.path}/${folder.name}',
-    folder.workspaceId,
-  );
+  /// [repo] is the one this directory is in, which holds a folder that isn't a
+  /// checkout itself.
+  LaunchWorkspace child(WorkspaceFolder folder, {String? repo}) =>
+      LaunchWorkspace._folder(
+        workspace.browseScope!,
+        workspace.root,
+        workspace.path.isEmpty
+            ? folder.name
+            : '${workspace.path}/${folder.name}',
+        id: folder.workspaceId,
+        repo: folder.project ?? repo,
+      );
 
-  LaunchWorkspace? childNamed(String name, WorkspaceCatalog catalog) {
+  LaunchWorkspace? childNamed(
+    String name,
+    WorkspaceCatalog catalog, {
+    String? repo,
+  }) {
     if (!more ||
         catalog.scope != workspace.browseScope ||
         !WorkspaceFolder.validName(name)) {
       return null;
     }
     final listed = folders.where((folder) => folder.name == name).firstOrNull;
-    final childWorkspace = child(listed ?? WorkspaceFolder(name));
+    final childWorkspace = child(listed ?? WorkspaceFolder(name), repo: repo);
     if (utf8.encode(childWorkspace.path).length > 1024) return null;
     if (listed != null) return childWorkspace;
     return catalog.workspaces

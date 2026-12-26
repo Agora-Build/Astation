@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'account_connection.dart';
 import 'account_project.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'theme.dart';
 import 'reveal.dart';
+import 'scoped_item.dart';
 
 String providerName(String provider) {
   final name = provider.toLowerCase();
@@ -33,6 +35,58 @@ String authModeLine(String mode, String provider) => switch (mode) {
     "Your account's ${keyName(provider)} key from Atem Credentials, never given to the agent",
   _ => '${providerName(provider)} as already set up on the host',
 };
+
+/// Where a launch with Atem Credentials gets its key: "Uses ANTHROPIC_API_KEY
+/// from truck-genie." The first scope that has one, in the host's own order:
+/// the workspace's repo, the project, the host, then Global. [projects] are
+/// those the host is in, and [project] is the one picked, if any.
+String launchKeyLine(
+  String provider,
+  LaunchWorkspace workspace,
+  String hostName,
+  String? project,
+  List<AccountProject> projects,
+  List<ScopedItem> credentials,
+) {
+  final repo = workspace.repo;
+  final holding = projects.where((row) => row.repos.contains(repo));
+  final own = project ?? holding.singleOrNull?.id;
+  final scopes = [
+    if (repo != null && holding.isNotEmpty) ConnectionPlace.repo(repo),
+    if (own != null) ConnectionPlace.project(own),
+    ConnectionPlace.host(workspace.host),
+    ConnectionPlace.global,
+  ];
+  final names = keyName(provider) == 'OpenAI'
+      ? const {'OPENAI_API_KEY', 'OPENAI_BASE_URL'}
+      : const {
+          'ANTHROPIC_API_KEY',
+          'ANTHROPIC_AUTH_TOKEN',
+          'ANTHROPIC_BASE_URL',
+        };
+  for (final scope in scopes) {
+    final found = [
+      for (final item in credentials)
+        if (item.scope == scope && names.contains(item.name.toUpperCase()))
+          item.name,
+    ];
+    if (found.isEmpty) continue;
+    final keys = found.where((name) => !name.toUpperCase().endsWith('_URL'));
+    // The host refuses a scope with only an address, or with two keys.
+    if (keys.length != 1) break;
+    final from = scope == ConnectionPlace.global
+        ? 'Global'
+        : ConnectionRules.placeName(scope, projects, {
+            workspace.host: hostName,
+          });
+    return 'Uses ${keys.single} from $from. The agent never sees the key.';
+  }
+  return launchRefusalMessage(
+    'no_key',
+    mode: 'credentials',
+    provider: provider,
+  );
+}
 
 const _modelFamilies = {'opus', 'sonnet', 'haiku', 'fable'};
 
@@ -123,7 +177,7 @@ class LaunchProject extends StatelessWidget {
     required this.enabled,
     required this.onSelected,
   });
-  final Future<List<AccountProject>> projects;
+  final Future<List<AccountProject>?> projects;
   final String? selected;
   final bool enabled;
   final ValueChanged<String?> onSelected;
@@ -175,6 +229,7 @@ class LaunchOptions extends StatelessWidget {
     required this.profile,
     required this.auth,
     required this.model,
+    this.keyLine,
     required this.enabled,
     required this.onAuth,
     required this.onModel,
@@ -182,9 +237,16 @@ class LaunchOptions extends StatelessWidget {
   final LaunchProfile profile;
   final String? auth;
   final String? model;
+
+  /// Where Atem Credentials' key comes from, once that is known.
+  final String? keyLine;
   final bool enabled;
   final ValueChanged<String> onAuth;
   final ValueChanged<String?> onModel;
+
+  String _line(String mode) =>
+      (mode == 'credentials' ? keyLine : null) ??
+      authModeLine(mode, profile.provider);
 
   @override
   Widget build(BuildContext context) {
@@ -203,7 +265,7 @@ class LaunchOptions extends StatelessWidget {
                   key: ValueKey('launch-auth-$mode'),
                   contentPadding: EdgeInsets.zero,
                   title: Text(authModeLabel(mode, profile.provider)),
-                  subtitle: Text(authModeLine(mode, profile.provider)),
+                  subtitle: Text(_line(mode)),
                   trailing: Icon(
                     mode == (auth ?? modes.first)
                         ? Icons.radio_button_checked
@@ -217,10 +279,7 @@ class LaunchOptions extends StatelessWidget {
         ] else if (modes.length == 1)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              authModeLine(modes.single, profile.provider),
-              style: _quiet,
-            ),
+            child: Text(_line(modes.single), style: _quiet),
           ),
         if (models.length > 1) ...[
           const SectionLabel('Model'),
