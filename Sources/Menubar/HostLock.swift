@@ -256,6 +256,25 @@ enum HostLockPage {
         }
     }
 
+    /// The host page's line for the latest change, as the host reports it. `device` names a manager device. A report
+    /// says who unlocked the host, and not whether Astation did it by itself. Hidden when the badge is.
+    static func change(_ lock: HostLock?, host: ProjectHost, times: HostLockTimes = HostLockTimes(),
+        device: (String) -> String) -> String? {
+        guard badge(lock, host: host) != nil, let state = lock?.state else { return nil }
+        let when = times.when(state.since), on = state.by.map { ", on \(device($0))" } ?? ""
+        switch (state.state, state.cause) {
+        case (.unlocked, _): return "Unlocked \(when)\(on)"
+        case (.session, _): return "Unlocked for \(ProjectPage.names(state.sessions.map(\.name))) \(when)\(on)"
+        case (_, .start): return "Locked \(when), when it restarted"
+        case (_, .command): return "Locked \(when) with atem cred lock"
+        case (_, .manager) where lock?.copied == true:
+            return "Locked \(when) by Astation, because another machine says it is this host"
+        case (_, .manager): return "Locked \(when) by you\(on)"
+        case (_, .sessionEnd): return "Locked \(when), when the agent it was unlocked for stopped"
+        case (_, .removed), (_, .grant): return "Locked \(when)"
+        }
+    }
+
     static func lockTitle(_ host: ProjectHost) -> String { "Lock \(host.name)?" }
 
     static func lockNote(_ host: ProjectHost) -> String {

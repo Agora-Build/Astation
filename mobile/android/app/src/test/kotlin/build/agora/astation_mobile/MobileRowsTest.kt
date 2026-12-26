@@ -551,6 +551,7 @@ class MobileRowsTest {
         assertEquals(listOf(repoPlace(atem), repoPlace(astation)), facts().map { it.scope })
         assertEquals("a directory isn't listed; only Global holds one", listOf("Notes" to repoPlace(astation), "atem.repos" to projectPlace),
             listed().map { it.name to it.scope })
+        assertEquals("the ones a project's sheets offer", listOf(astation, atem), runBlocking { store().repoKeys() })
     }
 
     @Test fun aReposFirstRowPutsItsNameInTheDirectory() {

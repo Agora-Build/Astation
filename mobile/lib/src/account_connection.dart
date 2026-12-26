@@ -185,6 +185,7 @@ class AccountConnection {
     this.does = '',
     this.only = const {},
     required this.items,
+    this.needsSignIn = false,
   });
 
   final String id;
@@ -202,6 +203,10 @@ class AccountConnection {
   /// among them, so it stays hidden. A new connection starts with none.
   final Set<String> only;
   final List<ConnectionItem> items;
+
+  /// The sign-in ended: [items] are what is saved, and nothing of it changes
+  /// until you sign in again.
+  final bool needsSignIn;
 
   /// The items Atem can refer to. References that differ only in ASCII case
   /// are one to Atem, so the first keeps it.
@@ -252,6 +257,7 @@ class AccountConnection {
         does: does,
         only: only,
         items: items,
+        needsSignIn: needsSignIn,
       );
 
   /// Choose what Atem sees: an item that becomes hidden loses its access and
@@ -350,6 +356,7 @@ class AccountConnection {
         for (final item in items.cast<Map>())
           ConnectionItem.fromJson(Map<String, Object?>.from(item)),
       ],
+      needsSignIn: json['needsSignIn'] == true,
     );
   }
 
@@ -370,7 +377,8 @@ class AccountConnection {
       other.service == service &&
       other.does == does &&
       setEquals(other.only, only) &&
-      listEquals(other.items, items);
+      listEquals(other.items, items) &&
+      other.needsSignIn == needsSignIn;
 
   @override
   int get hashCode => Object.hash(
@@ -380,6 +388,7 @@ class AccountConnection {
     does,
     Object.hashAllUnordered(only),
     Object.hashAll(items),
+    needsSignIn,
   );
 
   @override
@@ -450,6 +459,11 @@ abstract final class ConnectionRules {
   static const footer =
       'Not a service you can sign in to? Add its key in Credentials.';
   static const empty = 'No connections yet.';
+  static const needsSignIn = 'Needs sign-in';
+
+  /// Under a connection whose sign-in ended.
+  static String signedOut(String source) =>
+      'Your $source sign-in ended. Agents can still use what’s saved, but it isn’t updated and can’t change until you sign in again.';
   static const noDescription = 'None. Agents see only the name.';
   static const noAccess = 'No access yet. Agents see it and can ask.';
   static const noAccessYet = 'No access yet';
@@ -538,6 +552,26 @@ abstract final class ConnectionRules {
       default:
         return 'All agents on your account';
     }
+  }
+
+  /// What [host] can use of the [connections]: "Agora: Astation dev".
+  static List<String> ofHost(
+    String host,
+    List<AccountConnection> connections,
+    List<AccountProject> projects,
+  ) {
+    final own = projects.where((project) => project.hosts.contains(host));
+    bool reaches(ConnectionPlace place) => switch (place.scope) {
+      'repo' => own.any((project) => project.repos.contains(place.id)),
+      'project' => own.any((project) => project.id == place.id),
+      'host' => place.id == host,
+      _ => true,
+    };
+    return [
+      for (final connection in connections)
+        for (final item in connection.shown)
+          if (item.places.any(reaches)) connection.fullName(item),
+    ];
   }
 
   /// A row's pills: "Default", or "Default in truck-genie" for each project.

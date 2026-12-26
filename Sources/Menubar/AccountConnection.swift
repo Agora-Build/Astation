@@ -71,6 +71,8 @@ struct AccountConnection: Equatable, Identifiable {
     let service: String
     /// The account signed in there, when it gives a name.
     var account: String?
+    /// The sign-in ended. The items are what was saved, each by its reference, and nothing about them can change.
+    var needsSignIn = false
     /// The items ticked for Atem to see. One the connection gains later isn't among them, so it stays hidden. A new
     /// connection starts with none.
     var only: Set<String> = []
@@ -109,8 +111,10 @@ struct AccountConnection: Equatable, Identifiable {
     /// "Agora: Astation dev"
     func fullName(_ item: Item) -> String { "\(service): \(item.name)" }
 
-    /// "Signed in to Agora Console · Example Inc"
-    var signedIn: String { "Signed in to \(source)" + (account.map { " · \($0)" } ?? "") }
+    /// "Signed in to Agora Console · Example Inc", or "Agora Console · Needs sign-in"
+    var signedIn: String {
+        needsSignIn ? "\(source) · Needs sign-in" : "Signed in to \(source)" + (account.map { " · \($0)" } ?? "")
+    }
 
     /// "Hidden from Atem: Billing, Sandbox", when something is.
     var hiddenLine: String? {
@@ -159,13 +163,23 @@ struct AccountConnection: Equatable, Identifiable {
     /// Agora Console's connection: every Agora project is an item, carrying what was saved for it. A project that
     /// is new since then starts unticked, with no description, access or default.
     static func agora(projects: [AgoraProject], account: String?, saved: AccountConnection?) -> AccountConnection {
-        AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: account,
+        // What was kept without the sign-in has no project's id.
+        let saved = saved?.needsSignIn == true ? nil : saved
+        return AccountConnection(id: "agora", source: "Agora Console", service: "Agora", account: account,
             only: saved?.only ?? [],
             items: projects.map { project in
                 let old = saved?.items.first { $0.id == project.id }
                 return Item(id: project.id, name: project.name, description: old?.description ?? "", places: old?.places ?? [],
                     isDefault: old?.isDefault ?? false, defaultIn: old?.defaultIn ?? [])
             }, revision: saved?.revision)
+    }
+
+    /// The same connection once its sign-in ended. nil when nothing was saved for it.
+    var signedOut: AccountConnection? {
+        guard !shown.isEmpty else { return nil }
+        var connection = self
+        connection.needsSignIn = true
+        return connection
     }
 }
 
@@ -220,6 +234,7 @@ enum ConnectionPage {
     static let lead = "Services you sign in to on Agora.Build. Each one brings its own keys and keeps them up to date. "
         + "Atem sees only what you tick, and never a key."
     static let empty = "No connections yet."
+    static let signInEnded = "Hosts keep using what you saved. Updates and changes wait until you sign in again."
     static let noDescription = "No description. Agents see only the name."
     static let noAccess = "No access yet. Agents see it and can ask."
     static let noHosts = "No hosts yet"

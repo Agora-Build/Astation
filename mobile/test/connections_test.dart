@@ -73,6 +73,7 @@ const _every = {'a1', 'a2', 'a3', 'a4'};
 AccountConnection _agora({
   Set<String> only = const {'a1', 'a2', 'a3'},
   List<ConnectionItem> items = const [_dev, _playground, _production, _billing],
+  bool needsSignIn = false,
 }) => AccountConnection(
   id: 'agora',
   source: 'Agora Console',
@@ -80,6 +81,7 @@ AccountConnection _agora({
   does: 'Get RTC and RTM tokens',
   only: only,
   items: items,
+  needsSignIn: needsSignIn,
 );
 
 /// The page as Account would show it, on a manager phone with Genie, Studio
@@ -462,6 +464,10 @@ void main() {
         expect(AccountConnection.fromJson(connection.toJson()), connection);
       }
       final json = _agora().toJson();
+      expect(
+        AccountConnection.fromJson({...json, 'needsSignIn': true}),
+        _agora(needsSignIn: true),
+      );
       // What Atem sees is the ticked items by ID, and nothing else.
       expect({...json}..remove('items'), {
         'id': 'agora',
@@ -541,6 +547,43 @@ void main() {
         ConnectionRules.defaultLine(_production, _projects),
         'Agents have to ask for it by name',
       );
+    });
+
+    test('a host can use what its projects, their repos, it and every host '
+        'have', () {
+      ConnectionItem at(String id, List<ConnectionPlace> places) =>
+          ConnectionItem(id: id, name: id, ref: 'Agora:$id', places: places);
+      final items = [
+        at('project', [const ConnectionPlace.project('p1')]),
+        at('repo', [const ConnectionPlace.repo(_astation)]),
+        at('host', [const ConnectionPlace.host(_genie)]),
+        at('every', [ConnectionPlace.global]),
+        at('none', const []),
+        at('elsewhere', [
+          const ConnectionPlace.project('p2'),
+          const ConnectionPlace.repo(_atem),
+          const ConnectionPlace.host(_studio),
+        ]),
+        at('hidden', [ConnectionPlace.global]),
+      ];
+      final connections = [
+        _agora(
+          items: items,
+          only: {
+            for (final item in items)
+              if (item.id != 'hidden') item.id,
+          },
+        ),
+      ];
+      expect(ConnectionRules.ofHost(_genie, connections, _projects), [
+        'Agora: project',
+        'Agora: repo',
+        'Agora: host',
+        'Agora: every',
+      ]);
+      expect(ConnectionRules.ofHost('new', connections, _projects), [
+        'Agora: every',
+      ]);
     });
 
     test('a row says which hosts set it as their own default', () {
@@ -975,6 +1018,50 @@ void main() {
     await _tap(tester, _key('add-connection'));
     expect(none.lastExternal, Uri.parse('https://dev.agora.build/account/'));
     await none.dispose();
+  });
+
+  testWidgets('a connection whose sign-in ended shows what is saved, and '
+      'nothing changes until you sign in again', (tester) async {
+    const items = [_dev, _playground];
+    final gateway = _gateway(
+      connections: [
+        _agora(only: {'a1', 'a2'}, items: items, needsSignIn: true),
+      ],
+    );
+    await _open(tester, gateway);
+    expect(find.text('Needs sign-in'), findsOneWidget);
+    expect(
+      find.text(ConnectionRules.signedOut('Agora Console')),
+      findsOneWidget,
+    );
+    expect(find.text(ConnectionRules.empty), findsNothing);
+    final dev = _key('connection-agora-a1');
+    expect(_in(dev, 'Test calls for Astation · truck-genie'), findsOneWidget);
+    expect(tester.widget<FilledButton>(_key('choose-seen')).onPressed, isNull);
+
+    await _tap(tester, dev);
+    expect(
+      tester.widget<TextButton>(_key('change-description')).onPressed,
+      isNull,
+    );
+    await _tap(tester, _key('connections-back'));
+
+    // Signed in again in the browser: the page reads again once it is back.
+    await _tap(tester, _key('sign-in-agora'));
+    expect(gateway.lastExternal, Uri.parse('https://dev.agora.build/account/'));
+    gateway.connections = [_agora()];
+    final controller = tester.state<_PageState>(find.byType(_Page)).controller;
+    await controller.setForeground(false);
+    await tester.pumpAndSettle();
+    await controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Needs sign-in'), findsNothing);
+    expect(
+      tester.widget<FilledButton>(_key('choose-seen')).onPressed,
+      isNotNull,
+    );
+    expect(gateway.connections, [_agora()]);
+    await gateway.dispose();
   });
 
   testWidgets('an item’s page shows its description, default, key and access', (

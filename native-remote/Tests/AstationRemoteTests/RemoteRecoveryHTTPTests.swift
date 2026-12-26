@@ -18,7 +18,10 @@ final class RecoveryHTTPStub: URLProtocol, @unchecked Sendable {
         handlers.removeValue(forKey: host)
         removed.insert(host)
     }
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    /// A test serves a loopback manager room itself.
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host != "127.0.0.1" || request.url?.path != "/ws"
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock()
@@ -354,6 +357,28 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         defer { RecoveryHTTPStub.remove(host: host) }
         do { _ = try await http.entries(genesisHash: genesis, after: 0); XCTFail("accepted oversized refusal") }
         catch { XCTAssertEqual(error.localizedDescription, RemoteRecoveryTransportError.invalidResponse.localizedDescription) }
+    }
+
+    func testARefusedNewListSaysWhyAndAnyOtherConflictCarriesTheStationsList() async throws {
+        let request = AppendRequest(entryJson: "{}", entryHash: genesis, expected: LogHead(seq: 0, hash: String(repeating: "0", count: 64)))
+        func append(_ body: String) async throws -> RemoteRecoveryAppendReply {
+            let (http, host) = try transport { _ in (409, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            return try await http.append(genesisHash: genesis, request: request)
+        }
+        for (code, message) in [
+            ("account_has_device_list",
+             "This account already has a device list. Restore this Mac with your Recovery Kit."),
+            ("device_list_ended", "This device list has ended. Set up this Mac again.")
+        ] {
+            do { _ = try await append("{\"error\":{\"code\":\"\(code)\"}}"); XCTFail("accepted \(code)") }
+            catch { XCTAssertEqual(error.localizedDescription, message) }
+        }
+        do { _ = try await append(#"{"error":{"code":"other"}}"#); XCTFail("accepted another refusal") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse) }
+        guard case .conflict(let page) = try await append("{\"head\":{\"seq\":1,\"hash\":\"\(genesis)\"},\"entries\":[],\"more\":false}")
+        else { return XCTFail("a conflict wasn't read") }
+        XCTAssertEqual(page.head.hash, genesis)
     }
 
     func testInsecureOriginsAreRefusedBeforeTokenProviderCanRun() {

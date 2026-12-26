@@ -488,8 +488,10 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val page = mutableMapOf<String, Any>()
         session.locks.cred(host)?.let { cred ->
             page["state"] = mapOf("state" to MobileHostCred.state(cred), "since" to cred.since.toLong(),
-                "cause" to MobileHostCred.cause(cred), "sessions" to MobileHostCred.sessions(cred).map { sessionRow(host, it) })
+                "cause" to MobileHostCred.cause(cred), "sessions" to MobileHostCred.sessions(cred).map { sessionRow(host, it) }) +
+                (cred.by?.let { mapOf("by" to it) } ?: emptyMap())
         }
+        if (host in session.copies) page["copied"] = true
         if (newest?.signed != null) page["automatic"] = newest.auto
         entry(host)?.prompt?.let { page["request"] = requestRow(host, it, session) }
         return page

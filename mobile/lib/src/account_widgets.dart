@@ -458,9 +458,13 @@ class ConfirmSheet extends StatefulWidget {
     required this.button,
     required this.onSave,
     this.destructive = false,
+    this.children = const [],
   });
   final String title, text, button;
   final bool destructive;
+
+  /// Shown under [text].
+  final List<Widget> children;
   final Future<String?> Function() onSave;
 
   @override
@@ -476,6 +480,7 @@ class _ConfirmSheetState extends State<ConfirmSheet> with SheetSaving {
     button: widget.button,
     destructive: widget.destructive,
     onSave: saving ? null : () => run(widget.onSave),
+    children: widget.children,
   );
 }
 

@@ -141,9 +141,9 @@ the next pass. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
 Removal**; it is offered again when Astation next starts custody, and from
-**Finish Removing *host*...** in Settings > Devices and Security > This Mac.
+**Finish Removing *host*…** in Settings > Devices and Security > This Mac.
 Until then, pairing a host, changing
-an integration or removing a device names it instead of replacing its draft. A
+an integration or removing a device says so instead of replacing its draft. A
 removal the Station stored but whose reply was lost is finished by the next
 read of the device list; one never stored is sent again
 without asking. A signed draft that already had an answer is never signed

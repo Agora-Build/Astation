@@ -38,6 +38,17 @@ class ManagerGateway extends PreviewGateway {
   final removed = <String>{};
   String accountId = 'preview-account';
   String deviceId = 'preview-device';
+
+  /// The host that pairing adds, or null when the owner goes back.
+  String? pairedHost;
+
+  /// The other devices on it.
+  List<TrustedDevice> devices = [
+    TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
+      'view',
+      'control',
+    ]),
+  ];
   final actions = <String>[];
 
   @override
@@ -57,15 +68,10 @@ class ManagerGateway extends PreviewGateway {
       deviceListHead: listLoaded ? base.deviceListHead : null,
       loginAvailable: true,
       enrollmentAvailable: true,
+      hostPairingAvailable: base.hostPairingAvailable,
       managerRequestAvailable: listLoaded && managerRequest,
       managesDeviceList: listLoaded && managesList,
-      trustedDevices: [
-        if (listLoaded)
-          TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
-            'view',
-            'control',
-          ]),
-      ],
+      trustedDevices: listLoaded ? devices : const [],
       hosts: [
         if (listLoaded)
           for (final host in base.hosts)
@@ -87,7 +93,11 @@ class ManagerGateway extends PreviewGateway {
   Future<void> inviteDevice(String context, String account) async =>
       actions.add('inviteDevice');
   @override
-  Future<void> pairHost(String context) async => actions.add('pairHost');
+  Future<String?> pairHost(String context) async {
+    actions.add('pairHost');
+    return pairedHost;
+  }
+
   @override
   Future<void> showRecoveryKit(
     String context,

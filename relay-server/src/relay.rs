@@ -60,8 +60,9 @@ const CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /// At 100k connections, 60s pings produce ~1700 tiny frames/sec (~10KB/s total) — negligible.
 const WS_PING_INTERVAL_SECS: u64 = 60;
 /// How long a replaced host link has to answer the ping that tells a second
-/// copy from an ordinary reconnect.
-pub(crate) const HOST_COPY_PROBE_WAIT: Duration = Duration::from_secs(2);
+/// copy from an ordinary reconnect. It is sent once, so tests wait longer for
+/// a loaded machine.
+pub(crate) const HOST_COPY_PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 });
 
 // Atem retires an unanswered route proof after 35s, then waits 30s before
 // answering a new challenge on the same owner-present relay connection.

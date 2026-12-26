@@ -138,10 +138,25 @@ internal fun connectBeforeSpending(connection: HttpURLConnection) {
     try { connection.connect() } catch (_: java.io.IOException) { throw MobileRequestNotSent() }
 }
 
+/** The account's name and picture as the sign-in's ID token gives them, which the saved sign-in keeps. */
+internal data class MobileAccountProfile(val name: String?, val picture: String?) {
+    companion object {
+        fun read(claims: JSONObject): MobileAccountProfile? {
+            val name = (claims.opt("name") as? String)?.trim()?.takeIf { it.length in 1..200 }
+            val picture = (claims.opt("picture") as? String)?.takeIf { link ->
+                link.length <= 2048 && runCatching { URI(link) }.getOrNull()
+                    ?.let { it.scheme == "https" && !it.host.isNullOrEmpty() } == true
+            }
+            return if (name == null && picture == null) null else MobileAccountProfile(name, picture)
+        }
+    }
+}
+
 private data class MobileLoginSession(
     val subject: String, val refresh: String, val authTime: Long,
     val access: String = "", val expires: Long = 0,
     val portalGranted: Boolean = false, val portalAccess: String = "", val portalExpires: Long = 0,
+    val profile: MobileAccountProfile? = null,
 )
 
 /** Refresh credentials are device-bound and encrypted; no token is passed to Flutter. */
@@ -170,7 +185,8 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
             cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
             val value = JSONObject(String(cipher.doFinal(data.copyOfRange(12, data.size)), Charsets.UTF_8))
             return MobileLoginSession(value.getString("sub"), value.getString("refresh"), value.getLong("auth_time"),
-                portalGranted = MobileOAuthConfig.portalGranted(value.opt("portal"))) to value.getBoolean("pending")
+                portalGranted = MobileOAuthConfig.portalGranted(value.opt("portal")),
+                profile = MobileAccountProfile.read(value)) to value.getBoolean("pending")
         } catch (_: Exception) { throw MobileLoginFailure("storage") }
     }
     fun write(session: MobileLoginSession?, pending: Boolean = false) {
@@ -181,6 +197,7 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
                 val value = JSONObject().put("sub", session.subject).put("refresh", session.refresh)
                     .put("auth_time", session.authTime).put("pending", pending)
                     .put("portal", if (session.portalGranted) MobileOAuthConfig.PORTAL_SCOPES else "")
+                    .put("name", session.profile?.name).put("picture", session.profile?.picture)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, key())
                 cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
@@ -210,6 +227,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     private var uncertain = false
     private var accountConfirmed = false
     val subject: String? get() = session?.subject?.takeIf { accountConfirmed }
+    val profile: MobileAccountProfile? get() = session?.profile
     private var keys: JSONObject? = null
     private var keysAt = 0L
     private var metadata: JSONObject? = null
@@ -337,7 +355,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                 "redirect_uri" to config.redirect, "code_verifier" to (attempt.codeVerifier ?: throw MobileLoginFailure("invalid_response"))), portal = grouped)
             val id = verified(value.getString("id_token"), id = true)
             if (id.optString("nonce") != attempt.nonce) throw MobileLoginFailure("invalid_response")
-            val first = loginSession(value, id.getString("sub"), portal = grouped)
+            val first = loginSession(value, id.getString("sub"), portal = grouped).copy(profile = MobileAccountProfile.read(id))
             if (MobileTokenValidator.integer(id, "auth_time") != first.authTime ||
                 (integrationOwner != null && first.subject != integrationOwner)) throw MobileLoginFailure("invalid_response")
             checked(epoch)
@@ -778,7 +796,8 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                     spendingAt = prepared.tokenEndpoint)
                 val next = rotated(result, current, portal, prepared.keys)
                 checked(epoch)
-                val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires)
+                val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires,
+                        profile = next.profile)
                     else next.copy(portalGranted = current.portalGranted, portalAccess = current.portalAccess, portalExpires = current.portalExpires)
                 storage.write(saved)
                 session = saved; uncertain = false; accountConfirmed = true
@@ -800,12 +819,14 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean,
         prepared: JSONObject? = null): MobileLoginSession {
+        var profile = previous.profile
         if (result.has("id_token")) {
             val id = verified(result.getString("id_token"), id = true, prepared = prepared)
             if (id.getString("sub") != previous.subject || MobileTokenValidator.integer(id, "auth_time") != previous.authTime)
                 throw MobileLoginFailure("invalid_response")
+            profile = MobileAccountProfile.read(id) ?: profile
         }
-        val next = loginSession(result, previous.subject, portal, prepared)
+        val next = loginSession(result, previous.subject, portal, prepared).copy(profile = profile)
         if (next.refresh == previous.refresh || next.authTime != previous.authTime) throw MobileLoginFailure("invalid_response")
         return next
     }

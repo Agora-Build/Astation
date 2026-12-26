@@ -153,7 +153,9 @@ With Postgres configured, authenticated account storage is implemented:
 
 These routes require the existing verified account access token; login controls
 storage visibility, never membership. Initial genesis also requires the creator's
-existing registration to that subject/data account. Clients independently pin
+existing registration to that subject/data account, and that neither has another
+list: a second one is `409 account_has_device_list`, and a list that has ended is
+`409 device_list_ended`. Clients independently pin
 and verify the genesis, signed chain, backup and host challenge. Imported kit
 URLs never receive the user's token. The probe can reach the host with the Mac
 offline but cannot forward a controller handshake finish, encrypted records or

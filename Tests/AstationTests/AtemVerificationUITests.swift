@@ -286,7 +286,10 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(context.preflightPolicies.isEmpty)
         XCTAssertTrue(context.policies.isEmpty)
         XCTAssertTrue(results.isEmpty)
-        XCTAssertTrue(textFields(in: try XCTUnwrap(prompt.alert.accessoryView)).contains { $0.stringValue == "MacForged" })
+        let sheet = try XCTUnwrap(prompt.alert.accessoryView as? NSStackView)
+        XCTAssertEqual(sheet.arrangedSubviews.prefix(3).map { textFields(in: $0).map(\.stringValue) },
+            [["SAFETY CODE", request.safetyCode], ["MacForged"], ["Any of your Astation devices can start agents on a paired host."]],
+            "the code first, then the host, and nothing of what is signed")
         XCTAssertEqual(prompt.alert.buttons.map(\.title), ["Pair with Touch ID", "They Don’t Match"])
         XCTAssertEqual(prompt.safetyCode.stringValue, request.safetyCode)
         XCTAssertTrue(prompt.safetyCode.isSelectable)

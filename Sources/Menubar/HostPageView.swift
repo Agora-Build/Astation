@@ -47,7 +47,7 @@ enum HostPage {
 
     private static func available(connect: Bool) -> HostPageNotice {
         HostPageNotice(symbol: "network", title: "Online, and not open on this Mac",
-            text: "Connect to see its agents and terminals.", action: connect ? .connect : nil)
+            text: "Connect to see its agents.", action: connect ? .connect : nil)
     }
 
     private static func failed(_ reason: String, retry: Bool) -> HostPageNotice {
@@ -71,17 +71,7 @@ struct AgentListPanel: View {
     let onOpenAgent: (String, AtemAgentInfo, AgentPageTab) -> Void
     var onShowProjects: () -> Void = {}
     @State private var showingLaunch = false
-    @State private var revoke: Revoke?
-    @State private var confirmingRevoke = false
-    @State private var refusal: String?
-    @State private var showingRefusal = false
-
-    /// The pairing the owner is asked about; the generation comes from the device list, not from this view.
-    private struct Revoke: Equatable {
-        let host: String
-        let name: String
-        let generation: UInt64
-    }
+    @State private var revoking: HostRevokePrompt.Host?
 
     private var agents: [AtemAgentInfo] {
         guard let id = clientId else { return [] }
@@ -154,18 +144,10 @@ struct AgentListPanel: View {
                 .id(id)
             }
         }
-        .alert(HostRevoke.title(revoke?.name ?? ""), isPresented: $confirmingRevoke, presenting: revoke) { revoke in
-            Button("Revoke with Touch ID", role: .destructive) {
-                hubManager.removeHostFromAccount(revoke.host, generation: revoke.generation)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text(HostRevoke.text) }
-        .alert("Can’t Revoke This Host", isPresented: $showingRefusal, presenting: refusal) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { Text($0) }
+        .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
         .task(id: lockHost?.id) { if let lockHost { await hubManager.hostLocks.read(lockHost.id) } }
         // Another host's page asks nothing about this one.
-        .onChange(of: clientId) { _, _ in confirmingRevoke = false; showingRefusal = false }
+        .onChange(of: clientId) { _, _ in revoking = nil }
     }
 
     private func header(_ id: String) -> some View {
@@ -189,8 +171,10 @@ struct AgentListPanel: View {
                     }
                     if let lockHost { HostLockMenuItems(locks: hubManager.hostLocks, host: lockHost) }
                     Divider()
-                    Button("Revoke Host from Account…", role: .destructive, action: askRevoke)
-                        .disabled(!listed)
+                    Button("Revoke Host from Account…", role: .destructive) {
+                        revoking = hostID.map { .init(id: $0, name: title) }
+                    }
+                    .disabled(!listed)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -213,6 +197,11 @@ struct AgentListPanel: View {
             .font(.caption)
             .foregroundColor(.secondary)
             .lineLimit(1)
+            if let lockHost {
+                HostLockChangeView(locks: hubManager.hostLocks, host: lockHost, proof: hubManager.hostProofs[lockHost.id],
+                    device: hubManager.accountDeviceName)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if listed, let hostID, projects.revision != nil {
                 let own = projects.projects.filter { $0.hosts.contains(hostID) }
                 if own.isEmpty {
@@ -317,18 +306,6 @@ struct AgentListPanel: View {
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-
-    private func askRevoke() {
-        guard let hostID else { return }
-        switch hubManager.hostRevoke(hostID) {
-        case .ready(let generation):
-            revoke = Revoke(host: hostID, name: title, generation: generation)
-            confirmingRevoke = true
-        case .refused(let reason):
-            refusal = reason
-            showingRefusal = true
-        }
-    }
 }
 
 /// "Agents start in ~/Dev", once the host's open session has said.
@@ -348,10 +325,8 @@ private struct HostFoldersView: View {
             .help("Set on the host, in runtime.toml")
             .task { work = hub.hostWorkClient(for: clientID) }
             .task(id: ready) {
-                guard ready != nil else { return }
-                work?.readWorkspaces(folder: nil) { answer in
-                    if case .success(let listing) = answer { folders = listing["roots"] as? [String] ?? [] }
-                }
+                guard ready != nil, let listing = await work?.listWorkspaces() else { return }
+                folders = listing["roots"] as? [String] ?? []
             }
     }
 }

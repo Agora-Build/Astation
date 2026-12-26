@@ -841,6 +841,25 @@ public final class RemotePhoneCustody {
         }
     }
 
+    // MARK: A project's Activity
+
+    /// A page of what `host` lists for the project.
+    public func projectActivity(host: String, project: String, after: UInt64) async throws -> ActivityPage {
+        try await withItems(host, session: lockSession()) { try await $0.list(project: project, after: after) }
+    }
+
+    /// The owner's decision on an item, by the request's name.
+    public func sendWorkRequest(_ request: String, id: String, host: String) async throws {
+        _ = try await withItems(host, session: lockSession()) { try await $0.decide(request, id: id) }
+    }
+
+    /// Why a page or a decision didn't come through, for the Flutter bridge. After `owner_declined` the page asks for
+    /// no further host.
+    public static func activityFailure(_ error: Error) -> (code: String, message: String) {
+        if case RemoteOwnerAuthenticationError.denied = error { return ("owner_declined", "This phone didn’t connect to the host.") }
+        return RemoteHostItems.failure(error as? RemoteHostReadError ?? .unavailable)
+    }
+
     /// The agent channel's items, else those of a channel of this phone's own.
     private func withItems<T>(_ host: String, session: Session, _ work: @MainActor (RemoteHostItems) async throws -> T) async throws -> T {
         if let items = env.requests.items(host) { return try await work(items) }

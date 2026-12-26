@@ -558,6 +558,32 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     /// the account's credentials raises, and nil while there is none.
     public func read(_ connection: RemoteAccountConnection) async throws -> (connection: RemoteAccountConnection, revision: String?) {
         let overview = try await custodian.readable()
+        return (Self.read(connection, overview), Self.revision(overview))
+    }
+
+    /// What is saved of a connection whose sign-in ended, so its service can't say what it has: the list of names'
+    /// entries stand in for its items, each by its reference. Only for showing: an item's `id` finds no key, and there
+    /// is no revision to save on.
+    public func kept(_ connection: RemoteAccountConnection) async throws -> RemoteAccountConnection {
+        let overview = try await custodian.readable()
+        var kept = connection
+        kept.items = overview.names.entries.compactMap { entry in
+            guard isConnection(entry.reference), let colon = entry.reference.firstIndex(of: ":"),
+                  RemoteAccountConnection.sameService(String(entry.reference[..<colon]), connection.service) else { return nil }
+            return .init(id: entry.reference, name: String(entry.reference[entry.reference.index(after: colon)...]))
+        }
+        return Self.read(kept, overview)
+    }
+
+    /// The connections whose keys a host that reads `places` holds, by reference and sorted: what an approval for one
+    /// session gave it too.
+    public func connections(in places: [RemoteConnectionPlace]) async throws -> [String] {
+        let scopes = Set(try places.map { try scope($0) }), overview = try await custodian.readable()
+        let held = overview.scopes.filter { scopes.contains($0.scope) }.flatMap(\.rows).map(\.reference).filter(isConnection)
+        return Dictionary(held.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first }).values.sorted()
+    }
+
+    private static func read(_ connection: RemoteAccountConnection, _ overview: RemoteCredentialOverview) -> RemoteAccountConnection {
         let nameable = connection.nameable
         var ticked: Set<String> = []
         let items = connection.items.map { item in
@@ -575,7 +601,7 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         var saved = connection
         saved.only = ticked
         saved.items = items
-        return (saved, Self.revision(overview))
+        return saved
     }
 
     /// The connections' choices as one commit: a row of an Agora project's key in every place it is ticked for,

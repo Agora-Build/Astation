@@ -139,7 +139,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
-        show("Device enrollment is saved on this phone.", button: "Open tasks")
+        show("Device enrollment is saved on this phone.")
       } else if try applicant.hasReplacementRequest() {
         show("Continue recovery of your existing device list on this phone.")
         showRestore("Continue recovery")
@@ -242,7 +242,11 @@ final class PhoneEnrollmentViewController: UIViewController {
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")
           presentRecovery(kit.text(), setupKit: kit, id: id)
-        } catch { if valid(id) { showHomeError(error) } }
+        } catch {
+          guard valid(id) else { return }
+          enrollmentChanged?()
+          showHomeError(error)
+        }
       }
     })
     present(review, animated: true)
@@ -327,13 +331,6 @@ final class PhoneEnrollmentViewController: UIViewController {
       return
     }
     if recoveryKitGenesis != nil { showSavedKit(); return }
-    do {
-      if try applicant.hasEnrollmentCheckpoint() {
-        let screen = PhoneTaskReplyViewController(applicant: applicant, current: accountCurrent)
-        navigationController?.pushViewController(screen, animated: true)
-        return
-      }
-    } catch { show(error.localizedDescription); return }
     if let invitation {
       let id = generation
       task = Task { [weak self] in
@@ -398,7 +395,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           if let device = try await applicant.refresh(current: { self.valid(id) }) {
             guard valid(id) else { return }
             enrollmentChanged?()
-            show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open tasks")
+            show("Device enrollment saved on this phone. Device ID: " + device.deviceID)
             return
           }
           try await Task.sleep(nanoseconds: 2_000_000_000)

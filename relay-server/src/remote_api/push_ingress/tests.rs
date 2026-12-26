@@ -25,6 +25,10 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub fn new(created: u64) -> Self {
+        Self::for_account("account-test", created)
+    }
+
+    pub(crate) fn for_account(account: &str, created: u64) -> Self {
         let mut keys = SoftwareKeys::new();
         let manager = KeyId::new("manager");
         let enc_key = KeyId::new("push-recipient");
@@ -46,19 +50,19 @@ impl Fixture {
         };
         let genesis = sign(
             json!({"type":"atem-membership-entry","v":1,"action":"genesis",
-            "account_id":"account-test","seq":1,"prev_hash":"0".repeat(64),"signed_at":created,"signer":"phone",
+            "account_id":account,"seq":1,"prev_hash":"0".repeat(64),"signed_at":created,"signer":"phone",
             "member":{"device_id":"phone","kind":"native","roles":["control","manage","view"],
                 "auth_key":keys.public_key(&manager).unwrap().to_json(),"enc_key":keys.public_key(&enc_key).unwrap().to_json()},
             "recovery_key":keys.public_key(&recovery).unwrap().to_json()}),
         );
         let hash = genesis.hash();
         let host = sign(
-            json!({"type":"atem-membership-entry","v":1,"action":"add_host","account_id":"account-test",
+            json!({"type":"atem-membership-entry","v":1,"action":"add_host","account_id":account,
             "genesis_hash":hash.to_hex(),"seq":2,"prev_hash":hash.to_hex(),"signed_at":created,"signer":"phone",
             "host":{"host_id":"host-a","host_trust_gen":1,"host_key":keys.public_key(&host_key).unwrap().to_json()}}),
         );
         let log = Membership::verify_chain(
-            "account-test",
+            account,
             &hash,
             &[genesis, host],
             &HostNow {
@@ -166,6 +170,17 @@ impl Fixture {
         }
     }
 
+    /// Stores the list as a database holds it, past the Station's own checks.
+    pub(crate) async fn insert_for(&self, pool: &sqlx::PgPool, principal: &str) {
+        sqlx::query("INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, $2, $3)")
+            .bind(self.log.genesis_hash().to_hex())
+            .bind(principal)
+            .bind(json!({"account":self.log.account_id(), "membership":self.log.to_stored(), "blobs":{}, "push":{"events":[]}}))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
     /// Signs `action` as `signer` with the key `key` and moves the list to it.
     pub(crate) fn append(&mut self, key: &str, signer: &str, action: Action) -> Entry {
         let entry = sign_entry(&self.keys, &KeyId::new(key), self.log.draft(signer, self.created, &action)).unwrap();
@@ -195,7 +210,7 @@ impl Fixture {
     pub(crate) fn remove_host(&self) -> Entry {
         let head = self.log.head();
         let object = SignedObject::sign(&self.keys, &KeyId::new("manager"), json!({
-            "type":"atem-membership-entry", "v":1, "action":"remove_host", "account_id":"account-test",
+            "type":"atem-membership-entry", "v":1, "action":"remove_host", "account_id":self.log.account_id(),
             "genesis_hash":self.log.genesis_hash().to_hex(), "seq":head.seq+1, "prev_hash":head.hash.to_hex(),
             "signed_at":self.created, "signer":"phone", "host_id":"host-a"
         })).unwrap();
@@ -490,9 +505,7 @@ async fn real_websocket_push_works_without_a_mac_and_survives_immediate_disconne
 #[tokio::test]
 #[ignore = "requires a local isolated Postgres test database"]
 async fn postgres_real_websocket_push_disconnect_and_retry_commit_each_hint_once() {
-    let db = crate::test_database::TestDatabase::new("RECOVERY_TEST_DATABASE_URL", 4).await;
-    sqlx::raw_sql(include_str!("../../../migrations/0009_remote_recovery.sql"))
-        .execute(&db.pool).await.unwrap();
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     websocket_retry_after_disconnect(RecoveryStore::postgres(db.pool.clone())).await;
     let root: Value = sqlx::query_scalar("SELECT state FROM remote_recovery_roots")
         .fetch_one(&db.pool)

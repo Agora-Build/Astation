@@ -96,6 +96,11 @@ fn unavailable() -> Reply {
     )
 }
 
+/// An account has one device list: its login or its data account already has another.
+const ANOTHER_LIST: &str = "account_has_device_list";
+/// The list is in `ended_device_lists`: migration 0068 or an operator ended it.
+const LIST_ENDED: &str = "device_list_ended";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Blob {
     bytes: String,
@@ -997,6 +1002,11 @@ impl RecoveryStore {
                 operation,
                 now(),
             ) {
+                Ok((root, _)) if !roots.contains_key(genesis)
+                    && roots.values().any(|(login, other)| *login == owner || other.account == root.account) =>
+                {
+                    error(StatusCode::CONFLICT, ANOTHER_LIST)
+                }
                 Ok((root, reply)) => {
                     roots.insert(genesis.to_owned(), (owner, root));
                     reply
@@ -1149,6 +1159,11 @@ impl RecoveryStore {
             Ok(r) => r,
             Err(reply) => return Ok(reply),
         };
+        if members.is_none() {
+            if let Some(code) = Self::first_entry_refusal(connection, genesis, &owner, &root.account).await? {
+                return Ok(error(StatusCode::CONFLICT, code));
+            }
+        }
         if let Some(before) = members.filter(|before| *before != root.membership) {
             manager_accounts::release(connection, genesis, &root.account, &before, &root.membership).await?;
             let list = |stored: &Value| {
@@ -1204,6 +1219,33 @@ impl RecoveryStore {
             "SELECT account_subject, state FROM remote_recovery_roots WHERE genesis_hash = $1 FOR UPDATE")
             .bind(genesis).fetch_optional(&mut *connection).await?;
         Ok(saved)
+    }
+
+    /// Why the first entry of `genesis`, which isn't stored, can't be. Its login and data account
+    /// stay locked to the commit, so two first entries of either can't both pass.
+    async fn first_entry_refusal(
+        connection: &mut sqlx::PgConnection,
+        genesis: &str,
+        login: &str,
+        account: &str,
+    ) -> Result<Option<&'static str>, sqlx::Error> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(name, 68))
+             FROM unnest($1::text[]) AS n(name) ORDER BY name COLLATE \"C\"",
+        )
+        .bind([login, account])
+        .execute(&mut *connection)
+        .await?;
+        let (ended, another): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM ended_device_lists WHERE genesis_hash = $1),
+                    EXISTS (SELECT 1 FROM remote_recovery_roots WHERE account_subject = $2 OR state->>'account' = $3)",
+        )
+        .bind(genesis)
+        .bind(login)
+        .bind(account)
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok(ended.then_some(LIST_ENDED).or(another.then_some(ANOTHER_LIST)))
     }
 
     async fn save_root(
@@ -1857,6 +1899,10 @@ mod revoked_device_tests;
 #[cfg(test)]
 #[path = "fresh_start_tests.rs"]
 mod fresh_start_tests;
+
+#[cfg(test)]
+#[path = "one_list_tests.rs"]
+mod one_list_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

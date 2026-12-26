@@ -87,7 +87,6 @@ final class RemotePhoneFreshStartTests: XCTestCase {
         _ = try RemoteRecoveryStore(journalScope: genesis, relatedOperation: "manager-authority-v2")
         _ = try RemoteRecoveryStore(custodyAccountID: owner, genesisHash: genesis, deviceID: device)
         _ = try RemoteRecoveryStore(chatReceiptsAccount: owner, genesisHash: genesis, deviceID: device)
-        _ = try RemoteRecoveryStore(taskHistoryAccount: owner, genesisHash: genesis, deviceID: device)
         _ = try RemotePhoneCredentialKeychain(account: owner, genesis: genesis, device: device)
         _ = try RemotePhoneHostCertificates(account: owner, genesis: genesis, device: device)
         // Nothing of an earlier list is read, so it needn't be readable.
@@ -109,7 +108,7 @@ final class RemotePhoneFreshStartTests: XCTestCase {
 
     func testAPhoneOfAnEarlierListReadsAsNeverSetUpAndKeepsTheRest() throws {
         let identity = try fillStores()
-        XCTAssertEqual(listItems.count, 11)
+        XCTAssertEqual(listItems.count, 10)
         XCTAssertThrowsError(try setupState())
 
         try start.run()

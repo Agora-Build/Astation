@@ -1083,7 +1083,7 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> pairHost(String context) async {
+  Future<String?> pairHost(String context) async {
     pairRequests++;
     throw const GatewayFailure('preview', 'Pairing requires the native app.');
   }
@@ -1461,12 +1461,14 @@ class PreviewGateway implements AstationGateway {
           id: 'ws-aaaaaaaaaaaa',
           root: 'Dev',
           path: 'Agora.Build/Astation',
+          repo: 'agora-build/astation',
         ),
         LaunchWorkspace(
           host: scope.host,
           id: 'ws-bbbbbbbbbbbb',
           root: 'Dev',
           path: 'Agora.Build/Atem',
+          repo: 'agora-build/atem',
         ),
       ],
     );

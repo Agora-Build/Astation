@@ -45,12 +45,16 @@ final class AgentAuthTextTests: XCTestCase {
             "Uses ANTHROPIC_API_KEY. The agent never sees the key.")
         XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "codex"),
             "Uses OPENAI_API_KEY. The agent never sees the key.")
+        XCTAssertEqual(AgentAuthText.keyLine(("ANTHROPIC_API_KEY", "truck-genie"), provider: "claude"),
+            "Uses ANTHROPIC_API_KEY from truck-genie. The agent never sees the key.")
+        XCTAssertEqual(AgentAuthText.keyLine(nil, provider: "claude"),
+            "Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "credentials", provider: "codex"),
             "Atem Credentials has no usable OpenAI key for this workspace. Add one in Credentials, or choose another sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "codex"),
-            "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.")
+            "This host doesn't have the account's OpenAI key yet. Open Credentials to see if a change still has to finish, then launch again.")
         XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "claude"),
-            "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.")
+            "This host doesn't have the account's Anthropic key yet. Open Credentials to see if a change still has to finish, then launch again.")
     }
 
     func testSettingsArgsHasItsOwnTextInEveryMode() {

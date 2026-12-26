@@ -1,3 +1,4 @@
+import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/gateway.dart' show GatewayFailure;
 import 'package:astation_mobile/src/host_lock.dart';
 import 'package:flutter/material.dart';
@@ -168,8 +169,52 @@ void main() {
     expect(find.text('Remove Studio?'), findsOneWidget);
     expect(find.text(HostLockPage.removeText), findsOneWidget);
     expect(find.text('Remove with fingerprint'), findsOneWidget);
+    expect(find.byKey(const ValueKey('host-certificates')), findsNothing);
     await _tap(tester, 'sheet-cancel');
     expect(gateway.removals, isEmpty);
+
+    // It names the Agora projects the host could use.
+    gateway.connections = const [
+      AccountConnection(
+        id: 'agora',
+        source: 'Agora Console',
+        service: 'Agora',
+        only: {'a1', 'a2'},
+        items: [
+          ConnectionItem(
+            id: 'a1',
+            name: 'Astation dev',
+            ref: 'Agora:Astation dev',
+            places: [ConnectionPlace.global],
+          ),
+          ConnectionItem(
+            id: 'a2',
+            name: 'Playground',
+            ref: 'Agora:Playground',
+            places: [ConnectionPlace.host(_studio)],
+          ),
+        ],
+      ),
+    ];
+    await _tap(tester, 'host-options-$_studio');
+    await _tap(tester, 'host-remove');
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('host-certificates'))).data,
+      'It could use Agora: Astation dev and Agora: Playground. If someone you '
+      'don’t trust may have used this host while it was unlocked, also change '
+      'the certificate in Agora Console.',
+    );
+    await _tap(tester, 'sheet-cancel');
+
+    // It says so when they can't be read.
+    gateway.connectionReadFailure = 'No connection.';
+    await _tap(tester, 'host-options-$_studio');
+    await _tap(tester, 'host-remove');
+    expect(
+      find.textContaining('Astation couldn’t check which Agora projects'),
+      findsOneWidget,
+    );
+    await _tap(tester, 'sheet-cancel');
 
     await _tap(tester, 'host-options-$_studio');
     await _tap(tester, 'host-remove');

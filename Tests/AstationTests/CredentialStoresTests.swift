@@ -557,6 +557,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
     private var saved: AccountConnection?
     /// The projects whose certificate was fetched.
     private var fetched: [String] = []
+    private var signInEnded = false
 
     override func setUp() async throws {
         account = try Account()
@@ -564,7 +565,7 @@ final class AgoraConnectionSavingTests: XCTestCase {
     }
 
     private func connection(_ custodian: RemoteCredentialCustodian) -> ConnectionSaving {
-        .agora(custodian, projects: { [dev, playground] in [dev, playground] }, key: { [unowned self] id in
+        .agora(custodian, projects: { [unowned self] in signInEnded ? nil : [dev, playground] }, key: { [unowned self] id in
             fetched.append(id)
             return try XCTUnwrap([dev, playground].first { $0.id == id })
         }, read: { [unowned self] in saved = $0 })
@@ -768,6 +769,37 @@ final class AgoraConnectionSavingTests: XCTestCase {
         XCTAssertEqual(saved?.only, [dev.id, playground.id])
         XCTAssertEqual(saved?.revision, "1")
         XCTAssertEqual(shown.revision, "1", "the page carries it into its next change")
+    }
+
+    func testOnceTheSignInEndsWhatIsSavedIsShownAndNothingChanges() async throws {
+        try await save {
+            $0.see([dev.id])
+            $0.update(dev.id) { $0.places = [.project(Account.project)]; $0.description = "Test calls for Astation" }
+            $0.makeDefault(dev.id, in: nil)
+        }
+        for _ in 0..<2 {
+            let ended = try XCTUnwrap(saved?.signedOut)
+            XCTAssertEqual(ended.signedIn, "Agora Console · Needs sign-in")
+            XCTAssertEqual(ended.shown.map(\.name), ["Astation dev"])
+            XCTAssertEqual(ended.shown.map(\.places), [[.project(Account.project)]])
+            XCTAssertEqual(ended.shown.map(\.description), ["Test calls for Astation"])
+            XCTAssertEqual(ended.shown.map(\.isDefault), [true])
+            // Again as the page reads it after the sign-in ended.
+            signInEnded = true
+            try await saving.refresh()
+        }
+        do {
+            try await saving.save([XCTUnwrap(saved)], ConnectionNames([]), "")
+            XCTFail("saved without a sign-in")
+        } catch { XCTAssertEqual(error as? PortalAPIError, .connectAgora) }
+        XCTAssertEqual(account.station.commits, 1, "nothing saved is changed or deleted")
+
+        // Signed in again: the page reads its projects, with what was saved.
+        signInEnded = false
+        XCTAssertEqual(shown.shown, [], "what was kept can't stand in for a project")
+        try await saving.refresh()
+        XCTAssertEqual(saved?.shown.map(\.id), [dev.id])
+        XCTAssertEqual(saved?.revision, "1")
     }
 
     func testASaveOnAStaleRevisionThrowsAndWritesNothing() async throws {

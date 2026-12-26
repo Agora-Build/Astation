@@ -44,7 +44,7 @@ Each account keeps its own device list and saved chats. Cancelling in Auth’s
 chooser before switching keeps the current account. If Auth has already signed
 out the previous account, sign in again to continue.
 
-In a dev build, enrolled managers can open **Account → Integrations** to review
+Enrolled managers can open **Account → Integrations** to review
 the integrations they own on the selected Station. Expand a row to see the
 requested permissions, expiry and integration ID. A Station-only sign-in shows
 **Continue to Agora.Build** to request Portal access for that account and the
@@ -67,8 +67,9 @@ it to the selected Station, verifies its inclusion in the device list, and sends
 the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
 **Continue saved approval** to finish the same grant.
 
-For an independent SDK holder on the configured test Station, create an
-integration that requests only `agent.view`. Tap **Review SDK key**, paste the
+For an independent SDK holder on the test Station (`ASTATION_ENROLLMENT_TEST_STATION`,
+its exact HTTPS origin, set when launching the iPhone dev app or building the
+Android debug app), create an integration that requests only `agent.view`. Tap **Review SDK key**, paste the
 holder's R9 public signing key, and choose the hosts and any session or project
 restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
 before approving. The holder keeps the private key and answers its own verifier
@@ -97,20 +98,18 @@ If a Station was removed while its hosts were offline, **Account → Integration
 shows the integration name and the removed Station under **Awaiting host
 confirmation**. Refresh Integrations to check whether Portal still lists it.
 
-For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
-HTTPS Station origin when launching the iPhone dev app or building the Android
-debug app. For a grant that lets an integration start agents or send messages,
+For a grant that lets an integration start agents, send messages or notify,
 the phone connects to the hosts you chose and checks that every host and every
 other device on the account, and the Station, can read the change. It then asks
 you to confirm, or names the device that hasn't answered. Ordinary view and prompt
 grants use the standard device confirmation. Approval of a delegated grant on
 physical phones still needs verification.
 
-**Dev builds** expose first-manager setup on Android and iOS. On a physical
+A phone can set up its account as the first manager. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
 The Profile build compiles Dart ahead of time for a standalone launch.
-Select the development environment, sign in, open **Set up access**, and
+Sign in, open **Set up access**, and
 choose to create a device list on the phone. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
@@ -145,8 +144,9 @@ open, a manager phone also answers a host that asks for the current key, with
 no notification.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
-signed, a retry submits the saved entry. The list's first account data key is
-on from the start.
+signed, a retry submits the saved entry. If the Station refuses the list because
+the account already has one or this one ended, the saved entry is dropped and
+setup starts over. The list's first account data key is on from the start.
 Creating a new list gives it its own hosts. To join an existing list on iOS
 or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed
@@ -350,15 +350,9 @@ the app started, or when the chat has them.
 
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
-and, on a phone that manages the account, in its project's **Activity**: connect
-to the task's host in **Agents**, then open the project under **Account →
-Projects**.
-
-The iPhone's device-enrollment screen also has **Open tasks**: choose the
-verified host, and tap **Send a task** to select a running agent. Enter a
-message and send it. To check delivery after a disconnect, reconnect to the
-same host and choose the original ID in **Recent tasks**. You can also enter
-the original task ID to read its status and saved reply.
+and, on a phone that manages the account, in its project's **Activity** under
+**Account → Projects**. That page connects to the project's hosts itself, and
+asks for your confirmation once.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the

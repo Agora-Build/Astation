@@ -40,9 +40,11 @@ struct ProjectsPage: View {
         ProjectsView(projects: projects, created: created, hosts: hosts,
             agents: Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first }),
             locks: Dictionary(hosts.compactMap { host in locks.badge(host).map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
-            unread: unread, saving: saving, connections: connections, items: items,
-            activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
-                changes: hubManager.activityChanges.eraseToAnyPublisher()),
+            unread: unread, repoSeen: hubManager.seenRepos, saving: saving,
+            offlineDevices: AccountDeviceRow.offline(hubManager.accountDeviceRows(lastSeen: { _ in "" })),
+            connections: connections, items: items,
+            activity: ActivitySource(reading: hubManager.activityReading, connect: hubManager.connectForActivity,
+                reached: hubManager.activityHosts, changes: hubManager.activityChanges.eraseToAnyPublisher()),
             showAgents: showAgents, showConnections: showConnections, changeLock: changeLock,
             revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
@@ -55,7 +57,8 @@ struct ProjectsPage: View {
     }
 }
 
-/// Revoke Host from Account…, as the host page asks it: about the pairing the device list holds, or why this Mac can't.
+/// Revoke Host from Account…, on a host's page and in a project's menus: about the pairing the device list holds, or why
+/// this Mac can't.
 struct HostRevokePrompt: ViewModifier {
     struct Host: Equatable {
         let id: String
@@ -67,6 +70,7 @@ struct HostRevokePrompt: ViewModifier {
     @Binding var asked: Host?
     /// The generation comes from the device list, not from the view.
     @State private var pairing: (host: Host, generation: UInt64)?
+    @State private var connections: [String]?
     @State private var confirming = false
     @State private var refusal: String?
     @State private var refused = false
@@ -78,16 +82,20 @@ struct HostRevokePrompt: ViewModifier {
                     if let pairing { hubManager.removeHostFromAccount(pairing.host.id, generation: pairing.generation) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text(HostRevoke.text) }
+            } message: { Text(HostRevoke.text(connections: connections)) }
             .alert("Can’t Revoke This Host", isPresented: $refused, presenting: refusal) { _ in
                 Button("OK", role: .cancel) {}
             } message: { Text($0) }
             .onChange(of: asked) { _, host in
-                guard let host else { return }
+                guard let host else { confirming = false; refused = false; return }
                 switch hubManager.hostRevoke(host.id) {
                 case .ready(let generation):
                     pairing = (host, generation)
-                    confirming = true
+                    Task {
+                        connections = await hubManager.connections(heldBy: host.id)
+                        // Another page may be open by now.
+                        confirming = asked == host
+                    }
                 case .refused(let reason):
                     refusal = reason
                     refused = true
@@ -119,9 +127,11 @@ struct ProjectsView: View {
     /// Locked or Unlocked, by host ID, for the hosts whose lock is known.
     var locks: [String: HostLockBadge] = [:]
     var unread: String?
-    /// Each repo the hosts report, with the hosts that have it checked out. Empty until hosts report their repos.
-    var repoSeen: [String: [String]] = [:]
+    /// The repos the hosts report.
+    var repoSeen = RemoteSeenRepos()
     let saving: ProjectSaving
+    /// The owner's other devices that are offline.
+    var offlineDevices: [String] = []
     var connections: [AccountConnection] = []
     let items: ScopedItemStore
     let activity: ActivitySource
@@ -455,7 +465,7 @@ struct ProjectsView: View {
 
     /// Repos the hosts report that aren't in the project yet.
     private func suggested(_ repos: [String]) -> [String] {
-        ProjectPage.repos(seen: repoSeen).filter { !repos.contains($0) }
+        repoSeen.repos.filter { !repos.contains($0) }
     }
 
     private func repoField(_ project: AccountProject, suggested: [String]) -> some View {
@@ -547,7 +557,7 @@ struct ProjectsView: View {
 
     /// What a sheet signs: the draft, or for Turn Off… the saved project with messaging off.
     private func signing(_ project: AccountProject, _ mode: ProjectSave.Mode) -> ProjectSave {
-        ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project) ?? [])
+        ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project))
     }
 
     /// Remove from Project unticks the host and asks to save at once.
@@ -579,7 +589,7 @@ struct ProjectsView: View {
                 run { try await saving.set(project, reason); selected = project.id }
             }
         case .save(let save):
-            ProjectSaveSheet(save: save) {
+            ProjectSaveSheet(save: save, offlineDevices: offlineDevices) {
                 run {
                     try await saving.set(save.project, save.reason)
                     // Turn Off… signs none of the draft, so it stays unsaved.
@@ -687,7 +697,7 @@ extension ProjectSheet where Fields == EmptyView {
 struct ProjectAddSheet: View {
     /// The hosts on offer.
     let hosts: [ProjectHost]
-    let repoSeen: [String: [String]]
+    let repoSeen: RemoteSeenRepos
     let existing: [AccountProject]
     let create: (AccountProject, String) -> Void
     @State private var name = ""
@@ -725,26 +735,30 @@ struct ProjectAddSheet: View {
                     }
                 }
             }
-            let seen = ProjectPage.repos(seen: repoSeen)
+            let seen = repoSeen.repos
             if !seen.isEmpty {
                 field("Git repositories") {
-                    GroupBox {
-                        VStack(spacing: 0) {
-                            ForEach(Array(seen.enumerated()), id: \.element) { index, repo in
-                                if index > 0 { Divider() }
-                                Toggle(isOn: binding($repos, repo)) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(AccountProject.shortName(repo: repo)).fontWeight(.medium)
-                                        Text("Seen on " + (repoSeen[repo] ?? []).map { id in hosts.first { $0.id == id }?.name ?? id }
-                                            .joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                    ScrollView {
+                        GroupBox {
+                            VStack(spacing: 0) {
+                                ForEach(Array(seen.enumerated()), id: \.element) { index, repo in
+                                    if index > 0 { Divider() }
+                                    Toggle(isOn: binding($repos, repo)) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(AccountProject.shortName(repo: repo)).fontWeight(.medium)
+                                            Text(ProjectPage.seenOn(repo, hosts: hosts, seen: repoSeen))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .toggleStyle(.checkbox)
+                                    .padding(.vertical, 5).padding(.horizontal, 4)
                                 }
-                                .toggleStyle(.checkbox)
-                                .padding(.vertical, 5).padding(.horizontal, 4)
                             }
                         }
                     }
+                    .frame(maxHeight: 200)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Toggle("Enable messaging between these hosts", isOn: $messaging).toggleStyle(.checkbox)
@@ -776,6 +790,8 @@ struct ProjectAddSheet: View {
 
 struct ProjectSaveSheet: View {
     let save: ProjectSave
+    /// The owner's other devices that are offline.
+    let offlineDevices: [String]
     let confirm: () -> Void
 
     var body: some View {
@@ -800,6 +816,24 @@ struct ProjectSaveSheet: View {
                                 StatusLabel(status: line.status)
                             }
                             .padding(.vertical, 5).padding(.horizontal, 4)
+                        }
+                    }
+                }
+            }
+            if !offlineDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your other devices").font(.callout.weight(.semibold))
+                    GroupBox {
+                        VStack(spacing: 0) {
+                            ForEach(Array(offlineDevices.enumerated()), id: \.offset) { index, name in
+                                if index > 0 { Divider() }
+                                HStack {
+                                    Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    Text(ProjectSave.offlineDevice).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 5).padding(.horizontal, 4)
+                            }
                         }
                     }
                 }

@@ -201,6 +201,9 @@ struct ActivityReading {
     var send: (_ request: WorkRequest, _ entry: ActivityEntry) async throws -> Void
 }
 
+/// Connects to a host this Mac has no channel to. `CancellationError` when the owner declined.
+typealias ActivityConnect = @MainActor (_ host: String, _ owner: OwnerConfirmation) async throws -> Void
+
 extension ActivityReading {
     /// Reads and decides over the hosts' channels. `items` gives a host's ready channel, nil while this Mac has
     /// none.
@@ -279,6 +282,9 @@ final class ActivityModel: ObservableObject {
     /// The hosts to read.
     var hosts: [String]
     private let reading: ActivityReading
+    private let connect: ActivityConnect
+    /// `open()` is still connecting, so nothing read so far doesn't mean that nothing can be.
+    private var connecting = false
     @Published private(set) var list = ActivityList()
     /// The texts of the tasks sent from this Mac in this run, by task ID. No entry has one, and they aren't saved.
     private(set) var words: [String: String] = [:]
@@ -298,10 +304,29 @@ final class ActivityModel: ObservableObject {
     /// was cancelled doesn't keep the next from running.
     private var loading: Task<Void, Never>?
 
-    init(project: String?, hosts: [String], reading: ActivityReading) {
+    init(project: String?, hosts: [String], reading: ActivityReading, connect: @escaping ActivityConnect = { _, _ in }) {
         self.project = project
         self.hosts = hosts
         self.reading = reading
+        self.connect = connect
+    }
+
+    /// The owner opened the list, or asked for it again: what the connected hosts have at once, then the others',
+    /// with one confirmation for them all. No further host is asked for once the owner declines.
+    func open() async {
+        connecting = true
+        unread = false
+        await load()
+        let owner = OwnerConfirmation()
+        for host in hosts {
+            guard !Task.isCancelled else { return }
+            do { try await connect(host, owner) }
+            catch is CancellationError { break }
+            catch {}
+        }
+        guard !Task.isCancelled else { return }
+        connecting = false
+        await load()
     }
 
     /// Reads each host on from its cursor: everything at first, and what changed since when this Mac attaches
@@ -337,7 +362,7 @@ final class ActivityModel: ObservableObject {
                 return
             } catch {}
         }
-        unread = !read
+        unread = !read && !connecting
     }
 
     /// Pages are in ascending `seq`, so the newest items are on the last one: the read goes on to the end.

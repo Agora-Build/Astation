@@ -237,7 +237,10 @@ class AstationApp: NSObject, NSApplicationDelegate {
         }
         hubManager.controlReviewNotificationsEnabled = { [weak notifications] in notifications?.inAppEnabled == true }
         statusBarController.approvalNotificationSettings = { [weak notifications] in notifications?.showPreferences() }
-        statusBarController.approvalPendingCount = { [weak notifications] in notifications?.inbox.pendingCount ?? 0 }
+        statusBarController.approvalPendingCount = { [weak notifications] in MainActor.assumeIsolated { notifications?.pendingCount ?? 0 } }
+        notifications.agentRequests = hubManager.agentRequests
+        notifications.pairedHosts = { [weak hubManager] in hubManager?.pairedHosts ?? [] }
+        notifications.openRequests = { [weak self] in self?.statusBarController.showRequests($0) }
         notifications.openManagerRequests = { [weak self] in self?.statusBarController.showManagerRequests() }
         notifications.start()
 

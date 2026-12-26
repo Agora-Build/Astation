@@ -2,14 +2,23 @@ import XCTest
 @testable import Menubar
 
 final class AccountDevicesTests: XCTestCase {
-    private func registered(_ id: String, _ label: String, data: String? = nil, online: Bool = true) -> RelayAccountDevice {
-        RelayAccountDevice(astationId: id, label: label, dataAccount: data ?? "group-1", registeredAt: 1, lastSeenAt: 2, online: online)
+    private func registered(_ id: String, _ label: String, online: Bool = true) -> RelayAccountDevice {
+        RelayAccountDevice(astationId: id, label: label, dataAccount: "group-1", registeredAt: 1, lastSeenAt: 2, online: online)
     }
 
     private func rows(registered: [RelayAccountDevice], members: [AccountDeviceRow.Member],
                       pending: AccountDeviceRow.Pending = .init(), macName: String? = "Truck") -> [AccountDeviceRow] {
         AccountDeviceRow.rows(thisMac: "mac", macName: macName, registered: registered, members: members, pending: pending,
             lastSeen: { "\($0) ago" })
+    }
+
+    func testASaveNamesTheOtherListedDevicesThatAreOffline() {
+        let rows = rows(registered: [registered("mac", "Old name", online: false), registered("phone", "Wraith", online: false),
+            registered("tablet", "iPad"), registered("old", "Old Phone", online: false)],
+            members: [.init(id: "mac", roles: ["view", "control", "manage"]), .init(id: "phone", roles: ["view", "control", "manage"]),
+                      .init(id: "tablet", roles: ["view"]), .init(id: "reader", roles: ["view"])])
+        XCTAssertEqual(AccountDeviceRow.offline(rows), ["Wraith"],
+            "not this Mac, one that is online, one off the list, or one Station says nothing of")
     }
 
     func testTheTwoListsShowAsOneWithRoleAndLastSeen() {
@@ -28,16 +37,14 @@ final class AccountDevicesTests: XCTestCase {
         let members: [AccountDeviceRow.Member] = [.init(id: "mac", roles: ["view", "control", "manage"]),
             .init(id: "phone", roles: ["view", "control", "manage"]), .init(id: "tablet", roles: ["view"])]
         let rows = rows(registered: [registered("mac", "Truck"), registered("phone", "Wraith"), registered("tablet", "iPad"),
-            registered("other", "Mini", data: "other", online: false)], members: members)
+            registered("other", "Mini", online: false)], members: members)
         let actions = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.actions) })
-        XCTAssertEqual(actions["mac"], [.rename, .leaveGroup], "this Mac shares its data, so it can leave the group")
+        XCTAssertEqual(actions["mac"], [.rename])
         XCTAssertEqual(actions["phone"], [.changeAccess, .remove], "a manager isn't offered what it already has")
         XCTAssertEqual(actions["tablet"], [.makeManager, .changeAccess, .remove])
-        XCTAssertEqual(actions["other"], [.merge, .remove], "a Mac with separate data, known only to Station and offline")
+        XCTAssertEqual(actions["other"], [.remove], "known only to Station and offline")
         XCTAssertNil(rows.first { $0.id == "other" }?.role)
 
-        let own = self.rows(registered: [registered("mac", "Truck", data: "mac")], members: members)
-        XCTAssertEqual(own.first?.actions, [.rename], "Leave Shared Group shows only in a group")
         let online = self.rows(registered: [registered("mac", "Truck"), registered("other", "Mini")], members: members)
         XCTAssertEqual(online.first { $0.id == "other" }?.actions, [], "a device only Station knows is removed while offline")
     }
@@ -45,7 +52,7 @@ final class AccountDevicesTests: XCTestCase {
     func testOnlyAManagerChangesTheDeviceList() {
         let rows = rows(registered: [registered("mac", "Truck"), registered("phone", "Wraith")],
             members: [.init(id: "mac", roles: ["view", "control"]), .init(id: "phone", roles: ["view"])])
-        XCTAssertEqual(rows.map(\.actions), [[.rename, .leaveGroup], []])
+        XCTAssertEqual(rows.map(\.actions), [[.rename], []])
         XCTAssertEqual(rows.first?.role, .control)
     }
 
@@ -118,6 +125,8 @@ final class AccountDevicesTests: XCTestCase {
             • To use it again, add it again
             """)
         XCTAssertEqual(listed.buttons.map(\.title), ["Remove with Touch ID", "Cancel"])
+        XCTAssertTrue(SettingsWindowController.removalAlert(name: "Mini", listed: true, pairedHosts: true).informativeText
+            .hasSuffix("• To use it again, add it again\n• Hosts paired on it get no updates until you pair them again"))
         XCTAssertEqual(SettingsWindowController.removalAlert(name: "Mini", listed: false).buttons.map(\.title), ["Remove Device", "Cancel"])
     }
 

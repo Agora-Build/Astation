@@ -313,6 +313,8 @@ jobs:
           push: true
           build-args: |
             ASTATION_BUILD_COMMIT=${{ github.sha }}
+            ASTATION_HOSTED_AGENT_API=true
+            ASTATION_DEV_HOST_WORK=true
           tags: |
             ghcr.io/${{ steps.version.outputs.owner }}/station-relay-server:${{ steps.version.outputs.version }}
             ghcr.io/${{ steps.version.outputs.owner }}/station-relay-server:latest

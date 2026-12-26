@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var revision = 0L
     private var environment = "production"
     private var developmentBuild = false
+    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName }
     /** The development launch's `astation_open` screen, handed to Flutter once. */
     private var openTarget: String? = null
     private var restored = false
@@ -68,6 +69,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
+    private var addedHosts = emptyMap<String, MobileAddedHost>()
     private val hostNames by lazy { MobileHostNames(this) }
     private var deviceListGenesis: String? = null
     private var deviceListHead: String? = null
@@ -208,10 +210,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun snapshot(): Map<String, Any?> {
         val present = hostPresence()
         return mapOf(
-            "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
+            "bridgeVersion" to 1, "context" to contextId, "revision" to revision, "appVersion" to appVersion,
             "canChangeEnvironment" to developmentBuild,
             "station" to (account?.config?.station ?: savedStation(environment)),
-            "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
+            "environment" to environment, "account" to account?.let { active ->
+                active.subject?.let { mapOf("id" to it, "name" to active.profile?.name, "picture" to active.profile?.picture) }
+            },
             "access" to (agentWorkspace?.access ?: managerAccess),
             "deviceName" to MobilePhoneName.current(this), "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
             "deviceListHead" to deviceListHead,
@@ -237,11 +241,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     // No status until Station first answers; with no poller, no host is present.
                     "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
                         failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
-                    "attachment" to workspace?.attachment,
+                    "attachment" to workspace?.attachment, "activityChanges" to (workspace?.activityChanges ?: 0),
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
-                    "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
+                    "profileReconnectRequired" to (workspace?.profileReconnectRequired == true),
+                    "pairedOn" to addedHosts[id]?.by?.let { if (it == localDeviceID) "this phone" else stationDevices[it]?.name },
+                    "machineProof" to addedHosts[id]?.machine)
             },
             "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
             "savedChats" to account?.subject?.takeIf { managerAccess == "enrolled" && foreground }?.let { owner ->
@@ -426,6 +432,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     managerAccess = "enrolled"
                     hostDirectory = directory.hosts
+                    addedHosts = directory.added
                     if (chatChange == recentChatsChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
                         recentChats = directory.recentChats
                     deviceListGenesis = directory.genesis
@@ -2661,7 +2668,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     }
                 }
-                result.success(null)
+                result.success(paired?.paired?.host)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 result.error("pairing_expired", "Pairing expired. Ask Atem for a fresh code and try again.", null)
             } catch (_: kotlinx.coroutines.CancellationException) {

@@ -5,6 +5,7 @@ import 'account_widgets.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'note.dart';
+import 'pair_host.dart';
 import 'theme.dart';
 import 'reveal.dart';
 
@@ -234,7 +235,7 @@ Future<void> showDeviceAccess(
                                 Navigator.of(sheetContext)
                                     .popUntil((route) => route is! PopupRoute);
                                 controller.selectTab(WorkspaceTab.agents);
-                                await controller.pairHost();
+                                await pairHost(sheetContext, controller);
                               },
                         icon: const Icon(Icons.add_link_rounded),
                         label: const Text('Pair an Atem'),

@@ -173,6 +173,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       _AddProjectSheet(
         hosts: hosts,
         loaded: loaded,
+        repoKey: controller.gateway.repoKey,
         onSave: (edit) async {
           final failure = await _set(edit);
           if (failure == null) created = edit.project!.id;
@@ -188,6 +189,37 @@ class _ProjectsPageState extends State<ProjectsPage> {
     _open = project;
     _tab = _Tab.overview;
   });
+
+  /// Your devices while a change is saved: an offline one gets it later.
+  List<Widget> _devices() {
+    final state = controller.snapshot;
+    final others = state?.trustedDevices ?? const <TrustedDevice>[];
+    if (state == null || others.isEmpty) return const [];
+    return [
+      const SizedBox(height: 14),
+      AccountCard(
+        rows: [
+          for (final (id, name, online) in [
+            (state.deviceId, state.deviceName, true),
+            for (final row in others)
+              (
+                row.device,
+                row.name.isEmpty ? row.device : row.name,
+                row.online,
+              ),
+          ])
+            AccountRow(
+              key: ValueKey('change-device-$id'),
+              title: name,
+              sub: online ? 'Ready' : 'Offline · catches up later',
+              trailing: online
+                  ? const Icon(Icons.check, size: 17, color: AppColors.live)
+                  : null,
+            ),
+        ],
+      ),
+    ];
+  }
 
   Future<void> _turnOff(AccountProject project) async {
     final failure = await _set(ProjectRules.turnOff(project));
@@ -502,6 +534,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                               title: 'Enable messaging?',
                               text: ProjectRules.enableText(names),
                               button: 'Enable with $deviceCheck',
+                              children: _devices(),
                               onSave: () =>
                                   _set(ProjectRules.enable(project, names)),
                             ),
@@ -614,14 +647,50 @@ List<Widget> _hostTicks(
 bool _canJoin(HostSummary host, Set<String> keys) =>
     keys.contains(host.id) || host.status.reachable;
 
+/// The repo key the shared core makes of a remote, or null.
+typedef _RepoKey = Future<String?> Function(String remote);
+
+/// The field for a repo that isn't in the list.
+Widget _repoField(ValueChanged<String> onChanged) => TextField(
+  key: const ValueKey('project-repo'),
+  autocorrect: false,
+  keyboardType: TextInputType.url,
+  textInputAction: TextInputAction.done,
+  decoration: const InputDecoration(hintText: 'github.com/owner/repo'),
+  onChanged: onChanged,
+);
+
+/// The change [edit] makes with the key of the repo in [_repoField], null
+/// when it is empty. Null once [onSave] saved it, else why not.
+Future<String?> _saveTyped(
+  String typed,
+  _RepoKey repoKey,
+  ProjectEdit Function(String? key) edit,
+  Future<String?> Function(ProjectEdit) onSave,
+) async {
+  String? key;
+  if (typed.trim() case final remote when remote.isNotEmpty) {
+    try {
+      key = await repoKey(remote);
+    } on GatewayFailure catch (error) {
+      return error.message;
+    }
+    if (key == null) return ProjectRules.noRepoKey;
+  }
+  final change = edit(key);
+  return change.project == null ? change.text : onSave(change);
+}
+
 class _AddProjectSheet extends StatefulWidget {
   const _AddProjectSheet({
     required this.hosts,
     required this.loaded,
+    required this.repoKey,
     required this.onSave,
   });
   final List<HostSummary> hosts;
   final AccountProjects loaded;
+  final _RepoKey repoKey;
   final Future<String?> Function(ProjectEdit) onSave;
 
   @override
@@ -634,6 +703,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
   String name = '';
   final hosts = <String>[];
   final repos = <String>[];
+  String added = '';
   bool messaging = true;
 
   @override
@@ -643,20 +713,24 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
     button: 'Create with $deviceCheck',
     onSave: saving
         ? null
-        : () => save(
-            ProjectRules.create(
-              id: id,
-              name: name,
-              // Saved in the order the hosts are listed.
-              hosts: [
-                for (final host in widget.hosts)
-                  if (hosts.contains(host.id)) host.id,
-              ],
-              repos: repos,
-              messaging: messaging,
-              existing: widget.loaded.projects,
+        : () => run(
+            () => _saveTyped(
+              added,
+              widget.repoKey,
+              (key) => ProjectRules.create(
+                id: id,
+                name: name,
+                // Saved in the order the hosts are listed.
+                hosts: [
+                  for (final host in widget.hosts)
+                    if (hosts.contains(host.id)) host.id,
+                ],
+                repos: {...repos, ?key}.toList(),
+                messaging: messaging,
+                existing: widget.loaded.projects,
+              ),
+              widget.onSave,
             ),
-            widget.onSave,
           ),
     children: [
       const SizedBox(height: 14),
@@ -678,18 +752,18 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
               setState(() => on ? hosts.add(host) : hosts.remove(host)),
         ),
       ],
-      if (widget.loaded.repos.isNotEmpty) ...[
-        sheetLabel('Git repos'),
-        for (final repo in widget.loaded.repos)
-          SheetTick(
-            key: ValueKey('tick-repo-$repo'),
-            title: AccountProject.shortName(repo),
-            sub: 'Seen on your hosts',
-            value: repos.contains(repo),
-            onChanged: (on) =>
-                setState(() => on ? repos.add(repo) : repos.remove(repo)),
-          ),
-      ],
+      sheetLabel('Git repos'),
+      for (final repo in widget.loaded.repos)
+        SheetTick(
+          key: ValueKey('tick-repo-$repo'),
+          title: AccountProject.shortName(repo),
+          sub: 'Seen on your hosts',
+          value: repos.contains(repo),
+          onChanged: (on) =>
+              setState(() => on ? repos.add(repo) : repos.remove(repo)),
+        ),
+      const SizedBox(height: 8),
+      _repoField((value) => added = value),
       const SizedBox(height: 8),
       SheetTick(
         key: const ValueKey('project-messaging-tick'),
@@ -788,8 +862,7 @@ class _ReposSheet extends StatefulWidget {
   /// Repos the hosts report.
   final List<String> seen;
 
-  /// The repo key the shared core makes of a remote, or null.
-  final Future<String?> Function(String remote) repoKey;
+  final _RepoKey repoKey;
   final Future<String?> Function(ProjectEdit) onSave;
 
   @override
@@ -800,22 +873,6 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
   late final ticked = [...widget.project.repos];
   String added = '';
 
-  /// Saves the ticked repos and the typed one, under its repo key.
-  Future<String?> _save() async {
-    final typed = added.trim();
-    String? key;
-    if (typed.isNotEmpty) {
-      try {
-        key = await widget.repoKey(typed);
-      } on GatewayFailure catch (error) {
-        return error.message;
-      }
-      if (key == null) return ProjectRules.noRepoKey;
-    }
-    final edit = ProjectRules.repos(widget.project, ticked, key);
-    return edit.project == null ? edit.text : widget.onSave(edit);
-  }
-
   @override
   Widget build(BuildContext context) {
     final repos = {...widget.seen, ...widget.project.repos}.toList()..sort();
@@ -824,7 +881,16 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
       text: ProjectRules.reposText,
       problem: problem,
       button: 'Save with $deviceCheck',
-      onSave: saving ? null : () => run(_save),
+      onSave: saving
+          ? null
+          : () => run(
+              () => _saveTyped(
+                added,
+                widget.repoKey,
+                (key) => ProjectRules.repos(widget.project, ticked, key),
+                widget.onSave,
+              ),
+            ),
       children: [
         const SizedBox(height: 6),
         for (final repo in repos)
@@ -837,14 +903,7 @@ class _ReposSheetState extends State<_ReposSheet> with SheetSaving {
                 setState(() => on ? ticked.add(repo) : ticked.remove(repo)),
           ),
         const SizedBox(height: 8),
-        TextField(
-          key: const ValueKey('project-repo'),
-          autocorrect: false,
-          keyboardType: TextInputType.url,
-          textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(hintText: 'github.com/owner/repo'),
-          onChanged: (value) => added = value,
-        ),
+        _repoField((value) => added = value),
       ],
     );
   }

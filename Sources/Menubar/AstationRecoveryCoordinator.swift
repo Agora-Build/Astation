@@ -99,10 +99,7 @@ enum HostRemovalError: LocalizedError, Equatable {
     case pending(String)
 
     var errorDescription: String? {
-        switch self {
-        case .pending(let host):
-            return "Removing \(host) from this account hasn't finished. In Settings > Devices and Security > This Mac, click Finish Removing \(host)... to retry or cancel it first."
-        }
+        "Removing a host from this account hasn't finished. In Settings > Devices and Security > This Mac, click its Finish Removing button to retry or cancel it first."
     }
 }
 
@@ -614,9 +611,14 @@ final class AstationRecoveryCoordinator {
                 let signer = try await confirmed(operation.signingRequest())
                 request = try operation.sign(provider: signer, now: now())
             }
-            switch try await http.append(genesisHash: operation.genesisHash, request: request) {
-            case .stored: break
-            case .conflict: throw RemoteRecoveryError.requiresReview
+            do {
+                guard case .stored = try await http.append(genesisHash: operation.genesisHash, request: request) else {
+                    throw RemoteRecoveryError.requiresReview
+                }
+            } catch let refused as RemoteRecoveryTransportError where refused.refusesNewList {
+                try persist { $0.bootstrap = nil }
+                bootstrap = nil
+                throw refused
             }
             try operation.relayStored(now: now())
         }
@@ -1912,9 +1914,7 @@ final class AstationRecoveryCoordinator {
                 var pass: RemoteDeviceCheck.Pass?
                 if let need {
                     guard let checkHosts else { throw StationIntegrationError.hostUpgradeRequired }
-                    guard enrollmentTestStation == approval.stationOrigin, approval.stationOrigin == relayURL else {
-                        throw StationIntegrationError.hostWorkNotEnabled
-                    }
+                    guard approval.stationOrigin == relayURL else { throw StationIntegrationError.hostWorkNotEnabled }
                     try checkHosts(committed)
                     pass = try await devicePass(need, in: committed, reach: reach, current: current)
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }

@@ -252,8 +252,8 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
     Account…**.
   - **Messaging.** **Enable Messaging…** opens one sheet that lists the ticked hosts, then asks for
     one Touch ID. Once messaging is on, the section says so and offers **Turn Off…**.
-  - **Git repositories.** Suggestions come from the hosts' repo reports; **Add Repository…** takes
-    any remote.
+  - **Git repositories.** Suggestions come from the workspaces your hosts list and the repos they have used;
+    **Add Repository…** takes any remote.
   - **Activity.** Recent messages and tasks between the project's hosts, each with a status bar
     and **Cancel**.
   - **Credentials, Memory, Vault.** Each tab lists everything this project's agents can use, grouped by
@@ -299,7 +299,6 @@ Security**, with four tabs, and actions move onto the thing they act on.
 | Review Manager Requests… | A line at the top of Devices, only when a device asks. Phones and other Macs are notified, as today |
 | Remove… (list) and Remove a Device… | One **Remove Device…** in the ⋯ menu. The device doesn't have to be online |
 | Finish Removing… | Astation finishes it by itself. If it can't, that device's row says so |
-| Merge…, Leave Shared Group… | In a Mac's ⋯ menu, only when they apply |
 | — | **Rename This Mac…**, new on the Mac (below) |
 | Refresh | Gone. The list updates by itself |
 | Leave Rows Behind… | Gone. Encryption offers Delete Unreadable Items…, only when a key change waits for items nobody can open or name |
@@ -498,6 +497,7 @@ Sender Atem                   Station                      Target Atem          
 - The sender reads the newest status with `atem message status <id>`. Nobody needs a host terminal.
 - **Astation's Activity list asks the hosts.** Each host lists its own items, sent and received, with
   the newest status, reason and times, and no content. It pushes changes while a manager is connected.
+  A project's Activity connects to the project's online hosts when it opens, with one confirmation.
   Either host of a pair has the whole picture of an item, so one of them online is enough. Station
   keeps no copy.
 - Queueing rules:
@@ -693,6 +693,9 @@ upgrade to the unified version", to keep the architecture clean.
 - **No conversion code, no old message shapes, and no switches to turn the old way back on.**
 - **The device list starts fresh, with a new account key** (the owner, 2026-12-24), so no app has to read the old project and sender
   entries. Every device and host pairs once more, and you save a new Recovery Kit.
+- **An account has one device list at the Station** (the owner, 2026-12-26). A second one is refused, so a removed phone that is still
+  signed in can't start its own. When every device and the Recovery Kit are lost, the Station's operator ends the list and the owner
+  starts over ([DEPLOY.md](../../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost)).
 - **Station starts with empty memory, skill and vault tables.**
 - **A host's first run of v0.20.0 sets its old profile aside whole** and keeps only its identity, so nothing on it needs converting.
 - **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones.

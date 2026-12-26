@@ -332,6 +332,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
         }
     }
 
+    /// The repos the account's directory names: the ones hosts have written memory or vaults for.
+    public func repos() async throws -> Set<String> { Set(try await directory(in: vaultRows()).names.values) }
+
     private func facts(_ when: (Date) -> String) async throws -> [RemoteScopedItem] {
         let rows = try await validFacts()
         let repos = rows.contains { $0.scope == "repo" } ? try await directory(in: vaultRows()).names : [:]

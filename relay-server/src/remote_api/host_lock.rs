@@ -167,7 +167,7 @@ impl RecoveryStore {
         {
             return (StatusCode::OK, Json(json!({"counter": counter}))).into_response();
         }
-        // The table's counters are 1 to 2^62.
+        // The table's counters are 1 to 2^53 - 1.
         let held_counter = held.as_ref().map_or(0, |(counter, ..)| *counter as u64);
         let was_locked = held.as_ref().is_some_and(|(_, statement, _)| {
             HostLock::parse(statement).is_ok_and(|lock| lock.locked)

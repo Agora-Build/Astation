@@ -294,6 +294,25 @@ final class HostLockTests: XCTestCase {
         XCTAssertNil(HostLockPage.since(nil, times: times))
     }
 
+    func testTheHostsPageSaysWhenAndWhyItsLockLastChanged() {
+        func change(_ state: HostLockState, by: String? = nil, copied: Bool = false, host: ProjectHost? = nil) -> String? {
+            var state = state
+            state.by = by
+            return HostLockPage.change(HostLock(state: state, copied: copied), host: host ?? truck, times: times) { $0 == "dev-mac" ? "Truck" : $0 }
+        }
+        XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac"), "Locked at 21:40 by you, on Truck")
+        XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac", copied: true),
+            "Locked at 21:40 by Astation, because another machine says it is this host")
+        XCTAssertEqual(change(state(.locked, .start, since: at(21, 9, 5))), "Locked on Dec 21, when it restarted")
+        XCTAssertEqual(change(state(.locked, .command)), "Locked at 21:40 with atem cred lock")
+        XCTAssertEqual(change(state(.locked, .sessionEnd)), "Locked at 21:40, when the agent it was unlocked for stopped")
+        XCTAssertEqual(change(state(.unlocked, .grant), by: "dev-mac"), "Unlocked at 21:40, on Truck")
+        XCTAssertEqual(change(state(.session, .grant, sessions: [claude]), by: "dev-mac"),
+            "Unlocked for Claude Code in Astation at 21:40, on Truck")
+        XCTAssertNil(change(state(.unlocked, .grant), host: runner), "an offline host shows only Offline")
+        XCTAssertNil(HostLockPage.change(HostLock(), host: truck, times: times) { $0 }, "it has reported nothing")
+    }
+
     // MARK: - Lock Host…
 
     func testTheLockSheetSaysWhatStops() {
