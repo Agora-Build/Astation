@@ -523,13 +523,22 @@ void main() {
 
     await _tap(tester, _key('tick-host-$_truck'));
     await _tap(tester, _key('tick-repo-$_atem'));
+    // What isn't a remote is refused, as in the project's own Repos sheet.
+    await tester.enterText(_key('project-repo'), 'the portal repo');
+    await _tap(tester, _saveButton);
+    expect(find.text(ProjectRules.noRepoKey), findsOneWidget);
+    expect(gateway.projects, isEmpty);
+    await tester.enterText(
+      _key('project-repo'),
+      'git@github.com:Agora-Build/Portal.git',
+    );
     await _tap(tester, _saveButton);
     expect(gateway.projectReasons, ['Create Portal release']);
     final saved = gateway.projects.single;
     expect(saved.name, 'Portal release');
     expect(saved.address, 'Portal-release');
     expect(saved.hosts, [_genie, _truck]);
-    expect(saved.repos, [_atem]);
+    expect(saved.repos, [_atem, 'github.com/agora-build/portal']);
     expect(saved.messaging, isTrue);
 
     // The sheet is gone and the new project's page shows.
@@ -642,7 +651,20 @@ void main() {
   testWidgets(
     'messaging turns on from its sheet and off with the check alone',
     (tester) async {
-      final gateway = _gateway(projects: [_project(messaging: false)]);
+      TrustedDevice device(String id, {String name = '', bool on = false}) =>
+          TrustedDevice(
+            '1' * 64,
+            '2' * 64,
+            id,
+            const ['view'],
+            name: name,
+            online: on,
+          );
+      final gateway = _gateway(projects: [_project(messaging: false)])
+        ..devices = [
+          device('dev-mac', name: 'Mac mini', on: true),
+          device('dev-tablet'),
+        ];
       await _open(tester, gateway);
       await _tap(tester, _key('project-p1'));
       expect(
@@ -656,7 +678,20 @@ void main() {
         find.text(ProjectRules.enableText(const ['Genie', 'Truck'])),
         findsOneWidget,
       );
+      // This phone, then your other devices.
+      Finder at(String id) => _key('change-device-$id');
+      expect(_in(at('preview-device'), 'This device'), findsOneWidget);
+      expect(_in(at('preview-device'), 'Ready'), findsOneWidget);
+      expect(_in(at('dev-mac'), 'Mac mini'), findsOneWidget);
+      expect(_in(at('dev-mac'), 'Ready'), findsOneWidget);
+      expect(_in(at('dev-tablet'), 'dev-tablet'), findsOneWidget);
+      expect(
+        _in(at('dev-tablet'), 'Offline · catches up later'),
+        findsOneWidget,
+      );
       expect(gateway.projectReasons, isEmpty);
+      await tester.ensureVisible(_saveButton);
+      await tester.pumpAndSettle();
       await tester.tap(_saveButton);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));

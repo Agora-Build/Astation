@@ -27,6 +27,7 @@ class EnrollmentGateway extends PreviewGateway {
         ? const AccountSummary(id: 'account', name: 'Owner')
         : null,
     access: signedIn ? access : DeviceAccess.notEnrolled,
+    appVersion: '0.20.0',
     enrollmentAvailable: available,
   );
 
@@ -58,6 +59,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('About Astation'));
       await tester.pumpAndSettle();
+      expect(find.text('Version 0.20.0'), findsOneWidget);
       final sheet = find
           .ancestor(
             of: find.text('Keep building. Anywhere. Your way.'),

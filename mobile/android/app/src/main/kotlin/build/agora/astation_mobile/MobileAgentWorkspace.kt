@@ -95,6 +95,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
     private var items: MobileHostItems? = null
+    /** How many changed messages and tasks the host has told of on this connection. */
+    var activityChanges = 0
+        private set
     private data class PendingExchange(val wire: String, val answer: CompletableDeferred<String>)
     private val hostExchanges = mutableMapOf<String, PendingExchange>()
     val supportsWorkspaces get() = online && !profileReconnectRequired && access == "control" &&
@@ -410,7 +413,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 event.family == "session" && event.op in CREDS ->
                     listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
                 event.family == "session" && event.op == "activity_changed" ->
-                    if (items?.receiveChange(event.json) == true) update = true
+                    if (items?.receiveChange(event.json) == true) { activityChanges++; update = true }
                 event.family == "session" && event.op == "host_work_result" -> {
                     if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
                         launchProfiles?.receive(event.json) == true) update = true

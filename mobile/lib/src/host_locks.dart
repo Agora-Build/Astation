@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'account_connection.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
@@ -52,6 +53,17 @@ class HostLocks extends ChangeNotifier {
 
   /// The host as a sentence names it.
   String name(HostSummary host) => hostTitle(host, _hosts);
+
+  /// A manager device as a sentence names it. Null without a name.
+  String? deviceName(String? id) {
+    final state = controller.snapshot;
+    if (id == null || state == null) return null;
+    if (id == state.deviceId) return 'this phone';
+    for (final device in state.trustedDevices) {
+      if (device.device == id && device.name.isNotEmpty) return device.name;
+    }
+    return null;
+  }
 
   /// The paired hosts whose unlock waits for the owner.
   List<HostSummary> get asking => [
@@ -589,6 +601,20 @@ class _HostSheet extends StatelessWidget {
     builder: (context, _) {
       final lock = locks.of(host), locked = HostLockPage.locked(lock);
       final automatic = locks.automatic(host);
+      final now = locks.now(), dates = MaterialLocalizations.of(context);
+      final lines = {
+        if (host.pairedOn case final device?)
+          'host-paired': 'Paired on $device',
+        'host-machine': ?HostLockPage.machineProof(host.machineProof),
+        'host-locked': ?locked,
+        if (lock?.state case final state?)
+          'host-changed': HostLockPage.changed(
+            state,
+            (date) => lockTime(date, now, dates),
+            device: locks.deviceName(state.by),
+            copied: lock!.copied,
+          ),
+      };
       VoidCallback pick(_HostAction action) =>
           () => Navigator.pop(context, action);
       return SingleChildScrollView(
@@ -598,17 +624,9 @@ class _HostSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(locks.name(host), style: sheetTitleText),
-            if (host.pairedOn case final device?) ...[
+            for (final MapEntry(:key, value: line) in lines.entries) ...[
               const SizedBox(height: 8),
-              Text('Paired on $device', style: mutedText),
-            ],
-            if (locked != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                locked,
-                key: const ValueKey('host-locked'),
-                style: mutedText,
-              ),
+              Text(line, key: ValueKey(key), style: mutedText),
             ],
             const SizedBox(height: 14),
             if (locked == null)
@@ -683,6 +701,7 @@ Future<void> showRemoveHost(
       text: HostLockPage.removeText,
       button: 'Remove with $deviceCheck',
       destructive: true,
+      children: [_Certificates(controller, reviewed, host.id)],
       onSave: () async {
         if (controller.busy) return WorkspaceController.notNow;
         failure = controller.canReviewPairedHost(reviewed, host)
@@ -702,6 +721,64 @@ Future<void> showRemoveHost(
     problem: failure != null,
     below: below,
   );
+}
+
+/// Under Remove host's text: the Agora projects the host could use, and when
+/// to change their certificate. Nothing until they are read, and nothing when
+/// there are none.
+class _Certificates extends StatefulWidget {
+  const _Certificates(this.controller, this.reviewed, this.host);
+  final WorkspaceController controller;
+  final WorkspaceSnapshot reviewed;
+  final String host;
+
+  @override
+  State<_Certificates> createState() => _CertificatesState();
+}
+
+class _CertificatesState extends State<_Certificates> {
+  List<String>? named = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_read());
+  }
+
+  Future<void> _read() async {
+    final gateway = widget.controller.gateway;
+    final context = widget.reviewed.context;
+    final account = widget.reviewed.account!.id;
+    try {
+      final read = await gateway.accountConnections(context, account);
+      final projects = (await gateway.accountProjects(
+        context,
+        account,
+      )).projects;
+      if (!mounted) return;
+      setState(
+        () => named = ConnectionRules.ofHost(
+          widget.host,
+          read.connections,
+          projects,
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => named = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => named?.isEmpty ?? false
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            HostLockPage.certificates(named),
+            key: const ValueKey('host-certificates'),
+            style: mutedText,
+          ),
+        );
 }
 
 /// "Lock Truck?"

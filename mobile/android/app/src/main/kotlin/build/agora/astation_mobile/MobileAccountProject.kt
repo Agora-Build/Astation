@@ -198,15 +198,18 @@ internal object MobileProjectsPage {
     /**
      * `accountProjects`: `{projects, keys, repos, revision}`. Each live project comes with the repos [readRepos] opens
      * from its document; one with no `repos_hash` has none, and nothing is read for it. A document the Station doesn't
-     * hold fails the read: a project shown without its repos would lose them at its next save. `repos`, what the hosts
-     * report for the picker, is empty: this phone keeps no repo keys of the hosts' sessions.
+     * hold fails the read: a project shown without its repos would lose them at its next save. `repos` are [seenRepos],
+     * the hosts' for the picker, or none when they can't be read.
      */
-    suspend fun read(list: MobileProjectList, readRepos: suspend (String, String) -> List<String>?): Map<String, Any> = mapOf(
+    suspend fun read(list: MobileProjectList, seenRepos: suspend () -> List<String>,
+        readRepos: suspend (String, String) -> List<String>?): Map<String, Any> = mapOf(
         "projects" to list.projects.map { project ->
             val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
             MobileAccountProject(project, repos.orEmpty()).json()
         },
-        "keys" to list.keys.sorted(), "repos" to emptyList<String>(), "revision" to list.head)
+        "keys" to list.keys.sorted(),
+        "repos" to try { seenRepos() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() },
+        "revision" to list.head)
 
     /**
      * Why a read or a save ([saving]) didn't go through, as the gateway's code and the sentence the page shows.

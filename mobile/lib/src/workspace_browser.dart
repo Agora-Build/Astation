@@ -181,7 +181,11 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
         page.workspace.path != path) {
       return;
     }
-    final child = page.childNamed(folderName, catalog);
+    final child = page.childNamed(
+      folderName,
+      catalog,
+      repo: trail.lastOrNull?.repo,
+    );
     if (child == null) {
       setState(() => nameError = 'Enter one valid subfolder name.');
       return;
@@ -357,8 +361,13 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                                     ? null
                                     : Text(details),
                                 trailing: const Icon(Icons.chevron_right),
-                                onTap: () =>
-                                    open(root, [...trail, page.child(folder)]),
+                                onTap: () => open(root, [
+                                  ...trail,
+                                  page.child(
+                                    folder,
+                                    repo: trail.lastOrNull?.repo,
+                                  ),
+                                ]),
                               );
                             },
                           ),

@@ -19,11 +19,13 @@ import 'station_selection.dart';
 import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
+import 'pair_host.dart';
 import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
 import 'projects.dart';
+import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
 
@@ -215,7 +217,7 @@ class _ChatsHomeState extends State<ChatsHome> {
                     ? null
                     : () {
                         controller.selectTab(WorkspaceTab.agents);
-                        unawaited(controller.pairHost());
+                        unawaited(pairHost(context, controller));
                       },
                 icon: const Icon(Icons.add_link_rounded),
                 label: const Text('Pair an Atem'),
@@ -1104,7 +1106,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                                 controller.busy ||
                                 !controller.foreground
                             ? null
-                            : controller.pairHost,
+                            : () => pairHost(context, controller),
                         icon: const Icon(Icons.add_link_rounded),
                       ),
                   ],
@@ -1125,7 +1127,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                       ) =>
                         'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Devices and Security in Account and tap Manager Request Approved to finish setup.',
+                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
                       _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                     }, style: const TextStyle(color: AppColors.muted)),
@@ -1450,16 +1452,33 @@ Future<void> showLaunchAgent(
   var checking = false;
   // Without the projects the field stays away, and the host goes by the folder.
   final projects = !managesAccount(controller, reviewed)
-      ? Future.value(const <AccountProject>[])
+      ? Future<List<AccountProject>?>.value()
       : controller.gateway
             .accountProjects(reviewed.context, reviewed.account!.id)
-            .then(
+            .then<List<AccountProject>?>(
               (read) => [
                 for (final project in read.projects)
                   if (project.hosts.contains(host.id)) project,
               ],
-              onError: (_) => const <AccountProject>[],
+              onError: (_) => null,
             );
+  Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
+    try {
+      final own = await projects;
+      if (own == null) return null;
+      final read = await controller.gateway.scopedItems(
+        reviewed.context,
+        reviewed.account!.id,
+        ScopedKind.credential,
+      );
+      return (own, read.items);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Read for the first profile that offers Atem Credentials.
+  late final credentials = readCredentials();
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1843,13 +1862,30 @@ Future<void> showLaunchAgent(
                             }),
                     ),
                   if (profile != null)
-                    LaunchOptions(
-                      profile: profile,
-                      auth: auth,
-                      model: model,
-                      enabled: !submitted,
-                      onAuth: (value) => setState(() => authChoice = value),
-                      onModel: (value) => setState(() => modelChoice = value),
+                    FutureBuilder(
+                      future: modes.contains('credentials')
+                          ? credentials
+                          : null,
+                      builder: (_, read) => LaunchOptions(
+                        profile: profile,
+                        auth: auth,
+                        model: model,
+                        keyLine: switch ((choice, read.data)) {
+                          (final choice?, (final own, final items)) =>
+                            launchKeyLine(
+                              profile.provider,
+                              choice,
+                              host.shortName,
+                              project,
+                              own,
+                              items,
+                            ),
+                          _ => null,
+                        },
+                        enabled: !submitted,
+                        onAuth: (value) => setState(() => authChoice = value),
+                        onModel: (value) => setState(() => modelChoice = value),
+                      ),
                     ),
                   if (profile != null)
                     LaunchProject(
@@ -2609,7 +2645,7 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
                 SizedBox(height: 16),
                 Text(
-                  'Offline push setup is not available in this foundation build.',
+                  'This phone gets no notifications while Astation is closed.',
                   style: TextStyle(color: AppColors.muted, height: 1.7),
                 ),
               ]),
@@ -2721,15 +2757,17 @@ class _AccountHomeState extends State<AccountHome> {
             _setting(
               'About Astation',
               Icons.info_outline,
-              () => _info(context, 'Astation', const [
-                Text('Keep building. Anywhere. Your way.'),
-                SizedBox(height: 16),
-                Text(
-                  'Version 0.1.0 · Mobile foundation',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-                SizedBox(height: 8),
-                Text(
+              () => _info(context, 'Astation', [
+                const Text('Keep building. Anywhere. Your way.'),
+                const SizedBox(height: 16),
+                if (state.appVersion case final version?) ...[
+                  Text(
+                    'Version $version',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const Text(
                   'iOS + Android · phone, tablet and folding displays',
                   style: TextStyle(fontSize: 12, color: AppColors.muted),
                 ),

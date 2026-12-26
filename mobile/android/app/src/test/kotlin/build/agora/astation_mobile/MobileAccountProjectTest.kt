@@ -111,7 +111,8 @@ class MobileAccountProjectTest {
     @Test fun thePageReadsEachProjectWithItsRepos() = runBlocking {
         val bare = ProjectInfo(other, "Notes", "notes", listOf(mac), false, null)
         val read = mutableListOf<Pair<String, String>>()
-        val answer = MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept), bare), setOf(mac, linux))) { project, hash ->
+        val answer = MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept), bare), setOf(mac, linux)),
+            seenRepos = { listOf("github.com/agora-build/portal") }) { project, hash ->
             read += project to hash
             repos
         }
@@ -120,12 +121,21 @@ class MobileAccountProjectTest {
             "projects" to listOf(project.copy(hosts = listOf(linux, mac)).json(),
                 mapOf("id" to other, "name" to "Notes", "address" to "notes", "hosts" to listOf(mac), "messaging" to false,
                     "repos" to emptyList<String>())),
-            "keys" to listOf(linux, mac), "repos" to emptyList<String>(), "revision" to head), answer)
+            "keys" to listOf(linux, mac), "repos" to listOf("github.com/agora-build/portal"), "revision" to head), answer)
+    }
+
+    @Test fun thePageReadsWithoutTheHostsRepos() = runBlocking {
+        val answer = MobileProjectsPage.read(MobileProjectList(head, emptyList(), emptySet()),
+            seenRepos = { throw MobileRowsFailure(MobileRowsFailure.UNAVAILABLE) }) { _, _ -> null }
+        assertEquals(mapOf("projects" to emptyList<Any>(), "keys" to emptyList<String>(), "repos" to emptyList<String>(),
+            "revision" to head), answer)
     }
 
     @Test fun aProjectWhoseReposDocumentIsGoneFailsTheRead() {
         val failure = assertThrows(MobileProjectReposFailure::class.java) {
-            runBlocking { MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet())) { _, _ -> null } }
+            runBlocking {
+                MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet()), { emptyList() }) { _, _ -> null }
+            }
         }
         assertEquals(MobileProjectsPage.UNAVAILABLE to "The Station didn’t give a project’s repos.",
             MobileProjectsPage.failure(failure, saving = false))

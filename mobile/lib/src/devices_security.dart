@@ -275,8 +275,11 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
   );
 
   Widget _managerCard(WorkspaceSnapshot state, bool asks) {
-    final pending = state.managerSetupPending;
+    final approved = state.managerRequestApproved;
+    final pending = state.managerSetupPending || approved;
     final offered = state.managerOfferReceived && !pending;
+    const key = ValueKey('manager-access');
+    final ask = _idle ? () => controller.requestManagerAccess(state) : null;
     return _askCard(
       title: pending
           ? 'Waiting for the account keys'
@@ -289,21 +292,22 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           ? 'A manager offered this phone manager access.'
           : managerOnlyHelp,
       textKey: offered ? const ValueKey('manager-offer-received') : null,
-      button: asks
-          ? FilledButton(
-              key: const ValueKey('manager-access'),
-              onPressed: _idle
-                  ? () => controller.requestManagerAccess(state)
-                  : null,
-              child: Text(
-                state.managerRequestApproved
-                    ? 'Manager Request Approved'
-                    : offered
-                    ? 'Accept manager access'
-                    : 'Ask to be a manager',
-              ),
+      button: !asks
+          ? null
+          : approved
+          // For an approval its manager never finishes.
+          ? OutlinedButton(
+              key: key,
+              onPressed: ask,
+              child: const Text('Ask again'),
             )
-          : null,
+          : FilledButton(
+              key: key,
+              onPressed: ask,
+              child: Text(
+                offered ? 'Accept manager access' : 'Ask to be a manager',
+              ),
+            ),
     );
   }
 

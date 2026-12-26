@@ -59,6 +59,9 @@ class _ProjectActivityState extends State<ProjectActivity> {
   /// The `seq` each host has been read up to.
   final _cursors = <String, int>{};
 
+  /// What each host had told of its changes when it was last read.
+  final _heard = <String, int>{};
+
   /// A host has answered, or the project has none to ask.
   bool _read = false;
 
@@ -76,14 +79,36 @@ class _ProjectActivityState extends State<ProjectActivity> {
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(_follow);
     unawaited(_load());
   }
 
-  /// Reads each host on from its cursor: everything at first, and what
-  /// changed since after a decision.
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    widget.controller.removeListener(_follow);
+    super.dispose();
+  }
+
+  int _changes(String host) =>
+      widget.controller.host(host)?.activityChanges ?? 0;
+
+  /// Reads on from a connected host that says an item changed.
+  void _follow() {
+    if (!_idle) return;
+    final changed = [
+      for (final host in widget.project.hosts)
+        if (_connected(host) && _changes(host) != (_heard[host] ?? 0)) host,
+    ];
+    if (changed.isEmpty) return;
+    _busy = true;
+    unawaited(_load(changed));
+  }
+
+  /// Reads each host, or those [from], on from its cursor: everything at
+  /// first, and later what changed since.
+  Future<void> _load([List<String>? from]) async {
     final hosts = widget.project.hosts;
-    for (final host in hosts) {
+    for (final host in from ?? hosts) {
       try {
         await _readHost(host);
       } catch (_) {
@@ -99,12 +124,14 @@ class _ProjectActivityState extends State<ProjectActivity> {
           if (!_cursors.containsKey(host)) host,
       ];
     });
+    _follow();
   }
 
   /// Pages are in ascending `seq`, so the newest items are on the last one:
   /// the read goes on to the end.
   Future<void> _readHost(String host) async {
     final reviewed = widget.reviewed;
+    _heard[host] = _changes(host);
     while (_current) {
       final after = _cursors[host] ?? 0;
       final ActivityAnswer answer;

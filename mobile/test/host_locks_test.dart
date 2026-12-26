@@ -41,11 +41,13 @@ HostLockState _state(
   HostLockMode state,
   HostLockCause cause, {
   DateTime? since,
+  String? by,
   List<HostLockSession> sessions = const [],
 }) => HostLockState(
   state: state,
   since: since ?? _at2140,
   cause: cause,
+  by: by,
   sessions: sessions,
 );
 
@@ -246,9 +248,12 @@ final _deny = _key('host-unlock-deny');
 String? _problem(WidgetTester tester) =>
     tester.widget<Text>(_key('sheet-problem')).data;
 
+/// A line of the host's sheet.
+String? _line(WidgetTester tester, String line) =>
+    tester.widget<Text>(_key('host-$line')).data;
+
 /// What the host's sheet says of a locked host.
-String? _locked(WidgetTester tester) =>
-    tester.widget<Text>(_key('host-locked')).data;
+String? _locked(WidgetTester tester) => _line(tester, 'locked');
 bool _untilLocked(WidgetTester tester) =>
     tester.widget<RadioGroup<bool>>(find.byType(RadioGroup<bool>)).groupValue!;
 
@@ -286,6 +291,8 @@ void main() {
       expect(lock.request!.why, 'Push the image');
 
       // What doesn't apply is absent.
+      expect(lock.copied, isFalse);
+      expect(HostLock.fromJson(const {'copied': true}).copied, isTrue);
       final nothing = HostLock.fromJson(const {});
       expect(nothing.state, isNull);
       expect(nothing.automatic, isTrue);
@@ -455,6 +462,60 @@ void main() {
       expect(HostLockPage.locked(_unlocked), isNull);
       expect(HostLockPage.locked(const HostLock()), isNull);
       expect(HostLockPage.locked(null), isNull);
+    });
+
+    test('says of the latest change when, why and by whom', () {
+      String changed(
+        HostLockMode state,
+        HostLockCause cause, [
+        String? device,
+      ]) => HostLockPage.changed(_state(state, cause), _when, device: device);
+      expect(
+        HostLockPage.changed(
+          _state(HostLockMode.locked, HostLockCause.manager),
+          _when,
+          device: 'Mac mini',
+          copied: true,
+        ),
+        'Locked by Astation at 9:40 PM, because another machine says it is this host.',
+      );
+      const locked = HostLockMode.locked;
+      expect(
+        [
+          for (final cause in HostLockCause.values) changed(locked, cause),
+          changed(locked, HostLockCause.manager, 'Mac mini'),
+          changed(HostLockMode.unlocked, HostLockCause.grant),
+          changed(HostLockMode.unlocked, HostLockCause.grant, 'this phone'),
+          changed(HostLockMode.session, HostLockCause.grant, 'this phone'),
+        ],
+        [
+          'Locked at 9:40 PM, when it restarted.',
+          'Locked at 9:40 PM with atem cred lock.',
+          'Locked by you at 9:40 PM.',
+          'Locked at 9:40 PM.',
+          'Locked at 9:40 PM.',
+          'Locked at 9:40 PM, when the agent it was unlocked for stopped.',
+          'Locked by you at 9:40 PM from Mac mini.',
+          'Unlocked at 9:40 PM.',
+          'Unlocked at 9:40 PM from this phone.',
+          'Last unlocked at 9:40 PM from this phone.',
+        ],
+      );
+    });
+
+    test('names the machine proof the host gives', () {
+      expect(
+        [
+          for (final kind in ['secure_enclave', 'tpm2', 'fingerprint', null])
+            HostLockPage.machineProof(kind),
+        ],
+        [
+          'Machine proof: Secure Enclave',
+          'Machine proof: TPM',
+          'Machine proof: Fingerprint (weaker)',
+          null,
+        ],
+      );
     });
 
     test('says what Unlock automatically does', () {
@@ -1015,6 +1076,61 @@ void main() {
     await _tap(tester, _key('host-remove'));
     expect(opened, ['remove $_truck']);
     expect(find.text('Unlock host'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('a host’s sheet says its proof and its latest change', (
+    tester,
+  ) async {
+    final gateway =
+        _gateway({
+            _truck: HostLock(
+              state: _state(
+                HostLockMode.locked,
+                HostLockCause.manager,
+                since: _dec21,
+                by: 'dev-mac',
+              ),
+            ),
+            _mini: HostLock(
+              state: _state(
+                HostLockMode.unlocked,
+                HostLockCause.grant,
+                by: 'preview-device',
+              ),
+            ),
+          })
+          ..extraHosts = const [
+            HostSummary(
+              id: _truck,
+              name: 'Truck',
+              platform: 'macOS',
+              status: HostStatus.connected,
+              machineProof: 'secure_enclave',
+            ),
+            HostSummary(
+              id: _mini,
+              name: 'Mac mini',
+              platform: 'macOS',
+              status: HostStatus.available,
+              machineProof: 'fingerprint',
+            ),
+          ]
+          ..devices = [
+            TrustedDevice('1' * 64, '2' * 64, 'dev-mac', const [
+              'manage',
+              'view',
+            ], name: 'Mac mini'),
+          ];
+    await _show(tester, gateway);
+    await _options(tester, _truck);
+    expect(_line(tester, 'machine'), 'Machine proof: Secure Enclave');
+    expect(_line(tester, 'changed'), 'Locked by you on Dec 21 from Mac mini.');
+    await _tap(tester, find.text('Cancel'));
+
+    await _options(tester, _mini);
+    expect(_line(tester, 'machine'), 'Machine proof: Fingerprint (weaker)');
+    expect(_line(tester, 'changed'), 'Unlocked at 9:40 PM from this phone.');
     await gateway.dispose();
   });
 

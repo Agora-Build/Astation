@@ -125,7 +125,10 @@ abstract class AstationGateway {
   /// Names this phone for Station and new device-list entries; an empty
   /// [name] restores the phone's own.
   Future<void> renameDevice(String context, String name);
-  Future<void> pairHost(String context);
+
+  /// Pairs a host in a native screen. Answers its ID once it is on the device
+  /// list, null when the owner went back.
+  Future<String?> pairHost(String context);
 
   /// Sends [text] as a task to [target]; answers its ID once the host took
   /// it.
@@ -1117,8 +1120,8 @@ class NativeGateway implements AstationGateway {
         'taskId': taskId,
       });
   @override
-  Future<void> pairHost(String context) =>
-      _invoke<void>('pairHost', {'context': context});
+  Future<String?> pairHost(String context) =>
+      _invoke<String>('pairHost', {'context': context});
   @override
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
