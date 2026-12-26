@@ -188,11 +188,6 @@ enum ProjectPage {
         hosts > AccountProject.maxHosts ? tooManyHosts : repos > AccountProject.maxRepos ? tooManyRepos : nil
     }
 
-    /// The repos the hosts report that a project can hold, sorted. A folder with no remote isn't one.
-    static func repos(seen: [String: [String]]) -> [String] {
-        seen.keys.filter { AccountProject.repo($0) == $0 }.sorted()
-    }
-
     /// "Truck", "Truck and Genie", "Truck, Genie and Mac mini"
     static func names(_ names: [String]) -> String {
         names.count <= 2 ? names.joined(separator: " and ") : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
@@ -233,12 +228,22 @@ enum ProjectPage {
             : "Let \(names(ticked, in: hosts)) send each other messages and tasks."
     }
 
-    /// "github.com/agora-build/astation · checked out on Truck, Genie". The hosts are left out until any repo report exists.
-    static func repoDetail(_ repo: String, ticked: [String], hosts: [ProjectHost], seen: [String: [String]]) -> String {
-        guard !seen.isEmpty else { return repo }
-        let on = (seen[repo] ?? []).filter(ticked.contains)
-        return repo + " · " + (on.isEmpty ? "not checked out on these hosts yet"
-            : "checked out on " + on.map { id in hosts.first { $0.id == id }?.name ?? id }.joined(separator: ", "))
+    /// "github.com/agora-build/astation · checked out on Truck, Genie". That it is on none is said once they all reported.
+    static func repoDetail(_ repo: String, ticked: [String], hosts: [ProjectHost], seen: RemoteSeenRepos) -> String {
+        let on = seen.hosts(with: repo, of: ticked)
+        if !on.isEmpty { return repo + " · checked out on " + list(on, in: hosts) }
+        let reported = !ticked.isEmpty && ticked.allSatisfy { seen.byHost[$0] != nil }
+        return reported ? repo + " · not checked out on these hosts yet" : repo
+    }
+
+    /// Under a repo that Add Project offers. The account's directory names some without saying where they are.
+    static func seenOn(_ repo: String, hosts: [ProjectHost], seen: RemoteSeenRepos) -> String {
+        let on = seen.hosts(with: repo, of: hosts.map(\.id))
+        return on.isEmpty ? "Used on your hosts" : "Seen on " + list(on, in: hosts)
+    }
+
+    private static func list(_ ids: [String], in hosts: [ProjectHost]) -> String {
+        ids.map { id in hosts.first { $0.id == id }?.name ?? id }.joined(separator: ", ")
     }
 
     /// `truck-genie/Genie-1a2b/astation`: the project, a host in it and a repo, as a sender types them.
@@ -320,9 +325,17 @@ struct ProjectSave: Equatable, Identifiable {
     }
 
     static let note = "One Touch ID signs everything."
+    static let offlineDevice = "Offline · catches up later"
     static let keyOnFile = "Messaging key on file"
     static let keyFetched = "Key fetched from the host over its verified link"
     static let leaves = "Leaves the project. It stays paired."
+
+    /// What an added host gets. nil: the project's credentials couldn't be read.
+    static func joins(getting credentials: Int?) -> String {
+        guard let credentials else { return "Gets the project’s credentials, memory and vaults" }
+        return credentials == 0 ? "Gets the project’s memory and vaults"
+            : "Gets \(credentials) project credential\(credentials == 1 ? "" : "s"), and the project’s memory and vaults"
+    }
 
     /// What a leaving host's line says, with the project's credentials it could read.
     static func leaves(reading credentials: [String]) -> String {
@@ -344,9 +357,9 @@ struct ProjectSave: Equatable, Identifiable {
 
     /// Save Changes… and Enable Messaging… sign the draft, and their sheet lists it. Turn Off… lists nothing, so
     /// it changes messaging on the project as it is saved and leaves the draft alone. `credentials` are the names
-    /// of the project's own.
+    /// of the project's own, or nil when they couldn't be read.
     init(_ project: AccountProject, draft: ProjectDraft = ProjectDraft(), mode: Mode, hosts: [ProjectHost],
-        credentials: [String] = []) {
+        credentials: [String]? = []) {
         let draft = mode == .turnOff ? ProjectDraft() : draft.current(for: project, paired: hosts.map(\.id))
         let members = draft.hosts(in: project)
         // Messaging needs two hosts, so fewer turns it off.
@@ -385,12 +398,15 @@ struct ProjectSave: Equatable, Identifiable {
         var lines: [Line] = []
         if mode != .turnOff {
             lines += members.map { id in
-                Line(mark: project.hosts.contains(id) ? .kept : .added, title: host(id)?.label ?? id,
-                    note: messaging ? (host(id)?.hasKey == true ? Self.keyOnFile : Self.keyFetched) : nil, status: host(id)?.status)
+                let kept = project.hosts.contains(id)
+                let notes = [messaging ? (host(id)?.hasKey == true ? Self.keyOnFile : Self.keyFetched) : nil,
+                    kept ? nil : Self.joins(getting: credentials?.count)].compactMap { $0 }
+                return Line(mark: kept ? .kept : .added, title: host(id)?.label ?? id,
+                    note: notes.isEmpty ? nil : notes.joined(separator: "\n"), status: host(id)?.status)
             }
         }
         lines += draft.removedHosts.map {
-            Line(mark: .removed, title: host($0)?.label ?? $0, note: Self.leaves(reading: credentials))
+            Line(mark: .removed, title: host($0)?.label ?? $0, note: Self.leaves(reading: credentials ?? []))
         }
         lines += draft.addedRepos.sorted().map { Line(mark: .added, title: $0) }
         lines += draft.removedRepos.sorted().map { Line(mark: .removed, title: $0) }

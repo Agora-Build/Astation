@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Security
 import SwiftUI
 import UserNotifications
@@ -42,6 +43,17 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     var openManagerRequests: (() -> Void)?
     /// Opens a paused task on its agent's page.
     var openTask: ((ActivityEntry) -> Void)?
+    /// Agents' requests for a credential or a connection, listed with the approvals.
+    var agentRequests: AgentRequests? {
+        didSet { requestsChange = agentRequests?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
+    }
+    private var requestsChange: AnyCancellable?
+    /// Every paired host, for the names of the ones that ask.
+    var pairedHosts: () -> [ProjectHost] = { [] }
+    /// Opens the Settings page that answers a request.
+    var openRequests: (AgentRequests.Page) -> Void = { _ in }
+    /// Every approval and request that waits for the owner.
+    @MainActor var pendingCount: Int { inbox.pendingCount + (agentRequests?.waiting.count ?? 0) }
     var supportsPush: Bool { pushPlatform != nil }
 
     init(inbox: ApprovalInbox = ApprovalInbox(), defaults: UserDefaults = .standard,

@@ -1853,6 +1853,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         selectSecurityTab(tab)
     }
 
+    /// Connections or Credentials, with agents' requests on top.
+    func showRequests(_ page: AgentRequests.Page) {
+        showWindow()
+        tabView?.selectTabViewItem(withIdentifier: page.rawValue)
+    }
+
     @MainActor func showIntegration(_ integrationID: String) {
         showWindow()
         tabView?.selectTabViewItem(withIdentifier: "integrations")

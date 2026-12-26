@@ -70,7 +70,7 @@ class AstationHubManager: ObservableObject {
         didSet {
             verifierReportTask?.cancel()
             deviceRound?.cancel()
-            MainActor.assumeIsolated { activity.clear() }
+            MainActor.assumeIsolated { activity.clear(); seenRepos = RemoteSeenRepos(); reposAsked = [:] }
         }
     }
     var integrationAccountGeneration: UUID { accountGeneration }
@@ -2431,12 +2431,45 @@ class AstationHubManager: ObservableObject {
                   current.account == context.account, current.device == context.device else { return false }
             return self.r9Connections[clientID]?.sendHostWork(json) ?? false
         })
-        work.onChange = { [weak self] in self?.hostWorkRevision &+= 1 }
+        work.onChange = { [weak self] in
+            self?.hostWorkRevision &+= 1
+            self?.readRepos(clientID: clientID)
+        }
         work.onStarted = { [weak self] _ in self?.requestAgentList(from: clientID) }
         hostWorkClients[clientID] = work
         hostWorkAccounts[clientID] = owner
         updateHostWork(clientID: clientID)
         return work
+    }
+
+    /// The repos seen on the hosts, for the Projects page's suggestions.
+    @Published private(set) var seenRepos = RemoteSeenRepos()
+    /// The attachment each open host was asked on since the Projects page opened.
+    @MainActor private var reposAsked: [String: String] = [:]
+
+    /// The Projects page opened: the hosts with an open session say which repos they have, and the account's directory
+    /// names the ones the rest have used.
+    @MainActor private func readSeenRepos() {
+        reposAsked = [:]
+        for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
+        let epoch = accountGeneration
+        Task { @MainActor [weak self] in
+            guard let self, let named = try? await RemoteRowsStore(hub: self).repos(), epoch == self.accountGeneration else { return }
+            self.seenRepos.named = named
+        }
+    }
+
+    /// A host lists its workspaces once its launch profiles are read.
+    @MainActor private func readRepos(clientID: String) {
+        guard hostLists.contains("settings"), let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
+              let attachment = work.workspaceAttachment, reposAsked[clientID] != attachment, !work.loadingProfiles, !work.profiles.isEmpty
+        else { return }
+        reposAsked[clientID] = attachment
+        let epoch = accountGeneration
+        Task { @MainActor [weak self] in
+            guard let listing = await work.listWorkspaces(), let self, epoch == self.accountGeneration else { return }
+            self.seenRepos.read(listing, from: host)
+        }
     }
 
     /// How a project's Activity list reads and decides: over each host's ready r9 channel on this account.
@@ -2924,8 +2957,10 @@ class AstationHubManager: ObservableObject {
     @MainActor func hostListVisible(_ visible: Bool, in list: String = "agents") {
         // Phones can rename themselves on Station, so reread the device names each time the list opens.
         if visible, hostLists.isEmpty { requestRelayAccountState() }
+        let opened = visible && !hostLists.contains(list)
         if visible { hostLists.insert(list) } else { hostLists.remove(list) }
         updateStationPresence()
+        if opened, list == "settings" { readSeenRepos() }
     }
 
     /// One presence per owner, Station and list, so an answer never outlives the sign-in or list it was asked for.

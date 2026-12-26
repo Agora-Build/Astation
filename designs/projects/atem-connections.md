@@ -118,7 +118,7 @@ working when Agora.Build is down.
 
 **When something changes:**
 
-- **Your Agora Console sign-in ends.** Tokens keep working. Astation shows "Needs sign-in", and updates stop until you sign in again.
+- **Your Agora Console sign-in ends.** Tokens keep working. Astation shows "Needs sign-in" with what you saved, and updates and changes stop until you sign in again.
 - **A project has no certificate.** Atem gives the App ID and says no token is needed.
 - **You take away access.** The host deletes the certificate. Tokens already given out work until they end.
 - **You remove a host.** The same, and Atem locks it at once. See below.
