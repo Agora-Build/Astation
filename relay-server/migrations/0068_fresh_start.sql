@@ -1,8 +1,8 @@
 -- The fresh start of v0.20.0 (designs/projects/README.md, section 8). Every
 -- earlier device list ends here, with all that hangs on one or is sealed under
--- its account key. Nothing is converted or kept aside: every device and host
--- pairs once more. Rows that name another table go first, so no delete here
--- depends on a cascade.
+-- its account key. Nothing is converted, and only the lists' hashes are kept:
+-- every device and host pairs once more. Rows that name another table go first,
+-- so no delete here depends on a cascade.
 
 -- What a list's hosts left: mail, link and lock statements, unlock custody.
 DELETE FROM station_host_mail;
@@ -69,7 +69,13 @@ DELETE FROM station_delegated_recovery_plans;
 DELETE FROM station_delegated_observed_reservations;
 
 -- The lists themselves: entries and head, key backups, host routes, device
--- enrollments, verifier reports, control ledgers and feeds.
+-- enrollments, verifier reports, control ledgers and feeds. Only each list's hash
+-- is kept: an app from before v0.20.0 sends its old first entry again, and it must
+-- not become its account's one list.
+CREATE TABLE ended_device_lists (
+    genesis_hash TEXT PRIMARY KEY CHECK (genesis_hash ~ '^[0-9a-f]{64}$')
+);
+INSERT INTO ended_device_lists (genesis_hash) SELECT genesis_hash FROM remote_recovery_roots;
 DELETE FROM remote_recovery_roots;
 
 -- The account key's state, and the rows sealed under that key. 0066 emptied

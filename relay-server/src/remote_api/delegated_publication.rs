@@ -455,10 +455,8 @@ mod tests {
         member_report::{
             sign_signer_report, signer_report_body, JournalView, SignerReportChallenge,
         },
-        membership::Head,
         KeyId,
     };
-    use axum::http::StatusCode;
     use serde_json::json;
 
     fn signed_roster(roster: &Value) -> Vec<u8> {
@@ -474,15 +472,20 @@ mod tests {
             "signature":atem_client::encoding::b64u(&sig.to_bytes())})).unwrap()
     }
 
+    /// The fixture lists' data accounts and logins, in the order of their reviews.
+    const ACCOUNTS: [&str; 2] = ["account-test", "account-other"];
+    const LOGINS: [&str; 2] = [PRINCIPAL, "principal-other"];
+
     /// The test manager reviews the local SDK process for both fixture lists.
     fn cuts(reviews: &[Value]) -> BTreeMap<String, AccountCut> {
         reviews
             .iter()
-            .map(|r| {
+            .zip(ACCOUNTS)
+            .map(|(r, account)| {
                 let image = &r["replacement_feed"];
                 assert_eq!(image["status"], "staged");
                 let mut roster = json!({
-                    "version":1, "account_id":"account-test",
+                    "version":1, "account_id":account,
                     "generation":r["generation"].as_i64().unwrap().to_string(),
                     "slots":[{"member":"phone","slot":"native","selected":true,
                         "review_head":r["membership_head"],
@@ -506,7 +509,7 @@ mod tests {
             .collect()
     }
 
-    async fn report_own_journal(db: &PgPool, fence: &Binding, review: &Value, fixture: &Fixture) {
+    async fn report_own_journal(db: &PgPool, fence: &Binding, review: &Value, fixture: &Fixture, owner: &str) {
         let genesis = fixture.log.genesis_hash().to_hex();
         let signer = "member:phone";
         let slot = "native";
@@ -517,7 +520,7 @@ mod tests {
                 "evidence_hash":review["evidence_hash"]}
         }))
         .unwrap();
-        let challenge = plan::signer_challenges::mint(db, fence, &genesis, PRINCIPAL, request)
+        let challenge = plan::signer_challenges::mint(db, fence, &genesis, owner, request)
             .await
             .ok()
             .expect("mint journal challenge");
@@ -545,7 +548,7 @@ mod tests {
             db,
             fence,
             &genesis,
-            PRINCIPAL,
+            owner,
             &json!({"report":signed.to_json(),"records":[],"processes":journal.processes}),
         )
         .await
@@ -668,25 +671,17 @@ mod tests {
             .unwrap();
         let (db, runtime, first) =
             fixture_with_ceiling_cluster("https://auth.example", Some(&external.pool)).await;
-        let second = Fixture::new(first.created - 5000);
+        let second = Fixture::for_account(ACCOUNTS[1], first.created - 5000);
         let second_genesis = second.log.genesis_hash().to_hex();
         let recovery = &runtime.app.recovery;
-        for entry in second.log.entries() {
-            assert_eq!(
-                recovery
-                    .append_test_entry(
-                        &second_genesis,
-                        PRINCIPAL,
-                        entry.clone(),
-                        Head {
-                            seq: entry.seq - 1,
-                            hash: entry.prev_hash
-                        }
-                    )
-                    .await,
-                StatusCode::OK
-            );
-        }
+        second.publish_for(recovery, LOGINS[1]).await;
+        sqlx::query("INSERT INTO account_identities (issuer,subject,principal) VALUES ($1,$2,$3)")
+            .bind(&runtime.binding.issuer)
+            .bind("ab01234567890123456789012346")
+            .bind(LOGINS[1])
+            .execute(&db.pool)
+            .await
+            .unwrap();
         let fence = Binding::new(&runtime.binding.station_origin, 2).unwrap();
         fence.initialize(&db.pool, true).await.unwrap();
         let previous = runtime.policies.load(&runtime.binding).await.unwrap();
@@ -755,14 +750,14 @@ mod tests {
             .is_err(),
             "published before the managers reported"
         );
-        for (review, fixture) in reviews.iter_mut().zip([&first, &second]) {
+        for (review, (fixture, owner)) in reviews.iter_mut().zip([&first, &second].into_iter().zip(LOGINS)) {
             assert_eq!(
                 review["known_authors"]["pending_final_reports"],
                 json!([{
                     "signer":"member:phone", "journal_id":null, "reason":"no_report"
                 }])
             );
-            report_own_journal(&db.pool, &fence, review, fixture).await;
+            report_own_journal(&db.pool, &fence, review, fixture, owner).await;
             *review = plan::prepare_with_sources(
                 &db.pool,
                 &fence,
@@ -829,7 +824,7 @@ mod tests {
                 &fence,
                 reviews[i]["genesis_hash"].as_str().unwrap(),
                 reviews[i]["plan_id"].as_str().unwrap(),
-                PRINCIPAL,
+                LOGINS[i],
             )
         };
 

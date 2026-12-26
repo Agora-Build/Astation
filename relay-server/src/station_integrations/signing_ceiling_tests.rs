@@ -635,7 +635,6 @@ async fn postgres_delegated_regressed_signing_store_cannot_hide_retained_service
 async fn postgres_delegated_restore_attributes_a_portal_service_to_its_owners_other_list() {
     use crate::integration_checkpoint::PortalCheckpoint;
     use crate::remote_api::push_ingress::tests::Fixture;
-    use atem_client::membership::Head;
 
     let external = TestDatabase::new("SIGNING_TEST_DATABASE_URL", 2).await;
     sqlx::raw_sql(include_str!("../../signing-store/schema.sql"))
@@ -644,26 +643,12 @@ async fn postgres_delegated_restore_attributes_a_portal_service_to_its_owners_ot
         .unwrap();
     let (db, runtime, enrolled) =
         fixture_with_ceiling_cluster("https://auth.example", Some(&external.pool)).await;
+    // The Station stores one list per login; the review still attributes a key across a login's lists.
     let other = Fixture::new(enrolled.created - 5000);
+    other.insert_for(&db.pool, PRINCIPAL).await;
     let genesis = other.log.genesis_hash().to_hex();
     let enrolled_genesis = enrolled.log.genesis_hash().to_hex();
     let recovery = &runtime.app.recovery;
-    for entry in other.log.entries() {
-        assert_eq!(
-            recovery
-                .append_test_entry(
-                    &genesis,
-                    PRINCIPAL,
-                    entry.clone(),
-                    Head {
-                        seq: entry.seq - 1,
-                        hash: entry.prev_hash
-                    }
-                )
-                .await,
-            StatusCode::OK
-        );
-    }
     let draft = runtime
         .prepare(ID, OWNER, request(&enrolled))
         .await

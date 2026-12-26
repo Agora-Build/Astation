@@ -1,6 +1,6 @@
 //! Migration 0068, the fresh start of v0.20.0: what it ends, what it keeps, and
 //! what a device that still holds an earlier list is told afterwards.
-use super::{HostRouteError, Operation, RecoveryStore};
+use super::{one_list_tests::first_entry, HostRouteError, Operation, RecoveryStore};
 use crate::{
     cluster::ConnRef,
     remote_api::{host_route_tests::proof, push_ingress::tests::Fixture},
@@ -84,7 +84,7 @@ const KEPT: &[&str] = &[
     "station_link_key",
 ];
 
-async fn rows(pool: &sqlx::PgPool, table: &str) -> i64 {
+pub(super) async fn rows(pool: &sqlx::PgPool, table: &str) -> i64 {
     sqlx::query_scalar(&format!("SELECT count(*) FROM {table}")).fetch_one(pool).await.unwrap()
 }
 
@@ -101,7 +101,7 @@ async fn postgres_fresh_start_ends_every_earlier_list_and_a_new_list_starts() {
     let store = RecoveryStore::postgres(pool.clone());
     let now = chrono::Utc::now().timestamp_millis() as u64;
     let earlier = Fixture::new(now - 1000);
-    earlier.publish(&store).await;
+    earlier.insert_for(pool, "alice").await;
     let genesis = earlier.log.genesis_hash().to_hex();
     sqlx::raw_sql(&include_str!("fixtures/fresh-start-rows.sql").replace("{genesis}", &genesis))
         .execute(pool)
@@ -129,6 +129,8 @@ async fn postgres_fresh_start_ends_every_earlier_list_and_a_new_list_starts() {
     for table in KEPT {
         assert!(rows(pool, table).await > 0, "{table}");
     }
+    let ended: Vec<String> = sqlx::query_scalar("SELECT genesis_hash FROM ended_device_lists").fetch_all(pool).await.unwrap();
+    assert_eq!(ended, [genesis.clone()]);
     // The list's promoted manager is back in its own data account; a merged group stays.
     let accounts: Vec<(String, String)> =
         sqlx::query_as("SELECT astation_id, data_account FROM astation_accounts ORDER BY 1").fetch_all(pool).await.unwrap();
@@ -138,7 +140,7 @@ async fn postgres_fresh_start_ends_every_earlier_list_and_a_new_list_starts() {
         [("account-test", "account-test"), ("desk-a", "desk-a"), ("desk-b", "desk-a"), ("tablet", "tablet")]
     );
 
-    // An app that still holds the earlier list reads 404, and can't append to it.
+    // An app that still holds the earlier list reads 404, and can neither append to it nor start it again.
     let read = store.perform(&genesis, "alice", Operation::Entries { after: 0 }).await;
     assert_eq!((read.0, read.1 .0["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("recovery_record_not_found")));
     let head = earlier.log.head();
@@ -147,6 +149,8 @@ async fn postgres_fresh_start_ends_every_earlier_list_and_a_new_list_starts() {
     let expected = atem_client::membership::Head { seq: previous.seq, hash: last.prev_hash };
     let append = store.perform(&genesis, "alice", Operation::Append { entry: last, expected }).await;
     assert_eq!((append.0, append.1 .0["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_recovery_record")));
+    let first = store.perform(&genesis, "alice", first_entry(&earlier)).await;
+    assert_eq!((first.0, first.1 .0["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("device_list_ended")));
     // Its host's route proof is refused as an unknown host.
     let challenge = HostChallenge::new("phone");
     let refused = store

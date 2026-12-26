@@ -42,10 +42,11 @@ async fn postgres_account_pending_seen_migrates_and_evicts_across_replicas() {
     let mut first = Fixture::new(now - 2000);
     let mut second = Fixture::new(now - 1000);
     let other = Fixture::new(now);
-    first.publish(&store).await;
-    second.publish(&store).await;
+    // The Station refuses a login's second list now; this database is from before that.
+    first.insert_for(&db.pool, "alice").await;
+    second.insert_for(&db.pool, "alice").await;
     // This account even uses the same signed account_id and device name.
-    other.publish_for(&store, "bob").await;
+    other.insert_for(&db.pool, "bob").await;
 
     let mut events = vec![historical_seen(
         &first,
