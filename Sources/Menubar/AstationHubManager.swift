@@ -70,7 +70,10 @@ class AstationHubManager: ObservableObject {
         didSet {
             verifierReportTask?.cancel()
             deviceRound?.cancel()
-            MainActor.assumeIsolated { activity.clear(); seenRepos = RemoteSeenRepos(); reposAsked = [:] }
+            MainActor.assumeIsolated {
+                activity.clear(); hostLocks.forget()
+                seenRepos = RemoteSeenRepos(); reposAsked = [:]
+            }
         }
     }
     var integrationAccountGeneration: UUID { accountGeneration }

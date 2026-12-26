@@ -259,10 +259,9 @@ enum HostLockPage {
     }
 
     /// The host page's line for the latest change, as the host reports it. `device` names a manager device. A report
-    /// says who unlocked the host, and not whether Astation did it by itself. Hidden when the badge is.
-    static func change(_ lock: HostLock?, host: ProjectHost, times: HostLockTimes = HostLockTimes(),
-        device: (String) -> String) -> String? {
-        guard badge(lock, host: host) != nil, let state = lock?.state else { return nil }
+    /// says who unlocked the host, and not whether Astation did it by itself.
+    static func change(_ lock: HostLock?, times: HostLockTimes = HostLockTimes(), device: (String) -> String) -> String? {
+        guard let state = lock?.state else { return nil }
         let when = times.when(state.since), on = state.by.map { ", on \(device($0))" } ?? ""
         switch (state.state, state.cause) {
         case (.unlocked, _): return "Unlocked \(when)\(on)"
@@ -378,6 +377,9 @@ final class HostLocks: ObservableObject {
     @Published var failure: String?
     /// The hosts whose request the owner denied here, while they stay locked.
     private var denied: Set<String> = []
+    /// Each host's lock as it last reported it to this Mac, kept only for its page's line: nothing says what an offline
+    /// host's lock is now.
+    private var reported: [String: HostLock] = [:]
     private let store: HostLockStore
 
     init(store: HostLockStore) {
@@ -392,6 +394,14 @@ final class HostLocks: ObservableObject {
         HostLockPage.bar(locks[host.id], host: host, denied: denied.contains(host.id))
     }
 
+    /// The page's line for the latest change. An offline host shows the last one it reported.
+    func change(_ host: ProjectHost, times: HostLockTimes = HostLockTimes(), device: (String) -> String) -> String? {
+        HostLockPage.change(host.status == .offline ? reported[host.id] : locks[host.id], times: times, device: device)
+    }
+
+    /// Another account is signed in.
+    func forget() { reported = [:] }
+
     func review(_ host: ProjectHost) -> HostUnlockReview? {
         locks[host.id].flatMap { lock in lock.request.map { HostUnlockReview($0, state: lock.state, host: host) } }
     }
@@ -405,6 +415,7 @@ final class HostLocks: ObservableObject {
     func read(_ host: String) async {
         guard let lock = try? await store.read(host) else { return }
         locks[host] = lock
+        if lock.state != nil { reported[host] = lock }
         if lock.state?.state != .locked || lock.request != nil { denied.remove(host) }
         // A request answered elsewhere leaves nothing to review.
         if lock.request == nil, case .request(let asking)? = sheet, asking.id == host { sheet = nil }
