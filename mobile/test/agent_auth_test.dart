@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/agent_auth.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -10,18 +11,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'open_target_test.dart' show ManagerGateway;
 import 'support/preview_gateway.dart';
 
 void main() {
   late PreviewGateway gateway;
   late WorkspaceController controller;
 
-  Future<void> setUpView(WidgetTester tester) async {
+  Future<void> setUpView(WidgetTester tester, {PreviewGateway? preview}) async {
     tester.view.physicalSize = const Size(430, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    gateway = PreviewGateway(signedIn: true);
+    gateway = preview ?? PreviewGateway(signedIn: true);
     controller = WorkspaceController(gateway);
     await controller.start();
   }
@@ -351,6 +353,47 @@ void main() {
       ),
       "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
     );
+  });
+
+  testWidgets('a launch names one of the host\'s projects, or none', (
+    tester,
+  ) async {
+    AccountProject project(String id, String name, String host) =>
+        AccountProject(
+          id: id,
+          name: name,
+          address: name,
+          hosts: [host],
+          messaging: false,
+        );
+    await setUpView(tester, preview: ManagerGateway());
+    gateway.projects = [
+      project('one', 'truck-genie', 'genie-preview'),
+      project('two', 'elsewhere', 'another-host'),
+    ];
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    expect(find.text('elsewhere'), findsNothing);
+    expect(
+      find.text(
+        'Atem uses the project that holds the folder’s repo, if there is one.',
+      ),
+      findsOneWidget,
+    );
+    await tapText(tester, 'truck-genie');
+    expect(find.textContaining('Uses this project’s'), findsOneWidget);
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(gateway.lastProject, 'one');
+    await closeSheet(tester);
+
+    gateway.projects = [project('two', 'elsewhere', 'another-host')];
+    await openSheet(tester);
+    await tapText(tester, 'Claude');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('launch-project')), findsNothing);
+    await closeSheet(tester);
+    await tearDownView(tester);
   });
 
   testWidgets('the sign-in card walks from choice to a started agent', (

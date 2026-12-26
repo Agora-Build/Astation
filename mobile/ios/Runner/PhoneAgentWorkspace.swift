@@ -426,7 +426,6 @@ final class PhoneAgentWorkspace {
     }
     tasks.sent(task, words: text)
     changed()
-    if !readsTasks { queryTask(task.id) }
     return ["taskId": task.id]
   }
 
@@ -551,11 +550,11 @@ final class PhoneAgentWorkspace {
   }
 
   func launch(profile id: String, revision: UInt64, workspace: [String: String],
-              auth: String?, model: String?) throws -> [String: Any] {
+              auth: String?, model: String?, project: String?) throws -> [String: Any] {
     guard online, welcome?.features.contains("host.workspaces") == true, let work = hostWork,
           !work.loadingProfiles, let profile = work.profiles.first(where: { $0.id == id && $0.revision == revision }),
           Set(workspace.keys) == ["id"] || Set(workspace.keys) == ["root", "path"],
-          let request = work.launch(profile, workspace: workspace, auth: auth, model: model),
+          let request = work.launch(profile, workspace: workspace, auth: auth, model: model, project: project),
           let record = work.currentLaunches.first(where: { $0.requestID == request }),
           let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
     return receipt

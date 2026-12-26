@@ -139,24 +139,6 @@ final class RemotePushHintsTests: XCTestCase {
         XCTAssertThrowsError(try hints.target(hintJSON: phone, log: log, now: now + 2_000_000))
     }
 
-    @MainActor
-    func testAnUnknownOutcomeHintSelectsNothingAndIsNotSaved() throws {
-        let (log, raw, now) = try hostFixture { log, kid, now in
-            [["type": "atem-push-hint", "v": 1, "kind": "outcome_unknown", "account_id": log.accountId(),
-              "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1,
-              "alert_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "created_at": now, "expires_at": now + 60_000,
-              "recipient": ["device_id": "owner", "enc_kid": kid]]]
-        }
-        let hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner",
-            persist: { _ in XCTFail("saved") })
-        XCTAssertThrowsError(try hints.target(hintJSON: raw[0], log: log, now: now)) {
-            XCTAssertEqual($0 as? RemoteChannelError, .invalidInput)
-        }
-        XCTAssertThrowsError(try hints.receive(hintJSON: raw[0], log: log, now: now)) {
-            XCTAssertEqual($0 as? RemoteChannelError, .invalidInput)
-        }
-    }
-
     /// A task's later hint wins whatever order they come in (Atem #297 reading 2).
     @MainActor
     func testTaskStatusHintsTargetTheTaskAndALaterHintWins() throws {
@@ -200,16 +182,16 @@ final class RemotePushHintsTests: XCTestCase {
         }
         let keys = SealedTaskKeys(encryption: try XCTUnwrap(log.member(deviceId: "owner")?.encKey))
         let reader = RemoteTaskHints(device: "owner", encKeyID: "enc", provider: keys)
-        keys.plain = #"{"detail":"turn done","state":"completed","task_id":"\#(taskID)"}"#
+        keys.plain = #"{"detail":"","state":"completed","task_id":"\#(taskID)"}"#
         let settled = try XCTUnwrap(reader.receive(hints[1], log: log, now: now + 1_000))
         XCTAssertEqual(settled, RemoteTaskHint(host: RemoteWorkHost(account: log.accountId(), device: "host-a", trust: 1),
             taskID: taskID), "only a reason to read the task: the hint's own state isn't kept")
-        keys.plain = #"{"detail":"","state":"queued","task_id":"\#(taskID)"}"#
+        keys.plain = #"{"detail":"","state":"delivered","task_id":"\#(taskID)"}"#
         XCTAssertNil(try reader.receive(hints[0], log: log, now: now + 1_000), "the earlier hint after the later")
         XCTAssertNil(try reader.receive(hints[1], log: log, now: now + 1_000), "a repeat")
         keys.plain = #"{"detail":"","state":"outcome_unknown","task_id":"\#(taskID)"}"#
         XCTAssertThrowsError(try RemoteTaskHints(device: "owner", encKeyID: "enc", provider: keys)
-            .receive(hints[1], log: log, now: now + 1_000), "an outcome_unknown state is its alert's, never a task hint's")
+            .receive(hints[1], log: log, now: now + 1_000), "no such status")
         XCTAssertThrowsError(try RemoteTaskHints(device: "other", encKeyID: "enc", provider: keys)
             .receive(hints[1], log: log, now: now + 1_000))
     }

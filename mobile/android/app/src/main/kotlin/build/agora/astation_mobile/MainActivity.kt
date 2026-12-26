@@ -825,9 +825,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val revision = call.argument<Any>("profileRevision")
                         val auth = call.argument<Any>("auth")
                         val model = call.argument<Any>("model")
-                        require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String))
+                        val project = call.argument<Any>("project")
+                        require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String) &&
+                            (project == null || project is String))
                         result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
-                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model))
+                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model, project))
                     } else {
                         result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
                     }

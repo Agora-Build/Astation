@@ -2078,11 +2078,6 @@ class AstationHubManager: ObservableObject {
         relayConnectionId: String? = nil
     ) -> AstationMessage? {
         switch message {
-        case .markTaskResult:
-            var error = AtemSessionMessage(op: "error")
-            error.code = "unsupported_version"
-            return .session(error)
-            
         case .statusUpdate(let status, let data):
             Log.info(" Status update from \(clientId): \(status)")
             // Capture hostname/tag from the status update to track this Atem instance
