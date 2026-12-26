@@ -299,6 +299,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             if let live = session {
               if live.online {
                 row["attachment"] = live.welcome?.attachmentGen
+                row["activityChanges"] = live.activityChanges
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["lastLaunch"] = live.lastLaunch
               }

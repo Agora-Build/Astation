@@ -90,6 +90,8 @@ final class PhoneAgentWorkspace {
   /// The channel is ready, and then each change of the host's messages and tasks, and of its agents.
   var channelReady: (() -> Void)?
   var activityChanged: ((ActivityEntry) -> Void)?
+  /// How many of the host's items it said changed on this connection.
+  private(set) var activityChanges = 0
   var agentsChanged: (() -> Void)?
   private var closed = false
   private var sessionClient: AtemSessionClient?
@@ -272,7 +274,11 @@ final class PhoneAgentWorkspace {
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
       credReported?(info.cred)
-    case .update(let update) where items?.receive(update) == true: break
+    case .update(let update) where items?.receive(update) == true:
+      if case .family("session", "activity_changed", _) = update {
+        activityChanges += 1
+        changed()
+      }
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
       guard let sessionClient, let route else { return }
