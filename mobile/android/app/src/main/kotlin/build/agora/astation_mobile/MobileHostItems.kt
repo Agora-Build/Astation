@@ -23,8 +23,8 @@ import uniffi.atem_client_ffi.itemStatusInfo
 
 /**
  * A host channel's messages and tasks (Atem's messages-and-tasks contract): a page of its activity list (section 12),
- * the owner's decisions on an item (sections 9 and 10), and [tasks], sent from here and kept current. The connection
- * checks the answers.
+ * the owner's decisions on an item (sections 9 and 10), [tasks], sent from here and kept current, and what its agents
+ * need from a person ([MobileAgentNeeds]). The connection checks the answers.
  */
 internal class MobileHostItems(
     /** Seals one request for the host's ready channel. */
@@ -34,6 +34,8 @@ internal class MobileHostItems(
     /** This device may read the host's activity list. */
     private val lists: Boolean,
     private val changed: () -> Unit = {},
+    /** What the agents need changed. */
+    private val needsChanged: () -> Unit = {},
     private val read: (String) -> ItemResultMessage = { itemResultRead(it) },
     private val readChange: (String) -> ActivityEntry = { activityChangedRead(it).entry },
     private val statusName: (ItemStatus) -> String = { itemStatusInfo(it).name },
@@ -53,6 +55,10 @@ internal class MobileHostItems(
         data class Query(val task: String) : Request
         /** `work_enqueue {task}` */
         data class Enqueue(val task: JSONObject) : Request
+        /** `message_query {message_id}` */
+        data class Read(val message: String) : Request
+        /** `message_publish {message}` */
+        data class Publish(val message: JSONObject) : Request
     }
 
     /** A sent request. Its answer is null when it isn't read. */
@@ -63,6 +69,9 @@ internal class MobileHostItems(
     private var cursor = 0L
     /** Tasks to ask the host about. */
     private val asked = linkedSetOf<String>()
+    private val agentNeeds = MobileAgentNeeds(now)
+    /** Replies the host hasn't answered, by need and words: the same words go again as the very same message. */
+    private val unanswered = mutableMapOf<Pair<String, String>, JSONObject>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** One page as the gateway hands it over. `after` is the `seq` of the last entry read, 0 at first. */
@@ -108,12 +117,42 @@ internal class MobileHostItems(
         return id
     }
 
+    /** What the agents need from a person, oldest first. */
+    val needs: List<MobileAgentNeeds.Need> get() = agentNeeds.open()
+
+    /** Sends `words` from [sender] to the session `target` names, as the reply to its [need]. */
+    suspend fun reply(need: String, sender: String, target: JSONObject, words: String) {
+        if (words.toByteArray().size > LONGEST_MESSAGE) throw AgentRequestRefused("This reply is too long. Shorten it and try again.")
+        val at = now()
+        val message = unanswered.getOrPut(need to words) {
+            JSONObject().put("message_id", makeId()).put("workflow_id", makeId()).put("sender", sender).put("created_at", at)
+                .put("expires_at", at + LONGEST_DEADLINE).put("target", target).put("text", words).put("context", JSONArray())
+        }
+        try { item(message.getString("message_id"), Request.Publish(message)) }
+        catch (refused: HostWorkRefused) {
+            if (refused.reason != "disconnected") unanswered -= need to words
+            throw refused
+        }
+        unanswered -= need to words
+        noting { agentNeeds.replied(need) }
+    }
+
+    private inline fun noting(change: () -> Unit) {
+        val before = needs
+        change()
+        if (needs != before) needsChanged()
+    }
+
     /** Keeps [tasks] current while the channel lasts. A failed read goes on when the next one is due. */
     suspend fun follow() {
         // A hint may have come while no channel was open.
         if (!lists) asked += tasks.unfinished
         while (true) {
             if (lists) attempt(::readTasks)
+            for (id in agentNeeds.unread()) attempt {
+                val content = item(id, Request.Read(id)).content ?: throw HostWorkRefused("changed")
+                noting { agentNeeds.read(id, content.text) }
+            }
             while (asked.isNotEmpty()) {
                 val id = asked.first()
                 asked -= id
@@ -127,11 +166,16 @@ internal class MobileHostItems(
     private suspend fun readTasks() {
         do {
             val page = page(null, cursor)
-            page.entries.forEach(tasks::take)
+            noting { page.entries.forEach(::take) }
             cursor = page.next.toLong()
             changed()
         } while (page.more)
         tasks.listed()
+    }
+
+    private fun take(entry: ActivityEntry) {
+        tasks.take(entry)
+        agentNeeds.take(entry)
     }
 
     private suspend fun attempt(read: suspend () -> Unit) {
@@ -177,7 +221,9 @@ internal class MobileHostItems(
 
     /** An `activity_changed`. */
     fun receiveChange(json: String): Boolean {
-        tasks.take(try { readChange(json) } catch (_: Exception) { return false })
+        val entry = try { readChange(json) } catch (_: Exception) { return false }
+        noting { take(entry) }
+        if (agentNeeds.unread().isNotEmpty()) wake.trySend(Unit)
         return true
     }
 
@@ -216,6 +262,8 @@ internal class MobileHostItems(
         /** Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one. */
         private const val LONGEST_DEADLINE = 86_340_000L
         private const val TOO_LARGE = "too_large"
+        /** Atem's limit on a message's text, in bytes. */
+        const val LONGEST_MESSAGE = 16 * 1024
 
         /** Why a read or a decision didn't go through, as the gateway's code and text. A refusal keeps the host's code. */
         fun failure(error: Throwable): Pair<String, String> {

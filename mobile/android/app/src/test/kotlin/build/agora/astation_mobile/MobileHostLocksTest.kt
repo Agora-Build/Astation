@@ -6,7 +6,13 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredCause
 import uniffi.atem_client_ffi.CredConfirmation
+import uniffi.atem_client_ffi.CredSigned
+import uniffi.atem_client_ffi.CredState
+import uniffi.atem_client_ffi.DefaultScope
+import uniffi.atem_client_ffi.HostDefault
+import uniffi.atem_client_ffi.LockState
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.NoHandle
 import uniffi.atem_client_ffi.SignRequest
@@ -52,7 +58,7 @@ class MobileHostLocksTest {
             return held
         }
 
-        override suspend fun hostLink(genesis: String, host: String) = MobileHostLink(copies, held)
+        override suspend fun hostLink(genesis: String, host: String) = MobileHostLink(connected = true, "same", copies, held)
 
         override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore {
             meanwhile.removeFirstOrNull()?.invoke()
@@ -69,6 +75,7 @@ class MobileHostLocksTest {
         override suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray) =
             throw UnsupportedOperationException()
         override suspend fun unlockHints(genesis: String, device: String) = throw UnsupportedOperationException()
+        override suspend fun credRequestHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun messageHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun taskHints(genesis: String, device: String) = throw UnsupportedOperationException()
         override suspend fun keyHints(genesis: String, device: String) = throw UnsupportedOperationException()
@@ -79,7 +86,7 @@ class MobileHostLocksTest {
     private inner class App : MobileHostLocks.Environment {
         val events = mutableListOf<String>()
         val signed = mutableListOf<SigningPurpose>()
-        val sent = mutableListOf<JSONObject>()
+        val sent = mutableListOf<CredSigned>()
         val reports = ArrayDeque<Exception?>()
         var reported = 0
         var stored = 0
@@ -90,10 +97,10 @@ class MobileHostLocksTest {
             signed += request.purpose
             return core.sign(scope.device, request.input)
         }
-        override fun send(host: String, message: String) {
+        override fun send(host: String, lock: CredSigned) {
             // The counter is saved before the statement is acted on.
             assertEquals(core.parse(station.held!!.statement).counter, custodian.lockCounter(host))
-            sent += JSONObject(message)
+            sent += lock
         }
         override suspend fun reportUnlocked(host: String) {
             reported += 1
@@ -154,39 +161,29 @@ class MobileHostLocksTest {
 
     // The host's state
 
-    private fun welcome(cred: String) = """{"type":"session","data":{"v":1,"op":"welcome","id":"w","cred":$cred}}"""
+    private fun cred(state: LockState, vararg defaults: HostDefault) =
+        CredState(state, 1_793_264_007_000uL, CredCause.MANAGER, "dev-phone", 3uL, defaults.toList())
 
     @Test fun aStateIsWhatTheHostReports() {
-        val cred = locks.heard(host, welcome("""{"state":"locked","since":1793264007000,"cause":"manager","by":"dev-phone","lock":3,
-            "defaults":[{"service":"Agora","ref":"Agora:Playground","project_id":"p"}]}"""))
-        assertEquals(MobileHostCred("locked", 1_793_264_007_000, "manager", "dev-phone", emptyList(), 3uL,
-            listOf(MobileHostCred.Default("Agora:Playground", "p"))), cred)
+        val first = cred(LockState.Locked, HostDefault("Agora", "Agora:Playground", DefaultScope.Project("p")))
+        locks.heard(host, first)
+        assertEquals(first, locks.cred(host))
         assertEquals(listOf(mapOf("host" to host, "ref" to "Agora:Playground", "project" to "p")), locks.defaults())
-        assertEquals(cred, locks.cred(host))
-        assertFalse(cred!!.open)
+        assertEquals(listOf("locked", "manager", emptyList<String>()),
+            listOf(MobileHostCred.state(first), MobileHostCred.cause(first), MobileHostCred.sessions(first)))
 
-        locks.heard(host, """{"type":"session","data":{"v":1,"op":"cred_changed","id":"c","cred":
-            {"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":["s-1"],"lock":0,"defaults":[
-            {"service":"Agora","ref":"Agora:Billing","session_id":"s-1"},{"service":"Agora","ref":"Agora:Astation dev"}]}}}""")
-        // The host's own; not the one an agent set for its session.
-        assertEquals(listOf(MobileHostCred.Default("Agora:Astation dev", null)), locks.cred(host)?.defaults)
-        assertEquals(listOf("s-1"), locks.cred(host)?.sessions)
-        assertTrue(locks.cred(host)!!.open)
+        val session = cred(LockState.Session(listOf("s-1")), HostDefault("Agora", "Agora:Billing", DefaultScope.Session("s-1")),
+            HostDefault("Agora", "Agora:Astation dev", DefaultScope.Host))
+        locks.heard(host, session)
+        assertEquals("not the one an agent set for its session",
+            listOf(mapOf("host" to host, "ref" to "Agora:Astation dev", "project" to null)), locks.defaults())
+        assertEquals(listOf("session", listOf("s-1")), listOf(MobileHostCred.state(session), MobileHostCred.sessions(session)))
         assertNull(locks.cred("dev-2"))
-    }
 
-    @Test fun anUnreadableStateIsNoState() {
-        val good = """{"state":"unlocked","since":1,"cause":"grant","by":"mgr-1","lock":0,"defaults":[]}"""
-        for (bad in listOf("null", "\"locked\"", "{}", good.replace("unlocked", "open"), good.replace("grant", "start"),
-            good.replace("\"since\":1", "\"since\":\"1\""), good.replace("\"since\":1", "\"since\":-1"), good.replace(",\"lock\":0", ""),
-            good.replace("\"lock\":0", "\"lock\":-1"), good.replace("\"mgr-1\"", "7"), good.replace("unlocked", "session"),
-            good.replace("\"lock\":0", "\"lock\":0,\"sessions\":[]"), """{"state":"locked","since":1,"cause":"grant","lock":0,"defaults":[]}""",
-            """{"state":"session","since":1,"cause":"grant","sessions":[7],"lock":0,"defaults":[]}""")) {
-            assertNotNull(locks.heard(host, welcome(good)))
-            assertNull(bad, locks.heard(host, welcome(bad)))
-            assertNull("the last state isn't kept as a guess", locks.cred(host))
-        }
-        for (bad in listOf("", "{", """{"type":"session","data":{"v":1,"op":"welcome","id":"w"}}""")) assertNull(locks.heard(host, bad))
+        // A welcome without one: the last state isn't kept as a guess.
+        locks.heard(host, null)
+        assertNull(locks.cred(host))
+        assertEquals(emptyList<Any>(), locks.defaults())
     }
 
     // Reading the statement
@@ -245,12 +242,9 @@ class MobileHostLocksTest {
     @Test fun aLockByHandAsksNothingKeepsAutomaticAndGoesToTheHost() = run {
         locks.lock(host)
         assertEquals(Triple(1, true, true), station.flags)
-        val message = app.sent.single()
-        assertEquals("session", message.getString("type"))
-        val data = message.getJSONObject("data")
-        assertEquals(setOf("v", "op", "id", "lock"), data.keys().asSequence().toSet())
-        assertEquals("host_lock", data.getString("op"))
-        assertArrayEquals(station.held!!.statement, MobileCredentialSigned.parse(data.getJSONObject("lock")).statement)
+        val sent = app.sent.single()
+        assertArrayEquals(station.held!!.statement, sent.statement)
+        assertArrayEquals(station.held!!.signature, sent.signature)
 
         locks.lock(host)
         assertEquals("a host that serves one session locks too", Triple(2, true, true), station.flags)
@@ -430,7 +424,7 @@ class MobileHostLocksTest {
     // Pairing and the report
 
     @Test fun pairingClearsAStoredLockWithItsOwnKey() = run {
-        locks.heard(host, welcome("""{"state":"unlocked","since":1,"cause":"grant","lock":0,"defaults":[]}"""))
+        locks.heard(host, cred(LockState.Unlocked))
         station.held = core.signed(1, locked = true, auto = false)
         var asked = 0
         val sign: suspend (SignRequest, MembershipLog, Boolean) -> ByteArray = { request, _, confirmed ->
@@ -471,7 +465,7 @@ class MobileHostLocksTest {
     // The page
 
     @Test fun aFailedCallReadsAsThePagesSentence() {
-        assertEquals("unsupported" to "Atem doesn’t support this yet.", MobileHostLocks.failure(MobileHostLocks.unsupported()))
+        assertEquals("already_unlocked" to "This host is already unlocked.", MobileHostLocks.failure(MobileHostLocks.alreadyUnlocked()))
         assertEquals("request_ended" to "This request has ended.", MobileHostLocks.failure(MobileHostLocks.ended()))
         assertEquals("lock_unchanged" to "The lock wasn’t changed. Try again.",
             MobileHostLocks.failure(MobileCustodyStationFailure(503, "lock_unavailable")))

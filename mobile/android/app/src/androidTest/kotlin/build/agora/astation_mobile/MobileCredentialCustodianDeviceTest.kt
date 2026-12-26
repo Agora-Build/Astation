@@ -19,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredAnswer
 import uniffi.atem_client_ffi.CredContent
 import uniffi.atem_client_ffi.CredDevice
 import uniffi.atem_client_ffi.CredDirectory
@@ -33,6 +34,7 @@ import uniffi.atem_client_ffi.CredManifest
 import uniffi.atem_client_ffi.CredManifestEntry
 import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredReadInput
+import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredRow
 import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredStatement
@@ -738,6 +740,35 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals(emptyList<MobileScopedItem>(), read())
         assertEquals(CredNamesList(emptyList(), emptyList()), custodian.names())
         assertEquals(4, signer.summaries.size)
+    }
+
+    /** An agent's request, approved for its session: the host's row names it, and taking it off asks nobody. */
+    @Test fun anApprovalForOneSessionIsConfirmedOnceAndTakenAwayRoutinely() = run {
+        val station = certified()
+        val signer = Signer()
+        val custodian = custodian(station, signer = signer, view = { projectView })
+        val store = MobileCredentialStore(custodian)
+        val host = MobileCredentialScope.host("dev-1")
+        val sessions = listOf("ses-abcdefghij23", "ses-zyxwvutsrq76")
+        custodian.save("NPM_TOKEN", "npm-1", repo)
+        suspend fun approve(session: String, answer: CredAnswer) = store.approve(CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", "npm_token",
+            "Publish the test package", session, projectId, dialf, 1_800_000_000_000uL, 1_800_086_400_000uL), "dev-1", answer, emptyList(),
+            { null }) { throw AssertionError("a named value needs no service") }
+        val asked = signer.summaries.size
+        for (session in sessions) approve(session, CredAnswer.SESSION)
+        assertEquals("one confirmation each", asked + 2, signer.summaries.size)
+        assertEquals(CredContent.Value("npm-1", sessions), station.hostRead(host, "NPM_TOKEN"))
+        assertEquals(sessions.map { MobileCredentialStore.SessionAccess("dev-1", it, "NPM_TOKEN") }, store.sessionAccesses())
+
+        store.endSessionAccesses { it.session == sessions[0] }
+        assertEquals(CredContent.Value("npm-1", sessions.drop(1)), station.hostRead(host, "NPM_TOKEN"))
+        store.endSessionAccesses { true }
+        assertEquals("not_found", assertThrows(HostReadFailure::class.java) { station.hostRead(host, "NPM_TOKEN") }.code)
+        assertEquals("nobody was asked", asked + 2, signer.summaries.size)
+        assertEquals(emptyList<Any>(), store.sessionAccesses())
+
+        approve(sessions[0], CredAnswer.PROJECT)
+        assertEquals("npm-1", station.hostValue("NPM_TOKEN", MobileCredentialScope.project(projectId)))
     }
 
     /** What a host's `credentials` launch mode refuses, by the core's own rules for a base URL and a key. */
