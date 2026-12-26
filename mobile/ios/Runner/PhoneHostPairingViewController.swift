@@ -15,6 +15,8 @@ final class PhoneHostPairingViewController: UIViewController {
   private var auth: LAContext?
   private var foreground = true
   private var verificationSent = false
+  /// The last host paired here, once this phone has approved it.
+  private(set) var pairedHost: String?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -195,6 +197,7 @@ final class PhoneHostPairingViewController: UIViewController {
     case .verifying: message.text = "Waiting for Atem's safety code..."
     case .verified:
       verificationSent = true
+      pairedHost = pairing?.request?.host
       message.text = "Verification sent. Finish confirmation in Atem, then tap Done."
       action.setTitle("Done", for: .normal)
       action.isHidden = false

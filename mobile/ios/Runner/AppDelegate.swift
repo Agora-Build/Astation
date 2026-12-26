@@ -1996,16 +1996,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
       let navigation = PhoneSetupNavigationController(rootViewController: screen)
+      let pairing = destination == .pairHost ? PhoneHostPairingViewController(applicant: applicant, current: current) : nil
       if destination != .setup {
         guard try applicant.hasEnrollmentCheckpoint() else {
           publish()
           throw RemoteRecoveryError.notCommitted
         }
-        if destination == .pairHost {
+        if let pairing {
           guard try applicant.canPairHost() else { throw RemoteRecoveryError.requiresReview }
           suspendHome()
           pairingVisible = true
-          navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+          navigation.setViewControllers([screen, pairing], animated: false)
         } else if case .recoveryKit(let genesis, let kid) = destination {
           let log = try applicant.localMembership()
           guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }
@@ -2048,6 +2049,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       navigation.delegate = navigation
       navigation.onClose = { [weak self, weak screen] in
+        // Pairing answers once its screen is gone: with the host it paired, or none.
+        defer { if let pairing { reply(current() ? pairing.pairedHost : nil) } }
         guard let self, self.enrollment === screen else { return }
         self.enrollment = nil
         self.pairingVisible = false
@@ -2059,7 +2062,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       root.present(navigation, animated: true) {
         if case .recoveryKit = destination { screen.showSavedKit() }
-        reply(nil)
+        if pairing == nil { reply(nil) }
       }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
