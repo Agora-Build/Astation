@@ -79,6 +79,8 @@ class WorkspaceController extends ChangeNotifier {
   bool foreground = true;
   int _keysWait = 0;
   bool _takingKeys = false;
+  // The context and account whose certificates were last updated, and when.
+  (String, String, DateTime)? _certificates;
   bool _disposed = false;
   int _generation = 0;
   int _revision = -1;
@@ -211,6 +213,7 @@ class WorkspaceController extends ChangeNotifier {
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       _takeManagerKeys();
+      _updateCertificates();
       if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
@@ -543,6 +546,35 @@ class WorkspaceController extends ChangeNotifier {
       } finally {
         _takingKeys = false;
       }
+    }());
+  }
+
+  /// The certificates that connections brought are updated when the app opens
+  /// and every hour while it is in front, by the read the Connections page
+  /// makes. It shows nothing, and one that fails waits for the next hour.
+  void _updateCertificates() {
+    final state = snapshot, account = state?.account?.id, at = now();
+    if (state == null ||
+        account == null ||
+        !foreground ||
+        busy ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        state.managerSetupPending ||
+        state.nativeScreen) {
+      return;
+    }
+    if (_certificates case (final context, final owner, final last)?
+        when context == state.context &&
+            owner == account &&
+            at.difference(last) < const Duration(hours: 1)) {
+      return;
+    }
+    _certificates = (state.context, account, at);
+    unawaited(() async {
+      try {
+        await gateway.accountConnections(state.context, account);
+      } catch (_) {}
     }());
   }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_connection.dart';
+import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
@@ -83,7 +85,62 @@ void restoreLifecycle(WidgetTester tester) => addTearDown(
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
 );
 
+/// A manager's gateway that counts the reads of the connections, which update
+/// their certificates.
+class CertificateGateway extends ManagerGateway {
+  int updates = 0;
+
+  @override
+  Future<AccountConnections> accountConnections(
+    String context,
+    String account,
+  ) {
+    updates++;
+    return super.accountConnections(context, account);
+  }
+}
+
 void main() {
+  testWidgets('certificates are updated when the app opens and every hour in '
+      'front', (tester) async {
+    final gateway = CertificateGateway();
+    var now = DateTime.utc(2026, 12, 26, 12);
+    final controller = WorkspaceController(gateway, now: () => now);
+    unawaited(controller.start());
+    Future<void> after(Duration time) async {
+      now = now.add(time);
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await after(const Duration(seconds: 1));
+    expect(gateway.updates, 1);
+    await after(const Duration(minutes: 59));
+    expect(gateway.updates, 1);
+
+    // Never in the background, and at once when the hour ended there.
+    await controller.setForeground(false);
+    await after(const Duration(hours: 2));
+    expect(gateway.updates, 1);
+    await controller.setForeground(true);
+    await after(const Duration(seconds: 1));
+    expect(gateway.updates, 2);
+
+    // One that fails isn't shown, and waits for the next hour.
+    gateway.portalAllowed = false;
+    await after(const Duration(hours: 1));
+    await after(const Duration(seconds: 1));
+    expect(gateway.updates, 3);
+    expect(controller.error, isNull);
+
+    gateway
+      ..managesList = false
+      ..emit();
+    await after(const Duration(hours: 1));
+    expect(gateway.updates, 3);
+    controller.dispose();
+    await gateway.dispose();
+  });
+
   testWidgets('an enrolled phone answers from the first screen', (
     tester,
   ) async {
