@@ -168,6 +168,8 @@ final class AtemCredentialService {
     nonisolated static let notUpdatedTitle = "Credentials Weren’t Fully Updated"
     /// What the owner does about it: the page says so too, and has the button.
     nonisolated static let finish = "Open Credentials to finish."
+    /// After a sentence that says what changed on the device list.
+    nonisolated static let keysNotChanged = "The change to your credentials’ keys didn’t finish. " + finish
 
     nonisolated static let keystoreService = "build.agora.astation.atem-credentials-v2"
 

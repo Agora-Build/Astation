@@ -44,7 +44,7 @@ enum HostRevoke: Equatable {
 
     /// The host is off the list, and the credentials change that calls for failed.
     static func credentialsNotUpdated(_ name: String) -> String {
-        "\(name) is off your account, but the change to your credentials’ keys didn’t finish. " + AtemCredentialService.finish
+        "\(name) is off your account. " + AtemCredentialService.keysNotChanged
     }
 
     static func decision(host: String, log: MembershipLog?, account: String, thisMac: String) -> HostRevoke {

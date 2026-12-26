@@ -2,6 +2,7 @@ import Cocoa
 import Combine
 import Foundation
 import AstationRemote
+import AtemClient
 import SwiftUI
 
 class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -1495,7 +1496,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 let current = { [weak self] in
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
-                let coordinator = try hubManager.recoveryCoordinator()
+                let coordinator = try hubManager.recoveryCoordinator(), list = try? coordinator.custodyMembership()
                 try await coordinator.changeDeviceAccess(device, control: chosen == .control, current: current) {
                     guard current() else { throw AccountLoginError.changed }
                     let authenticated = await withCheckedContinuation { continuation in
@@ -1505,10 +1506,17 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     }
                     guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
                 }
-                guard current() else { return }
-                setDevicesStatus("\(name): \(chosen.label)", isError: false)
+                await setDevicesStatus("\(name): \(chosen.label)", changedSince: list, current: current)
             } catch { setDevicesStatus(error.localizedDescription, isError: true) }
         }
+    }
+
+    /// `done`, and that the credentials' keys weren't changed with it if an entry signed after `list` missed that.
+    @MainActor private func setDevicesStatus(_ done: String, changedSince list: MembershipLog?, current: () -> Bool) async {
+        var updated = true
+        if let list { updated = await hubManager.atemCredentials.followed(since: list) }
+        guard current() else { return }
+        setDevicesStatus(updated ? done : done + (done.hasSuffix(".") ? " " : ". ") + AtemCredentialService.keysNotChanged, isError: !updated)
     }
 
     static func removalResult(name: String, removed: Bool) -> String {
@@ -1554,7 +1562,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 let current = { [weak self] in
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
-                let coordinator = try hubManager.recoveryCoordinator()
+                let coordinator = try hubManager.recoveryCoordinator(), list = try? coordinator.custodyMembership()
                 // An earlier removal still waiting is finished first.
                 let removable = try await coordinator.removableDevices(current: current)
                 guard current() else { throw AccountLoginError.changed }
@@ -1564,7 +1572,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                         setDevicesStatus(note + " " + unavailable.localizedDescription, isError: true)
                         return
                     }
-                    guard finished.device != device else { setDevicesStatus(note, isError: !finished.removed); return }
+                    guard finished.device != device else {
+                        if finished.removed { await setDevicesStatus(note, changedSince: list, current: current) }
+                        else { setDevicesStatus(note, isError: true) }
+                        return
+                    }
                 } else if let unavailable = removable.unavailable {
                     // An access change was finished first, and this Mac can't manage the list any more.
                     setDevicesStatus(unavailable.localizedDescription, isError: true)
@@ -1583,8 +1595,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     }
                     guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
                 }
-                guard current() else { return }
-                setDevicesStatus(Self.removalResult(name: name, removed: true), isError: false)
+                await setDevicesStatus(Self.removalResult(name: name, removed: true), changedSince: list, current: current)
             } catch {
                 // A pending removal answered without taking effect is set aside, so the next try starts over.
                 if let pending, error as? RemoteRecoveryError == .requiresReview,
