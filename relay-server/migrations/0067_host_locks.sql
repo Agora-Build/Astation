@@ -4,7 +4,7 @@
 CREATE TABLE station_host_locks (
     genesis_hash TEXT NOT NULL REFERENCES remote_recovery_roots(genesis_hash) ON DELETE CASCADE,
     host_id TEXT NOT NULL,
-    counter BIGINT NOT NULL CHECK (counter BETWEEN 1 AND 4611686018427387904),
+    counter BIGINT NOT NULL CHECK (counter BETWEEN 1 AND 9007199254740991),
     statement BYTEA NOT NULL,
     signature BYTEA NOT NULL CHECK (octet_length(signature) = 64),
     PRIMARY KEY (genesis_hash, host_id)
