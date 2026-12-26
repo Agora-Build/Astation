@@ -892,7 +892,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         }
         XCTAssertEqual(panes.map(\.isHidden), [false, true, true, true])
         XCTAssertEqual(titles(panes[0]), ["Add Phone or Tablet…"], "no Refresh, and each device's actions are in its own menu")
-        XCTAssertEqual(titles(panes[1]), ["Change Key…"], "Leave Rows Behind shows only when a key change is stuck")
+        XCTAssertEqual(titles(panes[1]), ["Change Key…"], "Delete Unreadable Items shows only when a key change is stuck")
         XCTAssertEqual(titles(panes[2]), ["Set Up Account Security…", "Show…", "Restore…", "Restore…"])
         XCTAssertEqual(descendants(panes[2]).compactMap { $0 as? NSButton }.dropFirst().compactMap { $0.accessibilityLabel() },
             ["Show Encryption Recovery Key", "Restore an Account", "Restore the Encryption Key"])

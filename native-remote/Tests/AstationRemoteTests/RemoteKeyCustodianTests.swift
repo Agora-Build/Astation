@@ -122,10 +122,10 @@ final class RemoteKeyCustodianTests: XCTestCase {
     }
 
     private func custodian(_ device: String = "dev-mac", keys: [String]? = nil, states: [String] = [],
-                           retired: Set<String> = [], committed: String? = nil, leaveRowsFor: String? = nil) throws -> Custodian {
+                           retired: Set<String> = [], committed: String? = nil) throws -> Custodian {
         let all = try v.keys
         return Custodian(device: device, keys: keys.map { names in all.filter { names.contains($0.key) } } ?? all,
-            states: try states.map(v.known), retired: retired, committed: committed, leaveRowsFor: leaveRowsFor)
+            states: try states.map(v.known), retired: retired, committed: committed)
     }
 
     private func head(_ seq: Int, device: String = "dev-mac") throws -> Custodian.Head {
@@ -394,14 +394,13 @@ final class RemoteKeyCustodianTests: XCTestCase {
              try info(two, held: [k2], state: (k2, .enabling), need: .on, migration: try report), .nothing(.keyNotHeld(k2))),
             ("on, proof refused", try custodian(states: ["S4"]), two,
              try info(two, held: [k2], state: (k2, .enabling), need: .on, migration: tampered), .nothing(.reportRefused)),
-            // A report that left rows gets no `on`, even one this device already signed.
-            ("rows left", try custodian(states: ["S4"]), two, try v.info("migrating_with_rows_left"), .nothing(.rowsLeft(37))),
+            // The rows a host left are the controller's: it seals them before it signs.
+            ("rows left", try custodian(states: ["S4"]), two, try v.info("migrating_with_rows_left"),
+             .put(state: .sign(.on, kid: k2), grants: [])),
             ("rows left, own on kept", try custodian(states: ["S4", "S5"]), two, try v.info("migrating_with_rows_left"),
-             .nothing(.rowsLeft(37))),
-            ("the most rows left", try custodian(states: ["S4"]), two, try v.info("migrating_with_the_most_rows_left"),
-             .nothing(.rowsLeft(9_007_199_254_740_991))),
+             .put(state: .send(s5), grants: [])),
             ("one kid, rows left", try custodian(), one, try info(one, held: [k1], state: (k1, .enabling), migration: leftOnOne),
-             .nothing(.rowsLeft(5))),
+             .put(state: .sign(.on, kid: k1), grants: [])),
             ("on counts", try custodian(states: ["S4", "S5"]), two, try info(two, held: [k2], state: (k2, .on)), .nothing(.satisfied)),
             ("key not held, no enabling", try custodian(keys: [k1]), two, try info(two, held: [k1], need: .grant), .nothing(.keyNotHeld(k2))),
             ("key not held, older lacking", try custodian(keys: [k1], states: ["S4"]), two, try info(two, held: [], need: .grant),
@@ -434,39 +433,15 @@ final class RemoteKeyCustodianTests: XCTestCase {
             .nothing(.hostNotListed), "the channel's host")
     }
 
-    func testNoOnIsSignedOrSentBesideAReportThatLeftRows() throws {
-        let log = try v.log(head: 11)
-        let left = try v.info("migrating_with_rows_left")
-        XCTAssertTrue(try keyVerifyMigrationReport(key: v.k(v.kid2), account: v.account, deviceId: "host-a", kid: v.kid2,
-            stateHash: v.known("S4").stateHash, report: XCTUnwrap(left.migration)), "the report checks")
-        let subject = try custodian(states: ["S4", "S5"])
-        XCTAssertThrowsError(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: left, log: log,
-            signer: signer("dev-mac")))
-        XCTAssertThrowsError(try subject.put(.put(state: .send(try v.known("S5")), grants: []), info: left, log: log,
-            signer: signer("dev-mac")))
-        XCTAssertEqual(signatures, 0)
-        let none = try v.info("on_needed")
-        XCTAssertEqual(subject.answer(none, host: "host-a", head: subject.head(log, host: "host-a")),
-            .put(state: .send(try v.known("S5")), grants: []), "a later report that left none")
-        XCTAssertNotNil(try subject.put(.put(state: .send(try v.known("S5")), grants: []), info: none, log: log,
-            signer: signer("dev-mac")))
-    }
-
-    func testTheOwnersChoiceLetsAnOnPastAReportThatLeftRows() throws {
-        let log = try v.log(head: 11), two = try head(11)
-        let left = try v.info("migrating_with_rows_left")
-        XCTAssertEqual(try custodian(states: ["S4"], leaveRowsFor: v.kid1).answer(left, host: "host-a", head: two),
-            .nothing(.rowsLeft(37)), "a choice for another kid changes nothing")
-        let subject = try custodian(states: ["S4"], leaveRowsFor: v.kid2)
-        XCTAssertEqual(subject.answer(left, host: "host-a", head: two), .put(state: .sign(.on, kid: v.kid2), grants: []))
-        XCTAssertNotNil(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: left, log: log,
-            signer: signer("dev-mac")))
-        XCTAssertEqual(signatures, 1)
-        // The report must still check.
+    func testAReportThatLeftRowsMustStillCheck() throws {
+        let log = try v.log(head: 11), left = try v.info("migrating_with_rows_left"), subject = try custodian(states: ["S4"])
         var bad = left
         bad.migration?.keyProof = String(repeating: "0", count: 64)
-        XCTAssertEqual(subject.answer(bad, host: "host-a", head: two), .nothing(.reportRefused))
+        XCTAssertEqual(subject.answer(bad, host: "host-a", head: try head(11)), .nothing(.reportRefused))
         XCTAssertThrowsError(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: bad, log: log,
+            signer: signer("dev-mac")))
+        XCTAssertEqual(signatures, 0)
+        XCTAssertNotNil(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: left, log: log,
             signer: signer("dev-mac")))
         XCTAssertEqual(signatures, 1)
     }

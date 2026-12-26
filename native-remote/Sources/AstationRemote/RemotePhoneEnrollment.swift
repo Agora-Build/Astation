@@ -411,16 +411,19 @@ public final class RemotePhoneEnrollment {
 
     public func custodyKeyStation() throws -> RemoteKeyStation { try transport.custodyStation() }
 
-    /// Before the `on` of the new account key `kid`: every live project's repos document in `log`, stored again under it.
-    public func custodyResealRepos(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String) async throws {
-        try await resealRepos(scope, in: log, under: kid, station: transport.projectRepos())
+    /// `RemoteKeyController.Environment.reseal`.
+    public func custodyReseal(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String, retired: Set<String>,
+        deleting count: Int) async throws -> Int {
+        try await reseal(scope, in: log, under: kid, retired: retired, deleting: count, repos: transport.projectRepos())
     }
 
-    func resealRepos(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String,
-        station: @autoclosure () throws -> RemoteProjectReposHTTP) async throws {
+    func reseal(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String, retired: Set<String> = [],
+        deleting count: Int = 0, repos: @autoclosure () throws -> RemoteProjectReposHTTP, rows http: RemoteRowsHTTP? = nil)
+        async throws -> Int {
         try requireScope(scope)
-        try await station().resealAll(in: log, keys: heldKeys(in: log), under: kid, device: deviceID,
+        try await repos().resealAll(in: log, keys: heldKeys(in: log), under: kid, device: deviceID,
             time: { [now] in now().wallMs }, sign: rowsSigner())
+        return try await rows(in: log, http) { _ in nil }.sealAgain(listed: keyListedKids(log: log), retired: retired, deleting: count)
     }
 
     /// Signs a manager's write of an account row. A Station call signs off the main actor; the identity lives on it.
@@ -1792,8 +1795,9 @@ public final class RemotePhoneEnrollment {
         return try rows(in: log, name: name)
     }
 
-    private func rows(in log: MembershipLog, name: @escaping @MainActor (String) -> String?) throws -> RemoteRowsStore {
-        RemoteRowsStore(try transport.rows(device: deviceID, genesis: log.genesisHash(), time: { [now] in now().wallMs },
+    private func rows(in log: MembershipLog, _ http: RemoteRowsHTTP? = nil, name: @escaping @MainActor (String) -> String?) throws
+        -> RemoteRowsStore {
+        RemoteRowsStore(try http ?? transport.rows(device: deviceID, genesis: log.genesisHash(), time: { [now] in now().wallMs },
             sign: rowsSigner()), keys: heldKeys(in: log), kid: keyCurrentKid(log: log), name: name,
             log: { Logger(subsystem: "build.agora.astation.ios", category: "memory").notice("\($0, privacy: .public)") })
     }
