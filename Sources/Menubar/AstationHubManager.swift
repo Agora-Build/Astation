@@ -687,7 +687,7 @@ class AstationHubManager: ObservableObject {
     @MainActor private func requestsEnvironment() -> RemoteAgentRequests.Environment {
         RemoteAgentRequests.Environment(
             items: { [weak self] host in self?.requestItems(host) },
-            agents: { [weak self] host in self?.runningAgents(host) },
+            agents: { [weak self] host in self?.sessionAgents(host) },
             store: { [weak self] in
                 guard let self else { throw RemoteChannelError.staleLink }
                 return RemoteCredentialStore(try self.atemCredentials.custodian())
@@ -714,18 +714,18 @@ class AstationHubManager: ObservableObject {
         r9Connections(to: host).lazy.compactMap(\.requestItems).first
     }
 
-    /// A host's running agents by session, while a channel to it has listed them.
-    @MainActor private func runningAgents(_ host: String) -> [String: RemoteAgentRequests.Agent]? {
+    /// A host's agents by session, while a channel to it has listed them.
+    @MainActor private func sessionAgents(_ host: String) -> [String: RemoteAgentRequests.Agent]? {
         guard let client = r9Connections(to: host).lazy.compactMap({ self.nativeSessionClients[$0.context.route.clientId] })
             .first(where: \.hasRegistrySnapshot) else { return nil }
-        return client.registry.filter { $0.value.state == "running" }.mapValues {
-            RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id)
+        return client.registry.compactMapValues {
+            RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id, state: $0.state)
         }
     }
 
     /// Agents' requests for Settings › Connections and Credentials, and what agents have for one session.
     @MainActor private(set) lazy var agentRequests = AgentRequests(store: AgentRequestStore(
-        requests: { [weak self] in self?.atemCustody.requests() }, agents: { [weak self] in self?.runningAgents($0) },
+        requests: { [weak self] in self?.atemCustody.requests() }, agents: { [weak self] in self?.sessionAgents($0) },
         channel: { [weak self] host, owner in
             guard let self else { throw RemoteChannelError.staleLink }
             try await self.connect(host, reason: "connect to \(self.lockHost(host).name)", owner: owner)
@@ -736,7 +736,7 @@ class AstationHubManager: ObservableObject {
         store: { [weak self] in
             guard let self else { throw RemoteChannelError.staleLink }
             return RemoteCredentialStore(try self.atemCredentials.custodian())
-        }, agents: { [weak self] in self?.runningAgents($0) }))
+        }, agents: { [weak self] in self?.sessionAgents($0) }))
 
     /// The channel to `host` for what the owner just asked for, opened as its page in Agents opens it when there is
     /// none. `owner`'s answer covers connecting too.
@@ -955,7 +955,7 @@ class AstationHubManager: ObservableObject {
     /// "Claude Code in Astation", for a session the host is unlocked for.
     @MainActor private func hostLockSession(_ id: String, host: String) -> HostLockSession? {
         let clients = r9Connections(to: host).map(\.context.route.clientId)
-        let project = runningAgents(host)?[id]?.project
+        let project = sessionAgents(host)?[id]?.project
         return clients.compactMap { agentsByClientId[$0]?.first { $0.id == id } }.first.map {
             HostLockSession(id: id, name: $0.name == $0.kind ? $0.kind : "\($0.kind) in \($0.name)",
                 project: accountProjects.projects.first { $0.id == project }?.name)

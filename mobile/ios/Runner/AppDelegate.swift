@@ -640,7 +640,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       },
       requests: .init(
         items: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.requestItems : nil } },
-        agents: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.runningAgents : nil } },
+        agents: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.sessionAgents : nil } },
         store: { [weak self] in RemoteCredentialStore(try Self.custodyApplicant(self).credentials()) },
         connections: { [weak self] in try await Self.agoraPage(self).connections },
         key: { [weak self] id in try await Self.agoraPage(self).key(id) }),

@@ -43,23 +43,27 @@ public final class RemoteCredRequestHints {
 /// With it, what an approval for one session gave, which ends with the session.
 @MainActor
 public final class RemoteAgentRequests {
-    /// The agent of one running session.
+    /// The agent of one session its host still has. While Atem restarts, one that goes on is listed as interrupted.
     public struct Agent: Equatable, Sendable {
         /// "Claude Code", "Codex", or the provider as Atem names it.
         public let name: String
         public let process: String
         public let project: String?
+        public let isRunning: Bool
 
-        public init(provider: String, process: String, project: String?) {
+        /// Nil for a session that is over.
+        public init?(provider: String, process: String, project: String?, state: String) {
+            guard !["exited", "closed", "removed"].contains(state) else { return nil }
             name = ["claude": "Claude Code", "codex": "Codex"][provider] ?? provider
             self.process = process
             self.project = project
+            isRunning = state == "running"
         }
 
-        /// A host's running agents, by session.
-        public static func running(_ sessions: [SessionInfo]) -> [String: Agent] {
-            Dictionary(sessions.filter { $0.state == "running" }.map {
-                ($0.sessionId, Agent(provider: $0.provider, process: $0.processGen, project: $0.projectId))
+        /// A host's agents, by session.
+        public static func all(_ sessions: [SessionInfo]) -> [String: Agent] {
+            Dictionary(sessions.compactMap { row in
+                Agent(provider: row.provider, process: row.processGen, project: row.projectId, state: row.state).map { (row.sessionId, $0) }
             }, uniquingKeysWith: { _, new in new })
         }
     }
@@ -114,7 +118,7 @@ public final class RemoteAgentRequests {
     public struct Environment {
         /// The open channel to a host that lists `host.creds`.
         public var items: @MainActor (_ host: String) -> RemoteHostItems?
-        /// A host's running agents by session, as last read. Nil before that.
+        /// A host's agents by session, as last read. Nil before that.
         public var agents: @MainActor (_ host: String) -> [String: Agent]?
         public var store: @MainActor () async throws -> RemoteCredentialStore
         /// The services' connections as they are now, and one item's key.
@@ -163,7 +167,7 @@ public final class RemoteAgentRequests {
     /// What was answered or ended here. A read that began before never brings it back.
     private var settled: Set<String> = []
     /// The sessions each host's list last had, once what the gone ones held was taken away.
-    private var seen: [String: Set<String>] = [:]
+    private var seen: [String: [String: Agent]] = [:]
 
     public init(device: String, environment: Environment) {
         self.device = device
@@ -263,11 +267,11 @@ public final class RemoteAgentRequests {
     }
 
     private func waiting(_ host: String, _ needs: Needs) -> [ActivityEntry] {
-        let now = env.now(), running = env.agents(host)
+        let now = env.now(), agents = env.agents(host)
         return needs.entries.values.filter { entry in
             guard let session = entry.from.session, entry.status != .cancelled, now < entry.createdAt + Self.messageLife,
                   entry.createdAt > needs.replied[session] ?? 0 else { return false }
-            return running.map { $0[session] != nil } ?? true
+            return agents.map { $0[session]?.isRunning == true } ?? true
         }
     }
 
@@ -299,7 +303,7 @@ public final class RemoteAgentRequests {
     /// The owner's words to the session whose agent needs something.
     public func reply(_ id: String, _ text: String, over items: RemoteHostItems) async throws {
         guard let request = open.first(where: { $0.id == id && $0.kind == .need }), let session = request.session,
-              let agent = env.agents(request.host)?[session] else { throw Failure.agentStopped }
+              let agent = env.agents(request.host)?[session], agent.isRunning else { throw Failure.agentStopped }
         _ = try await items.publish(text, session: session, process: agent.process, device: device)
         settle(id)
     }
@@ -314,11 +318,10 @@ public final class RemoteAgentRequests {
     /// `host`'s list of sessions was read, or changed. What a session that is gone held is taken away with nobody asked.
     public func agentsChanged(_ host: String) {
         guard let agents = env.agents(host) else { return }
-        let running = Set(agents.keys)
-        guard let before = seen.updateValue(running, forKey: host) else { return endGone(host) }
-        guard before != running else { return }
+        guard let before = seen.updateValue(agents, forKey: host) else { return endGone(host) }
+        guard before != agents else { return }
         env.changed()
-        if !before.isSubset(of: running) { endGone(host) }
+        if before.keys.contains(where: { agents[$0] == nil }) { endGone(host) }
     }
 
     private func endGone(_ host: String) {

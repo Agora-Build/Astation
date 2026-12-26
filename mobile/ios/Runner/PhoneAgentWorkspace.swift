@@ -228,11 +228,11 @@ final class PhoneAgentWorkspace {
     isCurrent && relay != nil && welcome?.features.contains("host.creds") == true ? items : nil
   }
 
-  /// The host's running agents by session, once it has listed them.
-  var runningAgents: [String: RemoteAgentRequests.Agent]? {
+  /// The host's agents by session, once it has listed them.
+  var sessionAgents: [String: RemoteAgentRequests.Agent]? {
     guard online, let sessionClient else { return nil }
-    return sessionClient.registry.filter { $0.value.state == "running" }.mapValues {
-      RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id)
+    return sessionClient.registry.compactMapValues {
+      RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id, state: $0.state)
     }
   }
 
