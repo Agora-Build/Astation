@@ -1680,17 +1680,21 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Account › Projects, in the page's JSON: the list's live projects with their repos, the hosts whose
-    /// messaging key is on the list, and the head the read was made at.
+    /// messaging key is on the list, the repos the account's directory names, and the head the read was made at.
     public func accountProjects(current: () -> Bool) async throws -> [String: Any] {
-        try await accountProjects(station: transport.projectRepos(), current: current)
+        try await accountProjects(station: transport.projectRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
+            current: current)
     }
 
-    func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP, current: () -> Bool) async throws
-        -> [String: Any] {
+    func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP,
+        rows: (MembershipLog) throws -> RemoteRowsStore, current: () -> Bool) async throws -> [String: Any] {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        return try await RemotePhoneProjectPage.read(log) { project, hash in
+        return try await RemotePhoneProjectPage.read(log, seen: {
+            // Only the picker's: the page is whole without them.
+            (try? await rows(log).repos().sorted()) ?? []
+        }) { project, hash in
             // The Station keeps a document while a live project names it. A missing one fails the read: shown as
             // "no repos", the next save would sign the project without them.
             guard let repos = try await station.read(projectID: project, reposHash: hash, keys: keys, genesis: genesis,
