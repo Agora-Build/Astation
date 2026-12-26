@@ -202,17 +202,8 @@ final class HostLockTests: XCTestCase {
             "You denied the request, so it stays locked until you unlock it.")
     }
 
-    /// Until Atem says who asks and what changed, only a second copy is known.
-    func testARequestWithNoAskSaysOnlyWhatAstationKnows() throws {
-        let asks = HostLock(state: state(.locked, .start), request: HostUnlockRequest(id: "u7", by: .host(nil)))
-        XCTAssertEqual(HostLockPage.bar(asks, host: truck)?.text, "Atem on this host asks.")
-        XCTAssertEqual(lines(try review(asks, host: truck)), ["Asked by: Atem on this host", "Locked: When it restarted at 21:40"])
-        XCTAssertTrue(try review(asks, host: truck).offersRevoke)
-        var copy = asks
-        copy.copied = true
-        copy.request = HostUnlockRequest(id: "u8", by: .host(.copy))
-        XCTAssertEqual(lines(try review(copy, host: truck)).last, "What changed: Another machine says it is this host")
-        copy.request = nil
+    func testASecondCopyIsNamedWithNoRequest() {
+        let copy = HostLock(state: state(.locked, .start), copied: true)
         XCTAssertEqual(HostLockPage.bar(copy, host: truck)?.text,
             "Another machine says it is this host, so it stays locked until you unlock it.")
     }

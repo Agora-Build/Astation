@@ -661,10 +661,7 @@ class AstationHubManager: ObservableObject {
                 self.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
             },
             sendChannel: { [weak self] host, operation in
-                guard let self else { return false }
-                return self.r9Connections.values.contains {
-                    $0.context.device == host && $0.context.account == self.e2eDataAccount && $0.sendUnlock(operation)
-                }
+                self?.r9Connections(to: host).lazy.compactMap { $0.sendUnlock(operation) }.first
             },
             present: { [weak self] prompt, decide in self?.hostUnlockRequests.present(prompt, decide) ?? {} },
             revoke: { [weak self] host, generation in self?.removeHostFromAccount(host, generation: generation) },
@@ -672,6 +669,7 @@ class AstationHubManager: ObservableObject {
             cred: { [weak self] host in self?.hostCred(host) },
             sendLock: { [weak self] host, lock in self?.r9Connections(to: host).forEach { $0.sendHostLock(lock) } },
             lockChanged: { [weak self] host in self?.hostLockChanged(host) },
+            requests: requestsEnvironment(),
             started: { [weak self] in
                 self?.offerPendingHostRemoval()
                 self?.atemKeys.resync()
@@ -683,6 +681,78 @@ class AstationHubManager: ObservableObject {
                 self?.accountRecovery?.announceCommittedKey()
                 self?.rotateKeyIfDue()
             })
+    }
+
+    /// Agents' requests: over this Mac's channels, with the account's credentials and Agora Console's projects.
+    @MainActor private func requestsEnvironment() -> RemoteAgentRequests.Environment {
+        RemoteAgentRequests.Environment(
+            items: { [weak self] host in self?.requestItems(host) },
+            agents: { [weak self] host in self?.runningAgents(host) },
+            store: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return RemoteCredentialStore(try self.atemCredentials.custodian())
+            },
+            connections: { [weak self] in
+                [RemoteAccountConnection(.agora(projects: self?.projects ?? [], account: nil, saved: nil))]
+            },
+            key: { [weak self] id in
+                guard let self else { throw RemoteChannelError.staleLink }
+                let project = try await self.projectWithCertificate(id: id)
+                return RemoteAgoraKey(appID: project.vendorKey, certificate: project.signKey)
+            },
+            changed: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.agentRequests.read()
+                    // One that ended leaves the list; what a new approval adds is read with its answer.
+                    if !self.sessionAccesses.list.isEmpty { await self.sessionAccesses.read() }
+                }
+            })
+    }
+
+    @MainActor private func requestItems(_ host: String) -> RemoteHostItems? {
+        r9Connections(to: host).lazy.compactMap(\.requestItems).first
+    }
+
+    /// A host's running agents by session, while a channel to it has listed them.
+    @MainActor private func runningAgents(_ host: String) -> [String: RemoteAgentRequests.Agent]? {
+        guard let client = r9Connections(to: host).lazy.compactMap({ self.nativeSessionClients[$0.context.route.clientId] })
+            .first(where: \.hasRegistrySnapshot) else { return nil }
+        return client.registry.filter { $0.value.state == "running" }.mapValues {
+            RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id)
+        }
+    }
+
+    /// Agents' requests for Settings › Connections and Credentials, and what agents have for one session.
+    @MainActor private(set) lazy var agentRequests = AgentRequests(store: AgentRequestStore(
+        requests: { [weak self] in self?.atemCustody.requests() }, agents: { [weak self] in self?.runningAgents($0) },
+        channel: { [weak self] host, owner in
+            guard let self else { throw RemoteChannelError.staleLink }
+            try await self.connect(host, reason: "connect to \(self.lockHost(host).name)", owner: owner)
+            guard let items = self.requestItems(host) else { throw HostLockError.unreachable }
+            return items
+        }), sessions: sessionAccesses)
+    @MainActor private(set) lazy var sessionAccesses = SessionAccesses(store: SessionAccessStore(
+        store: { [weak self] in
+            guard let self else { throw RemoteChannelError.staleLink }
+            return RemoteCredentialStore(try self.atemCredentials.custodian())
+        }, agents: { [weak self] in self?.runningAgents($0) }))
+
+    /// The channel to `host` for what the owner just asked for, opened as its page in Agents opens it when there is
+    /// none. `owner`'s answer covers connecting too.
+    @MainActor private func connect(_ host: String, reason: String, owner: OwnerConfirmation) async throws {
+        guard requestItems(host) == nil else { return }
+        guard lockHost(host).status != .offline else { throw HostLockError.unreachable }
+        openStationHost(host)
+        let id = clientID(host: host), account = e2eDataAccount, origin = stationRelayUrl, epoch = accountGeneration
+        guard let client = sessionClient(for: id) else { throw stationHostNotices[host].map(HostLockError.init) ?? .unreachable }
+        client.refresh()
+        try await stationHostChannels.firstWelcome({ [weak self] in self?.requestItems(host) != nil },
+            confirm: { await owner.answer(reason: reason) != nil },
+            current: { [weak self] in
+                self?.e2eDataAccount == account && self?.stationRelayUrl == origin && self?.accountGeneration == epoch
+            })
+        guard requestItems(host) != nil else { throw HostLockError.unreachable }
     }
 
     @MainActor private var keyRotation: Task<Void, Never>?
@@ -841,9 +911,10 @@ class AstationHubManager: ObservableObject {
     }()
     /// The hosts' locks, for their pages in the Agents window.
     @MainActor private(set) lazy var hostLocks = HostLocks(store: HostLockStore(custody: atemCustody, requests: hostUnlockRequests,
-        state: { [weak self] host in
-            self?.hostCred(host).flatMap { HostLockState($0, session: { self?.hostLockSession($0, host: host) ?? .init(id: $0, name: "An agent") }) }
-        }, releaseOldKey: { [weak self] host, stale in
+        state: { [weak self] host in self?.hostCred(host) },
+        session: { [weak self] id, host in self?.hostLockSession(id, host: host) ?? .init(id: id, name: "An agent") },
+        connect: { [weak self] host, reason, owner in try await self?.connect(host, reason: reason, owner: owner) },
+        releaseOldKey: { [weak self] host, stale in
             try await HostLockStore.releaseOldKey(self?.lockHost(host).name ?? host, stale)
         }))
     var showAgentsWindow: (() -> Void)?
@@ -853,13 +924,13 @@ class AstationHubManager: ObservableObject {
     }
 
     /// The host's own report of its lock, while a channel to it says.
-    @MainActor private func hostCred(_ host: String) -> RemoteHostCred? {
+    @MainActor private func hostCred(_ host: String) -> CredState? {
         r9Connections(to: host).compactMap(\.hostCred).max { $0.since < $1.since }
     }
 
     /// The defaults that hosts set for themselves, of the hosts that report to this Mac now.
-    @MainActor var hostDefaults: [(host: String, set: RemoteHostCred.Default)] {
-        Set(r9Connections.values.map(\.context.device)).flatMap { host in (hostCred(host)?.defaults ?? []).map { (host, $0) } }
+    @MainActor var hostDefaults: [(host: String, set: AtemClient.HostDefault)] {
+        Set(r9Connections.values.map(\.context.device)).flatMap { host in (hostCred(host)?.pageDefaults ?? []).map { (host, $0) } }
     }
 
     @MainActor private func hostLockChanged(_ host: String) {
@@ -888,8 +959,10 @@ class AstationHubManager: ObservableObject {
     /// "Claude Code in Astation", for a session the host is unlocked for.
     @MainActor private func hostLockSession(_ id: String, host: String) -> HostLockSession? {
         let clients = r9Connections(to: host).map(\.context.route.clientId)
+        let project = runningAgents(host)?[id]?.project
         return clients.compactMap { agentsByClientId[$0]?.first { $0.id == id } }.first.map {
-            HostLockSession(id: id, name: $0.name == $0.kind ? $0.kind : "\($0.kind) in \($0.name)")
+            HostLockSession(id: id, name: $0.name == $0.kind ? $0.kind : "\($0.kind) in \($0.name)",
+                project: accountProjects.projects.first { $0.id == project }?.name)
         }
     }
 
@@ -2502,7 +2575,12 @@ class AstationHubManager: ObservableObject {
             self.sessionStatusByClientId[id] = client.connectionStatus
             self.agentsByClientId[id] = client.hasRegistrySnapshot
                 ? client.registry.values.sorted { $0.session_id < $1.session_id }.map(AtemAgentInfo.init(session:)) : []
-            MainActor.assumeIsolated { self.updateHostWork(clientID: id) }
+            MainActor.assumeIsolated {
+                self.updateHostWork(clientID: id)
+                if let context = client.context, context.account == self.e2eDataAccount {
+                    self.atemCustody.requests()?.agentsChanged(context.device)
+                }
+            }
             self.sessionStateDidChange?(id)
             let host = self.client(withId: id)?.label ?? "Atem"
             self.approvalSessionDidChange?(id, client, host)
@@ -2670,6 +2748,7 @@ class AstationHubManager: ObservableObject {
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
                     self?.stationHostChannels.linkWelcomed()
+                    if context.account == self?.e2eDataAccount { self?.atemCustody.requests()?.channelReady(context.device) }
                     Task { await self?.readActivity() }
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
@@ -2691,6 +2770,7 @@ class AstationHubManager: ObservableObject {
                     switch event {
                     case .ready: self.atemCustody.channelReady(host: context.device); return true
                     case .message(let op, let json): return self.atemCustody.channelEvent(host: context.device, op: op, json: json)
+                    case .refused(let re, let code): return self.atemCustody.channelRefused(re: re, code: code)
                     }
                 }, keyEvent: { [weak self] event in
                     guard let self, context.account == self.e2eDataAccount else { return }
@@ -2709,6 +2789,7 @@ class AstationHubManager: ObservableObject {
                     self.hostLockChanged(context.device)
                 }, activityChanged: { [weak self] entry in
                     guard let self, context.account == self.e2eDataAccount else { return }
+                    self.atemCustody.requests()?.take(entry, host: context.device)
                     let entry = ActivityEntry(entry)
                     self.activity.take(entry, from: context.device)
                     self.activityChanges.send((entry, context.device))

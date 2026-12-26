@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// How many requests wait on a page, on its row in the Settings sidebar. Nothing while no agent asks.
+struct AgentRequestCount: View {
+    @ObservedObject var requests: AgentRequests
+    let page: AgentRequests.Page
+
+    var body: some View {
+        let count = requests.count(on: page)
+        if count > 0 {
+            Text("\(count)").font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                // The selected row can have the accent color too.
+                .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                .help("Requests from agents").accessibilityLabel("\(count) requests from agents")
+        }
+    }
+}
+
 /// Agents' requests at the top of Connections or of Credentials. Nothing while no agent asks.
 struct AgentRequestRows: View {
     @ObservedObject var requests: AgentRequests

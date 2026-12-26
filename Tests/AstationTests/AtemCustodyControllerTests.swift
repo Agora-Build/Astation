@@ -12,12 +12,18 @@ final class AtemCustodyControllerTests: XCTestCase {
     private var account = ""
     private var genesis = ""
     private var identity: AtemE2EIdentity!
+    private var device = "dev-mac"
+    /// A list other than the custody vectors'.
+    private var chain: [String]?
     private var keys: AstationCustodyKeyProvider!
     private var head = 7
     private var wall: UInt64 = 1_793_264_160_000
     private var stored: Data?
     private var linkSent: [(AstationMessage, AtemVerificationRoute)] = []
     private var channelSent: [(String, RemoteAgentOperation)] = []
+    /// The last one's id.
+    private var operationID = ""
+    private var hasChannel = true
     private var prompts: [(prompt: RemoteUnlockCustodian.Prompt, decide: (RemoteUnlockCustodian.Decision) -> Void)] = []
     private var dismissed: [String] = []
     private var revoked: [(String, UInt64)] = []
@@ -26,12 +32,15 @@ final class AtemCustodyControllerTests: XCTestCase {
     private var notices: [RemoteUnlockCustodian.Notice] = []
     private var storeFails = false
     private var messages: [RemoteAstationMessage] = []
-    private var creds: [String: RemoteHostCred] = [:]
+    private var creds: [String: CredState] = [:]
     private var lockSent: [(String, RemoteCredentialSigned)] = []
     /// Where the page's requests wait, in the tests that use one.
     private var requests: HostUnlockRequests?
     /// Custody starts: each one offers a saved host removal again.
     private var starts = 0
+    /// Hosts the page connected to first, and whether that gives a channel.
+    private var connected: [String] = []
+    private var reaches = true
 
     private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
     private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
@@ -57,12 +66,14 @@ final class AtemCustodyControllerTests: XCTestCase {
         func messageHints(genesis: String, device: String) async throws -> [String] { messageHintTexts }
         var keyHintTexts: [String] = []
         func keyHints(genesis: String, device: String) async throws -> [String] { keyHintTexts }
+        var requestHintTexts: [String] = []
+        func credRequestHints(genesis: String, device: String) async throws -> [String] { requestHintTexts }
         func unlockHints(genesis: String, device: String) async throws -> [String] {
             if let hintsError { throw hintsError }
             return hints
         }
 
-        private(set) var locks: [String: RemoteCredentialSigned] = [:]
+        var locks: [String: RemoteCredentialSigned] = [:]
         var copied: Set<String> = []
         var storeError: Error?
         private(set) var stores = 0
@@ -78,7 +89,7 @@ final class AtemCustodyControllerTests: XCTestCase {
             return .stored(counter)
         }
         func hostLink(genesis: String, host: String) async throws -> RemoteHostLink {
-            RemoteHostLink(copies: copied.contains(host), lock: locks[host])
+            RemoteHostLink(connected: true, network: .same, copies: copied.contains(host), lock: locks[host])
         }
         func hostUnlocked(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws {
             reports.append((host, challenge, signature))
@@ -146,13 +157,13 @@ final class AtemCustodyControllerTests: XCTestCase {
     }
 
     private func log() throws -> MembershipLog {
-        let chain = try XCTUnwrap(root["chain"] as? [[String: Any]]).prefix(head).map { try Self.json(XCTUnwrap($0["entry"])) }
-        return try MembershipLog.verify(accountId: account, genesisHash: genesis, entries: Array(chain),
+        let entries = try chain ?? XCTUnwrap(root["chain"] as? [[String: Any]]).prefix(head).map { try Self.json(XCTUnwrap($0["entry"])) }
+        return try MembershipLog.verify(accountId: account, genesisHash: genesis, entries: entries,
             now: HostClock(wallMs: wall, monoMs: 1000, bootId: "custody-mac-tests"))
     }
 
     private func controller(scoped: @escaping () -> Bool = { true }) -> AtemCustodyController {
-        let scopeValue = AtemCustodyController.Scope(account: account, genesis: genesis, device: "dev-mac", station: "https://station.invalid")
+        let scopeValue = AtemCustodyController.Scope(account: account, genesis: genesis, device: device, station: "https://station.invalid")
         return AtemCustodyController(environment: .init(
             scope: { scoped() ? scopeValue : nil },
             log: { [unowned self] in try log() },
@@ -164,7 +175,12 @@ final class AtemCustodyControllerTests: XCTestCase {
                 self.stored = $0
             }) },
             sendLink: { [unowned self] message, route in linkSent.append((message, route)) },
-            sendChannel: { [unowned self] host, operation in channelSent.append((host, operation)); return true },
+            sendChannel: { [unowned self] host, operation in
+                guard hasChannel else { return nil }
+                channelSent.append((host, operation))
+                operationID = UUID().uuidString.lowercased()
+                return operationID
+            },
             present: { [unowned self] prompt, decide in
                 prompts.append((prompt, decide))
                 if let requests { return requests.present(prompt, decide) }
@@ -278,7 +294,8 @@ final class AtemCustodyControllerTests: XCTestCase {
         let (statement, signature) = try request("for-epoch-2")
         let pending = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_pending",
             "id": "5d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6", "re": "6e2f3a4b-5c6d-4e7f-9a81-92a3b4c5d6e7", "unlock_id": first,
-            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString()]])
+            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString(),
+            "ask": ["by": "person"]]])
         XCTAssertTrue(custody.channelEvent(host: "host-a", op: "unlock_pending", json: pending))
         try await settle { prompts.count == 1 }
         custody.channelReady(host: "host-a")
@@ -302,7 +319,8 @@ final class AtemCustodyControllerTests: XCTestCase {
         let (statement, signature) = try request("for-epoch-2")
         let pending = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_pending",
             "id": "5d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6", "re": "6e2f3a4b-5c6d-4e7f-9a81-92a3b4c5d6e7", "unlock_id": first,
-            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString()]])
+            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString(),
+            "ask": ["by": "person"]]])
         XCTAssertTrue(custody.channelEvent(host: "host-a", op: "unlock_pending", json: pending))
         try await settle { prompts.count == 1 }
         let ended = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_result",
@@ -363,6 +381,23 @@ final class AtemCustodyControllerTests: XCTestCase {
         await custody.poll()
         XCTAssertEqual(messages.count, 1, "a repeat")
         XCTAssertFalse(custody.receiveMessageHint("{}"))
+    }
+
+    func testAnAgentsRequestComesWithItsHintAndEndsWithTheResolvedOne() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json")
+        let push = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let hints = try XCTUnwrap(push["cred_requested"] as? [Any]).map { try Self.json($0) }
+        let custody = controller()
+        station.requestHintTexts = Array(hints.prefix(3))
+        await custody.poll()
+        let open = try XCTUnwrap(custody.requests()).open
+        XCTAssertEqual(Set(open.map(\.id)), ["3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b", "2d4e6f80-1a2b-4c3d-9e5f-60718293a4b5"])
+        XCTAssertEqual(Set(open.map(\.host)), ["host-a"])
+        station.requestHintTexts = hints
+        await custody.poll()
+        XCTAssertEqual(custody.requests()?.open, [])
+        XCTAssertNil(controller(scoped: { false }).requests())
     }
 
     func testExpiredHintsStopWaitingOnTheNextPollOrHintWithoutAChannel() async throws {
@@ -537,18 +572,27 @@ final class AtemCustodyControllerTests: XCTestCase {
 
     // MARK: Host locks
 
-    private func cred(_ state: String, _ cause: String, lock: UInt64 = 0, by: String? = nil, sessions: [String]? = nil) throws -> RemoteHostCred {
-        var cred: [String: Any] = ["state": state, "since": 1_793_264_100_000, "cause": cause, "lock": lock, "defaults": [Any]()]
-        cred["by"] = by
-        cred["sessions"] = sessions
-        return try XCTUnwrap(RemoteHostCred(message: Self.json(["type": "session", "data": ["op": "cred_changed", "cred": cred]])))
+    private func cred(_ state: LockState, _ cause: CredCause, lock: UInt64 = 0, by: String? = nil) -> CredState {
+        CredState(state: state, since: 1_793_264_100_000, cause: cause, by: by, lock: lock, defaults: [])
     }
 
     /// `host-a` asks to be unlocked, and its prompt is up.
-    private func ask(_ custody: AtemCustodyController, _ name: String = "for-epoch-2") async throws {
+    private func ask(_ custody: AtemCustodyController, _ name: String = "for-epoch-2", by: UnlockAskedBy = .person,
+        why: String? = nil) async throws {
         let (statement, signature) = try request(name)
-        custody.linkRequest(AtemCustodyUnlockRequest(request: statement, signature: signature, unlockID: first), route: route)
+        custody.linkRequest(AtemCustodyUnlockRequest(request: statement, signature: signature, unlockID: first,
+            ask: UnlockAsk(by: by, why: why, machine: nil)), route: route)
         try await settle { prompts.count == 1 }
+    }
+
+    /// The host's answer to `unlock_begin`, on its channel.
+    private func answerBegin(_ custody: AtemCustodyController, _ unlockID: String) throws {
+        guard case ("host-a", .unlockBegin)? = channelSent.last else { return XCTFail("unlock_begin") }
+        let (statement, signature) = try request("for-epoch-2")
+        let pending = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_pending",
+            "id": "5d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6", "re": operationID, "unlock_id": unlockID,
+            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString(), "ask": ["by": "person"]]])
+        XCTAssertTrue(custody.channelEvent(host: "host-a", op: "unlock_pending", json: pending))
     }
 
     func testAGrantWaitsForTheStatementThatClearsALock() async throws {
@@ -574,10 +618,10 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertEqual(lockSent.map(\.0), ["host-a", "host-a"], "the host gets both statements")
         guard case .custodyUnlockGrant? = linkSent.first?.0 else { return XCTFail("a grant") }
 
-        custody.credChanged(host: "host-a", try cred("unlocked", "grant", lock: 2, by: "dev-phone"))
-        custody.credChanged(host: "host-a", try cred("unlocked", "grant", lock: 2, by: "dev-mac"))
+        custody.credChanged(host: "host-a", cred(.unlocked, .grant, lock: 2, by: "dev-phone"))
+        custody.credChanged(host: "host-a", cred(.unlocked, .grant, lock: 2, by: "dev-mac"))
         try await settle { !station.reports.isEmpty }
-        custody.credChanged(host: "host-a", try cred("unlocked", "grant", lock: 2, by: "dev-mac"))
+        custody.credChanged(host: "host-a", cred(.unlocked, .grant, lock: 2, by: "dev-mac"))
         try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(station.reports.map(\.host), ["host-a"], "the unlock this Mac gave, once")
         let report = try XCTUnwrap(station.reports.first)
@@ -603,7 +647,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         station.copies["host-a"] = try object("e2-dev-mac")
         stored = nil
         let other = controller()
-        let report = try cred("locked", "command")
+        let report = cred(.locked, .command)
         creds["host-a"] = report
         other.credChanged(host: "host-a", report)
         try await settle { station.stores == 1 }
@@ -627,8 +671,10 @@ final class AtemCustodyControllerTests: XCTestCase {
 
     private func page(_ custody: AtemCustodyController, _ requests: HostUnlockRequests, asked: @escaping (String) throws -> Void) -> HostLocks {
         HostLocks(store: HostLockStore(custody: custody, requests: requests,
-            state: { [unowned self] host in creds[host].flatMap { HostLockState($0, session: { .init(id: $0, name: "An agent") }) } },
-            confirm: { try asked($0) }, releaseOldKey: { try asked("release \($0) \($1.days)") }))
+            state: { [unowned self] host in creds[host] },
+            session: { id, _ in HostLockSession(id: id, name: "Claude Code in Astation", project: "truck-genie") },
+            connect: { [unowned self] host, _, _ in connected.append(host); hasChannel = reaches },
+            confirm: { reason, _ in try asked(reason) }, releaseOldKey: { try asked("release \($0) \($1.days)") }))
     }
 
     private let host = ProjectHost(id: "host-a", name: "Truck", label: "Truck (host-a)", pairing: "Paired on Truck", status: .connected, hasKey: false)
@@ -642,7 +688,7 @@ final class AtemCustodyControllerTests: XCTestCase {
             asked.append(reason)
             if declines { throw CancellationError() }
         }
-        creds["host-a"] = try cred("unlocked", "grant", by: "dev-phone")
+        creds["host-a"] = cred(.unlocked, .grant, by: "dev-phone")
         await page.read("host-a")
         XCTAssertEqual(page.badge(host)?.word, "Unlocked")
         XCTAssertTrue(page.automatic(host))
@@ -653,19 +699,16 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertEqual(page.locks["host-a"]?.statement?.locked, true)
         XCTAssertFalse(page.automatic(host))
 
-        creds["host-a"] = try cred("locked", "manager", lock: 2, by: "dev-mac")
+        creds["host-a"] = cred(.locked, .manager, lock: 2, by: "dev-mac")
         await page.read("host-a")
         XCTAssertEqual(page.bar(host)?.text, "You locked it, so it stays locked until you unlock it.")
-        await page.unlock(host)
-        XCTAssertEqual(page.failure, "Atem doesn’t support this yet.", "the host asks for nothing")
-        page.failure = nil
 
         try await ask(custody)
         await page.read("host-a")
-        XCTAssertEqual(page.bar(host)?.text, "Atem on this host asks.")
-        XCTAssertEqual(page.review(host)?.lines.map(\.label), ["Asked by", "Locked"])
-        await page.unlock(host, for: HostLockSession(id: "ses-1", name: "Claude Code"))
-        XCTAssertEqual(page.failure, "Atem doesn’t support this yet.")
+        XCTAssertEqual(page.bar(host)?.text, "Someone in a terminal on this host asks.")
+        XCTAssertEqual(page.review(host)?.lines.map(\.label), ["Asked by", "Locked", "What changed"])
+        await page.unlock(host, for: HostLockSession(id: "ses-abcdefgh2345", name: "Claude Code"))
+        XCTAssertEqual(page.failure, "This request has ended.", "no session asks")
         page.failure = nil
         XCTAssertEqual(asked, [])
 
@@ -715,19 +758,118 @@ final class AtemCustodyControllerTests: XCTestCase {
         let requests = HostUnlockRequests(), custody = controller()
         self.requests = requests
         let page = page(custody, requests) { _ in XCTFail("a denial asks nothing") }
-        custody.secondCopies(["host-a"], genesis: genesis)
-        try await ask(custody)
+        try await ask(custody, by: .auto)
         await page.read("host-a")
-        XCTAssertEqual(page.bar(host)?.text, "Another machine says it is this host, so Astation didn’t unlock it by itself.")
+        XCTAssertEqual(page.bar(host)?.text, "It restarted and what changed couldn’t be checked, so Astation didn’t unlock it by itself.",
+            "nothing unlocks by itself over the link")
+        XCTAssertEqual(page.review(host)?.lines.map(\.value), ["Atem on this host, after a restart", "To open its keys again", "Astation couldn’t check"])
         await page.deny(host)
         XCTAssertEqual(try linkData(try XCTUnwrap(linkSent.first?.0))["code"] as? String, "owner_denied")
         XCTAssertNil(page.review(host))
     }
 
+    func testUnlockHostConnectsAndAsksTheHostForItsRequest() async throws {
+        let requests = HostUnlockRequests(), custody = controller()
+        self.requests = requests
+        var asked: [String] = []
+        let page = page(custody, requests) { asked.append($0) }
+        creds["host-a"] = cred(.locked, .manager, by: "dev-mac")
+        (hasChannel, reaches) = (false, false)
+        await page.unlock(host)
+        XCTAssertEqual(page.failure, "This host didn’t connect. Check that it’s on, then try again.")
+        XCTAssertEqual(asked, [])
+        page.failure = nil
+
+        reaches = true
+        async let unlocked: Void = page.unlock(host)
+        try await settle { !channelSent.isEmpty }
+        try answerBegin(custody, first)
+        await unlocked
+        XCTAssertEqual(connected, ["host-a", "host-a"])
+        XCTAssertEqual(asked, ["unlock Truck"])
+        XCTAssertNil(page.failure)
+        XCTAssertTrue(prompts.isEmpty, "nothing asks the owner to review what they started")
+        guard case ("host-a", .unlockAnswer(first, .grant))? = channelSent.last else { return XCTFail("a grant on the channel") }
+
+        async let refused: Void = page.unlock(host)
+        try await settle { if case .unlockBegin? = channelSent.last?.1 { return true } else { return false } }
+        XCTAssertFalse(custody.channelRefused(re: UUID().uuidString.lowercased(), code: "busy"))
+        XCTAssertTrue(custody.channelRefused(re: operationID, code: "stale_target"))
+        await refused
+        XCTAssertNil(page.failure, "it is unlocked already")
+    }
+
+    func testASessionsRequestUnlocksForItOrForEveryAgent() async throws {
+        let requests = HostUnlockRequests(), custody = controller()
+        self.requests = requests
+        var asked: [String] = []
+        let page = page(custody, requests) { asked.append($0) }
+        creds["host-a"] = cred(.locked, .start)
+        try await ask(custody, by: .session(sessionId: "ses-abcdefgh2345"), why: "npm publish")
+        await page.read("host-a")
+        XCTAssertEqual(page.bar(host)?.text, "Claude Code in Astation, project truck-genie asks.")
+        let review = try XCTUnwrap(page.review(host))
+        XCTAssertEqual(review.lines.first { $0.label == "Why" }?.value, "“npm publish”")
+        XCTAssertEqual(review.choices.count, 2)
+        XCTAssertFalse(review.offersRevoke)
+
+        async let every: Void = page.unlock(host, for: review.session(untilLocked: true))
+        try await settle { !channelSent.isEmpty }
+        try answerBegin(custody, second)
+        await every
+        guard case ("host-a", .unlockAnswer(second, .grant))? = channelSent.last else { return XCTFail("until locked") }
+        XCTAssertTrue(linkSent.isEmpty, "the session's request is the host's to end")
+        XCTAssertNotNil(requests.first("host-a"))
+
+        await page.unlock(host, for: review.session(untilLocked: false))
+        guard case .custodyUnlockGrant(let grant)? = linkSent.first?.0 else { return XCTFail("for this session") }
+        XCTAssertEqual(grant.unlockID, first)
+        XCTAssertNil(requests.first("host-a"))
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertNil(page.failure)
+    }
+
+    /// A host's request after a restart, from credentials-cred-requests-v1.json, with mgr-1's keys behind the Mac's.
+    func testARestartedHostIsUnlockedByItself() async throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures")
+        func file(_ name: String) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent(name + ".json"))) as? [String: Any])
+        }
+        let list = try file("credentials-device-list-v1"), vectors = try file("credentials-cred-requests-v1")
+        account = try XCTUnwrap(list["account_id"] as? String)
+        genesis = try XCTUnwrap(list["genesis_hash"] as? String)
+        let entries = try XCTUnwrap(list["entries"] as? [Any]) + XCTUnwrap((vectors["inputs"] as? [String: Any])?["entries"] as? [Any])
+        chain = try entries.map { try Self.json($0) }
+        let auto = try XCTUnwrap(vectors["auto"] as? [String: Any])
+        let row = try XCTUnwrap((auto["cases"] as? [[String: Any]])?.first { $0["name"] as? String == "every_condition_holds" })
+        wall = try XCTUnwrap(row["now"] as? UInt64)
+        let crypto = TestAtemCryptography(signing: try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32)),
+            encryption: try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x61, count: 32)))
+        identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: crypto)
+        _ = try identity.remotePublicKeys()
+        device = "mgr-1"
+        keys = try AstationCustodyKeyProvider(identity: identity, keyID: device)
+        station.copies["host-tpm"] = try XCTUnwrap((auto["copies"] as? [String: String])?[XCTUnwrap(row["held"] as? String)])
+        let lock = try XCTUnwrap((row["evidence"] as? [String: Any])?["lock"] as? [String: String])
+        station.locks["host-tpm"] = RemoteCredentialSigned(statement: Self.hex(lock["statement"]!), signature: Self.hex(lock["signature"]!))
+
+        let custody = controller(), pending = try XCTUnwrap(row["pending"] as? String)
+        XCTAssertTrue(custody.channelEvent(host: "host-tpm", op: "unlock_pending", json: pending))
+        try await settle { !channelSent.isEmpty || !prompts.isEmpty }
+        XCTAssertTrue(prompts.isEmpty, "\(String(describing: prompts.first?.prompt.change))")
+        guard case ("host-tpm", .unlockAnswer(let id, .grant))? = channelSent.last else { return XCTFail("a grant") }
+        let accepted = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_result",
+            "id": "7f3a4b5c-6d7e-4f80-8b92-a3b4c5d6e7f8", "re": "6e2f3a4b-5c6d-4e7f-9a81-92a3b4c5d6e7", "unlock_id": id,
+            "outcome": "accepted"]])
+        XCTAssertTrue(custody.channelEvent(host: "host-tpm", op: "unlock_result", json: accepted))
+        try await settle { station.reports.map(\.host) == ["host-tpm"] }
+    }
+
     func testUnlocksAreShownInTurnOnceTheirPageHasReadThem() {
         func prompt(_ id: String, _ host: String) -> RemoteUnlockCustodian.Prompt {
             .init(unlockID: id, hostID: host, bootID: "boot", requestTime: 0, copyCreatedAt: 0, lastRelease: nil, staleKey: nil,
-                confirmations: [.fresh])
+                confirmations: [.fresh], ask: UnlockAsk(by: .person, why: nil, machine: nil))
         }
         let requests = HostUnlockRequests()
         var changed: [String] = [], decided: [RemoteUnlockCustodian.Decision] = []
@@ -750,10 +892,11 @@ final class AtemCustodyControllerTests: XCTestCase {
     func testTheLinkMessagesMatchAtemsShapes() throws {
         let id = "6f1c2b0e-4d1a-4c2b-9f3e-2a1b0c9d8e7f"
         guard case .custodyUnlockRequest(let custody) = try JSONDecoder().decode(AstationMessage.self, from: Data(
-            #"{"type":"unlockRequest","data":{"request":"AQI=","signature":"AwQ=","unlock_id":"\#(id)"}}"#.utf8)) else {
+            #"{"type":"unlockRequest","data":{"ask":{"by":"session","session_id":"ses-abcdefgh2345","why":"npm publish"},"request":"AQI=","signature":"AwQ=","unlock_id":"\#(id)"}}"#.utf8)) else {
             return XCTFail("a request with unlock_id")
         }
-        XCTAssertEqual(custody, AtemCustodyUnlockRequest(request: Data([1, 2]), signature: Data([3, 4]), unlockID: id))
+        XCTAssertEqual(custody, AtemCustodyUnlockRequest(request: Data([1, 2]), signature: Data([3, 4]), unlockID: id,
+            ask: UnlockAsk(by: .session(sessionId: "ses-abcdefgh2345"), why: "npm publish", machine: nil)))
         guard case .custodyUnlockRequest(let unreadable) = try JSONDecoder().decode(AstationMessage.self, from: Data(
             #"{"type":"unlockRequest","data":{"request":"r","signature":"g","unlock_id":"\#(id)"}}"#.utf8)) else {
             return XCTFail("an unreadable custody request still reaches the custodian")

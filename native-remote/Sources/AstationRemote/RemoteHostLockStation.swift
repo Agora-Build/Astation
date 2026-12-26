@@ -7,12 +7,19 @@ public enum RemoteHostLockStore: Equatable, Sendable {
     case conflict(RemoteCredentialSigned?)
 }
 
-/// The Station's word on a host's second copy, with the lock statement it held in the same step.
+/// The Station's word on a host's link, with the lock statement it held in the same step.
 public struct RemoteHostLink: Equatable, Sendable {
+    /// Whether the link comes from the network of the host's last unlock. `unknown` when Station can't tell.
+    public enum Network: String, Sendable { case same, changed, unknown }
+
+    public let connected: Bool
+    public let network: Network
     public let copies: Bool
     public let lock: RemoteCredentialSigned?
 
-    public init(copies: Bool, lock: RemoteCredentialSigned?) {
+    public init(connected: Bool, network: Network, copies: Bool, lock: RemoteCredentialSigned?) {
+        self.connected = connected
+        self.network = network
         self.copies = copies
         self.lock = lock
     }
@@ -61,10 +68,11 @@ extension RemoteCustodyHTTP: RemoteHostLockStation {
         request.httpMethod = "GET"
         let object = Self.object(try await call(request, limit: Self.maxLock))
         guard let object, Set(object.keys) == ["connected", "network", "copies", "lock"],
-              let copies = object["copies"] as? NSNumber, CFGetTypeID(copies) == CFBooleanGetTypeID() else {
+              let connected = Self.flag(object["connected"]), let copies = Self.flag(object["copies"]),
+              let network = (object["network"] as? String).flatMap(RemoteHostLink.Network.init) else {
             throw RemoteCustodyStationError.invalidResponse
         }
-        return RemoteHostLink(copies: copies.boolValue, lock: try Self.lock(object["lock"]))
+        return RemoteHostLink(connected: connected, network: network, copies: copies, lock: try Self.lock(object["lock"]))
     }
 
     public func hostUnlocked(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws {
@@ -79,6 +87,11 @@ extension RemoteCustodyHTTP: RemoteHostLockStation {
 
     private static func object(_ data: Data) -> [String: Any]? {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func flag(_ value: Any?) -> Bool? {
+        guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+        return flag.boolValue
     }
 
     /// A statement, or the null of a host that has none.

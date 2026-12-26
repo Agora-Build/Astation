@@ -501,7 +501,8 @@ final class AtemE2EIdentity {
         return try crypto.sign(input, material: record.material)
     }
 
-    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. The
+    /// routine grant of an automatic unlock asks nobody.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval, expectedPublicKey: Data) throws -> Data {
         try approval.consume(request)
         lock.lock(); defer { lock.unlock() }

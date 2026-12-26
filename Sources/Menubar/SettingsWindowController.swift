@@ -1951,7 +1951,25 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -6)
         ])
+        if let page = Self.requestsPage(item.identifier as? String) {
+            let count = NSHostingView(rootView: AgentRequestCount(requests: hubManager.agentRequests, page: page))
+            count.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(count)
+            NSLayoutConstraint.activate([
+                count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                count.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
         return cell
+    }
+
+    /// The panes that show agents' requests, with their count in the sidebar.
+    static func requestsPage(_ pane: String?) -> AgentRequests.Page? {
+        switch pane {
+        case "connections": return .connections
+        case "credentials": return .credentials
+        default: return nil
+        }
     }
 }
 

@@ -28,6 +28,9 @@ public struct RemotePhoneConnectionPage: Sendable {
         }
     }
 
+    /// The connections an agent's request can name: none while Agora Console isn't connected.
+    public var connections: [RemoteAccountConnection] { projects == nil ? [] : [agora] }
+
     /// Agora Console's connection under the Mac's ids: the connection is "agora", and every Agora project is an
     /// item whose id is its App ID.
     private var agora: RemoteAccountConnection {
@@ -36,7 +39,7 @@ public struct RemotePhoneConnectionPage: Sendable {
     }
 
     /// One project's App ID and certificate from the Portal. A project with no certificate has an empty one.
-    private func key(_ id: String) async throws -> RemoteAgoraKey {
+    public func key(_ id: String) async throws -> RemoteAgoraKey {
         guard let projects else { throw PortalAgoraError.connectAgora }
         guard let project = projects.first(where: { $0.appId == id }) else { throw RemoteCredentialError.notFound }
         return RemoteAgoraKey(appID: project.appId,

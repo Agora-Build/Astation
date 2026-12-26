@@ -2,69 +2,24 @@ import AtemClient
 import Foundation
 
 /// A host's own report of its lock (`cred`, credentials.md "Lock states"). Only this says Locked or Unlocked.
-public struct RemoteHostCred: Equatable, Sendable {
-    public enum State: String, Decodable, Sendable { case locked, unlocked, session }
-    public enum Cause: String, Decodable, Sendable {
-        case start, command, manager, removed, grant
-        case sessionEnd = "session_end"
+extension CredState {
+    /// The sessions the host serves while it is locked for everything else.
+    public var sessions: [String] {
+        if case .session(let sessions) = state { return sessions }
+        return []
     }
 
-    public let state: State
-    /// When the state began, ms on the host's clock.
-    public let since: UInt64
-    public let cause: Cause
-    /// The manager device whose lock statement or grant caused it.
-    public let by: String?
-    /// The sessions served while the state is `session`.
-    public let sessions: [String]
-    /// The counter of the newest lock statement the host applied, or 0.
-    public let lock: UInt64
-    /// A service's default set on this host (`atem cred default`): for the agents of `project` there, or with none for
-    /// the host itself.
-    public struct Default: Equatable, Sendable {
-        /// `Service:name`
-        public let ref: String
-        public let project: String?
-
-        public init(ref: String, project: String?) {
-            self.ref = ref; self.project = project
-        }
+    /// The defaults of the host and of its projects. One that an agent set for its own session isn't among them.
+    public var pageDefaults: [HostDefault] {
+        defaults.filter { if case .session = $0.scope { return false } else { return true } }
     }
-    /// One that an agent set for its own session isn't among them.
-    public let defaults: [Default]
+}
 
-    /// Reads an r9 welcome or a `cred_changed`. Nil without a `cred` that says what the contract says.
-    public init?(message json: String) {
-        struct Message: Decodable { let data: Body }
-        struct Body: Decodable { let cred: Wire }
-        struct Wire: Decodable {
-            let state: State
-            let since: UInt64
-            let cause: Cause
-            let by: String?
-            let sessions: [String]?
-            let lock: UInt64
-            let defaults: [Set]?
-        }
-        struct Set: Decodable {
-            let ref: String
-            let project_id: String?
-            let session_id: String?
-        }
-        let bytes = Data(json.utf8), decoder = JSONDecoder()
-        guard let wire = (try? decoder.decode(Message.self, from: bytes))?.data.cred ?? (try? decoder.decode(Body.self, from: bytes))?.cred,
-              (wire.cause == .grant) == (wire.state != .locked),
-              (wire.by != nil) == (wire.cause == .grant || wire.cause == .manager),
-              wire.by.map(RemoteRecoveryKit.validID) ?? true,
-              (wire.sessions != nil) == (wire.state == .session), wire.sessions?.isEmpty != true,
-              wire.sessions?.allSatisfy(RemoteRecoveryKit.validID) ?? true, wire.lock <= 1 << 62 else { return nil }
-        state = wire.state
-        since = wire.since
-        cause = wire.cause
-        by = wire.by
-        sessions = wire.sessions ?? []
-        lock = wire.lock
-        defaults = (wire.defaults ?? []).filter { $0.session_id == nil }.map { Default(ref: $0.ref, project: $0.project_id) }
+extension HostDefault {
+    /// Whose agents use it there: a project's, or with none the host's.
+    public var project: String? {
+        if case .project(let id) = scope { return id }
+        return nil
     }
 }
 
@@ -102,7 +57,7 @@ public final class RemoteHostLocks {
         /// Sends `host_lock` when a channel to the host is open. A host without one reads the statement when it is back.
         public var send: @MainActor (_ host: String, RemoteCredentialSigned) -> Void
         /// The host's own report, while a channel to it says.
-        public var cred: @MainActor (_ host: String) -> RemoteHostCred?
+        public var cred: @MainActor (_ host: String) -> CredState?
         /// Whether an unlock of the host is open here.
         public var unlocking: @MainActor (_ host: String) -> Bool
         public var changed: @MainActor (_ host: String) -> Void
@@ -113,7 +68,7 @@ public final class RemoteHostLocks {
             genesis: String, keyID: String, sign: @escaping @MainActor (SignRequest, Bool) throws -> Data,
             signReport: @escaping @MainActor (Data) throws -> Data,
             send: @escaping @MainActor (String, RemoteCredentialSigned) -> Void,
-            cred: @escaping @MainActor (String) -> RemoteHostCred?, unlocking: @escaping @MainActor (String) -> Bool,
+            cred: @escaping @MainActor (String) -> CredState?, unlocking: @escaping @MainActor (String) -> Bool,
             changed: @escaping @MainActor (String) -> Void = { _ in },
             pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
             self.log = log; self.refreshLog = refreshLog; self.station = station; self.genesis = genesis
@@ -149,12 +104,6 @@ public final class RemoteHostLocks {
     /// Station's last word on a second copy of `host`.
     public func isCopied(_ host: String) -> Bool { copied.contains(host) }
 
-    /// `host_lock` (credentials.md), under `host.creds`.
-    public static func message(id: String, lock: RemoteCredentialSigned) throws -> String {
-        String(decoding: try RemoteCredentialWire.encode(["type": "session",
-            "data": ["v": 1, "op": "host_lock", "id": id, "lock": lock.wire] as [String: Any]]), as: UTF8.self)
-    }
-
     // MARK: Reading
 
     @discardableResult
@@ -180,6 +129,16 @@ public final class RemoteHostLocks {
         try custodian.sawLock(read.counter, host: host)
         statements[host] = read
         return read
+    }
+
+    /// What the Station says of `host` for one automatic unlock (credentials.md "Automatic unlock"): its lock statement
+    /// and its link, read in one step for that request. A read that fails throws, and a person is asked.
+    func automatic(_ host: String) async throws -> (evidence: AutoUnlockEvidence, link: RemoteHostLink) {
+        let link = try await env.station.hostLink(genesis: env.genesis, host: host)
+        _ = try await accept(link.lock, host: host)
+        return (AutoUnlockEvidence(ownChannel: true, lock: link.lock.map { .statement(signed: $0.cred) } ?? .hasNone,
+            highestSeen: custodian.lockCounter(host: host), sameNetwork: link.connected && link.network == .same,
+            onlyLink: !link.copies), link)
     }
 
     private func verify(_ signed: RemoteCredentialSigned?, host: String, log: MembershipLog) throws -> Statement {
@@ -301,7 +260,7 @@ public final class RemoteHostLocks {
     }
 
     /// The host's `cred`, from its welcome or `cred_changed`.
-    public func reported(_ cred: RemoteHostCred, host: String) {
+    public func reported(_ cred: CredState, host: String) {
         if cred.cause == .grant, cred.by == custodian.device { accepted(host) }
         review(host)
     }

@@ -39,8 +39,8 @@ final class AstationR9Connection {
     private var unlockOperations = UnlockOperations()
     private let keyEvent: (KeyEvent) -> Void
     private var keyOperations = UnlockOperations()
-    /// The host's own report of its lock, from its welcome and each `cred_changed`; nil when it can't be read.
-    private(set) var hostCred: RemoteHostCred?
+    /// The host's own report of its lock, from its welcome and each `cred_changed`.
+    private(set) var hostCred: CredState?
     private let credChanged: () -> Void
     private var lockOperations = UnlockOperations()
     /// The host's messages and tasks, from its welcome until the channel closes.
@@ -134,15 +134,17 @@ final class AstationR9Connection {
         catch { return false }
     }
 
-    /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`.
-    func sendUnlock(_ operation: RemoteAgentOperation) -> Bool {
-        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return false }
+    /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`, and its
+    /// `unlock_begin`: the operation's id.
+    func sendUnlock(_ operation: RemoteAgentOperation) -> String? {
+        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return nil }
         switch operation {
-        case .unlockGet, .unlockAnswer:
-            guard let id = try? channel.perform(operation) else { return false }
+        case .unlockBegin where channel.advertises("host.creds") != true: return nil
+        case .unlockGet, .unlockAnswer, .unlockBegin:
+            guard let id = try? channel.perform(operation) else { return nil }
             unlockOperations.insert(id, now: ProcessInfo.processInfo.systemUptime)
-            return true
-        default: return false
+            return id
+        default: return nil
         }
     }
 
@@ -161,10 +163,8 @@ final class AstationR9Connection {
     /// `host_lock`, to a host whose welcome lists `host.creds`.
     func sendHostLock(_ lock: RemoteCredentialSigned) {
         guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.creds") == true else { return }
-        let id = UUID().uuidString.lowercased()
         do {
-            _ = try channel.perform(.message(RemoteHostLocks.message(id: id, lock: lock)))
-            lockOperations.insert(id, now: ProcessInfo.processInfo.systemUptime)
+            lockOperations.insert(try channel.perform(.hostLock(lock)), now: ProcessInfo.processInfo.systemUptime)
         } catch { Log.warn("[Custody] \(context.device) reads its lock from the Station: the channel didn't take it") }
     }
 
@@ -200,6 +200,9 @@ final class AstationR9Connection {
         pending.reply.resume(with: result)
     }
 
+    /// Agents' requests, on a host whose welcome lists `host.creds`.
+    var requestItems: RemoteHostItems? { isCurrent && channel?.advertises("host.creds") == true ? items : nil }
+
     /// Ends the item requests the host hasn't answered.
     func tick() { items?.tick() }
 
@@ -222,6 +225,7 @@ final class AstationR9Connection {
     enum UnlockEvent {
         case ready
         case message(op: String, json: String)
+        case refused(re: String, code: String)
     }
 
     enum KeyEvent {
@@ -261,7 +265,7 @@ final class AstationR9Connection {
                 controlCarriage = carriage
                 carriage.welcomed(info)
             }
-            if !closed, current() { read(cred: info.json) }
+            if !closed, current(), let cred = info.cred { reported(cred) }
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
             if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
         case .update(let update):
@@ -277,7 +281,7 @@ final class AstationR9Connection {
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
-            case .family("session", "cred_changed", let json): read(cred: json)
+            case .credChanged(let cred): reported(cred)
             case .family("session", "host_lock_result", let json):
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = lockOperations.remove(re) }
@@ -299,6 +303,7 @@ final class AstationR9Connection {
             case .error(let code, let re?, _, _) where unlockOperations.contains(re):
                 _ = unlockOperations.remove(re)
                 Log.warn("[Custody] \(context.device) refused an unlock operation (\(code))")
+                _ = unlockEvent(.refused(re: re, code: code))
             case .family("session", "host_enc_key", let json):
                 if let pending = keyRequest,
                    let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
@@ -334,8 +339,7 @@ final class AstationR9Connection {
         }
     }
 
-    private func read(cred json: String) {
-        let cred = RemoteHostCred(message: json)
+    private func reported(_ cred: CredState) {
         guard cred != hostCred else { return }
         hostCred = cred
         credChanged()
