@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'gateway.dart';
+import 'host_lock.dart';
 import 'message_status.dart';
 import 'models.dart';
 
@@ -94,6 +95,10 @@ class WorkspaceController extends ChangeNotifier {
   final Map<AgentTarget, Duration> _taskDeadline = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
+
+  /// Each host's lock as it last reported it in this run. Only for its
+  /// sheet's line: nothing says what an offline host's lock is now.
+  final Map<String, HostLock> reportedLocks = {};
   String? _lastOnline;
   // A launch or return owes one reconnect, retried as state arrives until
   // the sign-in and saved chats are there to choose a host.
@@ -253,6 +258,7 @@ class WorkspaceController extends ChangeNotifier {
       selected = null;
       selectedHost = null;
       if (changedAccount) {
+        reportedLocks.clear();
         tab = WorkspaceTab.chats;
         securityTab = null;
       }
@@ -408,6 +414,7 @@ class WorkspaceController extends ChangeNotifier {
     _drafts.clear();
     _clearTaskChoices();
     _previews.clear();
+    reportedLocks.clear();
     _lastOnline = null;
     _reopenChat = false;
     _watchGeneration++;

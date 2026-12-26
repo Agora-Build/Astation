@@ -48,6 +48,13 @@ class HostLocks extends ChangeNotifier {
   /// Null while nothing says. Only a manager sees a lock.
   HostLock? of(HostSummary host) => _current ? _locks[host.id] : null;
 
+  /// The lock whose latest change the sheet says: an offline host's is the
+  /// last one it reported.
+  HostLock? changed(HostSummary host) =>
+      controller.host(host.id)?.status == HostStatus.offline
+      ? controller.reportedLocks[host.id]
+      : of(host);
+
   /// Unlock automatically is on until it is turned off.
   bool automatic(HostSummary host) => of(host)?.automatic ?? true;
 
@@ -96,6 +103,7 @@ class HostLocks extends ChangeNotifier {
   void _set(String host, HostLock lock) {
     if (_disposed) return;
     _locks[host] = lock;
+    if (lock.state != null) controller.reportedLocks[host] = lock;
     notifyListeners();
   }
 
@@ -600,19 +608,19 @@ class _HostSheet extends StatelessWidget {
     listenable: locks,
     builder: (context, _) {
       final lock = locks.of(host), locked = HostLockPage.locked(lock);
-      final automatic = locks.automatic(host);
+      final automatic = locks.automatic(host), last = locks.changed(host);
       final now = locks.now(), dates = MaterialLocalizations.of(context);
       final lines = {
         if (host.pairedOn case final device?)
           'host-paired': 'Paired on $device',
         'host-machine': ?HostLockPage.machineProof(host.machineProof),
         'host-locked': ?locked,
-        if (lock?.state case final state?)
+        if (last?.state case final state?)
           'host-changed': HostLockPage.changed(
             state,
             (date) => lockTime(date, now, dates),
             device: locks.deviceName(state.by),
-            copied: lock!.copied,
+            copied: last!.copied,
           ),
       };
       VoidCallback pick(_HostAction action) =>

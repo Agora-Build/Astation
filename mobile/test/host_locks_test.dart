@@ -1115,6 +1115,55 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('an offline host’s sheet keeps the last change it reported', (
+    tester,
+  ) async {
+    final gateway = _gateway({_truck: _byHand});
+    Future<void> set(HostStatus status) async {
+      gateway
+        ..extraHosts = [
+          HostSummary(
+            id: _truck,
+            name: 'Truck',
+            platform: 'macOS',
+            status: status,
+          ),
+        ]
+        ..emit();
+      await _held(tester).read();
+      await tester.pumpAndSettle();
+    }
+
+    await _show(tester, gateway);
+    // The link closed, so nothing says how Truck is locked now.
+    gateway.hostLocks.remove(_truck);
+    await set(HostStatus.offline);
+    expect(_status(_truck, 'Offline'), findsOneWidget);
+    await _options(tester, _truck);
+    expect(_line(tester, 'changed'), 'Locked by you at 9:40 PM.');
+    expect(_key('host-locked'), findsNothing);
+    await _tap(tester, find.text('Cancel'));
+
+    // A page opened later in this run says it too.
+    final page = tester.state<_PageState>(find.byType(_Page));
+    final later = HostLocks(page.controller, page.controller.snapshot!);
+    addTearDown(later.dispose);
+    final truck = page.controller.host(_truck)!;
+    expect(later.of(truck), isNull);
+    expect(later.changed(truck)?.state, _byHand.state);
+
+    // Studio reported nothing in this run.
+    await _options(tester, _studio);
+    expect(_key('host-changed'), findsNothing);
+    await _tap(tester, find.text('Cancel'));
+
+    // Back, Truck can be locked another way by now.
+    await set(HostStatus.available);
+    await _options(tester, _truck);
+    expect(_key('host-changed'), findsNothing);
+    await gateway.dispose();
+  });
+
   testWidgets('an offline host locks when it is back', (tester) async {
     final gateway = _gateway(const {});
     await _show(tester, gateway);
