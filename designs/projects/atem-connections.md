@@ -219,7 +219,8 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
   copies with its disk. Each device checks it before it unlocks a host by itself.
 - **Unlock Automatically** can be turned off for one host, such as a production server. Then every unlock asks you.
 - **The latest change is on the host's page:** when and why, from the host's own report, and for a lock whether you or Astation
-  did it. An unlock names the device it came from. Nobody keeps a history.
+  did it. An unlock names the device it came from. While the host is offline, the page keeps the last one it reported since
+  Astation started. Nobody keeps a history.
 - **An offline host** locks when it's back online. Astation shows Locked only after the host confirms.
 
 **While a host is locked:**

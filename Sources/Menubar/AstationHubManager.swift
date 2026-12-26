@@ -70,7 +70,10 @@ class AstationHubManager: ObservableObject {
         didSet {
             verifierReportTask?.cancel()
             deviceRound?.cancel()
-            MainActor.assumeIsolated { activity.clear(); seenRepos = RemoteSeenRepos(); reposAsked = [:] }
+            MainActor.assumeIsolated {
+                activity.clear(); hostLocks.forget()
+                seenRepos = RemoteSeenRepos(); reposAsked = [:]
+            }
         }
     }
     var integrationAccountGeneration: UUID { accountGeneration }
@@ -982,11 +985,9 @@ class AstationHubManager: ObservableObject {
 
     /// The connections whose keys a host holds, by reference. nil when they can't be read now.
     @MainActor func connections(heldBy host: String) async -> [String]? {
-        await accountProjects.refresh()
-        guard accountProjects.revision != nil, let custodian = try? atemCredentials.custodian() else { return nil }
-        let own = accountProjects.projects.filter { $0.hosts.contains(host) }
-        return try? await RemoteCredentialStore(custodian).connections(in: RemoteConnectionPlace.read(by: host,
-            projects: own.map(\.id), repos: Array(Set(own.flatMap(\.repos)))))
+        guard let places = try? await accountProjects.places(readBy: host),
+              let custodian = try? atemCredentials.custodian() else { return nil }
+        return try? await RemoteCredentialStore(custodian).connections(in: places)
     }
 
     /// The account's named values, for what New Agent says of its key. nil when they can't be read now.

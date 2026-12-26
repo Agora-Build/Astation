@@ -104,6 +104,14 @@ final class AccountProjects: ObservableObject {
         unread = nil
     }
 
+    /// The scopes a host reads by the list as it is now. The pages keep what they show.
+    func places(readBy host: String) async throws -> [RemoteConnectionPlace] {
+        let log = try access.list()
+        var own: [AccountProject] = []
+        for project in log.projects() where project.hosts.contains(host) { own.append(try await self.project(project, in: log)) }
+        return RemoteConnectionPlace.read(by: host, projects: own.map(\.id), repos: Set(own.flatMap(\.repos)).sorted())
+    }
+
     private func project(_ project: ProjectInfo, in log: MembershipLog) async throws -> AccountProject {
         var repos: [String] = []
         if let hash = project.reposHash { repos = try await document(hash, of: project.id, in: log) }

@@ -33,7 +33,7 @@ struct HostLockChangeView: View {
     let device: (String) -> String
 
     var body: some View {
-        let parts = [HostLockPage.change(locks.locks[host.id], host: host, device: device), proof.map { "Machine proof: \($0)" }]
+        let parts = [locks.change(host, device: device), proof.map { "Machine proof: \($0)" }]
             .compactMap { $0 }
         if !parts.isEmpty { Text(parts.joined(separator: " · ")).fixedSize(horizontal: false, vertical: true) }
     }

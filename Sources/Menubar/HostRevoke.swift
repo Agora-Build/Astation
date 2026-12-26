@@ -18,6 +18,22 @@ enum HostRevoke: Equatable {
     static let changeCertificate = "If someone you don’t trust may have used this host while it was unlocked, "
         + "also change the certificate in Agora Console."
 
+    /// What `read` gives within `limit`, else nil. One that takes longer is cancelled, since it can hold the account lock
+    /// that the removal needs, and its late answer is dropped.
+    @MainActor static func connections(within limit: Duration = .seconds(3),
+        _ read: @escaping @MainActor () async -> [String]?) async -> [String]? {
+        await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<[String]?, Never>? = continuation
+            let give: @MainActor ([String]?) -> Void = { waiting?.resume(returning: $0); waiting = nil }
+            let reading = Task { @MainActor in give(await read()) }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                reading.cancel()
+                give(nil)
+            }
+        }
+    }
+
     /// `connections` are the references whose keys the host holds, `Agora:Astation dev`; nil when they can't be read.
     static func text(connections: [String]?) -> String {
         guard let connections else { return "\(text)\n\nAstation couldn’t check which Agora projects it could use. \(changeCertificate)" }

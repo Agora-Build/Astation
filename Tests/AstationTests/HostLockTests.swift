@@ -295,10 +295,10 @@ final class HostLockTests: XCTestCase {
     }
 
     func testTheHostsPageSaysWhenAndWhyItsLockLastChanged() {
-        func change(_ state: HostLockState, by: String? = nil, copied: Bool = false, host: ProjectHost? = nil) -> String? {
+        func change(_ state: HostLockState, by: String? = nil, copied: Bool = false) -> String? {
             var state = state
             state.by = by
-            return HostLockPage.change(HostLock(state: state, copied: copied), host: host ?? truck, times: times) { $0 == "dev-mac" ? "Truck" : $0 }
+            return HostLockPage.change(HostLock(state: state, copied: copied), times: times) { $0 == "dev-mac" ? "Truck" : $0 }
         }
         XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac"), "Locked at 21:40 by you, on Truck")
         XCTAssertEqual(change(state(.locked, .manager), by: "dev-mac", copied: true),
@@ -309,8 +309,32 @@ final class HostLockTests: XCTestCase {
         XCTAssertEqual(change(state(.unlocked, .grant), by: "dev-mac"), "Unlocked at 21:40, on Truck")
         XCTAssertEqual(change(state(.session, .grant, sessions: [claude]), by: "dev-mac"),
             "Unlocked for Claude Code in Astation at 21:40, on Truck")
-        XCTAssertNil(change(state(.unlocked, .grant), host: runner), "an offline host shows only Offline")
-        XCTAssertNil(HostLockPage.change(HostLock(), host: truck, times: times) { $0 }, "it has reported nothing")
+        XCTAssertNil(HostLockPage.change(HostLock(), times: times) { $0 }, "it has reported nothing")
+    }
+
+    func testAnOfflineHostsPageKeepsTheLastChangeItReported() async {
+        for (last, line) in [(byHand, "Locked at 21:40 by you"), (unlocked, "Unlocked at 21:40")] {
+            let hosts = Hosts([truck.id: last])
+            let locks = await read(hosts)
+            func change(_ host: ProjectHost) -> String? { locks.change(host, times: times) { $0 } }
+            XCTAssertEqual(change(truck), line)
+
+            // It went offline, so no channel says what its lock is.
+            hosts.locks[truck.id] = HostLock()
+            await locks.read(truck.id)
+            let gone = ProjectHost(id: truck.id, name: truck.name, label: truck.label, pairing: truck.pairing, status: .offline, hasKey: true)
+            XCTAssertEqual(change(gone), line)
+            XCTAssertNil(locks.badge(gone), "an offline host shows only Offline")
+            XCTAssertEqual(locks.status(gone), "Offline")
+            XCTAssertNil(locks.locks[truck.id]?.isLocked, "nothing says it is locked or unlocked")
+            XCTAssertNil(locks.bar(gone))
+            XCTAssertFalse(locks.isLocked(gone), "the menu has Lock Host…, which waits for the host")
+            XCTAssertNil(change(truck), "once it is back, only what it reports then")
+            XCTAssertNil(change(runner), "nothing came from it in this run")
+
+            locks.forget()
+            XCTAssertNil(change(gone), "another account is signed in")
+        }
     }
 
     // MARK: - Lock Host…

@@ -87,4 +87,23 @@ final class HostPageTests: XCTestCase {
         XCTAssertEqual(HostRevoke.text(connections: nil),
             HostRevoke.text + "\n\nAstation couldn’t check which Agora projects it could use. " + change)
     }
+
+    @MainActor
+    func testTheRevokeQuestionWaitsOnlySoLongForTheAgoraProjects() async throws {
+        let inTime = await HostRevoke.connections(within: .seconds(30)) { ["Agora:Astation dev"] }
+        XCTAssertEqual(inTime, ["Agora:Astation dev"])
+
+        var late: CheckedContinuation<[String]?, Never>?
+        var cancelled: Bool?
+        let none = await HostRevoke.connections(within: .milliseconds(20)) {
+            let answer = await withCheckedContinuation { late = $0 }
+            cancelled = Task.isCancelled
+            return answer
+        }
+        XCTAssertNil(none)
+        XCTAssertNil(cancelled, "it still waits")
+        try XCTUnwrap(late).resume(returning: ["Agora:Astation dev"])
+        while cancelled == nil { await Task.yield() }
+        XCTAssertEqual(cancelled, true, "a read cut short gives up the account lock before the removal needs it")
+    }
 }
