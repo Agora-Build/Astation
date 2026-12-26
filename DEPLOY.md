@@ -127,9 +127,10 @@ or triggering deployment. It does not fall back to the deferred production host.
 The owner approved hosted execution on the dev Station after live verification.
 Its repository variable `STATION_HOSTED_AGENT_API=true` preserves that enabled
 build when the workflow publishes the relay image. The default is `false`;
-enable it only for an approved deployment. Release-tag builds retain their
-separate default-disabled configuration. Keep the dev resources separate from
-a future production rollout.
+enable it only for an approved deployment. Release-tag builds, from v0.20.0 on,
+always include the hosted agent and host-work APIs, which integrations need to
+start agents and send messages. Try a real integration on station-dev before
+tagging. Keep the dev resources separate from a future production rollout.
 
 Every push to `main` runs `.github/workflows/deploy-station.yml`. It builds both
 Linux AMD64 images, publishes `:main` and `:sha-<commit>` tags to GHCR (the
@@ -213,7 +214,7 @@ GitHub Actions repository variables:
   the host-work API on station-dev. Every image includes the delegated store
   and host mail.
   It requires the exact dev origin and the hosted API flag. The default is
-  `false`. The standard hosted and release tags keep their own feature sets.
+  `false`. Release tags always include it.
 - `STATION_REQUIRE_REDIS`: `1` makes the health waits and the final check
   require `"redis":"ok"`. Any other value, or unset, skips the check.
 - `STATION_MIN_REPLICAS`: the minimum live relay replicas (`"replicas"` in
