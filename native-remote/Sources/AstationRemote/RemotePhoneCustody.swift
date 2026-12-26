@@ -644,9 +644,12 @@ public final class RemotePhoneCustody {
             return row
         }
         if let cred = session.creds[host] {
-            page["state"] = ["state": Self.name(cred.state), "since": cred.since, "cause": Self.name(cred.cause),
-                "sessions": cred.sessions.map(agent)] as [String: Any]
+            var state: [String: Any] = ["state": Self.name(cred.state), "since": cred.since, "cause": Self.name(cred.cause),
+                "sessions": cred.sessions.map(agent)]
+            state["by"] = cred.by
+            page["state"] = state
         }
+        if session.locks.isCopied(host) { page["copied"] = true }
         if let held = read ?? session.locks.statement(host), held.counter > 0 { page["automatic"] = held.auto }
         if let prompt = prompt(host) {
             var request: [String: Any] = ["id": prompt.unlockID]
