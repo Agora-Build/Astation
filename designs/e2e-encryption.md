@@ -79,14 +79,17 @@ kids they retire, the last committed kid, and the states the Station keeps.
   again.
 - `on` goes to a host only after that host's migration report verifies with no
   rows left (`remaining` 0) and the Station stored the `on`, or at once when the
-  backup lists one kid. A host whose report left rows gets no `on`, and Settings
-  shows the most rows any host reports left.
-- Rows a host can't move are under projects no host has used, so no host can
-  name them. **Leave Rows Behind…** (Mac) or **Leave rows behind** (phones),
-  after one in-app confirmation, records the owner's choice for the current kid:
-  the `on` then goes past a verified report with rows left, and its `PUT` carries
-  `?leave_obsolete=true`. Hosts that apply it retire the old kid and wipe its K;
-  the rows stay on Station, unread for good.
+  backup lists one kid.
+- Before a manager signs a new `on`, it seals every memory, skill and vault row
+  still under an older kid itself, with the names in the directory of repo names.
+  It opens rows only with the current K and older ones no `on` has retired: a
+  removed device may have forged a row under a retired one.
+- A row that doesn't open, or whose repo nobody can name, holds the `on` back.
+  Encryption shows how many there are and offers **Delete Unreadable Items…**
+  (Mac) or **Delete unreadable items** (phones). After one in-app confirmation
+  the device deletes them, unless it finds more than it showed. A deleted row
+  keeps the hash of its repo; when nobody can name that repo, the device gives
+  the row the hash of a stand-in name under the current K.
 
 ## Hosts
 

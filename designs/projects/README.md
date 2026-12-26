@@ -302,7 +302,7 @@ Security**, with four tabs, and actions move onto the thing they act on.
 | Merge…, Leave Shared Group… | In a Mac's ⋯ menu, only when they apply |
 | — | **Rename This Mac…**, new on the Mac (below) |
 | Refresh | Gone. The list updates by itself |
-| Leave Rows Behind… | In Encryption, only when a key change is stuck on rows no host can move |
+| Leave Rows Behind… | Gone. Encryption offers Delete Unreadable Items…, only when a key change waits for items nobody can open or name |
 | Retry Key Access, Repair Device Key…, Recover Relay Trust…, Complete Relay Reset… | In This Mac, only when that repair is needed |
 | Host Sending Access | Gone (below) |
 
@@ -326,7 +326,7 @@ Phone:
 | Manager Access, Manager Request Approved | **Devices**: Ask to Be a Manager, shown only while the phone isn't one |
 | Finish Manager Setup | Gone. The phone gets the account keys by itself after the approval, or the next time it's opened. The Face ID it already gave when it asked or accepted covers this step |
 | Review Manager Requests | **Devices**: a card at the top, only when a device asks. Account shows "1 needs you" |
-| Account data encryption, Leave rows behind | **Encryption**. Leave rows behind shows only when it's needed |
+| Account data encryption, Leave rows behind | **Encryption**. Delete unreadable items takes the place of Leave rows behind, and shows only when it's needed |
 | Show Recovery Kit, Show encryption recovery key | **Recovery** |
 | This device | **This Phone** |
 | Device compatibility | Gone. The check runs by itself (section 5.2) |
