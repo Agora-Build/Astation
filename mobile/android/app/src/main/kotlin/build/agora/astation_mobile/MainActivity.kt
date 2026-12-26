@@ -2665,7 +2665,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     }
                 }
-                result.success(null)
+                result.success(paired?.paired?.host)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 result.error("pairing_expired", "Pairing expired. Ask Atem for a fresh code and try again.", null)
             } catch (_: kotlinx.coroutines.CancellationException) {

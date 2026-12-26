@@ -1083,7 +1083,7 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> pairHost(String context) async {
+  Future<String?> pairHost(String context) async {
     pairRequests++;
     throw const GatewayFailure('preview', 'Pairing requires the native app.');
   }

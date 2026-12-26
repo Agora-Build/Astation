@@ -463,7 +463,8 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> pairHost() async {
+  /// The paired host's ID, or null when none was paired.
+  Future<String?> pairHost() async {
     final state = snapshot;
     if (!foreground ||
         busy ||
@@ -471,9 +472,11 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null ||
         !state.enrolled ||
         !state.hostPairingAvailable) {
-      return;
+      return null;
     }
-    await _perform(() => gateway.pairHost(state.context));
+    String? host;
+    await _perform(() async => host = await gateway.pairHost(state.context));
+    return host;
   }
 
   Future<void> showRecoveryKit(WorkspaceSnapshot reviewed) async {

@@ -19,6 +19,7 @@ import 'station_selection.dart';
 import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
+import 'pair_host.dart';
 import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
@@ -215,7 +216,7 @@ class _ChatsHomeState extends State<ChatsHome> {
                     ? null
                     : () {
                         controller.selectTab(WorkspaceTab.agents);
-                        unawaited(controller.pairHost());
+                        unawaited(pairHost(context, controller));
                       },
                 icon: const Icon(Icons.add_link_rounded),
                 label: const Text('Pair an Atem'),
@@ -1104,7 +1105,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                                 controller.busy ||
                                 !controller.foreground
                             ? null
-                            : controller.pairHost,
+                            : () => pairHost(context, controller),
                         icon: const Icon(Icons.add_link_rounded),
                       ),
                   ],
