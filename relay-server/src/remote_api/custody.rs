@@ -8,6 +8,7 @@ use atem_client::{
     custody::{custodian, keeps, put_check, slot_of, Code, Outcome, PutAnswer, Slot},
     domain::ASTATION_CUSTODY_READ,
     encoding::{b64u, b64u_decode_array, enc},
+    push::EpisodeKind,
 };
 use axum::response::{IntoResponse, Response};
 use sqlx::PgConnection;
@@ -359,8 +360,17 @@ impl RecoveryStore {
 
 impl RecoveryStore {
     pub(crate) async fn custody_unlocks(&self, genesis: &str, owner: &str, device: &str) -> Response {
-        self.device_hints(genesis, owner, "custody_unlocks_unavailable", |push, now| push.unlock_hints(device, now))
-            .await
+        self.device_hints(genesis, owner, "custody_unlocks_unavailable", |push, now| {
+            push.episode_hints(EpisodeKind::Unlock, device, now)
+        })
+        .await
+    }
+
+    pub(crate) async fn cred_request_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
+        self.device_hints(genesis, owner, "cred_request_hints_unavailable", |push, now| {
+            push.episode_hints(EpisodeKind::CredRequest, device, now)
+        })
+        .await
     }
 
     pub(crate) async fn task_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
@@ -368,7 +378,10 @@ impl RecoveryStore {
     }
 
     pub(crate) async fn key_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
-        self.device_hints(genesis, owner, "key_hints_unavailable", |push, now| push.key_hints(device, now)).await
+        self.device_hints(genesis, owner, "key_hints_unavailable", |push, now| {
+            push.episode_hints(EpisodeKind::KeyNeed, device, now)
+        })
+        .await
     }
 
     pub(crate) async fn astation_message_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
@@ -465,6 +478,23 @@ pub(crate) async fn keys(
         return invalid_custody();
     }
     state.recovery.key_hints(&genesis, &owner, &device).await
+}
+
+/// A custodian's `cred_requested` hints (credentials.md "Requests"), read
+/// while its app is open. The request itself is sealed to its `enc_key`.
+pub(crate) async fn cred_requests(
+    State(state): State<AppState>,
+    Path((genesis, device)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match subject(&state, &headers).await {
+        Ok(owner) => owner,
+        Err(reply) => return reply.into_response(),
+    };
+    if !delegated_recovery::canonical_genesis(&genesis) || !id_ok(&device) {
+        return invalid_custody();
+    }
+    state.recovery.cred_request_hints(&genesis, &owner, &device).await
 }
 
 /// A manager device's `astation_message` hints (Atem messages.md §4.3), read

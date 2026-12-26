@@ -3,8 +3,8 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, ASTATION_MESSAGE_KIND, CLIENT_SKEW_MS,
-        KEY_KIND, PENDING_SEEN_MS, TASK_KIND, UNLOCK_KIND,
+        EpisodeKind, Identity, Refusal, RelayLedger, Seen, Verdict, ASTATION_MESSAGE_KIND,
+        CLIENT_SKEW_MS, PENDING_SEEN_MS, TASK_KIND,
     },
     SignedObject,
 };
@@ -109,9 +109,9 @@ impl PushState {
         {
             let code = if !event.accepted {
                 event.code.as_str()
-            } else if self.task_superseded(&event.ack) || self.key_need_resolved(&event.ack) {
+            } else if self.task_superseded(&event.ack) || self.episode_resolved(&event.ack) {
                 // A task's later hint dominates a resend of an earlier one (reading 2);
-                // a need's resolved hint dominates a resend of its open.
+                // an episode's resolved hint dominates a resend of its opens.
                 "ignored_after_resolved"
             } else {
                 "idempotent"
@@ -171,33 +171,14 @@ impl PushState {
         Ok(json!({"ack":ack, "code":verdict.code()}))
     }
 
-    /// Accepted unlock hints of `device`'s unlocks: its opens and every
+    /// `device`'s accepted hints of `kind`: its episodes' opens and every
     /// resolved hint, until `expires_at` + 300 s, oldest first, each as the
     /// exact text a provider payload's `r9_hint` carries.
-    pub(super) fn unlock_hints(&self, device: &str, now: u64) -> Vec<String> {
+    pub(super) fn episode_hints(&self, kind: EpisodeKind, device: &str, now: u64) -> Vec<String> {
         let mut hints: Vec<&Event> = self
             .events
             .iter()
-            .filter(|e| e.accepted && e.code == "accepted" && e.ack["kind"] == UNLOCK_KIND)
-            .filter(|e| e.ack["state"] == "resolved" || e.ack["device_id"] == device)
-            .filter(|e| {
-                e.object["body"]["expires_at"]
-                    .as_u64()
-                    .is_some_and(|end| end.saturating_add(CLIENT_SKEW_MS) > now)
-            })
-            .collect();
-        hints.sort_by_key(|e| e.object["body"]["created_at"].as_u64());
-        hints.into_iter().map(|e| e.object.to_string()).collect()
-    }
-
-    /// Accepted `key_needed` hints of `device`'s needs: its opens and every
-    /// resolved hint, until `expires_at` + 300 s, oldest first, as `r9_hint`
-    /// texts (an unlock's rule).
-    pub(super) fn key_hints(&self, device: &str, now: u64) -> Vec<String> {
-        let mut hints: Vec<&Event> = self
-            .events
-            .iter()
-            .filter(|e| e.accepted && e.code == "accepted" && e.ack["kind"] == KEY_KIND)
+            .filter(|e| e.accepted && e.code == "accepted" && e.ack["kind"] == kind.as_str())
             .filter(|e| e.ack["state"] == "resolved" || e.ack["device_id"] == device)
             .filter(|e| {
                 e.object["body"]["expires_at"]
@@ -276,16 +257,17 @@ impl PushState {
             })
     }
 
-    /// Whether an accepted `key_needed` open (by its ack) has its need's
-    /// resolved hint accepted.
-    fn key_need_resolved(&self, ack: &Value) -> bool {
-        let Ok(Identity::KeyOpen { key, .. }) = Identity::from_ack(ack) else {
+    /// Whether an accepted open (by its ack) has its episode's resolved hint
+    /// accepted: an unlock's, a key need's or a credential request's.
+    fn episode_resolved(&self, ack: &Value) -> bool {
+        let Ok(Identity::EpisodeOpen { kind, key, .. }) = Identity::from_ack(ack) else {
             return false;
         };
         self.events.iter().any(|e| {
             e.accepted
                 && e.code == "accepted"
-                && matches!(Identity::from_ack(&e.ack), Ok(Identity::KeyResolved { key: resolved }) if resolved == key)
+                && matches!(Identity::from_ack(&e.ack),
+                    Ok(Identity::EpisodeResolved { kind: k, key: resolved }) if k == kind && resolved == key)
         })
     }
 
@@ -300,32 +282,23 @@ impl PushState {
             // message and device and refuses any other as a duplicate.
             return true;
         }
-        if let Some(key) = identity.unlock_key() {
-            // A later custodian's open carries its own created_at, never another window.
-            return self.events.iter().filter(|e| e.accepted).all(|event| {
-                !Identity::from_ack(&event.ack).is_ok_and(|old| old.unlock_key() == Some(key))
-                    || event.object["body"]["expires_at"] == object.body()["expires_at"]
-            });
-        }
-        if let Some(key) = identity.key_need() {
-            // An unlock's rule: a custodian promoted during an episode gets its window.
-            return self.events.iter().filter(|e| e.accepted).all(|event| {
-                !Identity::from_ack(&event.ack).is_ok_and(|old| old.key_need() == Some(key))
-                    || event.object["body"]["expires_at"] == object.body()["expires_at"]
-            });
+        let same_end = |event: &Event| event.object["body"]["expires_at"] == object.body()["expires_at"];
+        if let Some((kind, key)) = identity.episode() {
+            // A credential request outlasts its hints: each has a window of its own.
+            // An unlock's or key need's later open carries its own created_at,
+            // never another window.
+            return kind == EpisodeKind::CredRequest
+                || self.events.iter().filter(|e| e.accepted).all(|event| {
+                    !Identity::from_ack(&event.ack).is_ok_and(|old| old.episode() == Some((kind, key)))
+                        || same_end(event)
+                });
         }
         self.events.iter().filter(|e| e.accepted).all(|event| {
-            let same = Identity::from_ack(&event.ack).is_ok_and(|old| match identity {
-                Identity::Alert { key, .. } => {
-                    matches!(old, Identity::Alert { key: prior, .. } if &prior == key)
-                }
-                _ => old.key() == identity.key(),
-            });
-            !same
+            !Identity::from_ack(&event.ack).is_ok_and(|old| old.key().is_some() && old.key() == identity.key())
                 || (event.object["body"]["created_at"] == object.body()["created_at"]
                     && (event.object["body"].get("expires_at").is_none()
                         || object.body().get("expires_at").is_none()
-                        || event.object["body"]["expires_at"] == object.body()["expires_at"]))
+                        || same_end(event)))
         })
     }
 }

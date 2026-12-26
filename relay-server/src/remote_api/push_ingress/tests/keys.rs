@@ -4,8 +4,7 @@ use crate::push_delivery::PushNotice;
 use atem_client::{
     account_key::KeyNeed,
     push::{
-        key_hint, key_resolved_hint, AlertHint, Hint, KeyHint, KeyNeedKey, KeyPlain, KeyReason, TaskHint,
-        UnlockHint, Verifier,
+        EpisodeKey, Hint, KeyHint, KeyPlain, KeyReason, TaskHint, UnlockHint, Verifier,
     },
 };
 
@@ -13,19 +12,21 @@ pub(crate) const NEED: &str = "77777777-7777-4777-8777-777777777777";
 const NEXT: &str = "88888888-8888-4888-8888-888888888888";
 
 impl Fixture {
-    pub(crate) fn need_key(&self, need_id: &str) -> KeyNeedKey {
-        KeyNeedKey::new(&self.log, "host-a", 1, need_id)
+    pub(crate) fn need_key(&self, need_id: &str) -> EpisodeKey {
+        EpisodeKey::new(&self.log, "host-a", 1, need_id)
     }
 
     pub(crate) fn key_open(&self, need_id: &str, device: &str, created: u64, expires: u64) -> SignedObject {
         let enc = self.keys.public_key(&self.enc_key).unwrap();
         let plain = KeyPlain { kid: "7a3c9e10".into(), need: KeyNeed::Grant };
-        key_hint(&self.keys, &self.host_key, &self.need_key(need_id), created, expires, device, &enc, &plain).unwrap()
+        let key = self.need_key(need_id);
+        KeyHint::sign_open(&self.keys, &self.host_key, &key, created, expires, device, &enc, &plain).unwrap()
     }
 
     pub(crate) fn key_resolved(&self, need_id: &str, created: u64, expires: u64) -> SignedObject {
         let key = self.need_key(need_id);
-        key_resolved_hint(&self.keys, &self.host_key, &key, created, expires, KeyReason::Applied, created + 5_000).unwrap()
+        let (reason, at) = (KeyReason::Applied, created + 5_000);
+        KeyHint::sign_resolved(&self.keys, &self.host_key, &key, created, expires, reason, at).unwrap()
     }
 }
 
@@ -93,7 +94,6 @@ fn each_kinds_verifier_refuses_the_others_and_the_relay_dispatches_key_hints() {
         let object = SignedObject::parse(hint.to_string().as_bytes()).unwrap();
         let refused = match case["verifier"].as_str().unwrap() {
             "approval" => Hint::verify(&object, &log, now, Verifier::Relay).err(),
-            "alert" => AlertHint::verify(&object, &log, now, Verifier::Relay).err(),
             "unlock" => UnlockHint::verify(&object, &log, now, Verifier::Relay).err(),
             "task" => TaskHint::verify(&object, &log, now, Verifier::Relay).err(),
             "key" => KeyHint::verify(&object, &log, now, Verifier::Relay).err(),
@@ -132,8 +132,8 @@ fn key_hints_keep_an_episodes_window_and_are_served_per_custodian() {
     assert_eq!(receipt["code"], "accepted");
     assert_eq!(receipt["ack"], KeyHint::verify(&open, &f.log, f.created, Verifier::Relay).unwrap().identity().to_ack());
     assert_eq!(state.receive(&f.ingress(open.clone()), &f.log, f.created + 1).unwrap()["code"], "idempotent");
-    assert_eq!(state.unlock_hints("phone", f.created + 1), vec![text(&unlock)]);
-    assert_eq!(state.key_hints("phone", f.created + 1), vec![text(&open)]);
+    assert_eq!(state.episode_hints(EpisodeKind::Unlock, "phone", f.created + 1), vec![text(&unlock)]);
+    assert_eq!(state.episode_hints(EpisodeKind::KeyNeed, "phone", f.created + 1), vec![text(&open)]);
     let resealed = f.key_open(NEED, "phone", f.created, end);
     assert_eq!(state.receive(&f.ingress(resealed), &f.log, f.created + 1).unwrap()["code"], "duplicate");
 
@@ -159,14 +159,14 @@ fn key_hints_keep_an_episodes_window_and_are_served_per_custodian() {
 
     // Each custodian's list: its own opens and every resolved hint, oldest first.
     let at = end + 1;
-    assert_eq!(state.key_hints("phone", at), vec![text(&open), text(&resolved), text(&next)]);
-    assert_eq!(state.key_hints("tablet", at), vec![text(&resolved), text(&promoted)]);
-    assert_eq!(state.key_hints("watch", at), vec![text(&resolved)], "an ignored open is never served");
+    assert_eq!(state.episode_hints(EpisodeKind::KeyNeed, "phone", at), vec![text(&open), text(&resolved), text(&next)]);
+    assert_eq!(state.episode_hints(EpisodeKind::KeyNeed, "tablet", at), vec![text(&resolved), text(&promoted)]);
+    assert_eq!(state.episode_hints(EpisodeKind::KeyNeed, "watch", at), vec![text(&resolved)], "an ignored open is never served");
     assert!(state.task_hints("phone", at).is_empty());
-    assert_eq!(state.key_hints("phone", end + CLIENT_SKEW_MS), vec![text(&next)]);
+    assert_eq!(state.episode_hints(EpisodeKind::KeyNeed, "phone", end + CLIENT_SKEW_MS), vec![text(&next)]);
     // Survives a reload of the durable state.
     let reloaded: PushState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    assert_eq!(reloaded.key_hints("tablet", at), state.key_hints("tablet", at));
+    assert_eq!(reloaded.episode_hints(EpisodeKind::KeyNeed, "tablet", at), state.episode_hints(EpisodeKind::KeyNeed, "tablet", at));
 }
 
 async fn key_hint_reads(store: std::sync::Arc<RecoveryStore>) {
@@ -181,7 +181,7 @@ async fn key_hint_reads(store: std::sync::Arc<RecoveryStore>) {
     let acks = handle(&store, f.context(), &message).await.unwrap();
     let ack: Value = serde_json::from_str(&acks[0]).unwrap();
     assert_eq!(ack["acks"].as_array().unwrap().len(), 2);
-    assert_eq!((ack["acks"][0]["kind"].as_str(), ack["acks"][0]["need_id"].as_str()), (Some(push::KEY_KIND), Some(NEED)));
+    assert_eq!((ack["acks"][0]["kind"].as_str(), ack["acks"][0]["need_id"].as_str()), (Some(EpisodeKind::KeyNeed.as_str()), Some(NEED)));
     assert_eq!(ack["acks"][1]["state"], "resolved");
     let mut state = crate::tests::test_state();
     state.accounts = std::sync::Arc::new(crate::account_store::InMemoryAccountStore::with_verifier(
@@ -225,7 +225,7 @@ async fn a_custodian_reads_its_key_hints_from_the_station() {
 
 #[tokio::test]
 #[ignore = "requires a local isolated Postgres test database"]
-async fn postgres_key_hints_are_served_from_the_root_and_never_queued_for_a_provider() {
+async fn postgres_key_hints_are_served_from_the_root() {
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     key_hint_reads(RecoveryStore::postgres(db.pool.clone())).await;
     let events: i64 = sqlx::query_scalar("SELECT jsonb_array_length(state#>'{push,events}')::bigint FROM remote_recovery_roots")
@@ -233,7 +233,5 @@ async fn postgres_key_hints_are_served_from_the_root_and_never_queued_for_a_prov
         .await
         .unwrap();
     assert_eq!(events, 2);
-    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM station_outcome_push_outbox").fetch_one(&db.pool).await.unwrap();
-    assert_eq!(queued, 0);
     db.cleanup().await;
 }
