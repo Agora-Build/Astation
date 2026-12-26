@@ -190,6 +190,37 @@ class _ProjectsPageState extends State<ProjectsPage> {
     _tab = _Tab.overview;
   });
 
+  /// Your devices while a change is saved: an offline one gets it later.
+  List<Widget> _devices() {
+    final state = controller.snapshot;
+    final others = state?.trustedDevices ?? const <TrustedDevice>[];
+    if (state == null || others.isEmpty) return const [];
+    return [
+      const SizedBox(height: 14),
+      AccountCard(
+        rows: [
+          for (final (id, name, online) in [
+            (state.deviceId, state.deviceName, true),
+            for (final row in others)
+              (
+                row.device,
+                row.name.isEmpty ? row.device : row.name,
+                row.online,
+              ),
+          ])
+            AccountRow(
+              key: ValueKey('change-device-$id'),
+              title: name,
+              sub: online ? 'Ready' : 'Offline · catches up later',
+              trailing: online
+                  ? const Icon(Icons.check, size: 17, color: AppColors.live)
+                  : null,
+            ),
+        ],
+      ),
+    ];
+  }
+
   Future<void> _turnOff(AccountProject project) async {
     final failure = await _set(ProjectRules.turnOff(project));
     if (!mounted || failure == changedElsewhere) return;
@@ -503,6 +534,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                               title: 'Enable messaging?',
                               text: ProjectRules.enableText(names),
                               button: 'Enable with $deviceCheck',
+                              children: _devices(),
                               onSave: () =>
                                   _set(ProjectRules.enable(project, names)),
                             ),

@@ -651,7 +651,20 @@ void main() {
   testWidgets(
     'messaging turns on from its sheet and off with the check alone',
     (tester) async {
-      final gateway = _gateway(projects: [_project(messaging: false)]);
+      TrustedDevice device(String id, {String name = '', bool on = false}) =>
+          TrustedDevice(
+            '1' * 64,
+            '2' * 64,
+            id,
+            const ['view'],
+            name: name,
+            online: on,
+          );
+      final gateway = _gateway(projects: [_project(messaging: false)])
+        ..devices = [
+          device('dev-mac', name: 'Mac mini', on: true),
+          device('dev-tablet'),
+        ];
       await _open(tester, gateway);
       await _tap(tester, _key('project-p1'));
       expect(
@@ -665,7 +678,20 @@ void main() {
         find.text(ProjectRules.enableText(const ['Genie', 'Truck'])),
         findsOneWidget,
       );
+      // This phone, then your other devices.
+      Finder at(String id) => _key('change-device-$id');
+      expect(_in(at('preview-device'), 'This device'), findsOneWidget);
+      expect(_in(at('preview-device'), 'Ready'), findsOneWidget);
+      expect(_in(at('dev-mac'), 'Mac mini'), findsOneWidget);
+      expect(_in(at('dev-mac'), 'Ready'), findsOneWidget);
+      expect(_in(at('dev-tablet'), 'dev-tablet'), findsOneWidget);
+      expect(
+        _in(at('dev-tablet'), 'Offline · catches up later'),
+        findsOneWidget,
+      );
       expect(gateway.projectReasons, isEmpty);
+      await tester.ensureVisible(_saveButton);
+      await tester.pumpAndSettle();
       await tester.tap(_saveButton);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
