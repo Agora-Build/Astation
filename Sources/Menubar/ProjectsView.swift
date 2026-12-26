@@ -92,7 +92,7 @@ struct HostRevokePrompt: ViewModifier {
                 case .ready(let generation):
                     pairing = (host, generation)
                     Task {
-                        connections = await hubManager.connections(heldBy: host.id)
+                        connections = await HostRevoke.connections { await hubManager.connections(heldBy: host.id) }
                         // Another page may be open by now.
                         confirming = asked == host
                     }

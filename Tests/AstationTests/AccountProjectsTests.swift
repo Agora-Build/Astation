@@ -267,6 +267,31 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(projects.projects.first?.repos, [])
     }
 
+    func testAHostReadsItsProjectsScopesAndTheirRepos() async throws {
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (web, webReason) = try created("Web", hosts: ["truck", "genie"], repos: [atem, astation])
+        try await projects.saving.set(web, webReason)
+        let (other, otherReason) = try created("Other", hosts: ["genie"])
+        try await projects.saving.set(other, otherReason)
+
+        func scopes(_ projects: AccountProjects, _ host: String) async throws -> [String] {
+            try await projects.places(readBy: host).map { [$0.scope, $0.id].compactMap { $0 }.joined(separator: " ") }
+        }
+        let fresh = AccountProjects(access: list.access)
+        let truck = try await scopes(fresh, "truck")
+        XCTAssertEqual(truck, ["repo \(astation)", "repo \(atem)", "project \(web.id)", "host truck", "global"])
+        XCTAssertNil(fresh.revision, "the pages keep what they show")
+        let alone = try await scopes(fresh, "dev-1")
+        XCTAssertEqual(alone, ["host dev-1", "global"])
+
+        list.unreachable = ProjectListFixture.Unreachable()
+        do {
+            _ = try await scopes(AccountProjects(access: list.access), "truck")
+            XCTFail("left out the repos that can't be read")
+        } catch { XCTAssertTrue(error is ProjectListFixture.Unreachable, "\(error)") }
+    }
+
     func testReposThatCannotBeReadFailTheReadSoASaveNeverDropsThem() async throws {
         let list = try ProjectListFixture()
         let web = try created("Web", hosts: ["truck"], repos: [astation]).project
