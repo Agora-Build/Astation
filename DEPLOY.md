@@ -818,6 +818,46 @@ effects, signs, clears an unknown clock anchor or reopens the fence. See
 [the recovery procedure](designs/protocol/delegated-station-restore.md) for the
 remaining obligations and the limits of the external generation guard.
 
+#### Starting over (every device and the Recovery Kit lost)
+
+An account has one device list: Station refuses a second one for the same login
+or data account. When its owner has lost every device in the list and the
+Recovery Kit, nobody can change that list any more, so an operator ends it.
+Then the owner's next app sets up a new list. **This can't be undone.** Find the
+list by the owner's Agora.Build account ID (`ab…`) and check it with them:
+
+```sql
+SELECT r.genesis_hash, r.state->>'account' AS data_account, r.updated_at
+  FROM remote_recovery_roots r JOIN account_identities i ON i.principal = r.account_subject
+ WHERE i.subject = '<account ID>';
+```
+
+End it with this statement on the relay's `DATABASE_URL`. Stations can keep
+running:
+
+```sql
+WITH ended AS (
+    DELETE FROM remote_recovery_roots WHERE genesis_hash = '<genesis hash>'
+    RETURNING genesis_hash, state->>'account' AS account
+), account_key AS (
+    DELETE FROM data_account_encryption WHERE data_account IN (SELECT account FROM ended)
+), services AS (
+    DELETE FROM station_integration_provisioning
+     WHERE context::jsonb->>'genesis' IN (SELECT genesis_hash FROM ended)
+)
+INSERT INTO ended_device_lists (genesis_hash) SELECT genesis_hash FROM ended;
+```
+
+`INSERT 0 1` means it ended; `INSERT 0 0` means there is no such list. The
+list's entries, key backups, credentials, custody copies and host records go with
+it, and its devices and hosts are answered as for a list that doesn't exist. The
+lost account key's state and the list's integration keys go too, or a new list on
+the same data account couldn't turn on its own key or approve the same
+integrations. Station keeps the hash, so the ended list can't be started again
+(`409 device_list_ended`). Memory, skills and vaults stay stored, but nobody can
+read what was sealed under the lost key. After restoring a backup from before
+this, run the statement again.
+
 ### Shared service signing store
 
 Every Station replica that provisions service keys or signs delegated control records

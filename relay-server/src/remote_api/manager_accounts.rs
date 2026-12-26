@@ -329,7 +329,7 @@ mod tests {
         let (first, second) = (promoted(), promoted_at(1_700_000_001_000));
         assert_ne!(first.log.genesis_hash(), second.log.genesis_hash());
         first.publish_for(&store, "alice").await;
-        second.publish_for(&store, "alice").await;
+        second.insert_for(&database.pool, "alice").await;
         accounts.register("tablet", "alice", "Phone", 2).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
         assert_eq!(markers(&database.pool).await, 0);

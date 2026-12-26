@@ -376,12 +376,26 @@ Under `/api/remote/v1`, beside `task-hints` and with its caller rules:
 as the client and opens it to `{message_id, from_session?, text}`. As for a
 task hint, Station sends no provider push: the app reads the route while it runs.
 
+### One device list per account (Atem v0.20.0)
+A list starts with its first entry: `POST /logs/:genesis/entries` with `seq` 1
+and the empty head as `expected`. Station stores one list per login and per data
+account, and answers any other valid first entry with `409`:
+
+- `device_list_ended` - This list has ended, by migration 0068 or an operator
+  ([Starting over](../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost))
+- `account_has_device_list` - The login or the entry's data account already has another list
+
+The first is answered when both hold. The stored list's own first entry, sent
+again, is still `200`. These bodies are `{"error":{"code"}}`; a `409` for an entry
+at an older head carries the log page instead.
+
 ### Fresh start (Atem v0.20.0)
 Migration 0068 ends every earlier device list with all that hung on one or was
 sealed under its account key ([the design](../designs/projects/README.md),
-section 8). Nothing is converted: every device and host pairs once more.
-Sign-in registrations, relay identity keys, push addresses, the Station's own
-keys and Portal's policy stay. An app asking for an earlier list gets
+section 8). Nothing is converted, and only the ended lists' hashes are kept, in
+`ended_device_lists`: every device and host pairs once more. Sign-in
+registrations, relay identity keys, push addresses, the Station's own keys and
+Portal's policy stay. An app asking for an earlier list gets
 `404 recovery_record_not_found`; a host of one gets `host_route_refused` with
 `unknown_host` on its relay link and `401` on its session calls.
 

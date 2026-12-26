@@ -689,6 +689,9 @@ upgrade to the unified version", to keep the architecture clean.
 - **No conversion code, no old message shapes, and no switches to turn the old way back on.**
 - **The device list starts fresh, with a new account key** (the owner, 2026-12-24), so no app has to read the old project and sender
   entries. Every device and host pairs once more, and you save a new Recovery Kit.
+- **An account has one device list at the Station** (the owner, 2026-12-26). A second one is refused, so a removed phone that is still
+  signed in can't start its own. When every device and the Recovery Kit are lost, the Station's operator ends the list and the owner
+  starts over ([DEPLOY.md](../../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost)).
 - **Station starts with empty memory, skill and vault tables.**
 - **A host's first run of v0.20.0 sets its old profile aside whole** and keeps only its identity, so nothing on it needs converting.
 - **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones.
