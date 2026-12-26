@@ -5,6 +5,8 @@ struct HostFolder: Hashable {
     let root: String
     let path: String
     let id: String?
+    /// The key of the repo it is a checkout of.
+    var repo: String?
     var displayPath: String { path.isEmpty ? root : (root as NSString).appendingPathComponent(path) }
     var selection: [String: String] { id.map { ["id": $0] } ?? ["root": root, "path": path] }
 }
@@ -126,7 +128,7 @@ private struct HostFolderPicker: View {
             rows = entries.compactMap { entry in
                 guard let name = entry["name"] as? String else { return nil }
                 return HostFolder(root: folder.root, path: folder.path.isEmpty ? name : folder.path + "/" + name,
-                                  id: entry["workspace_id"] as? String)
+                                  id: entry["workspace_id"] as? String, repo: entry["project"] as? String)
             }
         } else if folder == nil, let entries = result["workspaces"] as? [[String: Any]], let listed = result["roots"] as? [String] {
             roots = listed
@@ -134,7 +136,7 @@ private struct HostFolderPicker: View {
             rows = entries.compactMap { entry in
                 guard let id = entry["id"] as? String, !unavailable.contains(id),
                       let root = entry["root"] as? String, let path = entry["path"] as? String else { return nil }
-                return HostFolder(root: root, path: path, id: id)
+                return HostFolder(root: root, path: path, id: id, repo: entry["project"] as? String)
             }
         } else {
             error = "Could not read the workspace listing."

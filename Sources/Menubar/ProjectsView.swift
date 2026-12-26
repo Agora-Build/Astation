@@ -57,7 +57,8 @@ struct ProjectsPage: View {
     }
 }
 
-/// Revoke Host from Account…, as the host page asks it: about the pairing the device list holds, or why this Mac can't.
+/// Revoke Host from Account…, on a host's page and in a project's menus: about the pairing the device list holds, or why
+/// this Mac can't.
 struct HostRevokePrompt: ViewModifier {
     struct Host: Equatable {
         let id: String
@@ -69,6 +70,7 @@ struct HostRevokePrompt: ViewModifier {
     @Binding var asked: Host?
     /// The generation comes from the device list, not from the view.
     @State private var pairing: (host: Host, generation: UInt64)?
+    @State private var connections: [String]?
     @State private var confirming = false
     @State private var refusal: String?
     @State private var refused = false
@@ -80,16 +82,20 @@ struct HostRevokePrompt: ViewModifier {
                     if let pairing { hubManager.removeHostFromAccount(pairing.host.id, generation: pairing.generation) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text(HostRevoke.text) }
+            } message: { Text(HostRevoke.text(connections: connections)) }
             .alert("Can’t Revoke This Host", isPresented: $refused, presenting: refusal) { _ in
                 Button("OK", role: .cancel) {}
             } message: { Text($0) }
             .onChange(of: asked) { _, host in
-                guard let host else { return }
+                guard let host else { confirming = false; refused = false; return }
                 switch hubManager.hostRevoke(host.id) {
                 case .ready(let generation):
                     pairing = (host, generation)
-                    confirming = true
+                    Task {
+                        connections = await hubManager.connections(heldBy: host.id)
+                        // Another page may be open by now.
+                        confirming = asked == host
+                    }
                 case .refused(let reason):
                     refusal = reason
                     refused = true

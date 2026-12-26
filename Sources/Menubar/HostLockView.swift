@@ -24,6 +24,21 @@ struct HostLockStatusView: View {
     }
 }
 
+/// When and why the host was last locked or unlocked, and how it proves that it's the same computer.
+struct HostLockChangeView: View {
+    @ObservedObject var locks: HostLocks
+    let host: ProjectHost
+    /// The proof the host was paired with.
+    let proof: String?
+    let device: (String) -> String
+
+    var body: some View {
+        let parts = [HostLockPage.change(locks.locks[host.id], host: host, device: device), proof.map { "Machine proof: \($0)" }]
+            .compactMap { $0 }
+        if !parts.isEmpty { Text(parts.joined(separator: " · ")).fixedSize(horizontal: false, vertical: true) }
+    }
+}
+
 /// The bar above a locked host's agents. Nothing while the host is unlocked.
 struct HostLockBarView: View {
     @ObservedObject var locks: HostLocks

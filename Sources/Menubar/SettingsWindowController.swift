@@ -1658,7 +1658,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// Shown only while a Deny and Revoke removal waits; it blocks other list changes until retried or cancelled.
     @MainActor private func renderHostRemoval() {
         let pending = try? hubManager.recoveryCoordinator().pendingHostRemoval()
-        finishHostRemovalButton?.title = pending.map { "Finish Removing \($0.hostID)..." } ?? ""
+        finishHostRemovalButton?.title = pending.map { "Finish Removing \(hubManager.lockHost($0.hostID).name)…" } ?? ""
         finishHostRemovalButton?.isHidden = pending == nil
     }
 

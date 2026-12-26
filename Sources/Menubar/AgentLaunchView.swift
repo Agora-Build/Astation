@@ -18,6 +18,7 @@ struct AgentLaunchView: View {
     @State private var selectedProfile: String?
     @State private var auth: String?
     @State private var model: String?
+    @State private var credentials: [RemoteScopedItem]?
     @State private var launched = false
     @State private var launchError: String?
 
@@ -80,6 +81,7 @@ struct AgentLaunchView: View {
             work = hub.hostWorkClient(for: clientID)
             work?.refreshProfiles()
         }
+        .task { credentials = await hub.namedCredentials() }
         .onChange(of: profile?.id) { _, _ in auth = nil; model = nil }
         .onChange(of: work?.workspaceAttachment) { _, _ in workspace = nil }
     }
@@ -107,8 +109,8 @@ struct AgentLaunchView: View {
                     Picker("Sign-in", selection: Binding(get: { auth ?? options.auth[0] }, set: { auth = $0 })) {
                         ForEach(options.auth, id: \.self) { Text(AgentAuthText.modeLabel($0, provider: profile.provider)).tag($0) }
                     }
-                    Text(AgentAuthText.modeLine(auth ?? options.auth[0], provider: profile.provider))
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(signInLine(auth ?? options.auth[0], profile)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 field("Model") {
                     Picker("Model", selection: Binding(get: { model ?? options.model }, set: { model = $0 })) {
@@ -124,6 +126,21 @@ struct AgentLaunchView: View {
         }
         .labelsHidden()
         .disabled(launchPending)
+    }
+
+    /// Atem Credentials' line says whose scope has the key, once a folder is chosen and the credentials are read.
+    private func signInLine(_ mode: String, _ profile: RemoteLaunchProfile) -> String {
+        guard mode == "credentials", let credentials, hub.accountProjects.revision != nil, let workspace,
+              let host = hub.client(withId: clientID)?.atemId else {
+            return AgentAuthText.modeLine(mode, provider: profile.provider)
+        }
+        let places = RemoteConnectionPlace.session(on: host, repo: workspace.repo, project: project,
+            projects: projects.map { ($0.id, $0.repos) })
+        let codex = AgentAuthText.provider(profile.provider) == "Codex"
+        let key = RemoteScopedItem.signInKey(codex: codex, in: places, of: credentials).flatMap { ScopedItem($0) }
+        return AgentAuthText.keyLine(key.map {
+            ($0.name, ScopedList.name($0.scope, projects: projects, hosts: [hub.lockHost(host)]))
+        }, provider: profile.provider)
     }
 
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

@@ -99,10 +99,7 @@ enum HostRemovalError: LocalizedError, Equatable {
     case pending(String)
 
     var errorDescription: String? {
-        switch self {
-        case .pending(let host):
-            return "Removing \(host) from this account hasn't finished. In Settings > Devices and Security > This Mac, click Finish Removing \(host)... to retry or cancel it first."
-        }
+        "Removing a host from this account hasn't finished. In Settings > Devices and Security > This Mac, click its Finish Removing button to retry or cancel it first."
     }
 }
 
