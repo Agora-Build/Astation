@@ -260,28 +260,6 @@ class MobileKeyControllerTest {
         assertEquals("sealed again before the on was signed", listOf(kid2 to signed), resealed)
     }
 
-    @Test fun aReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() = runBlocking<Unit> {
-        committedEnabling()
-        val keys = controller(this)
-        keys.channelReady("host-a")
-        settle { lastGet != null }
-        var get = requireNotNull(lastGet)
-        val signs = signatures
-
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
-        drain()
-        assertEquals("37 rows left: no on signed", signs, signatures)
-        assertEquals(0, puts)
-        assertEquals("no on for the Station", 1, station.stored.size)
-
-        keys.channelReady("host-a")
-        get = requireNotNull(lastGet)
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
-            KeyNeedKind.ON, report("R1"))))
-        settle { lastIsPut }
-        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
-    }
-
     /** host-a's `key_info` with a migration report that checks and left nothing. */
     private suspend fun reportsNoneLeft(keys: MobileKeyController) = reply(keys, MobileKeyCustodian.Reply.Info(
         info(requireNotNull(lastGet), listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), KeyNeedKind.ON, report("R1"))))
@@ -327,6 +305,14 @@ class MobileKeyControllerTest {
             report("R3"))))
         assertEquals(1, rowPasses.size)
         assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37), keys.status(log(), listOf("host-a"), false))
+
+        assertTrue(keys.deleteUnreadableRows(kid2, 37))
+        settle { lastGet != null }
+        // Its own older report still names them. They are gone by now.
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null,
+            report("R3"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
     }
 
     @Test fun noKeyAnotherManagersOnRetiredSealsRowsAgain() = runBlocking<Unit> {

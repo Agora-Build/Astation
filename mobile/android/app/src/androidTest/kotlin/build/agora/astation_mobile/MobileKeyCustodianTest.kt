@@ -218,21 +218,17 @@ class MobileKeyCustodianTest {
         assertEquals(0, signatures)
     }
 
-    @Test fun noOnIsSignedOrSentBesideAReportThatLeftRows() {
+    @Test fun aReportThatLeftRowsMustStillCheck() {
         val at11 = v.log(11)
         val left = v.info("migrating_with_rows_left")
-        assertTrue("the report checks", keyVerifyMigrationReport(v.k(v.kid2), v.account, "host-a", v.kid2, v.known("S4").stateHash, left.migration!!))
-        val subject = custodian(states = listOf("S4", "S5"))
-        for (plan in listOf(MobileKeyCustodian.StatePlan.Sign(KeyModeKind.ON, v.kid2), MobileKeyCustodian.StatePlan.Send(v.known("S5")))) {
-            assertThrows(IllegalArgumentException::class.java) {
-                subject.put(MobileKeyCustodian.Answer.Put(plan, emptyList()), left, at11, signer("dev-mac"))
-            }
-        }
+        val subject = custodian(states = listOf("S4"))
+        val on = MobileKeyCustodian.Answer.Put(MobileKeyCustodian.StatePlan.Sign(KeyModeKind.ON, v.kid2), emptyList())
+        val bad = left.copy(migration = left.migration!!.copy(keyProof = "0".repeat(64)))
+        assertEquals(MobileKeyCustodian.Answer.NoPut(MobileKeyCustodian.Reason.ReportRefused), subject.answer(bad, "host-a", subject.head(at11, "host-a")))
+        assertThrows(IllegalArgumentException::class.java) { subject.put(on, bad, at11, signer("dev-mac")) }
         assertEquals(0, signatures)
-        val none = v.info("on_needed")
-        val answer = subject.answer(none, "host-a", subject.head(at11, "host-a"))
-        assertEquals("a later report that left none", MobileKeyCustodian.Answer.Put(MobileKeyCustodian.StatePlan.Send(v.known("S5")), emptyList()), answer)
-        assertNotNull(subject.put(answer, none, at11, signer("dev-mac")))
+        assertNotNull(subject.put(on, left, at11, signer("dev-mac")))
+        assertEquals(1, signatures)
     }
 
     @Test fun everyStateIsJudgedAtEveryHeadAsTheVectorsSay() {

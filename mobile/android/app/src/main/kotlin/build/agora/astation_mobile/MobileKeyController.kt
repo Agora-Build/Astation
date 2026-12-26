@@ -362,7 +362,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
             var answer = custodian.answer(info, host, head)
             // What no host sealed again is this phone's to seal before it signs `on`. Until then the grants go alone, and
             // the host is asked again later.
-            if (sealsFirst(answer) && !resealed(log, session)) {
+            if (sealsFirst(answer, book) && !resealed(log, session)) {
                 entry.retryAt = env.wall() + RETRY_DELAY
                 (answer as? MobileKeyCustodian.Answer.Put)?.let { answer = it.copy(state = null) }
             }
@@ -493,11 +493,10 @@ internal class MobileKeyController(private val env: Environment, private val wor
         finally { session.announcing = false }
     }
 
-    /** A new `on`, or a host that waits for one and can't name the repos of some rows. */
-    private fun sealsFirst(answer: MobileKeyCustodian.Answer): Boolean = when (answer) {
-        is MobileKeyCustodian.Answer.Put -> (answer.state as? MobileKeyCustodian.StatePlan.Sign)?.mode == KeyModeKind.ON
-        is MobileKeyCustodian.Answer.NoPut -> answer.reason is MobileKeyCustodian.Reason.RowsLeft
-    }
+    /** An `on` that the Station hasn't taken yet. */
+    private fun sealsFirst(answer: MobileKeyCustodian.Answer, book: MobileKeyBook): Boolean =
+        ((answer as? MobileKeyCustodian.Answer.Put)?.state?.item as? MobileKeyCustodian.Outcome.Item.State)
+            ?.let { it.mode == KeyModeKind.ON && it.kid !in book.on } == true
 
     /** Whether every row and every live project's repos are sealed under [log]'s current key, so its `on` may be signed. */
     private suspend fun resealed(log: MembershipLog, session: Session): Boolean = try {
