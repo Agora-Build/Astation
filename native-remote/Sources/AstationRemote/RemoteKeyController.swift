@@ -522,13 +522,16 @@ public final class RemoteKeyController {
 
     private func reseal(_ kid: String, deleting count: Int, session: Session) async throws -> Int {
         while let running = session.resealing { await running.value }
-        let pass = Task { try await self.resealPass(kid, deleting: count, session: session) }
-        session.resealing = Task { _ = try? await pass.value }
-        defer { session.resealing = nil }
         session.resealAt = env.wall() + Self.retryDelay
-        let left = try await pass.value
-        if left == 0 { session.resealed.insert(kid) } else { session.resealAt = env.wall() + Self.unreadableDelay }
-        return left
+        let pass = Task {
+            // Before it ends: waiting for an ended one returns at once, so the loops above would never let go.
+            defer { session.resealing = nil }
+            let left = try await self.resealPass(kid, deleting: count, session: session)
+            if left == 0 { session.resealed.insert(kid) } else { session.resealAt = env.wall() + Self.unreadableDelay }
+            return left
+        }
+        session.resealing = Task { _ = try? await pass.value }
+        return try await pass.value
     }
 
     private func resealPass(_ kid: String, deleting count: Int, session: Session) async throws -> Int {

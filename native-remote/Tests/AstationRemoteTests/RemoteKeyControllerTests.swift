@@ -463,6 +463,21 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid1))
     }
 
+    /// One that waits for a pass may run before the one that began it.
+    func testSealingAgainNeverSpinsOnAPassThatEnded() async throws {
+        reseals = []
+        unreadable = 2
+        try await committedEnabling()
+        let keys = controller()
+        for _ in 0..<50 {
+            let asked = [TaskPriority.background, .high, .low, .high].map { priority in
+                Task(priority: priority) { @MainActor in try? await keys.deleteUnreadable(kid: kid2, count: 1) }
+            }
+            for task in asked { _ = await task.value }
+        }
+        XCTAssertEqual(reseals!.count, 200, "each ran its own pass")
+    }
+
     func testWhatNoHostSealedIsSealedAgainBeforeANewKeysOnIsSigned() async throws {
         reseals = []
         try await committedEnabling()

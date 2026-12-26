@@ -696,17 +696,19 @@ final class AtemKeyController {
 
     private func reseal(_ kid: String, deleting count: Int, session: Session) async throws -> Int {
         while let running = session.resealing { await running.value }
-        let pass = Task { try await self.resealPass(kid, deleting: count, session: session) }
-        session.resealing = Task { _ = try? await pass.value }
-        defer { session.resealing = nil }
         session.resealAt = env.wall() + Self.retryDelay
-        let left: Int
-        do { left = try await pass.value } catch {
+        let pass = Task {
+            // Before it ends: waiting for an ended one returns at once, so the loops above would never let go.
+            defer { session.resealing = nil }
+            let left = try await self.resealPass(kid, deleting: count, session: session)
+            if left == 0 { session.resealed.insert(kid) } else { session.resealAt = env.wall() + Self.unreadableDelay }
+            return left
+        }
+        session.resealing = Task { _ = try? await pass.value }
+        do { return try await pass.value } catch {
             Log.warn("[Keys] What is under an older key than \(kid) wasn't sealed again, so its on waits: \(error.localizedDescription)")
             throw error
         }
-        if left == 0 { session.resealed.insert(kid) } else { session.resealAt = env.wall() + Self.unreadableDelay }
-        return left
     }
 
     private func resealPass(_ kid: String, deleting count: Int, session: Session) async throws -> Int {
