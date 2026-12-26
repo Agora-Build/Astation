@@ -769,7 +769,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         host.requests = [asked(third)]
         let store = account.store
         requests = .init(items: { $0 == RequestingHost.id ? host.items : nil },
-            agents: { [agent] in $0 == RequestingHost.id ? [agent: .init(provider: "codex", process: "p", project: nil)] : nil },
+            agents: { [agent] in $0 == RequestingHost.id ? [agent: .init(provider: "codex", process: "p", project: nil, state: "running")!] : nil },
             store: { store }, connections: { [] }, key: { _ in throw RemoteChannelError.notReady })
         let custody = subject()
         custody.channelReady(RequestingHost.id)

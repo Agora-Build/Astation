@@ -152,7 +152,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
     override func setUp() async throws {
         account = try await Account()
         host = RequestingHost()
-        agents = [session: .init(provider: "claude", process: "9b2e4c6d-8f0a-4b1c-9d3e-5f7a9b1c3d5e", project: CredVectors.projectID)]
+        agents = [session: .init(provider: "claude", process: "9b2e4c6d-8f0a-4b1c-9d3e-5f7a9b1c3d5e", project: CredVectors.projectID, state: "running")!]
     }
 
     private func subject() -> RemoteAgentRequests {
@@ -420,7 +420,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
         XCTAssertTrue(requests.open.isEmpty, "its agent stopped")
         do { try await requests.reply(message, "Too late", over: host.items); XCTFail("nobody to tell") }
         catch { XCTAssertEqual(error as? RemoteAgentRequests.Failure, .agentStopped) }
-        agents = [session: .init(provider: "codex", process: "p", project: nil)]
+        agents = [session: .init(provider: "codex", process: "p", project: nil, state: "running")!]
         XCTAssertEqual(requests.open.count, 1)
 
         func person(_ created: UInt64, _ session: String, seq: Int) throws -> ActivityEntry {
@@ -481,18 +481,24 @@ final class RemoteAgentRequestsTests: XCTestCase {
         let requests = subject()
         agents = nil
         requests.agentsChanged("dev-1")
-        agents = [session: .init(provider: "claude", process: "p", project: nil), other: .init(provider: "codex", process: "q", project: nil)]
+        agents = [session: .init(provider: "claude", process: "p", project: nil, state: "running")!, other: .init(provider: "codex", process: "q", project: nil, state: "running")!]
         requests.agentsChanged("dev-1")
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(account.commits, commits, "no list, and then one with both: nothing ends")
 
-        agents?[other] = nil
+        agents?[other] = .init(provider: "codex", process: "q", project: nil, state: "interrupted")
+        requests.agentsChanged("dev-1")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(account.commits, commits, "Atem restarts and the session goes on: it keeps what it has")
+
+        agents?[other] = .init(provider: "codex", process: "q", project: nil, state: "exited")
+        XCTAssertNil(agents?[other])
         requests.agentsChanged("dev-1")
         try await settle { account.commits == commits + 1 }
         commits += 1
         XCTAssertEqual(try account.hostRead(.host("dev-1"), "NPM_TOKEN"), .value(value: "npm-1", sessions: [session]))
         requests.agentsChanged("dev-1")
-        agents?["ses-cdefghjk2345"] = .init(provider: "claude", process: "r", project: nil)
+        agents?["ses-cdefghjk2345"] = .init(provider: "claude", process: "r", project: nil, state: "running")
         requests.agentsChanged("dev-1")
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(account.commits, commits, "one that starts ends nothing")

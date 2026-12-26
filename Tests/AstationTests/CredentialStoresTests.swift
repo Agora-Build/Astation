@@ -1158,7 +1158,7 @@ final class AgentRequestStoresTests: XCTestCase {
 
     private func pages(_ account: Account, channel: @escaping @MainActor (OwnerConfirmation) async throws -> Void = { _ in })
         -> (requests: AgentRequests, sessions: SessionAccesses, shared: RemoteAgentRequests) {
-        let agents = [session: RemoteAgentRequests.Agent(provider: "claude", process: "p", project: Account.project)]
+        let agents = [session: RemoteAgentRequests.Agent(provider: "claude", process: "p", project: Account.project, state: "running")!]
         let shared = RemoteAgentRequests(device: "mgr-1", environment: .init(items: { [unowned self] _ in items }, agents: { _ in agents },
             store: { RemoteCredentialStore(account.custodian) }, connections: { [] }, key: { _ in throw RemoteChannelError.notReady },
             now: { 1_800_000_000_000 }))

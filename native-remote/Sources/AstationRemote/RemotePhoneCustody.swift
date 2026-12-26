@@ -1152,7 +1152,7 @@ public final class RemotePhoneCustody {
         case .update(.credChanged(let cred)):
             credReported(cred, host: host, session: session)
         case .update(.registry):
-            session.agents[host] = entry.channel.map { RemoteAgentRequests.Agent.running($0.sessions) }
+            session.agents[host] = entry.channel.map { RemoteAgentRequests.Agent.all($0.sessions) }
             session.requests.agentsChanged(host)
         case .update(let update) where entry.items?.receive(update) == true:
             closeIdleChannel(host, session: session)
