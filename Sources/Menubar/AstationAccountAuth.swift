@@ -156,7 +156,7 @@ final class AstationAccountAuth: Sendable {
 
     private func tokenProvider() async throws -> AccountTokenProvider {
         guard let provider, let configuration else { throw AccountLoginError.configuration }
-        // An independently authorized Station (e.g. a fresh offline merge proof) owns its own grant.
+        // An independently authorized Station owns its own grant.
         if let portalProvider, try await provider.current() == nil,
            try await portalProvider.current(for: configuration) != nil { return portalProvider }
         return provider
@@ -186,11 +186,11 @@ final class AstationAccountAuth: Sendable {
 
     func signOut() async throws { try await tokenProvider().signOut() }
 
-    @MainActor func signIn(fresh: Bool = false) async throws {
+    @MainActor func signIn() async throws {
         guard let client, let provider else { throw AccountLoginError.configuration }
         let generation = try await provider.beginLogin()
         do {
-            let session = try await authorize(client, fresh ? .fresh : .consent)
+            let session = try await authorize(client, .consent)
             try await provider.finishLogin(session, attempt: generation)
         } catch { await provider.cancelLogin(generation); throw error }
     }

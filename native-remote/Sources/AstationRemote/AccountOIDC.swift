@@ -95,7 +95,7 @@ public struct AccountOIDCConfiguration: Codable, Equatable, Sendable {
 }
 
 public enum AccountAuthorizationMode: Sendable {
-    case consent, fresh, selectAccount
+    case consent, selectAccount
 }
 
 public struct AccountLoginAttempt: Sendable {
@@ -408,11 +408,7 @@ public actor AccountOIDCClient {
         return metadata
     }
 
-    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, fresh: Bool = false) async throws -> URL {
-        try await authorizationURL(attempt: attempt, redirectURI: redirectURI, mode: fresh ? .fresh : .consent)
-    }
-
-    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode,
+    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode = .consent,
                                  station: AccountOIDCConfiguration? = nil) async throws -> URL {
         try configuration.validateRedirect(redirectURI)
         if let station { try configuration.validateStationGrant(station) }
@@ -428,7 +424,6 @@ public actor AccountOIDCClient {
         // The issuer drops offline_access unless consent is present, including during account selection.
         let prompt = mode == .selectAccount ? "select_account consent" : "consent"
         parts.queryItems?.append(URLQueryItem(name: "prompt", value: prompt))
-        if mode == .fresh { parts.queryItems?.append(URLQueryItem(name: "max_age", value: "0")) }
         guard let url = parts.url else { throw AccountLoginError.configuration }
         return url
     }

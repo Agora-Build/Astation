@@ -20,15 +20,13 @@ struct AccountDeviceRow: Equatable, Identifiable {
     }
 
     enum Action: Equatable {
-        case rename, leaveGroup, makeManager, changeAccess, merge, remove
+        case rename, makeManager, changeAccess, remove
 
         var title: String {
             switch self {
             case .rename: return "Rename This Mac…"
-            case .leaveGroup: return "Leave Shared Group…"
             case .makeManager: return "Make Manager…"
             case .changeAccess: return "Change Access…"
-            case .merge: return "Merge…"
             case .remove: return "Remove Device…"
             }
         }
@@ -64,7 +62,6 @@ struct AccountDeviceRow: Equatable, Identifiable {
     /// This Mac first, then by name.
     static func rows(thisMac: String, macName: String?, registered: [RelayAccountDevice], members: [Member],
                      pending: Pending = Pending(), lastSeen: (Int64) -> String) -> [AccountDeviceRow] {
-        let mine = registered.first { $0.astationId == thisMac }
         let manages = members.first { $0.id == thisMac }.map { Role(roles: $0.roles) == .manager } ?? false
         var ids = members.map(\.id)
         for id in registered.map(\.astationId) + [pending.removal].compactMap({ $0 }) where !ids.contains(id) {
@@ -76,13 +73,12 @@ struct AccountDeviceRow: Equatable, Identifiable {
             let own = id == thisMac
             var actions: [Action] = []
             if own {
-                actions = [.rename] + (mine.map { $0.dataAccount != thisMac } == true ? [.leaveGroup] : [])
+                actions = [.rename]
             } else if pending.removal != id, pending.access != id {
                 if let role, role != .manager, manages { actions.append(.makeManager) }
                 // Any listed device, a manager included: taking manage away is an access change too. Not while it
                 // has an offer to accept, which is signed for the access it has now.
                 if role != nil, manages, pending.offer != id { actions.append(.changeAccess) }
-                if let station, let mine, mine.dataAccount != station.dataAccount { actions.append(.merge) }
                 // A listed device needs a manager's signature. One only Station knows is removed while offline, as before.
                 if role != nil ? manages : station?.online == false { actions.append(.remove) }
             }

@@ -1907,9 +1907,7 @@ final class AstationRecoveryCoordinator {
                 var pass: RemoteDeviceCheck.Pass?
                 if let need {
                     guard let checkHosts else { throw StationIntegrationError.hostUpgradeRequired }
-                    guard enrollmentTestStation == approval.stationOrigin, approval.stationOrigin == relayURL else {
-                        throw StationIntegrationError.hostWorkNotEnabled
-                    }
+                    guard approval.stationOrigin == relayURL else { throw StationIntegrationError.hostWorkNotEnabled }
                     try checkHosts(committed)
                     pass = try await devicePass(need, in: committed, reach: reach, current: current)
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }

@@ -1185,7 +1185,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private func renderDevices() {
         guard let stack = deviceStack else { return }
         let devices = MainActor.assumeIsolated { hubManager.accountDeviceRows(lastSeen: relativeTime) }
-        var rows = devices.map(deviceRowView) + hubManager.relayMergeRequests.map(mergeRequestRow)
+        var rows = devices.map(deviceRowView)
         if devices.isEmpty {
             rows.insert(actionRow(title: lead(
                 hubManager.accountAuth.configuration == nil
@@ -1281,10 +1281,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         MainActor.assumeIsolated {
             switch choice.action {
             case .rename: renameThisMac()
-            case .leaveGroup: leaveRelayGroup()
             case .makeManager: showManagerOffer(for: choice.device)
             case .changeAccess: changeAccess(choice.device)
-            case .merge: mergeRelayAstation(choice.device)
             case .remove: removeDevice(choice.device)
             }
         }
@@ -1321,72 +1319,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return alert
     }
 
-    private func mergeRequestRow(_ request: RelayMergeRequest) -> NSView {
-        let detail: String
-        if let readyAt = request.readyAt {
-            detail = "Delayed merge pending until \(Date(timeIntervalSince1970: TimeInterval(readyAt)).formatted(date: .abbreviated, time: .shortened))"
-        } else {
-            detail = "Waiting for approval on the other Mac"
-        }
-        let cancel = SettingsActionButton(title: "Cancel", target: self, action: #selector(cancelRelayMerge(_:)))
-        cancel.bezelStyle = .rounded
-        cancel.payload = request.requestId
-        return actionRow(title: labelled(detail), trailing: [cancel])
-    }
-
     private func relativeTime(_ seconds: Int64) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: Date(timeIntervalSince1970: TimeInterval(seconds)), relativeTo: Date())
-    }
-
-    private func mergeRelayAstation(_ id: String) {
-        guard let device = hubManager.relayAccountDevices.first(where: { $0.astationId == id }) else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Merge memories, skills and vaults?"
-        alert.informativeText = device.online
-            ? "\(device.label) will be asked to approve. After approval, both Macs use one shared data account."
-            : "\(device.label) is offline. Continue with a fresh agora.build sign-in; all registered Macs are notified, and the merge waits 24 hours so any of them can cancel."
-        alert.addButton(withTitle: device.online ? "Request Approval" : "Sign In and Start Wait")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if device.online {
-            hubManager.requestRelayMerge(targetAstationId: id)
-            return
-        }
-        Task { @MainActor in
-            do {
-                try await hubManager.accountAuth.signIn(fresh: true)
-                guard let record = try await hubManager.accountAuth.current(),
-                      record.session.authenticatedAt != nil else { throw AccountLoginError.freshProofUnavailable }
-                hubManager.accountSessionChanged()
-                hubManager.requestRelayMerge(
-                    targetAstationId: id,
-                    freshAccessToken: record.session.accessToken
-                )
-            } catch {
-                setDevicesStatus(error as? AccountLoginError == .freshProofUnavailable
-                    ? "The account service didn't provide the sign-in proof an offline merge needs. Approve the merge on the other Mac instead."
-                    : error.localizedDescription, isError: true)
-            }
-        }
-    }
-
-    @objc private func cancelRelayMerge(_ sender: SettingsActionButton) {
-        guard let id = sender.payload else { return }
-        hubManager.cancelRelayMerge(requestId: id)
-    }
-
-    private func leaveRelayGroup() {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Leave the shared data group?"
-        alert.informativeText = "This Mac starts with an empty personal data account. The group's existing data stays with the other Macs."
-        alert.addButton(withTitle: "Leave Group")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        hubManager.leaveRelayAccountGroup()
     }
 
     private func setRecoveryStatus(_ message: String, isError: Bool) {
@@ -1582,7 +1518,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// The owner's explicit choice for one device. A device on the device list is removed with a manager's
     /// signature; one only Station knows is dropped from Station.
-    static func removalAlert(name: String, listed: Bool) -> NSAlert {
+    /// `pairedHosts`: a manager that hosts were paired on. They follow what it signed, so its removal stops their updates.
+    static func removalAlert(name: String, listed: Bool, pairedHosts: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "Remove \(name)?"
@@ -1590,6 +1527,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             ? "Use this when it’s lost, sold or no longer yours. You don’t need the device.\n\n"
                 + "• It can no longer reach your agents or approve changes\n• Your account key changes by itself\n"
                 + "• To use it again, add it again"
+                + (pairedHosts ? "\n• Hosts paired on it get no updates until you pair them again" : "")
             : "Station revokes this device’s key and disconnects it. Its copy of already-downloaded data is not erased."
         alert.addButton(withTitle: listed ? "Remove with Touch ID" : "Remove Device").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
@@ -1598,8 +1536,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     @MainActor private func removeDevice(_ device: String) {
         let name = hubManager.accountDeviceName(device)
-        let listed = hubManager.accountDeviceMembers().contains { $0.id == device }
-        guard Self.removalAlert(name: name, listed: listed).runModal() == .alertFirstButtonReturn else { return }
+        let member = hubManager.accountDeviceMembers().first { $0.id == device }, listed = member != nil
+        let pairedHosts = member?.roles.contains("manage") == true && hubManager.hostPairingSigners.values.contains(device)
+        guard Self.removalAlert(name: name, listed: listed, pairedHosts: pairedHosts).runModal() == .alertFirstButtonReturn
+        else { return }
         guard listed else {
             hubManager.removeRelayAstation(astationId: device)
             return

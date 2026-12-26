@@ -762,6 +762,43 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(RemotePhoneCustody.requestFailure(CancellationError()).message, RemoteCredentialError.cancelled.localizedDescription)
     }
 
+    /// A project's page reads and decides on hosts whose agents this phone isn't showing.
+    func testAProjectsActivityIsReadAndDecidedOverAChannelOfItsOwn() async throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "host-work-items-v1", withExtension: "json", subdirectory: "Fixtures"))
+        let results = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])?["results"] as? [[String: Any]])
+        let answer = try XCTUnwrap(results.first { $0["name"] as? String == "the first page, more to come" }?["result"] as? [String: Any])
+        let custody = subject(), read = RemoteAgentOperation.activityList(project: CredVectors.projectID, after: 0)
+        async let page = custody.projectActivity(host: "host-a", project: CredVectors.projectID, after: 0)
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome(Self.credFeatures)))
+        try await settle { sent(read) != nil }
+        observers["host-a"]?(try session("host_work_result", answer.merging(["re": XCTUnwrap(sent(read))]) { $1 }))
+        let got = try await page
+        XCTAssertTrue(got.more)
+        XCTAssertFalse(got.entries.isEmpty)
+
+        let id = got.entries[0].id, cancel = RemoteAgentOperation.workCancel(item: id)
+        async let decided: Void = custody.sendWorkRequest("cancel", id: id, host: "host-a")
+        try await settle { sent(cancel) != nil }
+        observers["host-a"]?(.update(.error(code: "stale_target", re: sent(cancel), detail: nil, json: "{}")))
+        do { try await decided; XCTFail("the host refused") }
+        catch { XCTAssertEqual(RemotePhoneCustody.activityFailure(error).code, "stale_target") }
+        XCTAssertEqual(connects, 1, "one channel for both")
+    }
+
+    func testDecliningToReadAProjectsActivityHasACodeOfItsOwn() async throws {
+        let custody = subject()
+        for (error, code) in [(RemoteOwnerAuthenticationError.denied, "owner_declined"),
+                              (RemoteOwnerAuthenticationError.notForeground, "request_unavailable")] {
+            connectError = error
+            do {
+                _ = try await custody.projectActivity(host: "host-a", project: CredVectors.projectID, after: 0)
+                XCTFail("no channel opened")
+            } catch { XCTAssertEqual(RemotePhoneCustody.activityFailure(error).code, code) }
+        }
+        XCTAssertEqual(RemotePhoneCustody.activityFailure(RemoteChannelError.notReady).code, "request_unavailable")
+    }
+
     /// Over the agent channel, which the Agents page opened: nothing else is opened.
     func testAnApprovalOverTheAgentChannelIsStoredAndTheSessionsAccessCanBeRemoved() async throws {
         let account = try await Account(), host = RequestingHost()

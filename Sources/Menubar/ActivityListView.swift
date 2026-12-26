@@ -1,9 +1,10 @@
 import Combine
 import SwiftUI
 
-/// How a project's Activity tab reads its hosts, and which of them it can reach.
+/// How a project's Activity tab reads its hosts, which of them it can reach, and how it connects to the others.
 struct ActivitySource {
     let reading: ActivityReading
+    let connect: ActivityConnect
     let reached: Set<String>
     let changes: AnyPublisher<(entry: ActivityEntry, host: String), Never>
 }
@@ -16,7 +17,8 @@ struct ProjectActivityView: View {
     private let messaging: Bool
 
     init(project: AccountProject, hosts: [ProjectHost], source: ActivitySource) {
-        _model = StateObject(wrappedValue: ActivityModel(project: project.id, hosts: project.hosts, reading: source.reading))
+        _model = StateObject(wrappedValue: ActivityModel(project: project.id, hosts: project.hosts, reading: source.reading,
+            connect: source.connect))
         self.source = source
         names = Dictionary(hosts.map { ("host:" + $0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         messaging = project.messaging
@@ -64,7 +66,7 @@ struct ActivityListView: View {
                 } else if model.unread {
                     VStack(spacing: 8) {
                         Text(ActivityModel.unread).foregroundStyle(.secondary)
-                        Button("Try Again") { Task { await model.load() } }.controlSize(.small)
+                        Button("Try Again") { Task { await model.open() } }.controlSize(.small)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
                 } else if model.read {
@@ -78,7 +80,7 @@ struct ActivityListView: View {
                 + Text("atem message status <id>").font(.caption.monospaced()) + Text(" shows the same line."))
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .task { await model.load() }
+        .task { await model.open() }
         .modifier(ActivityFailureAlert(model: model))
     }
 

@@ -4,6 +4,8 @@ import Foundation
 
 public enum RemoteRecoveryTransportError: LocalizedError {
     case authenticationRequired, registrationRequired, permissionRequired, accessDenied, recordNotFound, unavailable, invalidResponse, insecureURL
+    /// A new list's first entry was refused: the account has another list, or this list ended.
+    case accountHasDeviceList, deviceListEnded
 
     public var errorDescription: String? {
         switch self {
@@ -15,8 +17,17 @@ public enum RemoteRecoveryTransportError: LocalizedError {
         case .unavailable: return "Account recovery is unavailable on this relay. Your saved operation was retained; retry later."
         case .invalidResponse: return "The relay returned recovery data that could not be verified. Nothing was trusted from this response."
         case .insecureURL: return "Account recovery requires an HTTPS relay, or a local loopback relay."
+        case .accountHasDeviceList:
+            return "This account already has a device list. Add this \(Self.device) from another manager, or restore it with your Recovery Kit."
+        case .deviceListEnded: return "This device list has ended. Set up this \(Self.device) again."
         }
     }
+
+    #if os(iOS)
+    private static let device = "iPhone"
+    #else
+    private static let device = "Mac"
+    #endif
 }
 
 public struct RemoteRecoveryLogPage: Sendable {
@@ -651,7 +662,13 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let entry = try Self.object(request.entryJson)
         let body = try Self.encode(["entry": entry, "expected": ["seq": request.expected.seq, "hash": request.expected.hash]])
         let (status, data) = try await perform(url: path(genesisHash, "entries"), method: "POST", body: body, allowConflict: true)
-        if status == 409 { return .conflict(try Self.page(data)) }
+        if status == 409 {
+            switch (try Self.dictionary(data)["error"] as? [String: Any])?["code"] as? String {
+            case "account_has_device_list": throw RemoteRecoveryTransportError.accountHasDeviceList
+            case "device_list_ended": throw RemoteRecoveryTransportError.deviceListEnded
+            default: return .conflict(try Self.page(data))
+            }
+        }
         let reply = try Self.dictionary(data)
         guard let stored = reply["entry"], try signedObjectInfo(json: Self.json(stored)).entryHash == request.entryHash else {
             throw RemoteRecoveryTransportError.invalidResponse
