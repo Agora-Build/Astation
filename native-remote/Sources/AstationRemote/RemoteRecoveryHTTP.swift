@@ -209,6 +209,22 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         try RemoteRowsHTTP(relayURL: stationOrigin, device: device, genesis: genesis, time: time, sign: sign, accessToken: accessToken)
     }
 
+    /// This device's own channel to `host`, opened with nobody asked and only to answer an unlock that waits there:
+    /// `signer` signs its handshake while its app may sign at all, and it carries nothing else.
+    @MainActor public func openForUnlock(host: String, device: String, signer: RemoteRoutineChannelSigner,
+        log: @MainActor () async throws -> MembershipLog, isCurrent: @escaping () -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try signer.checkForUnlock(isCurrent)
+        let log = try await log()
+        guard log.host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let relay = try await memberRelay(genesis: log.genesisHash(), host: host, observe: observe)
+        relay.transport = self
+        try signer.checkForUnlock(isCurrent)
+        try relay.connectForUnlock(identity: ClientIdentity(kind: .native, deviceId: device, keyId: device, grantJson: nil),
+            log: log, signer: signer, isCurrent: isCurrent)
+        return relay
+    }
+
     @MainActor func memberRelayFactory(genesis: String) async throws
         -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }

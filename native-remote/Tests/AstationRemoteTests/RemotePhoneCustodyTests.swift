@@ -147,6 +147,8 @@ final class RemotePhoneCustodyTests: XCTestCase {
     private var channels: [String: PhoneUnlockChannel] = [:]
     private var observers: [String: (RemoteAgentChannel.Event) -> Void] = [:]
     private var connects = 0
+    /// Of those, the ones that ask the owner.
+    private var asks = 0
     private var connectError: Error?
     private var authentications: [String] = []
     private var authenticates = true
@@ -163,7 +165,6 @@ final class RemotePhoneCustodyTests: XCTestCase {
     private var bridged: (handing: String, bridges: [RemoteCustodyBridge])?
     private var bridgesTaken = 0
     private var storeFails = false
-    private var messages: [RemoteAstationMessage] = []
     private var resealed: [String] = []
     private var requests = RemoteAgentRequests.Environment.none
 
@@ -201,13 +202,10 @@ final class RemotePhoneCustodyTests: XCTestCase {
                 return true
             },
             connect: { [unowned self] host, observe in
-                connects += 1
-                if let connectError { throw connectError }
-                let channel = PhoneUnlockChannel()
-                channels[host] = channel
-                observers[host] = observe
-                return channel
+                asks += 1
+                return try opened(host, observe)
             },
+            connectForUnlock: { [unowned self] host, observe in try opened(host, observe) },
             reseal: { [unowned self] scope, log, kid, retired, count in
                 XCTAssertEqual(scope.genesis, log.genesisHash())
                 XCTAssertEqual([retired.count, count], [0, 0])
@@ -229,10 +227,18 @@ final class RemotePhoneCustodyTests: XCTestCase {
             },
             pendingRemoval: { [unowned self] in pending },
             cancelRemoval: { [unowned self] host in cancelled.append(host); pending = nil },
-            messageHinted: { [unowned self] in messages.append($0) },
             after: { _, _ in },
             pause: { _ in try? await Task.sleep(nanoseconds: 2_000_000) },
             wall: { wall.now }))
+    }
+
+    private func opened(_ host: String, _ observe: @escaping (RemoteAgentChannel.Event) -> Void) throws -> PhoneUnlockChannel {
+        connects += 1
+        if let connectError { throw connectError }
+        let channel = PhoneUnlockChannel()
+        channels[host] = channel
+        observers[host] = observe
+        return channel
     }
 
     /// The account-key controller seals what no host did through this phone, before a new key's `on`.
@@ -398,7 +404,6 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     func testEveryAnswerEchoesItsUnlockID() async throws {
         let custody = subject()
-        custody.linkUp(host: "host-a", link: "link-1")
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
         custody.linkRequest(host: "host-a", link: "link-1", try request("other-host", id: third))
@@ -427,9 +432,9 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(try linkJSON(1)["unlock_id"] as? String, first)
 
         XCTAssertEqual(custody.requests.map(\.unlockID), [second])
-        await assertThrows(.requestEnded) { try custody.denyHostUnlock("host-a", first) }
-        await assertThrows(.requestEnded) { try custody.denyHostUnlock("host-b", second) }
-        try custody.denyHostUnlock("host-a", second)
+        await assertThrows(.requestEnded) { try await custody.denyHostUnlock("host-a", first) }
+        await assertThrows(.requestEnded) { try await custody.denyHostUnlock("host-b", second) }
+        try await custody.denyHostUnlock("host-a", second)
         XCTAssertEqual(try linkJSON(2)["unlock_id"] as? String, second)
         XCTAssertEqual(try linkJSON(2)["code"] as? String, "owner_denied")
         XCTAssertNil(try linkJSON(2)["revoked"])
@@ -462,12 +467,11 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     func testALostLinkClosesItsPromptsUnanswered() async throws {
         let custody = subject()
-        custody.linkUp(host: "host-a", link: "link-1")
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
         try await settle { custody.requests.count == 1 }
         custody.linkLost(host: "host-a", link: "link-1")
         XCTAssertTrue(custody.requests.isEmpty)
-        await assertThrows(.requestEnded) { try custody.denyHostUnlock("host-a", first) }
+        await assertThrows(.requestEnded) { try await custody.denyHostUnlock("host-a", first) }
         XCTAssertTrue(linkSent.isEmpty)
     }
 
@@ -549,10 +553,10 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     func testAHostsChannelReportsItsLockAndTakesTheStatement() async throws {
         let custody = subject()
-        station.hints = [try hints()[1]]
-        _ = await custody.poll()
+        async let done: Void = custody.unlockHost("host-a", reason: "Unlock Studio.")
         try await settle { channels["host-a"] != nil }
-        observers["host-a"]?(.ready(welcome(cred: cred())))
+        observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred())))
+        try await settle { sent(.unlockBegin) != nil }
         observers["host-a"]?(.update(.credChanged(cred: cred(.unlocked, cause: .grant, by: "dev-mac"))))
         let state = try await custody.hostLock("host-a")["state"] as? [String: Any]
         XCTAssertEqual(state?["state"] as? String, "unlocked")
@@ -560,6 +564,8 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(channels["host-a"]?.locks, [try XCTUnwrap(station.locks.locks["host-a"])])
         XCTAssertTrue(agentLocks.isEmpty)
 
+        observers["host-a"]?(.update(.error(code: "stale_target", re: sent(.unlockBegin), detail: nil, json: "{}")))
+        try await done
         custody.stopPolling()
         try await custody.lockHost("host-a")
         XCTAssertEqual(agentLocks, ["host-a"], "the agent channel, if that is open")
@@ -571,18 +577,20 @@ final class RemotePhoneCustodyTests: XCTestCase {
         station.hints = [try hints()[1]]
         _ = await custody.poll()
         try await settle { channels["host-a"] != nil }
-        observers["host-a"]?(.ready(welcome(cred: cred(cause: .command))))
+        observers["host-a"]?(.ready(welcome()))
+        custody.credReported(cred(cause: .command), host: "host-a")
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertEqual(station.locks.stores, 0, "its unlock is on its way here")
         let row = try vectors.request("for-epoch-2")
         observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
             "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString(), "ask": ["by": "auto"]]))
         try await settle { custody.requests.count == 1 }
-        observers["host-a"]?(.update(.credChanged(cred: cred(cause: .command))))
+        custody.credReported(cred(since: 11), host: "host-a")
+        custody.credReported(cred(cause: .command), host: "host-a")
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertEqual(station.locks.stores, 0, "it waits for the owner")
 
-        try custody.denyHostUnlock("host-a", first)
+        try await answering(cred: cred(cause: .command)) { [first] in try await custody.denyHostUnlock("host-a", first) }
         try await settle { station.locks.stores == 1 }
         XCTAssertEqual(station.locks.held("host-a").map { [$0.locked, $0.auto] }, [true, true])
         XCTAssertTrue(authentications.isEmpty)
@@ -602,6 +610,19 @@ final class RemotePhoneCustodyTests: XCTestCase {
     /// The id of the last `operation` this phone sent `host-a`.
     private func sent(_ operation: RemoteAgentOperation) -> String? {
         channels["host-a"]?.performed.last { $0.operation == operation }?.id
+    }
+
+    /// The channel the owner's answer goes over: the one that read the unlock closed when it needed a person.
+    @discardableResult
+    private func answering(cred: CredState? = nil, _ answer: @escaping @MainActor () async throws -> Void) async throws -> PhoneUnlockChannel {
+        try await settle { channels["host-a"]?.closed == true }
+        let reading = channels["host-a"], asked = asks
+        let done = Task { @MainActor in try await answer() }
+        try await settle { asks == asked + 1 && channels["host-a"] !== reading }
+        observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred)))
+        try await done.value
+        answerReads()
+        return try XCTUnwrap(channels["host-a"])
     }
 
     /// The host's answers to what a channel reads as it opens.
@@ -662,38 +683,42 @@ final class RemotePhoneCustodyTests: XCTestCase {
         for wholeHost in [false, true] {
             channels = [:]
             authentications = []
+            asks = 0
+            requests.agents = { [agent] in
+                $0 == "host-a" ? [agent: .init(provider: "claude", process: "p", project: "prj-11111111", state: "running")!] : nil
+            }
             let custody = subject()
             station.hints = [try hints()[1]]
             _ = await custody.poll()
             try await settle { channels["host-a"] != nil }
-            let channel = try XCTUnwrap(channels["host-a"])
-            channel.sessions = [agentInfo()]
+            let reading = try XCTUnwrap(channels["host-a"])
             observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred())))
-            XCTAssertNotNil(sent(.list))
-            observers["host-a"]?(.update(.registry(outcome: "applied")))
+            XCTAssertTrue(reading.performed.isEmpty, "it reads the unlock and nothing else")
             observers["host-a"]?(try pending(first, re: "aaaaaaaa-0000-4000-8000-0000000000d3",
-                ask: ["by": "session", "session_id": agent, "why": "Publish the package"]))
+                ask: ["by": "session", "session_id": agent]))
             try await settle { custody.requests.count == 1 }
             let page = try await custody.hostLock("host-a")
             let request = try XCTUnwrap(page["request"] as? [String: Any])
             XCTAssertEqual(request["by"] as? String, "session")
             XCTAssertEqual(request["session"] as? [String: String], ["id": agent, "name": "Claude Code", "project": "prj-11111111"])
-            XCTAssertEqual(request["why"] as? String, "Publish the package")
             XCTAssertNil(request["change"])
             if wholeHost {
                 async let done: Void = custody.unlockHost("host-a", reason: "Unlock Studio.")
+                try await settle { asks == 1 && channels["host-a"] !== reading }
+                observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred())))
                 try await settle { sent(.unlockBegin) != nil }
                 observers["host-a"]?(try pending(second, re: XCTUnwrap(sent(.unlockBegin)), ask: ["by": "person"]))
                 try await done
                 XCTAssertEqual(custody.requests.map(\.unlockID), [first], "the host ends the session's own")
             } else {
-                try await custody.unlockHost("host-a", session: agent, reason: "Unlock Studio.")
-                XCTAssertNil(sent(.unlockBegin))
+                try await answering { [agent] in try await custody.unlockHost("host-a", session: agent, reason: "Unlock Studio.") }
                 XCTAssertTrue(custody.requests.isEmpty)
             }
-            guard case .unlockAnswer(let id, .grant)? = channel.sent.last else { return XCTFail("a grant") }
+            guard case .unlockAnswer(let id, .grant)? = channels["host-a"]?.sent.last else { return XCTFail("a grant") }
             XCTAssertEqual(id, wholeHost ? second : first)
             XCTAssertEqual(authentications.count, 1)
+            XCTAssertEqual(asks, 1)
+            XCTAssertEqual(reading.sent.count, 1, "nothing but the reading went over the first")
         }
     }
 
@@ -864,7 +889,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
         try await settle { custody.requests.count == 1 }
         moved("a request")
-        try custody.denyHostUnlock("host-a", first)
+        try await custody.denyHostUnlock("host-a", first)
         moved("its answer")
         try await custody.lockHost("host-a")
         moved("a lock")
@@ -941,7 +966,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     // MARK: Hints and the phone's own channel
 
-    func testAHintFetchesTheUnlockOnThePhonesChannelAndTheAnswerGoesBackThere() async throws {
+    func testAHintsUnlockIsReadWithNobodyAskedAndTheOwnersAnswerGoesOverAnotherChannel() async throws {
         let custody = subject()
         let hints = try hints()
         station.hints = [hints[0], hints[1]]
@@ -961,15 +986,109 @@ final class RemotePhoneCustodyTests: XCTestCase {
             "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString(), "ask": ["by": "person"]]))
         try await settle { custody.requests.count == 1 }
         XCTAssertEqual(station.reads.map(\.host), ["host-a"])
-        try await custody.unlockHost("host-a", reason: "Unlock Studio.")
-        guard case .unlockAnswer(first, .grant)? = channel.sent.last else { return XCTFail("unlock_answer on the channel") }
-        XCTAssertTrue(linkSent.isEmpty)
+        try await settle { channel.closed }
+        _ = await custody.poll()
+        XCTAssertEqual(connects, 1, "a person's needs it no more")
+        XCTAssertEqual(asks, 0, "reading an unlock asks nobody")
 
+        let own = try await answering { try await custody.unlockHost("host-a", reason: "Unlock Studio.") }
+        guard case .unlockAnswer(first, .grant)? = own.sent.last else { return XCTFail("unlock_answer on the owner's channel") }
+        XCTAssertEqual(channel.sent.count, 1)
+        XCTAssertTrue(channel.performed.isEmpty)
+        XCTAssertTrue(linkSent.isEmpty)
         observers["host-a"]?(try session("unlock_result", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
             "outcome": "accepted"]))
-        XCTAssertTrue(channel.closed, "the channel closes once nothing waits on it")
+        XCTAssertTrue(own.closed, "the channel closes once nothing waits on it")
         station.hints = [hints[2]]
         _ = await custody.poll()
+        XCTAssertEqual(connects, 2)
+        XCTAssertEqual(asks, 1)
+    }
+
+    /// What the owner does while the phone reads an unlock by itself opens a channel of its own, and asks for it.
+    func testTheChannelOpenedForAnUnlockIsLentToNothingElse() async throws {
+        let push = try KeyVectors.load("r9-vectors-push-hint")
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        station.requestHints = try XCTUnwrap(push["cred_requested"] as? [Any]).map { try CustodyVectors.json($0) }.filter {
+            $0.contains("\"state\":\"open\"") && $0.contains("\"device_id\":\"dev-phone\"")
+        }
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        let reading = try XCTUnwrap(channels["host-a"])
+        observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred())))
+        XCTAssertEqual(asks, 0)
+        let page = try await custody.hostLock("host-a")
+        XCTAssertNil(page["state"], "nor does the host report its lock over it")
+        try await custody.lockHost("host-a")
+        XCTAssertEqual(agentLocks, ["host-a"])
+
+        async let refused: Void = custody.unlockHost("host-a", reason: "Unlock Studio.")
+        try await settle { asks == 1 && channels["host-a"] !== reading }
+        observers["host-a"]?(.ready(welcome(Self.credFeatures, cred: cred())))
+        try await settle { sent(.unlockBegin) != nil }
+        answerReads()
+        observers["host-a"]?(.update(.error(code: "stale_target", re: sent(.unlockBegin), detail: nil, json: "{}")))
+        try await refused
+        XCTAssertTrue(reading.performed.isEmpty)
+        XCTAssertFalse(reading.closed, "the unlock still waits")
+    }
+
+    /// The Station's hint comes again and again; the owner's No is once.
+    func testAnUnlockTheOwnerDeniedOpensNoChannelAgain() async throws {
+        for answered in [true, false] {
+            (connects, asks, channels) = (0, 0, [:])
+            let custody = subject()
+            station.hints = [try hints()[1]]
+            _ = await custody.poll()
+            try await settle { channels["host-a"] != nil }
+            observers["host-a"]?(.ready(welcome()))
+            observers["host-a"]?(try pending(first, re: "aaaaaaaa-0000-4000-8000-0000000000d3", ask: ["by": "person"]))
+            try await settle { custody.requests.count == 1 }
+            try await answering { [first] in try await custody.denyHostUnlock("host-a", first) }
+            guard case .unlockAnswer(first, .denied)? = channels["host-a"]?.sent.last else { return XCTFail("the denial") }
+            if answered {
+                observers["host-a"]?(try session("unlock_result", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+                    "outcome": "recorded"]))
+                XCTAssertEqual(channels["host-a"]?.closed, true)
+            } else { observers["host-a"]?(.closed(nil)) }
+            wall.now += 100_000
+            _ = await custody.poll()
+            try await Task.sleep(nanoseconds: 20_000_000)
+            XCTAssertEqual([connects, asks], [2, 1])
+            wall.now -= 100_000
+        }
+    }
+
+    /// An answer the host doesn't confirm holds the channel for a moment, not until the channel's own end.
+    func testAnAnswerWithNoResultClosesTheChannelAfterAWhile() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        station.copies = [:]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome()))
+        observers["host-a"]?(try pending(first, re: "aaaaaaaa-0000-4000-8000-0000000000d3", ask: ["by": "auto"]))
+        try await settle { channels["host-a"]?.sent.count == 2 }
+        guard case .unlockAnswer(first, .denied)? = channels["host-a"]?.sent.last else { return XCTFail("no copy of its key here") }
+        _ = await custody.poll()
+        XCTAssertEqual(channels["host-a"]?.closed, false)
+        wall.now += RemoteUnlockChannels.patience
+        _ = await custody.poll()
+        XCTAssertEqual(channels["host-a"]?.closed, true)
+    }
+
+    func testTheChannelForAnUnlockClosesWhenThatExpires() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome()))
+        _ = await custody.poll()
+        XCTAssertEqual(channels["host-a"]?.closed, false)
+        wall.now += 300_000
+        _ = await custody.poll()
+        XCTAssertEqual(channels["host-a"]?.closed, true)
         XCTAssertEqual(connects, 1)
     }
 
@@ -987,31 +1106,37 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertTrue(station.reads.isEmpty)
     }
 
-    func testALinkedHostIsLeftToItsLinkAndAHostWithoutUnlockClosesTheChannel() async throws {
-        let linked = subject()
-        linked.linkUp(host: "host-a", link: "link-1")
+    /// Over the link it always asks the owner. Over the phone's own channel an automatic one may need nobody.
+    func testAnAutomaticUnlockFromTheLinkIsReadOverAChannelToo() async throws {
         station.hints = [try hints()[1]]
-        _ = await linked.poll()
+        let person = subject()
+        person.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first, ask: ["by": "person"]))
+        try await settle { person.requests.count == 1 }
+        _ = await person.poll()
         try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertEqual(connects, 0, "its request comes on the link")
+        XCTAssertEqual(connects, 0, "a person's needs no channel")
 
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome()))
+        guard case .unlockGet(first, _)? = channels["host-a"]?.sent.first else { return XCTFail("unlock_get") }
+        XCTAssertEqual(asks, 0)
+    }
+
+    func testAHostWithoutUnlockClosesTheChannelAndAFailureWaitsItsTurn() async throws {
+        station.hints = [try hints()[1]]
         let other = subject()
         _ = await other.poll()
         try await settle { channels["host-a"] != nil }
         observers["host-a"]?(.ready(welcome([])))
         XCTAssertTrue(try XCTUnwrap(channels["host-a"]).closed)
         XCTAssertTrue(try XCTUnwrap(channels["host-a"]).sent.isEmpty)
-    }
-
-    func testDecliningToOpenTheChannelLeavesTheUnlockToOthersAndAFailureWaitsItsTurn() async throws {
-        let declined = subject()
-        connectError = RemoteOwnerAuthenticationError.denied
-        station.hints = [try hints()[1]]
-        _ = await declined.poll()
-        try await settle { connects == 1 }
-        _ = await declined.poll()
+        _ = await other.poll()
         try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertEqual(connects, 1, "the owner said no")
+        XCTAssertEqual(connects, 1)
 
         connects = 0
         connectError = RemoteRecoveryTransportError.unavailable
@@ -1048,9 +1173,9 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(connects, 1, "a poll still in flight opens nothing")
     }
 
-    /// Only the owner's own No drops the unlock; an owner who couldn't be asked is asked on the next poll.
-    func testAnOwnerWhoCouldntBeAskedKeepsTheUnlockForTheNextPoll() async throws {
-        let errors: [RemoteOwnerAuthenticationError] = [.staleContext, .notForeground, .expired, .cancelled, .invalidated]
+    /// While the phone is locked or the app is away nothing is signed.
+    func testAChannelThatCantBeSignedNowIsOpenedAtTheNextPoll() async throws {
+        let errors: [RemoteOwnerAuthenticationError] = [.staleContext, .notForeground, .cancelled]
         for error in errors {
             connects = 0
             channels = [:]
@@ -1063,7 +1188,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             connectError = nil
             _ = await custody.poll()
             try await settle { channels["host-a"] != nil }
-            XCTAssertEqual(connects, 2, "\(error): asked again at once")
+            XCTAssertEqual(connects, 2, "\(error): tried again at once")
             observers["host-a"]?(.ready(welcome()))
             guard case .unlockGet(let unlockID, _)? = channels["host-a"]?.sent.first else { return XCTFail("\(error): unlock_get") }
             XCTAssertEqual(unlockID, first, "\(error)")
@@ -1095,13 +1220,13 @@ final class RemotePhoneCustodyTests: XCTestCase {
         _ = await custody.poll()
         try await settle { connects == 3 }
 
-        // Once the host answered, a close is only a lost path.
+        // Once the host answered, a close before the check is done is only a lost path.
         observers["host-a"]?(.ready(welcome()))
         let row = try vectors.request("for-epoch-2")
         observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
             "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString(), "ask": ["by": "person"]]))
-        try await settle { custody.requests.count == 1 }
         observers["host-a"]?(.closed(nil))
+        try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertTrue(custody.requests.isEmpty)
         _ = await custody.poll()
         try await settle { connects == 4 }
@@ -1155,21 +1280,24 @@ final class RemotePhoneCustodyTests: XCTestCase {
         let facts = try XCTUnwrap(push["astation_message_details"] as? [[String: Any]]).map {
             try XCTUnwrap($0["facts"] as? [String: String])
         }
-        let host = RemoteWorkHost(account: vectors.account, device: "host-a", trust: 1)
+        // dev-phone's two: one an agent sent, and one with nobody to answer.
+        let shown = facts[1...2].filter { $0["from_session"] != nil && $0["text"]?.isEmpty == false }
+        XCTAssertFalse(shown.isEmpty)
         let custody = subject()
         await custody.poll()
-        XCTAssertEqual(messages, try [(1, 1_793_264_004_000 as UInt64), (2, 1_793_264_005_000)].map { index, created in
-            RemoteAstationMessage(host: host, messageID: try XCTUnwrap(facts[index]["message_id"]),
-                fromSession: facts[index]["from_session"], text: try XCTUnwrap(facts[index]["text"]), createdAt: created)
-        }, "dev-phone's two; dev-mac's are left")
+        let cards = custody.agentRequests
+        XCTAssertEqual(cards.map { $0["id"] as? String }, shown.map { $0["message_id"] })
+        XCTAssertEqual(cards.map { $0["why"] as? String }, shown.map { $0["text"] })
+        XCTAssertEqual(cards.first?["kind"] as? String, "need")
+        XCTAssertEqual(cards.first?["host"] as? String, "host-a")
         await custody.poll()
-        XCTAssertEqual(messages.count, 2, "a repeat")
+        XCTAssertEqual(custody.agentRequests.count, cards.count, "a repeat")
         XCTAssertEqual(station.messageHintCalls, 2)
+        XCTAssertEqual(connects, 0)
 
         head = 8
         await subject().poll()
         XCTAssertEqual(station.messageHintCalls, 2, "a phone without manage doesn't ask")
-        XCTAssertEqual(messages.count, 2)
     }
 
     func testAHintThatWontOpenIsShownOnceWithTheHostsIsolatedName() async throws {

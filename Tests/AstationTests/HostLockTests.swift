@@ -42,7 +42,7 @@ final class HostLockTests: XCTestCase {
     /// Locked by hand, and an agent needs a credential.
     private var agentAsks: HostLock {
         HostLock(state: state(.locked, .manager),
-            request: HostUnlockRequest(id: "u2", by: .session(claude), why: "Run the audio test with FISH_AUDIO_API_KEY"))
+            request: HostUnlockRequest(id: "u2", by: .session(claude)))
     }
 
     private struct Unreachable: LocalizedError {
@@ -254,7 +254,7 @@ final class HostLockTests: XCTestCase {
         let sheet = try review(agentAsks, host: truck)
         XCTAssertEqual(sheet.title, "Unlock Truck?")
         XCTAssertEqual(lines(sheet), ["Asked by: Claude Code in Astation, project truck-genie",
-            "Why: “Run the audio test with FISH_AUDIO_API_KEY”", "Locked: By you at 21:40", "What changed: Nothing"])
+            "Locked: By you at 21:40", "What changed: Nothing"])
         XCTAssertEqual(HostUnlockReview.label, "For how long?")
         XCTAssertEqual(sheet.choices.map(\.title), ["This session", "Until locked"])
         XCTAssertEqual(sheet.choices.map(\.detail), ["Only Claude Code in Astation, until it stops. Truck stays locked for everything else.",

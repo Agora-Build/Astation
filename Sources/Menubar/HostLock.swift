@@ -94,8 +94,6 @@ struct HostUnlockRequest: Equatable, Identifiable {
 
     let id: String
     let by: By
-    /// The asker's reason, when it gave one.
-    var why: String?
 
     /// The sheet's "Asked by".
     var askedBy: String {
@@ -290,7 +288,7 @@ enum HostLockPage {
     }
 }
 
-/// "Unlock Truck?": who asks, why, since when it is locked and what changed.
+/// "Unlock Truck?": who asks, since when it is locked and what changed.
 struct HostUnlockReview: Equatable {
     struct Line: Equatable, Identifiable {
         let label: String
@@ -320,7 +318,7 @@ struct HostUnlockReview: Equatable {
     var offersRevoke: Bool { session == nil }
 
     init(_ request: HostUnlockRequest, state: HostLockState?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) {
-        var why = request.why.map { "“\($0)”" }, changed = "Nothing", session: HostLockSession?
+        var why: String?, changed = "Nothing", session: HostLockSession?
         switch request.by {
         case .auto(let change):
             why = "To open its keys again"
@@ -329,7 +327,7 @@ struct HostUnlockReview: Equatable {
         case .session(let asking): session = asking
         }
         title = "Unlock \(host.name)?"
-        // A request with no reason has no Why, and Locked needs the host's report.
+        // Only the host's own request has a Why, and Locked needs the host's report.
         let rows: [(String, String?)] = [("Asked by", request.askedBy), ("Why", why),
             ("Locked", HostLockPage.since(state, times: times)), ("What changed", changed)]
         lines = rows.compactMap { label, value in value.map { Line(label: label, value: $0) } }

@@ -70,6 +70,14 @@ final class AstationChannelSigner {
         }
     }
 
+    /// Signs only the channels that answer an unlock with nobody asked (`RemoteRecoveryHTTP.openForUnlock`), while
+    /// `active`. The owner's confirmation has no part in it, so it signs nothing else.
+    static func forUnlocks(identity: AtemE2EIdentity, keyID: String, active: @escaping () -> Bool) throws -> RemoteRoutineChannelSigner {
+        let expected = try identity.remotePublicKeys(create: false).signing
+        return RemoteRoutineChannelSigner(keyID: keyID, now: { RemoteSystemClock.now().monoMs }, active: active,
+            confirm: { false }, sign: { try identity.signChannel($0, keyID: keyID, expectedPublicKey: expected) })
+    }
+
     func sign(_ request: SignRequest, isCurrent: () -> Bool) async throws -> Data {
         try await routine.sign(request, isCurrent: isCurrent)
     }

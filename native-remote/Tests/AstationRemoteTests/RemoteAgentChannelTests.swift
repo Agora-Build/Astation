@@ -60,7 +60,8 @@ private final class Harness {
     var onPhase: ((RemoteAgentChannel.Phase) -> Void)?
     var signing: ((SignRequest) async throws -> Data)?
     var welcomed: ((WelcomeInfo) -> Void)?
-    lazy var channel = RemoteAgentChannel(route: route, core: core, clock: { [unowned self] in now },
+    var unlockOnly = false
+    lazy var channel = RemoteAgentChannel(route: route, core: core, unlockOnly: unlockOnly, clock: { [unowned self] in now },
         automaticTimer: false, welcomed: { [unowned self] in welcomed?($0) }, sign: { [unowned self] request in
             if let signing { return try await signing(request) }
             return Data("signature".utf8)
@@ -126,6 +127,60 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertThrowsError(try h.channel.perform(.list))
         XCTAssertThrowsError(try h.channel.start())
         XCTAssertEqual(h.core.operations, operations)
+    }
+
+    /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
+    @MainActor
+    func testAChannelForAnUnlockCarriesOnlyTheUnlock() async throws {
+        let h = Harness(), f = try ControlPublicationFixture()
+        try f.addHost()
+        h.core.welcomeInfo = DeviceCheckTestSupport.welcome("host", in: f.log)
+        h.unlockOnly = true
+        var welcomes = 0
+        h.welcomed = { _ in welcomes += 1 }
+        try await h.welcome()
+        XCTAssertEqual(h.readyCount, 1)
+        XCTAssertEqual(welcomes, 0, "what the host reads isn't learned from it")
+        XCTAssertNil(h.channel.authenticatedWelcome(hostID: "host", member: "manager", log: f.log))
+
+        let denied = UnlockAnswerBody.denied(denied: UnlockDenied(code: .ownerDenied, reason: "", revoked: nil, held: nil))
+        let refused: [RemoteAgentOperation] = [
+            .message("{}"), .membership([]), .list, .chatOpen(session: "s", conversation: "c"), .terminalSubscribe(session: "s"),
+            .acquire(session: "s", takeover: true), .renew(session: "s"), .release(session: "s"),
+            .prompt(session: "s", request: "r", text: "t"), .model(session: "s", request: "r", model: "m"),
+            .interrupt(session: "s", request: "r"), .stop(session: "s", request: "r"),
+            .approval(session: "s", request: "r", approval: "a", decision: .deny, rule: nil, message: nil),
+            .revokeRule(session: "s", request: "r", rule: "u"), .approvalSeen(session: "s", approval: "a"),
+            .receipts(session: "s", requests: ["r"]), .unlockBegin, .hostLock(.init(statement: Data(), signature: Data())),
+            .credRequests, .credAnswer(request: "r", answer: .global), .keyGet, .keyPut(state: nil, grants: []),
+            .activityList(project: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
+            .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m")]
+        for operation in refused {
+            XCTAssertThrowsError(try h.channel.perform(operation), "\(operation)") {
+                XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly)
+            }
+        }
+        XCTAssertTrue(h.core.operations.isEmpty)
+        XCTAssertEqual(h.channel.phase, .ready)
+        let sent = h.sent.count
+        XCTAssertEqual(try h.channel.perform(.unlockGet(unlockID: "u", hinted: UnlockPlain(requestHash: "hash"))), "request-1")
+        XCTAssertEqual(try h.channel.perform(.unlockAnswer(unlockID: "u", body: denied)), "request-2")
+        XCTAssertEqual(h.sent.count, sent + 2)
+
+        let taken: [ClientEvent] = [.family(family: "session", op: "unlock_pending", json: "{}"),
+            .family(family: "session", op: "unlock_result", json: "{}"),
+            .error(code: "busy", re: "request-1", detail: nil, json: "{}")]
+        h.core.events = [.registry(outcome: "changed"), .session(op: "event", id: "i", re: nil, json: "{}"), .outgoing(frame: Data("out".utf8)),
+            .family(family: "session", op: "activity_changed", json: "{}"), .family(family: "cred", op: "unlock_pending", json: "{}"),
+            .family(family: "session", op: nil, json: "{}"), .error(code: "busy", re: nil, detail: nil, json: "{}")] + taken
+        h.channel.receive(Data(), from: h.route)
+        XCTAssertEqual(h.updates, taken)
+        XCTAssertEqual(h.sent.count, sent + 2, "nothing the host starts is answered")
+        XCTAssertTrue(h.channel.sessions.isEmpty)
+
+        h.core.events = [.fenced(code: "revoked", detail: nil, json: "{}")]
+        h.channel.receive(Data(), from: h.route)
+        XCTAssertEqual(h.channel.phase, .closed)
     }
 
     @MainActor

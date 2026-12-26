@@ -2340,8 +2340,8 @@ public final class RemotePhoneEnrollment {
             confirmation: channelConfirmation, confirm: confirm)
     }
 
-    /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.
-    /// `quietly` for a key need: only under a live routine confirmation, never asking the owner.
+    /// This phone's own channel to `host`, for what the owner asked for. `quietly` for a key need: only under a live
+    /// routine confirmation, never asking the owner.
     public func openUnlockChannel(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
         quietly: Bool = false, observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
@@ -2358,6 +2358,13 @@ public final class RemotePhoneEnrollment {
             try await signer.sign(request, isCurrent: current, quietly: quietly)
         }
         return relay
+    }
+
+    /// This phone's own channel to `host` for an unlock that waits there and nothing else, with the owner not asked.
+    public func openForUnlock(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try await transport.openForUnlock(host: host, device: deviceID, signer: signer,
+            log: { try await currentMembership(current: current) }, isCurrent: current, observe: observe)
     }
 
     /// Deny and Revoke: `remove_host` for `host` at `generation`, after the owner's own confirmation. True once

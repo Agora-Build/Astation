@@ -107,8 +107,11 @@ with an `unlock_id`. Any other host is found through the Station's signed
 `unlock_requested` hints, which Astation polls every few seconds while it
 runs (backing off to once a minute while the Station fails) and checks when a
 push arrives. The request is then fetched with
-`unlock_get` on that host's encrypted channel. Astation can fetch only from
-hosts it has a channel to; a hint for another host waits until one opens.
+`unlock_get` on that host's encrypted channel. Without one, Astation
+opens a channel for that unlock and signs its handshake without asking (this
+Mac awake and its session unlocked). That channel carries only `unlock_get`, `unlock_answer` and their
+replies, never counts as a confirmation, and closes when the unlock ends or
+needs a person; approving or denying then uses an ordinary channel.
 A host advertises this with `host.unlock`.
 
 Each `unlock_id` is one request, and several can be open at once. A new one

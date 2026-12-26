@@ -7,6 +7,8 @@ public enum RemoteChannelError: Error, Equatable {
     case notReady
     case alreadyStarted
     case deadlineExceeded
+    /// The channel only answers an unlock (`RemoteAgentChannel.unlockOnly`).
+    case unlockOnly
 }
 
 public struct RemoteChannelRoute: Equatable, Sendable {
@@ -77,6 +79,25 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case messageQuery(id: String)
 }
 
+/// What a channel its owner wasn't asked for may carry: reading an unlock that waits on the host, answering it, and the
+/// host's replies to those. `RemoteAgentChannel` sends and passes on nothing else over one.
+enum RemoteUnlockOnly {
+    static func allows(_ operation: RemoteAgentOperation) -> Bool {
+        switch operation {
+        case .unlockGet, .unlockAnswer: return true
+        default: return false
+        }
+    }
+
+    static func allows(_ event: ClientEvent) -> Bool {
+        switch event {
+        case .family("session", let op?, _): return op == "unlock_pending" || op == "unlock_result"
+        case .error(_, let re, _, _): return re != nil
+        default: return false
+        }
+    }
+}
+
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
 @MainActor
 public final class RemoteAgentChannel {
@@ -89,12 +110,14 @@ public final class RemoteAgentChannel {
     }
 
     public let route: RemoteChannelRoute
+    /// Opened with nobody asked, to answer an unlock: `RemoteUnlockOnly` is all it carries.
+    public let unlockOnly: Bool
     public private(set) var phase = Phase.new
     public func advertises(_ feature: String) -> Bool? {
         guard phase == .ready, let deadline, clock() < deadline else { return nil }
         return core.welcomeFeatures?.contains(feature)
     }
-    public var sessions: [SessionInfo] { phase == .ready ? core.sessions : [] }
+    public var sessions: [SessionInfo] { phase == .ready && !unlockOnly ? core.sessions : [] }
     private let core: RemoteChannelCore
     private var verifierWelcome: (info: WelcomeInfo, receivedAt: UInt64)?
     private let welcomed: ((WelcomeInfo) -> Void)?
@@ -112,6 +135,7 @@ public final class RemoteAgentChannel {
         route: RemoteChannelRoute, hostID: String, identity: ClientIdentity, log: MembershipLog,
         needBefore: UInt64? = nil,
         deviceCheck: RemoteDeviceCheck? = nil,
+        unlockOnly: Bool = false,
         clock: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
@@ -119,13 +143,13 @@ public final class RemoteAgentChannel {
         observe: @escaping (Event) -> Void
     ) throws {
         let core = try SharedRemoteChannelCore(hostID: hostID, identity: identity, log: log, needBefore: needBefore)
-        self.init(route: route, core: core, clock: clock,
+        self.init(route: route, core: core, unlockOnly: unlockOnly, clock: clock,
             welcomed: deviceCheck.map { check in { check.remember($0, in: log) } },
             sign: sign, send: send, close: close, observe: observe)
     }
 
     init(
-        route: RemoteChannelRoute, core: RemoteChannelCore, clock: @escaping () -> UInt64,
+        route: RemoteChannelRoute, core: RemoteChannelCore, unlockOnly: Bool = false, clock: @escaping () -> UInt64,
         automaticTimer: Bool = true, welcomed: ((WelcomeInfo) -> Void)? = nil,
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
@@ -133,7 +157,8 @@ public final class RemoteAgentChannel {
     ) {
         self.route = route
         self.core = core
-        self.welcomed = welcomed
+        self.unlockOnly = unlockOnly
+        self.welcomed = unlockOnly ? nil : welcomed
         self.clock = clock
         self.automaticTimer = automaticTimer
         self.sign = sign
@@ -193,13 +218,17 @@ public final class RemoteAgentChannel {
                 let welcome = try core.welcome(frame, now: receivedAt)
                 guard welcome.authorizationMsLeft > 0 else { throw RemoteChannelError.deadlineExceeded }
                 deadline = try addingDeadline(welcome.authorizationMsLeft)
-                verifierWelcome = (welcome, receivedAt)
+                if !unlockOnly { verifierWelcome = (welcome, receivedAt) }
                 welcomed?(welcome)
                 transition(.ready)
                 if phase == .ready { observe(.ready(welcome)) }
             case .ready:
                 for event in try core.receive(frame, now: clock()) {
                     guard phase == .ready else { break }
+                    if unlockOnly, !RemoteUnlockOnly.allows(event) {
+                        if case .fenced = event { finish(nil) }
+                        continue
+                    }
                     switch event {
                     case .outgoing(let outgoing): try transmit(outgoing)
                     case .fenced:
@@ -233,6 +262,7 @@ public final class RemoteAgentChannel {
     public func perform(_ operation: RemoteAgentOperation) throws -> String {
         checkDeadline()
         guard phase == .ready else { throw RemoteChannelError.notReady }
+        guard !unlockOnly || RemoteUnlockOnly.allows(operation) else { throw RemoteChannelError.unlockOnly }
         let outgoing: Outgoing
         do { outgoing = try core.perform(operation, now: clock()) }
         catch {

@@ -395,7 +395,8 @@ name (the owner, 2026-12-23: "we want to use connections to bring more capabilit
 - **Agora stays up to date by itself.** Astation always tries to get the latest certificate from Agora.Build, and saves a changed one for the same
   hosts with no Touch ID. Hosts sign tokens with the last one if Agora.Build is down (the owner, 2026-12-23).
 - **Locked or Unlocked is a status of each host,** beside its connection status, and Astation controls it automatically (the owner,
-  2026-12-23). It unlocks a host after a restart by itself, and asks only if something changed. When an agent asks, you unlock
+  2026-12-23). It unlocks a host after a restart by itself, and asks only if something changed: Astation connects to the host with no
+  question, over a connection that can do nothing but answer the unlock (the owner, 2026-12-26). When an agent asks, you unlock
   for that session only or until locked. While it's unlocked, agents use what they have access to with no more questions. `atem cred lock` and `atem cred unlock`
   stay for doing it by hand ([atem-connections.md](atem-connections.md)).
 - **More services** can come once they support this. OpenRouter documents it, so it's the example in the mocks. LiveKit, OpenAI and
