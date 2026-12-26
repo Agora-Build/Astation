@@ -16,6 +16,7 @@ const _mac = 'astation-0A1B2C3D-0000-4000-8000-000000000000';
 class _Gateway extends ManagerGateway {
   List<ManagerRequestNotice> requests = [];
   String? setup;
+  bool approved = false;
   final calls = <String>[];
 
   @override
@@ -36,6 +37,7 @@ class _Gateway extends ManagerGateway {
       enrollmentAvailable: true,
       deviceInvitationAvailable: manager,
       managerRequestAvailable: !manager,
+      managerRequestApproved: approved,
       managerSetup: setup,
       managesDeviceList: manager,
       trustedDevices: manager ? base.trustedDevices : const [],
@@ -517,6 +519,17 @@ void main() {
     await tester.tap(find.text('Ask to be a manager'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['ask']);
+
+    // Once a manager approved, the keys come without a tap.
+    gateway
+      ..approved = true
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for the account keys'), findsOneWidget);
+    expect(find.text(managerKeysWaitingHelp), findsOneWidget);
+    await tester.tap(find.text('Ask again'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['ask', 'ask']);
     await gateway.dispose();
   });
 

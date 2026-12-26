@@ -1754,6 +1754,7 @@ class WorkspaceSnapshot {
     this.canChangeEnvironment = false,
     this.account,
     this.access = DeviceAccess.notEnrolled,
+    this.appVersion,
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
@@ -1796,6 +1797,9 @@ class WorkspaceSnapshot {
   final bool canChangeEnvironment;
   final AccountSummary? account;
   final DeviceAccess access;
+
+  /// The app's own version, "0.20.0".
+  final String? appVersion;
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
@@ -1915,6 +1919,7 @@ class WorkspaceSnapshot {
           ? null
           : AccountSummary.fromJson(_object(json['account'])),
       access: access,
+      appVersion: json['appVersion'] as String?,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,

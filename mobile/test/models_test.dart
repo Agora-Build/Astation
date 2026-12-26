@@ -243,6 +243,15 @@ void main() {
     );
   });
 
+  test('the app\'s version is optional', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).appVersion, isNull);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['appVersion'] = '0.20.0')
+          .appVersion,
+      '0.20.0',
+    );
+  });
+
   test('a native screen over the app is reported only when said', () {
     expect(WorkspaceSnapshot.fromJson(workspace()).nativeScreen, isFalse);
     expect(

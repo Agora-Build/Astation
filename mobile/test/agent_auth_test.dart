@@ -326,11 +326,11 @@ void main() {
         mode: 'credentials',
         provider: 'codex',
       ),
-      "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.",
+      "This host doesn't have the account's OpenAI key yet. Open Credentials to see if a change still has to finish, then launch again.",
     );
     expect(
       launchRefusalMessage('cred_no_grant', mode: 'credentials'),
-      "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.",
+      "This host doesn't have the account's Anthropic key yet. Open Credentials to see if a change still has to finish, then launch again.",
     );
   });
 

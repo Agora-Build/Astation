@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var revision = 0L
     private var environment = "production"
     private var developmentBuild = false
+    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName }
     /** The development launch's `astation_open` screen, handed to Flutter once. */
     private var openTarget: String? = null
     private var restored = false
@@ -209,7 +210,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun snapshot(): Map<String, Any?> {
         val present = hostPresence()
         return mapOf(
-            "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
+            "bridgeVersion" to 1, "context" to contextId, "revision" to revision, "appVersion" to appVersion,
             "canChangeEnvironment" to developmentBuild,
             "station" to (account?.config?.station ?: savedStation(environment)),
             "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },

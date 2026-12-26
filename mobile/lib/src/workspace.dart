@@ -1127,7 +1127,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                       ) =>
                         'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Devices and Security in Account and tap Manager Request Approved to finish setup.',
+                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
                       _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                     }, style: const TextStyle(color: AppColors.muted)),
@@ -2645,7 +2645,7 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
                 SizedBox(height: 16),
                 Text(
-                  'Offline push setup is not available in this foundation build.',
+                  'This phone gets no notifications while Astation is closed.',
                   style: TextStyle(color: AppColors.muted, height: 1.7),
                 ),
               ]),
@@ -2757,15 +2757,17 @@ class _AccountHomeState extends State<AccountHome> {
             _setting(
               'About Astation',
               Icons.info_outline,
-              () => _info(context, 'Astation', const [
-                Text('Keep building. Anywhere. Your way.'),
-                SizedBox(height: 16),
-                Text(
-                  'Version 0.1.0 · Mobile foundation',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-                SizedBox(height: 8),
-                Text(
+              () => _info(context, 'Astation', [
+                const Text('Keep building. Anywhere. Your way.'),
+                const SizedBox(height: 16),
+                if (state.appVersion case final version?) ...[
+                  Text(
+                    'Version $version',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const Text(
                   'iOS + Android · phone, tablet and folding displays',
                   style: TextStyle(fontSize: 12, color: AppColors.muted),
                 ),

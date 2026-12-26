@@ -126,9 +126,10 @@ String launchRefusalMessage(
     'Atem Credentials has no usable ${keyName(provider)} key for this workspace. Add one in Credentials, or choose another sign-in.',
   'no_key' when keyName(provider) == 'OpenAI' => "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.",
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
-  'cred_locked' => 'Atem Credentials is locked on this host. Unlock it there, then launch again.',
+  'cred_locked' =>
+    'Credentials are locked on this host. Unlock the host, then launch again.',
   'cred_no_grant' =>
-    "This host can't read the account's ${keyName(provider)} key yet. Grant it access in Credentials, then launch again.",
+    "This host doesn't have the account's ${keyName(provider)} key yet. Open Credentials to see if a change still has to finish, then launch again.",
   'cred_integrity' => "The account's credentials failed a security check, so no key was used. Review Credentials before launching again.",
   'cred_unavailable' =>
     "The account's credentials couldn't be read just now. Try again shortly.",
