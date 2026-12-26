@@ -310,7 +310,7 @@ internal class MobileCredentialFailure(val reason: String, val detail: String = 
         const val STALE = "stale"
         /** The Station's credentials didn't verify. Nothing was trusted or changed. */
         const val INVALID_STATION = "invalid_station"
-        /** Another manager, or an earlier setup of this phone, wrote this account's credentials. */
+        /** No manager can open this account's credentials or sign them again: [MobileCredentialCustodian.startOver]. */
         const val TAKEOVER_REQUIRED = "takeover_required"
         /** Another current manager made the keys and hasn't handed them to this phone yet. Nothing was changed. */
         const val WAITING_FOR_KEYS = "waiting_for_keys"

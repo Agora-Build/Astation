@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredLiveProject
 import uniffi.atem_client_ffi.HostClock
@@ -44,10 +45,26 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         const val UNCHANGED = "The credentials weren’t changed. Open Credentials to finish."
         const val KEYS_TOO_LARGE = "This account holds too much to replace its credential keys. Delete some credentials, then choose Update in Credentials."
 
+        /**
+         * Whether [failure] of signing a leaving manager's credentials again holds its removal back: the owner declined, or
+         * the Station can't be reached, so the entry couldn't be saved either. A manager can't block its own removal with
+         * what it wrote.
+         */
+        fun holdsBack(failure: Exception) = when (failure) {
+            is CancellationException -> true
+            is MobileCredentialFailure -> failure.reason == MobileCredentialFailure.CANCELLED
+            is MobileCredentialStationFailure -> failure.reason == MobileCredentialStationFailure.UNAVAILABLE
+            is MobileProjectReposFailure -> failure.reason == "unavailable"
+            else -> false
+        }
+
         /** The entries that change which hosts hold which keys. */
         private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")
 
-        fun follows(action: Any?) = action in actions
+        /** Whether the credentials follow the entry [body]: these, and one that takes `manage` from a member, who held
+         * every key. */
+        fun follows(body: JSONObject, managedBefore: (device: String) -> Boolean) =
+            body.opt("action") in actions || MobileKeyRotation.takesManage(body, managedBefore)
 
         /** Who holds which key: [hosts], and [projects] with the repos [readRepos] opens. An unread document is never "no repos". */
         suspend fun view(hosts: List<String>, projects: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =

@@ -227,13 +227,13 @@ class MobileCredRequestsTest {
     @Test fun aHomeLinksRequestSaysWhoAsks() {
         fun ask(json: String) = MobileCustodyLink.request(JSONObject("""{"unlock_id":"11111111-1111-4111-8111-111111111111",
             "request":"AQ==","signature":"Ag==","ask":$json}"""))
-        val session = requireNotNull(ask("""{"by":"session","session_id":"ses-1","why":"To publish"}"""))
-        assertEquals(UnlockAskedBy.Session("ses-1") to "To publish", session.ask.by to session.ask.why)
+        val session = requireNotNull(ask("""{"by":"session","session_id":"ses-1"}"""))
+        assertEquals(UnlockAskedBy.Session("ses-1"), session.ask.by)
         assertArrayEquals(byteArrayOf(1), session.statement)
         assertEquals(UnlockAsk(UnlockAskedBy.Person, null, null), ask("""{"by":"person"}""")?.ask)
         assertEquals("its proof counts only on this phone's own channel", UnlockAsk(UnlockAskedBy.Auto, null, null),
             ask("""{"by":"auto","machine":{"kind":"fingerprint","value":"${"ab".repeat(32)}"}}""")?.ask)
-        for (bad in listOf("null", "{}", """{"by":"owner"}""", """{"by":"session"}""", """{"by":"person","session_id":"ses-1"}""",
-            """{"by":"person","why":7}""")) assertEquals("$bad is refused as one that doesn't read", 0, ask(bad)?.statement?.size)
+        for (bad in listOf("null", "{}", """{"by":"owner"}""", """{"by":"session"}""", """{"by":"person","session_id":"ses-1"}"""))
+            assertEquals("$bad is refused as one that doesn't read", 0, ask(bad)?.statement?.size)
     }
 }

@@ -101,16 +101,30 @@ class _ProjectActivityState extends State<ProjectActivity> {
     ];
     if (changed.isEmpty) return;
     _busy = true;
-    unawaited(_load(changed));
+    unawaited(_load(changed: changed));
   }
 
-  /// Reads each host, or those [from], on from its cursor: everything at
-  /// first, and later what changed since.
-  Future<void> _load([List<String>? from]) async {
+  /// Reads each host on from its cursor: everything at first, and what
+  /// changed since after a decision. The hosts this phone isn't connected to
+  /// come last: the device asks the owner once for all of them, and a no ends
+  /// the read. After a decision only the host it went [to] is read with the
+  /// connected ones, so nothing is asked for that. [changed]: only these.
+  Future<void> _load({String? to, List<String>? changed}) async {
     final hosts = widget.project.hosts;
-    for (final host in from ?? hosts) {
+    final reading =
+        changed ??
+        [
+          ...hosts.where(_connected),
+          for (final host in hosts)
+            if (!_connected(host) &&
+                (to == null ? !_offline(host) : host == to))
+              host,
+        ];
+    for (final host in reading) {
       try {
         await _readHost(host);
+      } on GatewayFailure catch (failure) {
+        if (failure.code == ActivityList.declined) break;
       } catch (_) {
         // The page says which hosts aren't shown.
       }
@@ -166,13 +180,16 @@ class _ProjectActivityState extends State<ProjectActivity> {
     unawaited(_load());
   }
 
-  bool _connected(String host) =>
-      widget.controller.host(host)?.status == HostStatus.connected;
+  HostStatus? _status(String host) => widget.controller.host(host)?.status;
+
+  bool _connected(String host) => _status(host) == HostStatus.connected;
+
+  bool _offline(String host) => _status(host) == HostStatus.offline;
 
   /// One decision, then the hosts read again: the row changes where it is.
   Future<void> _perform(MessageAction action, ActivityEntry entry) async {
     if (!_idle) return;
-    final to = entry.sendTo(_connected);
+    final to = entry.sendTo(_status);
     if (to == null) {
       showNote(
         context,
@@ -203,7 +220,7 @@ class _ProjectActivityState extends State<ProjectActivity> {
       );
       return;
     }
-    await _load();
+    await _load(to: to);
   }
 
   @override
@@ -221,21 +238,20 @@ class _ProjectActivityState extends State<ProjectActivity> {
       children: [
         if (!_read && _busy)
           const LinearProgressIndicator()
-        else ...[
-          if (away.length < _unread.length) ...[
+        else if (_unread.isNotEmpty) ...[
+          if (away.length < _unread.length)
             const Text(ActivityList.unread, style: mutedText),
+          if (away.isNotEmpty)
+            Text(ActivityList.notShown(away), style: mutedText),
+          if (_unread.every(_offline))
+            const SizedBox(height: 10)
+          else
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
                 onPressed: _busy ? null : _retry,
                 child: const Text('Try again'),
               ),
-            ),
-          ],
-          if (away.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Text(ActivityList.notShown(away), style: mutedText),
             ),
         ],
         if (_read)

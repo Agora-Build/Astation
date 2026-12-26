@@ -9,6 +9,7 @@ import 'package:astation_mobile/src/integrations.dart'
     show continueToPortal, portalConsent;
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
+import 'package:astation_mobile/src/start_over.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1619,6 +1620,28 @@ void main() {
     await _tap(tester, _key('connection-agora-a1'));
     await _tap(tester, _key('manage-connection'));
     expect(gateway.lastExternal, account);
+    await gateway.dispose();
+  });
+
+  testWidgets('connections no device can open are started over', (
+    tester,
+  ) async {
+    final gateway = _gateway()..credentialsLost = true;
+    await _open(tester, gateway);
+    expect(find.text(StartOver.text), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    expect(_key('choose-seen'), findsNothing);
+
+    await _tap(tester, _key('start-over'));
+    await _tap(tester, _key('confirm-start-over'));
+    expect(find.text(StartOver.text), findsNothing);
+    // Every item waits to be ticked again.
+    expect(_key('connection-agora-a1'), findsNothing);
+    expect(_key('hidden-agora'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(_key('choose-seen')).onPressed,
+      isNotNull,
+    );
     await gateway.dispose();
   });
 

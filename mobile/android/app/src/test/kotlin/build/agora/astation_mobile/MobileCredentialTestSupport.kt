@@ -64,8 +64,9 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     val repoKeys = mutableMapOf<String, String>()
     /** A repo key the core takes for no scope. */
     var refusedRepo: String? = null
-    /** The device list as a follow meets it: who signed each entry, and who holds which key once it is there. */
-    class Entry(val view: CredListView, val signer: String = "mgr-1")
+    /** The device list as a follow meets it: who signed each entry, who holds which key once it is there, and whether it
+     * took `manage` from a member. */
+    class Entry(val view: CredListView, val signer: String = "mgr-1", val takesManage: Boolean = false)
     val entries = mutableListOf<Entry>()
     /** While [listAt] reads the list as it was, how many entries it had. */
     private var reading: Int? = null
@@ -158,6 +159,12 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         return parsed
     }
 
+    override fun statementEncode(statement: CredStatement) = statement(statement)
+
+    override fun takeoverCounter(highestRead: ULong) = highestRead + (1uL shl 32)
+
+    override fun length(log: MembershipLog) = entries.size
+
     override fun statementHash(statement: ByteArray) = MobileManagerCoding.hex(MobileManagerCoding.sha256(statement))
 
     override fun checkDirectory(log: MembershipLog, floor: CredFloor, directory: CredSigned): CredCheckedDirectory {
@@ -211,8 +218,10 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         try { return use(log) } finally { reading = null }
     }
 
-    override fun changes(log: MembershipLog, signer: String, from: Int, until: Int?) =
+    override fun changes(log: MembershipLog, signer: String, from: Int, until: Int?, now: HostClock) =
         (from until (until ?: entries.size)).filter { entries[it].signer == signer }
+
+    override fun takesManage(log: MembershipLog, place: Int, now: HostClock) = entries[place].takesManage
 
     /** The core's rule: a host that lost a scope asks for its new key, and a removed host's or project's own scope goes. */
     override fun changeCallsFor(before: CredListView, after: CredListView, scopes: List<CredScope>): CredKeyChanges {

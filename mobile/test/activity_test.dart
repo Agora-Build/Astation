@@ -618,14 +618,23 @@ void main() {
     });
 
     test('sends a decision to the one of its hosts the phone is connected '
-        'to', () {
+        'to, else to one that isn’t offline', () {
       final entry = _entry('t');
-      expect(entry.sendTo((host) => true), _genie);
-      expect(entry.sendTo((host) => host == _genie), _genie);
-      expect(entry.sendTo((host) => host == _truck), _truck);
-      expect(entry.sendTo((host) => host == _studio), isNull);
+      const connected = HostStatus.connected;
+      const available = HostStatus.available;
+      const offline = HostStatus.offline;
+      String? to(HostStatus? genie, HostStatus? truck) =>
+          entry.sendTo((host) => {_genie: genie, _truck: truck}[host]);
+      expect(to(connected, connected), _genie);
+      expect(to(connected, available), _genie);
+      expect(to(available, connected), _truck);
+      expect(to(available, available), _genie);
+      expect(to(offline, available), _truck);
+      // Nothing says it can't be reached.
+      expect(to(null, offline), _genie);
+      expect(to(offline, offline), isNull);
       // A message to Astation stays on the host that sent it.
-      expect(_message('m', to: null).sendTo((host) => true), _truck);
+      expect(_message('m', to: null).sendTo((host) => available), _truck);
     });
   });
 
@@ -1052,8 +1061,9 @@ void main() {
 
   const offline = GatewayFailure('offline', 'The host is offline.');
 
-  testWidgets('a host that isn’t read is named, and the connected one can be '
-      'read again', (tester) async {
+  testWidgets('a host that isn’t read is named, and can be read again', (
+    tester,
+  ) async {
     final gateway = _gateway(status: HostStatus.available)
       ..activityFailures['$_truck 0'] = offline
       ..activityFailures['$_genie 0'] = offline;
@@ -1077,44 +1087,121 @@ void main() {
     );
     expect(find.text(truck), findsOneWidget);
     expect(_rows(tester).length, 6);
+    // The connected host is read first.
+    expect(gateway.activityReads, [
+      '$_genie p1 0',
+      '$_truck p1 0',
+      '$_genie p1 0',
+      '$_truck p1 0',
+    ]);
 
-    // Both hosts' items take their decisions through the connected one.
+    // Both hosts' items take their decisions through the connected one, and
+    // the other isn't connected to for it.
     await _tap(tester, _button(_row(_decision, _truck), 'Mark done'));
     await _tap(tester, _button(_row('fc116ea5'), 'Cancel'));
     expect(gateway.workRequests, [
       (_genie, _decision, WorkRequest.done),
       (_genie, 'fc116ea5', WorkRequest.cancel),
     ]);
+    expect(gateway.activityReads.sublist(4), [
+      '$_genie p1 40',
+      '$_genie p1 40',
+    ]);
     expect(find.text(truck), findsOneWidget);
+
+    // Truck answers too.
+    gateway.activityFailures.remove('$_truck 0');
+    await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
+    expect(find.text(truck), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Try again'), findsNothing);
     await gateway.dispose();
   });
 
-  testWidgets('with no host to read, the page says which, with nothing to try '
-      'again', (tester) async {
+  testWidgets('hosts this phone isn’t connected to are read after the '
+      'connected one, until the owner declines', (tester) async {
+    const declined = GatewayFailure(
+      'owner_declined',
+      'The request wasn’t confirmed.',
+    );
+    final gateway = _gateway(status: HostStatus.available)
+      ..activityFailures['$_truck 0'] = declined
+      ..activityPages['$_genie 0'] = _page(_listed, 40);
+    await _open(tester, gateway);
+    expect(gateway.activityReads, ['$_genie p1 0', '$_truck p1 0']);
+    expect(_rows(tester).length, 6);
+    const truck = 'Not shown: Truck. This phone isn’t connected to it.';
+    expect(find.text(truck), findsOneWidget);
+
+    // Try again starts over: the owner is asked again.
+    await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
+    expect(gateway.activityReads.sublist(2), ['$_genie p1 40', '$_truck p1 0']);
+    expect(find.text(truck), findsOneWidget);
+
+    gateway.activityFailures.clear();
+    await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
+    expect(find.text(truck), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('with no host connected, a no ends the read, and an item still '
+      'takes its decision', (tester) async {
+    const declined = GatewayFailure(
+      'owner_declined',
+      'The request wasn’t confirmed.',
+    );
     final gateway = _gateway(status: HostStatus.available)
       ..genieOnline = false
-      ..activityFailures['$_truck 0'] = offline
-      ..activityFailures['$_genie 0'] = offline;
+      ..activityFailures['$_truck 0'] = declined;
     await _open(tester, gateway);
+    // Genie isn't asked after the no.
+    expect(gateway.activityReads, ['$_truck p1 0']);
     expect(
       find.text(
         'Not shown: Truck and Genie. This phone isn’t connected to them.',
       ),
       findsOneWidget,
     );
-    expect(find.text('Try again'), findsNothing);
-    expect(find.text('No messages or tasks yet.'), findsNothing);
+
+    gateway.activityFailures.clear();
+    await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
+    expect(gateway.activityReads.sublist(1), ['$_truck p1 0', '$_genie p1 0']);
+    await _tap(tester, _button(_row('fc116ea5'), 'Cancel'));
+    expect(gateway.workRequests, [(_genie, 'fc116ea5', WorkRequest.cancel)]);
+    // Only the host the decision went to is read again.
+    expect(gateway.activityReads.sublist(3), ['$_genie p1 0']);
     await gateway.dispose();
   });
 
-  testWidgets('a decision with neither host connected any more isn’t sent', (
+  testWidgets(
+    'an offline host isn’t connected to, and with all of them offline '
+    'there is nothing to try again',
+    (tester) async {
+      final gateway = _gateway(status: HostStatus.offline)
+        ..genieOnline = false
+        ..genieAway = HostStatus.offline;
+      await _open(tester, gateway);
+      expect(gateway.activityReads, isEmpty);
+      expect(
+        find.text(
+          'Not shown: Truck and Genie. This phone isn’t connected to them.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('No messages or tasks yet.'), findsNothing);
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets('a decision with both hosts offline by now isn’t sent', (
     tester,
   ) async {
     final gateway = _gateway();
     await _open(tester, gateway);
     gateway
       ..genieOnline = false
-      ..extraHosts = const []
+      ..genieAway = HostStatus.offline
+      ..extraHosts = _gateway(status: HostStatus.offline).extraHosts
       ..emit();
     await tester.pumpAndSettle();
     final cancel = _button(_row('fc116ea5'), 'Cancel');

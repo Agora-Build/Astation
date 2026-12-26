@@ -635,6 +635,8 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         /** The gateway's `GatewayFailure.stale`: what a change was based on changed meanwhile, and nothing was written. */
         const val STALE = "stale"
         const val UNAVAILABLE = "credentials_unavailable"
+        /** The gateway's `GatewayFailure.credentialsLost`: the page offers Start Over ([MobileCredentialCustodian.startOver]). */
+        const val LOST = "credentials_lost"
 
         /**
          * Why a read or a save ([saving]) didn't go through, as the gateway's code and the text the page shows, in the
@@ -645,7 +647,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             error is MobileCredentialFailure -> {
                 val gone = error.reason in setOf(MobileCredentialFailure.NOT_FOUND, MobileCredentialFailure.NO_SCOPE,
                     MobileCredentialFailure.STATION_KEPT_CHANGING)
-                (if (gone) STALE else UNAVAILABLE) to text(error)
+                (if (gone) STALE else if (error.reason == MobileCredentialFailure.TAKEOVER_REQUIRED) LOST else UNAVAILABLE) to text(error)
             }
             error is MobileCredentialStationFailure ->
                 (if (error.reason == MobileCredentialStationFailure.CONFLICT) STALE else UNAVAILABLE) to text(error)
@@ -661,8 +663,8 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 "${failure.floor ?: 0uL}. The Station may be withholding them; nothing was changed."
             MobileCredentialFailure.STALE -> "The Station's credentials are older than this phone's record (${failure.detail}). Nothing was changed."
             MobileCredentialFailure.INVALID_STATION -> "The Station's credentials didn't verify (${failure.detail}). Nothing was trusted or changed."
-            MobileCredentialFailure.TAKEOVER_REQUIRED -> "Another manager, or an earlier setup of this phone, wrote this account's " +
-                "credentials. This phone doesn't hold their keys."
+            MobileCredentialFailure.TAKEOVER_REQUIRED -> "The devices that could open this account’s saved credentials are gone. " +
+                "Start over, then enter them again."
             MobileCredentialFailure.WAITING_FOR_KEYS -> "This device is waiting for the credential keys from another manager of this " +
                 "account. Nothing was changed."
             MobileCredentialFailure.LOCAL_PROJECT -> "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."

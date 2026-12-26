@@ -3,7 +3,39 @@ package build.agora.astation_mobile
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
 
-internal class MobileEnrollmentTransportFailure(val reason: String) : Exception("Device setup transport: $reason")
+internal class MobileEnrollmentTransportFailure(val reason: String) : Exception("Device setup transport: $reason") {
+    companion object {
+        const val ACCOUNT_HAS_LIST = "account_has_device_list"
+        const val LIST_ENDED = "device_list_ended"
+
+        /** Why the Station refused a list's entries: [code] is its error's. */
+        fun entries(status: Int, code: String?) = MobileEnrollmentTransportFailure(when {
+            status == 409 && (code == ACCOUNT_HAS_LIST || code == LIST_ENDED) -> code
+            status == 409 -> "conflict"
+            status == 404 && code == "recovery_record_not_found" -> "security_record_not_found"
+            else -> "unavailable"
+        })
+
+        /**
+         * Sends a new list's first entry. On those two refusals the Station stored nothing and never will: [discard]
+         * drops the setup that made the entry. Anything else, a lost reply too, keeps it, to be sent again as it is.
+         */
+        suspend fun <T> firstEntry(send: suspend () -> T, discard: () -> Unit): T = try { send() }
+            catch (refused: MobileEnrollmentTransportFailure) {
+                if (refused.reason == ACCOUNT_HAS_LIST || refused.reason == LIST_ENDED) discard()
+                throw refused
+            }
+
+        /** What setup says of [reason]. */
+        fun setupText(reason: String) = when (reason) {
+            ACCOUNT_HAS_LIST -> "This account already has a device list. Add this phone from another manager, or restore it with your Recovery Kit."
+            LIST_ENDED -> "This device list has ended. Set up this phone again."
+            "security_record_not_found" -> "Sign in with the account that saved this device list and select its Station."
+            "closed", "conflict", "not_found" -> "The setup code is no longer available. Show a new code on your trusted device."
+            else -> "Station could not confirm the device list. Check the connection and retry."
+        }
+    }
+}
 
 internal data class MobileEnrollmentMailbox(val expires: Long, val request: String?, val response: String?)
 

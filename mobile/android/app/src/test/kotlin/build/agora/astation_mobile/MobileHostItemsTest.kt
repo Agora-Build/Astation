@@ -107,10 +107,10 @@ class MobileHostItemsTest {
 
     private fun tasks(host: String = "host-a") = MobileHostTasks(host, { hidden }, { hidden = it }).apply { opened("dev-phone") }
 
-    private fun items(tasks: MobileHostTasks = tasks(), lists: Boolean = true,
+    private fun items(tasks: MobileHostTasks = tasks(), lists: Boolean = true, needs: MobileAgentNeeds = MobileAgentNeeds { created },
         makeId: () -> String = { "22222222-2222-4222-8222-222222222222" }, seal: (Request) -> Outgoing = ::seal) =
         MobileHostItems(seal, { frames += it }, tasks, lists, { published++ }, { needed++ }, ::read,
-            { entry(JSONObject(it).getJSONObject("data").getJSONObject("entry")) }, { statuses[it.ordinal] }, { created }, makeId)
+            { entry(JSONObject(it).getJSONObject("data").getJSONObject("entry")) }, { statuses[it.ordinal] }, { created }, makeId, needs)
 
     private fun op() = sealed.last().getJSONObject("data").getString("op")
     private fun change(name: String) = named("activity_changed", name).getJSONObject("message").toString()
@@ -411,6 +411,57 @@ class MobileHostItemsTest {
         withNeed(cancelled)
         cancelled.receiveChange(toAstation(need, status = "cancelled"))
         assertTrue(cancelled.needs.isEmpty())
+    }
+
+    private fun hint(text: String = "I need a Docker", session: String? = other, at: Long = created) =
+        MobileAstationMessage("acct-test-1", "host-a", 1uL, need, session, text, at.toULong())
+
+    @Test fun aMessagesHintIsANeedWithNoChannelOpenAndOneWithTheListsEntry() = runBlocking {
+        val needs = MobileAgentNeeds { created }
+        needs.hinted(hint(session = null))
+        needs.hinted(hint(text = " "))
+        assertTrue("one from a terminal, and one that says nothing", needs.open().isEmpty())
+        needs.hinted(hint())
+        needs.hinted(hint())
+        assertEquals(listOf(MobileAgentNeeds.Need(need, other, null, created, "I need a Docker")), needs.open())
+
+        // A channel's list has it too, and gives the rest of its text.
+        val items = items(needs = needs)
+        val following = launch { items.follow() }
+        yield()
+        items.receiveChange(toAstation(need, status = "sent"))
+        items.receive(result("nothing new"))
+        yield()
+        items.receive(content(need, asksFor))
+        yield()
+        following.cancelAndJoin()
+        assertEquals(listOf(MobileAgentNeeds.Need(need, other, null, created, asksFor)), needs.open())
+        needs.hinted(hint())
+        assertEquals(asksFor, needs.open().single().text)
+    }
+
+    @Test fun aHintedNeedIsOverAfterAReplyADayOrItsSession() = runBlocking {
+        var now = created
+        val needs = MobileAgentNeeds { now }
+        val items = items(lists = false, needs = needs, makeId = { message })
+        needs.hinted(hint())
+        val sent = async { items.reply(need, "member:dev-phone", target, "Use the GitHub registry instead") }
+        yield()
+        assertEquals("until the host took it", 1, needs.open().size)
+        assertTrue(items.receive(itemResult("a message cancelled")))
+        sent.await()
+        needs.hinted(hint())
+        assertTrue("its hint again changes nothing", needs.open().isEmpty())
+        needs.hinted(MobileAstationMessage("acct-test-1", "host-a", 1uL, "later", other, "And now?", (created + 5).toULong()))
+        assertEquals("a later one is new", listOf("later"), needs.open().map { it.id })
+
+        needs.keep(setOf(other))
+        assertEquals(1, needs.open().size)
+        now += MobileAgentNeeds.DAY_MS + 5
+        assertTrue(needs.open().isEmpty())
+        now = created
+        needs.keep(setOf(session))
+        assertTrue(needs.open().isEmpty())
     }
 
     @Test fun aNeedOfYesterdayIsNeitherReadNorShown() = runBlocking {

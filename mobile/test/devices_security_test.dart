@@ -306,10 +306,28 @@ void main() {
         expect(_in(_sheet, 'Save access'), findsNothing);
       }
 
+      // Only a manager pairs hosts.
+      final warning = find.descendant(
+        of: _sheet,
+        matching: find.textContaining(
+          'Hosts paired on it get no updates until you pair them again.',
+        ),
+      );
       await ask();
+      expect(warning, findsNothing);
       await _tapIn(tester, 'Cancel');
       expect(_sheet, findsNothing);
       expect(gateway.calls, isEmpty);
+
+      gateway
+        ..devices = [
+          _listed(['control', 'manage']),
+        ]
+        ..emit();
+      await tester.pumpAndSettle();
+      await ask();
+      expect(warning, findsOneWidget);
+      await _tapIn(tester, 'Cancel');
 
       await ask();
       gateway.refuse = 'Device access change cancelled.';

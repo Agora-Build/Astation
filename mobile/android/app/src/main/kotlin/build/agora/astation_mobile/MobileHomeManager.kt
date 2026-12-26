@@ -77,7 +77,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else MembershipLog.verify(account, genesis, listOf(entry), now())
         return log.use {
             if (!state.getBoolean("committed")) {
-                val reply = auth.managerEntries(owner, genesis, 0u, entry)
+                // Its Recovery Kit is shown only once the Station holds the entry, so a refused one's was never seen.
+                val reply = MobileEnrollmentTransportFailure.firstEntry({ auth.managerEntries(owner, genesis, 0u, entry) }) {
+                    identity.discardFirstManager(station, entry)
+                }
                 check()
                 require(canonicalJson(reply.getJSONObject("entry").toString()) == entry)
                 identity.homeCheckpoint(station, state.put("committed", true))
@@ -593,7 +596,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * Signs and appends [asked]'s entry after [confirm], once a saved one is sent ([sendSaved]). An entry the core holds
      * for the device check (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before
      * this phone connects to hosts, which are those it remembers no confirming answer of and an integration's own. Once
-     * on the list, the entry's credentials change is made with [credentials].
+     * on the list, the entry's credentials change is made with [credentials]; [signAgain] comes before one that takes
+     * `manage` away.
      */
     suspend fun decideMembership(asked: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         validateService: (suspend () -> Unit)? = null, reusing: HostClock? = null, credentials: MobileCredentialFollow? = null,
@@ -622,8 +626,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             /** For an entry that waits for the device check: [lease] ends the Station's answer, [features] is an integration's host check. */
             suspend fun sign(lease: Long = 0, features: (MembershipLog) -> Unit = {}): AppendRequest {
                 validateService?.invoke()
-                val confirmed = MobileOwnerConfirmation.confirm(reusing, ::now, confirm)
+                var confirmed = MobileOwnerConfirmation.confirm(reusing, ::now, confirm)
                 credentials?.confirmed(confirmed)
+                val body = JSONObject(exact)
+                if (credentials != null && MobileKeyRotation.takesManage(body) { "manage" in log.member(it)?.roles.orEmpty() }) {
+                    signAgain(body.getString("device_id"), credentials, current)
+                    // A large account's can outlast the owner's answer.
+                    confirmed = MobileOwnerConfirmation.confirm(confirmed, ::now, confirm)
+                    credentials.confirmed(confirmed)
+                }
                 // The Station's answer counts for its lease only: one that ran out while the owner confirmed is read again.
                 val until = if (required == null || now().monoMs.toLong() < lease) lease else stationLease(check, log, required, current)
                 validateService?.invoke()
@@ -658,7 +669,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else {
                 val service = review as? MobileIntegrationApproval
                 if (service == null) auth.requireHostMessagingEnrollment(owner, current)
-                else if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+                else require(service.station == station)
                 // A host with no remembered answer that confirms is reached once. An integration's hosts show its features on a live channel.
                 val silent = check.reaching(state, required)
                 val reach = hosts(log).filterKeys { it in silent || service?.hosts?.contains(it) == true }
@@ -682,7 +693,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * for on the Credentials page.
      */
     private fun oweCredentials(log: MembershipLog, entry: AppendRequest) {
-        if (MobileCredentialFollow.follows(fields(entry).opt("action"))) oweCredentials(log, entry.expected.seq.toInt())
+        if (follows(log, entry)) oweCredentials(log, entry.expected.seq.toInt())
+    }
+
+    private fun follows(log: MembershipLog, entry: AppendRequest) = MobileCredentialFollow.follows(fields(entry)) {
+        MobileKeyRotation.managedBefore(log, entry.expected.seq.toInt(), it, now())
     }
 
     private fun oweCredentials(log: MembershipLog, place: Int) {
@@ -693,8 +708,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /** One change follows the last of [landed] that calls for it: it takes in what came before. */
     private suspend fun follow(landed: List<AppendRequest>, credentials: MobileCredentialFollow, current: () -> Boolean) {
-        landed.filter { MobileCredentialFollow.follows(fields(it).opt("action")) }.maxOfOrNull { it.expected.seq.toInt() }
-            ?.let { place -> credentials.attempt { follow(place, credentials, current) } }
+        if (landed.isEmpty()) return
+        credentials.attempt {
+            withList(current, managerRequired = false, refresh = false) { _, log -> landed.filter { follows(log, it) } }
+                .maxOfOrNull { it.expected.seq.toInt() }?.let { place -> follow(place, credentials, current) }
+        }
     }
 
     /**
@@ -702,8 +720,28 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * ([MobileCredentialCustodian.follow]), under the confirmation it was signed with while that covers it.
      */
     private suspend fun follow(place: Int, credentials: MobileCredentialFollow, current: () -> Boolean) =
+        withCredentials(credentials, current) { it.follow(place) }
+
+    /**
+     * [MobileCredentialCustodian.signAgain] under the confirmation of the entry that takes `manage` from [device]. Only
+     * a failure that [MobileCredentialFollow.holdsBack] throws, so that entry isn't signed.
+     */
+    private suspend fun signAgain(device: String, credentials: MobileCredentialFollow, current: () -> Boolean) {
+        try {
+            withCredentials(credentials, current) { it.signAgain(device) }
+        } catch (failure: Exception) {
+            if (MobileCredentialFollow.holdsBack(failure)) throw failure
+        }
+    }
+
+    /** [MobileCredentialCustodian.startOver]: one confirmation covers the new directory and the hosts' keys. */
+    suspend fun startCredentialsOver(credentials: MobileCredentialFollow, current: () -> Boolean) =
+        withCredentials(credentials, current) { it.startOver() }
+
+    private suspend fun withCredentials(credentials: MobileCredentialFollow, current: () -> Boolean,
+        use: suspend (MobileCredentialCustodian) -> Unit) =
         withCredentials(current, credentials.inFront, { current() && credentials.confirm(it, ::now) }, credentials.keysChanged,
-            activated = credentials.activated, name = credentials.name) { it.follow(place) }
+            activated = credentials.activated, name = credentials.name, use = use)
 
     /** The credentials change of [host]'s pairing. The Station gets the host's certificate first: keys are sealed to it. */
     suspend fun followPairing(host: String, credentials: MobileCredentialFollow, current: () -> Boolean) = credentials.attempt {
@@ -1455,7 +1493,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 offer = false
                 // A change of the owner's whose answer was lost may be on the list by now: the credentials owe it.
                 MobileDecisionJournal.saved(state, log, identity.deviceId)
-                    ?.takeIf { it.expected != log.head() && MobileCredentialFollow.follows(fields(it).opt("action")) }
+                    ?.takeIf { it.expected != log.head() && follows(log, it) }
                     ?.let { reconcileDecision(state, log, it) }
                 identity.hostCertificates(log.genesisHash()).offer(custodian)
             }

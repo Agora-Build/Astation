@@ -645,6 +645,13 @@ class MobileCredentialCustodianTest {
         assertEquals(40uL, overview.directoryCounter)
         failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { custodian.save("TOKEN", "mine") }
         assertTrue(station.commitBodies.isEmpty())
+
+        custodian.startOver()
+        assertEquals("mgr-1" to 40uL + (1uL shl 32), station.directoryStatement?.let { it.signer to it.counter })
+        assertFalse(custodian.unfinished())
+        custodian.save("TOKEN", "mine")
+        assertEquals("mine", station.hostValue("TOKEN"))
+        assertThrows(MobileCredentialStaleRevision::class.java) { run { custodian.startOver() } }
     }
 
     @Test fun onlyACurrentP256ManagerWrites() = run {
@@ -1044,6 +1051,52 @@ class MobileCredentialCustodianTest {
         assertEquals(listOf("TOKEN", "PROJECT_KEY", "REPO_TOKEN", "OTHER_HOST"), custodian.names().entries.map { it.reference })
         assertEquals("no_index_grant", unread { station.hostValue("TOKEN") })
         assertEquals("TOKEN", station.hostValue("TOKEN", device = "dev-2"))
+    }
+
+    @Test fun aManagerThatGoesReplacesEveryKeyInOneCommit() = run {
+        core.hostIds = listOf("dev-1", "dev-2")
+        val station = CredentialMemoryStation(core)
+        val storage = CredentialMemoryStorage()
+        val signer = CredentialTestSigner()
+        val both = shared("dev-1", "dev-2")
+        views(both)
+        val custodian = custodian(station, storage, signer, view = { core.view() })
+        custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
+        custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
+        custodian.save("TOKEN", "one")
+        custodian.save("PROJECT_KEY", "project", project)
+        val before = custodian.overview()
+        val index = storage.keystore().index?.kid
+        val commits = station.commitBodies.size
+
+        // A device that doesn't manage goes: nothing is called for, and nobody is asked.
+        val asked = signer.summaries.size
+        core.entries += CredentialStandIn.Entry(both)
+        custodian.follow(1)
+        assertEquals(commits to asked, station.commitBodies.size to signer.summaries.size)
+
+        // The owner declines the new keys: they stay owed.
+        core.entries += CredentialStandIn.Entry(both, takesManage = true)
+        signer.cancel = true
+        failure(MobileCredentialFailure.CANCELLED) { custodian.follow(2) }
+        assertEquals(2, storage.keystore().behind)
+        signer.cancel = false
+        assertEquals("no scope goes", emptyList<CredScope>(), custodian.finish())
+
+        assertEquals("the names, the rows and the grants in one", commits + 1, station.commitBodies.size)
+        assertEquals("Replace the account's credential keys.", signer.summaries.last().title)
+        assertNotEquals(index, storage.keystore().index?.kid)
+        assertNull(storage.keystore().behind)
+        val after = custodian.overview()
+        assertEquals(before.scopes.map { it.scope }.toSet(), after.scopes.map { it.scope }.toSet())
+        for (scope in after.scopes) {
+            val old = before.scopes.first { it.scope == scope.scope }
+            assertNotEquals(old.scopeHmac, scope.scopeHmac)
+            assertNotEquals("every scope has a new key", old.kid, scope.kid)
+        }
+        assertEquals(0, after.grantsDue)
+        for (host in core.hostIds) assertEquals("one", station.hostValue("TOKEN", device = host))
+        assertEquals("project", station.hostValue("PROJECT_KEY", project, "dev-2"))
     }
 
     @Test fun anotherDevicesEntriesAreItsOwnToFollow() = run {

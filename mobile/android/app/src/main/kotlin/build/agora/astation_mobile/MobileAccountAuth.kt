@@ -529,14 +529,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         else http(path, token = token, method = "POST", jsonBody = JSONObject().put("entry", JSONObject(entry))
             .put("expected", JSONObject().put("seq", 0).put("hash", "0".repeat(64))))
         checked(epoch)
-        if (status !in 200..299) {
-            val reason = when {
-                status == 409 -> "conflict"
-                status == 404 && reply.optJSONObject("error")?.optString("code") == "recovery_record_not_found" -> "security_record_not_found"
-                else -> "unavailable"
-            }
-            throw MobileEnrollmentTransportFailure(reason)
-        }
+        if (status !in 200..299) throw MobileEnrollmentTransportFailure.entries(status, reply.optJSONObject("error")?.optString("code"))
         return reply
     }
 

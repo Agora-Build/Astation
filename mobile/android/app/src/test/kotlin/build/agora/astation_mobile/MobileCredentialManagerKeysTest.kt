@@ -271,6 +271,23 @@ class MobileCredentialManagerKeysTest {
         assertEquals("mgr-2", failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { third.custodian.save("TOKEN", "three") }.signer)
     }
 
+    @Test fun whatAManagerSignedIsSignedAgainBeforeItGoes() = run {
+        val station = certified()
+        val first = manager("mgr-1", station)
+        val second = manager("mgr-2", station)
+        first.custodian.save("TOKEN", "one")
+        first.custodian.signAgain("mgr-2")
+        assertEquals("mgr-2 signed nothing", 1, station.commitBodies.size)
+        second.handed.sets = listOf(keys(first))
+        second.custodian.save("TOKEN", "two")
+
+        first.custodian.signAgain("mgr-2")
+        assertEquals(listOf("mgr-1", "3"), station.directoryStatement?.let { listOf(it.signer, it.counter.toString()) })
+        core.members["mgr-2"] = CredentialStandIn.member("mgr-2", status = MemberStatusKind.REMOVED)
+        assertEquals(value("two"), first.custodian.content(global, "TOKEN"))
+        assertEquals("two", station.hostValue("TOKEN"))
+    }
+
     // The Credentials page on a phone that keeps a handoff
 
     /**

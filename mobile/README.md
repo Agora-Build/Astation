@@ -235,12 +235,14 @@ hosts. It checks the Station for unlock requests every 5 seconds, backing off
 to once a minute while the Station fails; there is no push yet, so a phone in
 the background doesn't answer. A host linked to the phone sends its request on
 that link. For any other host, the phone opens its own channel to fetch the
-request after one confirmation that covers its unlock channels for five
-minutes; declining leaves the unlock to the other custodians. A host that waits
+request, with nobody asked. That channel carries only the request and its
+answer, and closes once the unlock ends or a person has to approve it. A host that
+restarted is unlocked by itself when nothing changed. A host that waits for you
 has a card under **Locked hosts** at the top of **Chats**. **Review** shows what
 changed; approving asks for Face ID, the passcode or the Android device
 credential for that exact grant, and a copy older than 7 days then needs
-**Release Old Key**. **Deny** keeps the host locked. Leaving the app closes open
+**Release Old Key**. **Deny** keeps the host locked, and may ask for the same
+confirmation to reach the host. Leaving the app closes open
 requests unanswered. A host's removal that didn't finish shows there too, with
 **Retry** and **Cancel Removal**.
 

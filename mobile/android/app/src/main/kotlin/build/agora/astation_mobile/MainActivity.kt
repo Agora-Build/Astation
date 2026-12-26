@@ -32,6 +32,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
+/** What the owner is asked before Activity connects to a host whose agents aren't shown. */
+private const val READ_ACTIVITY = "Read this project's activity"
+
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var events: EventChannel.EventSink? = null
     private var contextId = UUID.randomUUID().toString()
@@ -76,6 +79,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentWorkspace: MobileAgentWorkspace? = null
     /** Each host's tasks in this run, by its ID and trust generation. */
     private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
+    /** What each host's agents need from a person, by the same. */
+    private val hostNeeds = mutableMapOf<Pair<String, Long>, MobileAgentNeeds>()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
     private var endedSessionsJob: Job? = null
@@ -123,7 +128,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var homeJob: Job? = null
     private var homeHosts = emptySet<String>()
     private var homeRelay: MobileHomeRelay? = null
-    private val custody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
+    private val custody: MobileCustody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
     private val channelApproval = MobileChannelApproval(android.os.SystemClock::elapsedRealtime)
     private var custodyLog: Pair<String, uniffi.atem_client_ffi.MembershipLog>? = null
     /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
@@ -139,7 +144,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var presence: Pair<PresenceScope, MobileHostPresence>? = null
     private var presenceJob: Job? = null
 
-    private val managerSetupAvailable get() = listEraBegun && developmentBuild && environment == "development"
+    private val managerSetupAvailable get() = listEraBegun
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // FlutterActivity configures the engine inside onCreate.
@@ -314,6 +319,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             deviceRoundHead = null
             disconnectAgents()
             hostTasks.clear()
+            hostNeeds.clear()
             recentChats = emptyList()
             directoryJob?.cancel()
             homeJob?.cancel()
@@ -779,31 +785,38 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
-            "scopedItems", "saveScopedItem", "finishCredentials" -> scopedItems(call, result)
+            "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
             "accountProjects", "setAccountProject", "removeAccountProject" -> accountProjects(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
-                val workspace = agentWorkspace
+                val host = call.argument<String>("host").orEmpty()
+                val workspace = agentWorkspace?.takeIf { it.host == host && it.online }
                 fun page() = foreground && call.argument<String>("context") == contextId &&
                     account?.subject == call.argument<String>("account")
-                fun current() = page() && workspace != null && agentWorkspace === workspace && workspace.online &&
-                    account?.subject == workspace.owner && workspace.host == call.argument<String>("host") &&
-                    hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead
+                fun current() = page() && host in hostDirectory && (workspace == null || agentWorkspace === workspace && workspace.online &&
+                    account?.subject == workspace.owner && hostDirectory[host] == workspace.trust && workspace.head == deviceListHead)
                 if (!page()) {
                     result.error("context_changed", "Open the page again.", null); return@launch
                 }
                 try {
                     require(current())
+                    // The host whose agents are shown answers there; any other one over this phone's own channel to it.
                     val answer = if (call.method == "projectActivity") {
-                        requireNotNull(workspace).activity(requireNotNull(call.argument<String>("project")),
-                            requireNotNull(call.argument<Number>("after")).toLong()).also { require(current()) }
+                        val project = requireNotNull(call.argument<String>("project"))
+                        val after = requireNotNull(call.argument<Number>("after")).toLong()
+                        (workspace?.activity(project, after) ?: custody.withHost(host, READ_ACTIVITY) { it.items.activity(project, after) })
+                            .also { require(current()) }
                     } else {
                         // Once the host answers, the decision is made.
-                        requireNotNull(workspace).decide(requireNotNull(call.argument<String>("id")),
-                            requireNotNull(call.argument<String>("request")))
+                        val id = requireNotNull(call.argument<String>("id"))
+                        val request = requireNotNull(call.argument<String>("request"))
+                        if (workspace != null) workspace.decide(id, request)
+                        else custody.withHost(host, READ_ACTIVITY) { it.items.decide(id, request) }
                         null
                     }
                     result.success(answer)
+                } catch (_: MobileCustody.Declined) {
+                    result.error("owner_declined", "The request wasn’t confirmed.", null)
                 } catch (error: Exception) {
                     val (code, message) = MobileHostItems.failure(error)
                     result.error(code, message, null)
@@ -1025,10 +1038,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     result.success(MobileCredRequests.outcome(outcome))
                 } else if (replying) {
+                    val session = requireNotNull(request?.get("session") as? String)
+                    val text = requireNotNull(call.argument<String>("text"))
                     val workspace = agentWorkspace?.takeIf { it.host == host && it.online }
-                        ?: throw AgentRequestRefused("Connect to this host again, then reply.")
-                    workspace.reply(requireNotNull(id), requireNotNull(request?.get("session") as? String),
-                        requireNotNull(call.argument<String>("text")))
+                    if (workspace != null) workspace.reply(requireNotNull(id), session, text)
+                    else custody.withHost(requireNotNull(host), "Reply to an agent") { it.reply(requireNotNull(id), session, text) }
                     result.success(null)
                 } else {
                     val rows = agentRequestRows()
@@ -1055,9 +1069,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val asked = custody.credRequests().filter { it.host in hostDirectory }.map { row ->
             row.request.createdAt.toLong() to MobileAgentRequests.row(row, row.request.sessionId?.let { sessionName(row.host, it) })
         }
-        val needs = agentWorkspace?.let { workspace ->
-            workspace.needs().map { it.createdAt to MobileAgentRequests.row(workspace.host, it, workspace.sessionName(it.session)) }
-        }.orEmpty()
+        val needs = hostNeeds.filterKeys { (host, trust) -> hostDirectory[host] == trust }.flatMap { (key, needs) ->
+            val (host, trust) = key
+            val workspace = agentWorkspace?.takeIf { it.host == host && it.trust == trust && it.online }
+            needs.open().filter { workspace == null || workspace.runs(it.session) }
+                .map { it.createdAt to MobileAgentRequests.row(host, it, sessionName(host, it.session)) }
+        }
         return (asked + needs).sortedBy { it.first }.map { it.second }
     }
 
@@ -1226,21 +1243,31 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =
             homeRelay?.sendCustody(link, unlockId, body) == true
 
-        override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit) = open(host, events, quiet = false)
-
-        override suspend fun connectQuietly(host: String, events: (MobileCustody.ChannelEvent) -> Unit) = open(host, events, quiet = true)
-
-        private suspend fun open(host: String, events: (MobileCustody.ChannelEvent) -> Unit, quiet: Boolean): MobileUnlockChannel {
-            val (scope, active) = scoped()
-            val trust = hostDirectory[host] ?: throw MobileDeviceIdentityFailure("context_changed")
-            fun current() = current(scope, active) && (foreground || credential != null)
-            if (quiet) channelApproval.quietly()
-            else if (!channelApproval.live) {
-                // Another prompt is up: try again later rather than reading it as the owner's no.
+        override suspend fun connect(host: String, reason: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+            if (!channelApproval.live) {
+                // Another prompt is up: that isn't the owner's no.
                 if (credential != null || !foreground) throw java.io.IOException("The phone is busy.")
-                if (!channelApproval.confirm { confirmOwner("Check unlock requests", "Allow this phone to read your hosts' unlock requests.") })
+                if (!channelApproval.confirm { confirmOwner(reason, "Allow this phone to connect to your hosts.") })
                     throw MobileCustody.Declined()
             }
+            return open(host, { foreground || credential != null }, { channelApproval.live }, events)
+        }
+
+        override suspend fun connectQuietly(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+            channelApproval.quietly()
+            return open(host, { foreground || credential != null }, { channelApproval.live }, events)
+        }
+
+        // The one channel that is signed with no confirmation, and it leaves [channelApproval] as it is. Custody reaches it
+        // only through MobileUnlockOnlyChannel.
+        override suspend fun connectForUnlock(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel =
+            open(host, { foreground && !getSystemService(KeyguardManager::class.java).isDeviceLocked }, { true }, events)
+
+        private suspend fun open(host: String, inUse: () -> Boolean, approved: () -> Boolean,
+            events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+            val (scope, active) = scoped()
+            val trust = hostDirectory[host] ?: throw MobileDeviceIdentityFailure("context_changed")
+            fun current() = current(scope, active) && inUse()
             check(current())
             val log = withManager(scope, active) { manager, _ -> manager.agentMembership(host, trust, ::current) }
             val relay = active.memberRelay(scope.owner, log.genesisHash(), host)
@@ -1250,12 +1277,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val (info, receivedAt) = relay.authenticate(client, log, scope.device, host, trust.toULong(), ::current,
                     welcomed = { rememberHost(active, scope.owner, host, it, ::current) }) { request ->
                     withManager(scope, active) { _, identity ->
-                        val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { channelApproval.live }
+                        val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { approved() }
                         try { signer.sign(request, ::current) } finally { signer.invalidate() }
                     }
                 }
                 check(current())
-                val channel = MobileCustodyChannel(relay, client, info.head)
+                val items = MobileHostItems({ MobileHostItems.seal(client, info, it, android.os.SystemClock.elapsedRealtime().toULong()) },
+                    relay::frame, tasks(scope.owner, host, trust), lists = false, agentNeeds = needs(host, trust))
+                val channel = MobileCustodyChannel(relay, client, info, scope.device, items)
                 events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.cred))
                 accountScope.launch { channel.serve(receivedAt + info.authorizationMsLeft.toLong(), events) }
                 return channel
@@ -1283,6 +1312,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (!foreground) throw MobileDeviceIdentityFailure("context_changed")
                 identity.signHostLock(request, log, confirmed)
             }
+
+        override fun messageHinted(message: MobileAstationMessage) {
+            needs(message.host, message.generation.toLong()).hinted(message)
+            custody.needsChanged()
+        }
 
         override fun taskHinted(hint: MobileTaskHint) {
             agentWorkspace?.takeIf { it.host == hint.host && it.trust.toULong() == hint.generation }?.taskHinted(hint.task)
@@ -1501,6 +1535,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         } catch (_: Exception) { result.error("host_changed", "Refresh Agents and choose the host again.", null) }
     }
 
+    private fun tasks(owner: String, host: String, trust: Long) =
+        hostTasks.getOrPut(host to trust) { MobileHostTasks(this, owner, host) }
+
+    private fun needs(host: String, trust: Long) = hostNeeds.getOrPut(host to trust) { MobileAgentNeeds() }
+
     private fun connectAgents(context: String, host: String, trust: Long): MobileAgentWorkspace {
         val active = requireNotNull(account)
         val owner = requireNotNull(active.subject)
@@ -1513,8 +1552,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        val tasks = hostTasks.getOrPut(host to trust) { MobileHostTasks(this, owner, host) }
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks, ::current, object : MobileAgentWorkspace.Listener {
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks(owner, host, trust), needs(host, trust), ::current, object : MobileAgentWorkspace.Listener {
             override fun changed() = publish()
             override fun creds(event: MobileCustody.ChannelEvent) {
                 accountScope.launch { custody.agentEvent(host, workspace, event) }
@@ -2237,7 +2275,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "confirmation_required" -> "Device access change cancelled."
                     "approval_pending" -> MobileDeviceInvitations.PENDING
                     "offer_pending" -> MobileManagerOfferMade.PENDING
-                    else -> "Refresh the signed device list and check the request before retrying."
+                    else -> when (failure) {
+                        is MobileCredentialFailure, is MobileCredentialStationFailure ->
+                            MobileCredentialStore.failure(failure, saving = true).second
+                        else -> "Refresh the signed device list and check the request before retrying."
+                    }
                 }
                 result.error("device_decision", message, null)
             } finally {
@@ -2259,16 +2301,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
      * The Credentials, Memory and Vaults pages' lists and their changes, made by this phone as a manager. A credential's
      * change is signed after one device check that shows what changes ([MobileCredentialStore]); a fact's or a vault's
      * is saved at once ([MobileRowsStore]). `finishCredentials` makes the credentials follow what they missed of the
-     * hosts and projects.
+     * hosts and projects. `startCredentialsOver` deletes the ones nobody can open.
      */
     private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
         val finishing = call.method == "finishCredentials"
-        val saving = finishing || call.method == "saveScopedItem"
-        val change = if (saving && !finishing) MobileScopedChange.parse(call.argument<Any>("change")) else null
-        val kind = if (finishing) MobileScopedItem.Kind.CREDENTIAL else if (saving) change?.item?.kind
+        val startingOver = call.method == "startCredentialsOver"
+        val saving = finishing || startingOver || call.method == "saveScopedItem"
+        val change = if (call.method == "saveScopedItem") MobileScopedChange.parse(call.argument<Any>("change")) else null
+        val kind = if (finishing || startingOver) MobileScopedItem.Kind.CREDENTIAL else if (saving) change?.item?.kind
             else MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
             !managerSetupAvailable || !managesList || managerAccess != "enrolled" || kind == null || (saving && managerJob != null)) {
@@ -2291,6 +2334,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 store.save(change)
                                 null
                             } else mapOf("items" to store.items(kind, ::fetchTime).map { it.json() })
+                        } else if (startingOver) {
+                            manager.startCredentialsOver(credentialFollow(::current), ::current)
+                            null
                         } else manager.withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },
@@ -2785,12 +2831,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (failure: MobileLoginFailure) {
                 result.error("setup_incomplete", failure.message, null)
             } catch (failure: MobileEnrollmentTransportFailure) {
-                val message = when (failure.reason) {
-                    "security_record_not_found" -> "Sign in with the account that saved this device list and select its Station."
-                    "closed", "conflict", "not_found" -> "The setup code is no longer available. Show a new code on your trusted device."
-                    else -> "Station could not confirm the device list. Check the connection and retry."
-                }
-                result.error("setup_incomplete", message, null)
+                result.error("setup_incomplete", MobileEnrollmentTransportFailure.setupText(failure.reason), null)
             } catch (_: Exception) {
                 result.error("setup_incomplete", "Manager setup is incomplete. Unlock this phone and continue setup to retry.", null)
             } finally {

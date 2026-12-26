@@ -13,6 +13,7 @@ import 'integrations.dart' show continueToPortal, portalConsent;
 import 'models.dart';
 import 'note.dart';
 import 'reveal.dart';
+import 'start_over.dart';
 import 'theme.dart';
 
 typedef _Loaded = ({
@@ -61,6 +62,9 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   /// The newest read failed because this phone hasn't been allowed to use
   /// Agora.Build's Portal: the page offers to continue there.
   bool _needsConsent = false;
+
+  /// It failed because no device can open the credentials any more.
+  bool _lost = false;
   bool _busy = false;
 
   /// The reads begun, so an older one's answer never replaces a newer one's.
@@ -151,6 +155,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       final failure = error is GatewayFailure ? error : null;
       setState(() {
         _needsConsent = failure?.code == GatewayFailure.needsConsent;
+        _lost = failure?.code == GatewayFailure.credentialsLost;
         _problem = _needsConsent
             ? portalConsent
             : failure?.message ?? 'Connections didn’t load.';
@@ -275,7 +280,14 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   style: mutedText,
                 )
               else ...[
-                if (_problem case final problem?) ...[
+                if (_problem != null && _lost)
+                  StartOver(
+                    controller: controller,
+                    reviewed: widget.reviewed,
+                    title: _title,
+                    onDone: _load,
+                  )
+                else if (_problem case final problem?) ...[
                   Text(problem, style: mutedText),
                   if (_needsConsent) ...[
                     const SizedBox(height: 16),

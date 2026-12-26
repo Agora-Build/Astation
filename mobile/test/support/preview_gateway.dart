@@ -253,6 +253,7 @@ class PreviewGateway implements AstationGateway {
     }
     final failure = connectionReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    _readable();
     return (connections: [...connections], revision: '$connectionRevision');
   }
 
@@ -313,6 +314,7 @@ class PreviewGateway implements AstationGateway {
   ) async {
     final failure = scopedReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    if (kind == ScopedKind.credential) _readable();
     return (
       items: [
         for (final item in scoped)
@@ -320,6 +322,33 @@ class PreviewGateway implements AstationGateway {
       ],
       unfinished: unfinished && kind == ScopedKind.credential,
     );
+  }
+
+  /// No device can open the saved credentials any more.
+  bool credentialsLost = false;
+
+  /// What starting over fails with, as a declined check does.
+  String? startOverFailure;
+
+  void _readable() {
+    if (credentialsLost) {
+      throw const GatewayFailure(GatewayFailure.credentialsLost, 'Lost.');
+    }
+  }
+
+  @override
+  Future<void> startCredentialsOver(String context, String account) async {
+    final failure = startOverFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    credentialsLost = false;
+    scoped = [
+      for (final item in scoped)
+        if (item.kind != ScopedKind.credential) item,
+    ];
+    connections = [
+      for (final connection in connections) connection.see(const {}),
+    ];
+    connectionRevision++;
   }
 
   /// A change to the hosts or projects hasn't fully reached the credentials.

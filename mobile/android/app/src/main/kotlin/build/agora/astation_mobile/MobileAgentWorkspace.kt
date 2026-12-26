@@ -58,6 +58,7 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
 
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
+    private val needs: MobileAgentNeeds,
     private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel {
     /** What the rest of the app hears of this host. */
     interface Listener {
@@ -141,25 +142,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 }
                 tasks.opened(device)
                 val lists = "manage" in log.member(device)?.roles.orEmpty() && "host.activity" in info.features
-                val items = MobileHostItems({ request ->
-                    val time = now().toULong()
-                    when (request) {
-                        is MobileHostItems.Request.Activity -> client.sendActivityList(request.project, request.after.toULong(), time)
-                        is MobileHostItems.Request.Resume -> client.sendWorkResume(request.task, request.request, time)
-                        is MobileHostItems.Request.Done -> client.sendWorkDone(request.task, request.request, time)
-                        is MobileHostItems.Request.Cancel -> client.sendWorkCancel(request.item, time)
-                        is MobileHostItems.Request.Query -> client.sendWorkQuery(request.task, time)
-                        // The core has no typed `work_enqueue`: it goes as a host-work message.
-                        is MobileHostItems.Request.Enqueue -> UUID.randomUUID().toString().let { id ->
-                            Outgoing(id, client.sendJson(info.hostWorkRequest("work_enqueue", id,
-                                fields = JSONObject().put("task", request.task)), time))
-                        }
-                        is MobileHostItems.Request.Read -> client.sendMessageQuery(request.message, time)
-                        is MobileHostItems.Request.Publish -> UUID.randomUUID().toString().let { id ->
-                            Outgoing(id, client.sendJson(info.messagePublish(id, request.message), time))
-                        }
-                    }
-                }, relay::frame, tasks, lists, ::changed, listener::needsChanged)
+                val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
+                    relay::frame, tasks, lists, ::changed, listener::needsChanged, agentNeeds = needs)
                 this.items = items
                 changed()
                 coroutineScope {
@@ -183,6 +167,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     }
                 }
             } finally {
+                if (ready) needs.keep(sessions.keys)
                 ready = false
                 // A waiting exchange may resume in place and take itself out of the map.
                 val waiting = hostExchanges.values.toList()
@@ -240,8 +225,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.projectId)
     }
 
-    /** What the running agents need from a person. */
-    fun needs(): List<MobileAgentNeeds.Need> = if (online) items?.needs.orEmpty().filter { it.session in sessions } else emptyList()
+    fun runs(session: String) = session in sessions
 
     /** A message to the session that said what it needs. */
     suspend fun reply(need: String, session: String, text: String) {

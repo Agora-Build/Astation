@@ -35,8 +35,9 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
     sealed class Path {
         /** The paired host's home link (`unlockRequest`). */
         data class Link(val id: String) : Path()
-        /** The r9 `host.unlock` ops on this phone's channel to the host. */
-        data class Channel(val host: String) : Path()
+        /** The r9 `host.unlock` ops on this phone's channel to the host: its own one, or the one that carries unlocks
+         * only ([MobileUnlockOnlyChannel]). */
+        data class Channel(val host: String, val unlockOnly: Boolean = false) : Path()
     }
 
     sealed class Decision {
@@ -114,6 +115,8 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
         val paths = mutableSetOf(path)
         /** The automatic unlock's conditions were checked, for the request as this phone's own channel gave it. */
         var automatic = false
+        /** A person was asked: nothing answers it by itself any more. */
+        var person = false
         var phase: Phase = Phase.Checking
         /** The prompt's copy; its storage key is already wiped, the grant holds it. */
         var held: MobileCustodian.Held? = null
@@ -134,7 +137,11 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
     fun host(unlockId: String) = unlocks[unlockId]?.host
     /** An automatic unlock that only the home link brought: it takes this phone's own channel to answer it by itself. */
     fun wantsChannel(unlockId: String) =
-        unlocks[unlockId]?.let { it.isOpen && it.ask.by == UnlockAskedBy.Auto && !it.overChannel } == true
+        unlocks[unlockId]?.let { it.isOpen && it.ask.by == UnlockAskedBy.Auto && !it.overChannel && !it.person } == true
+    /** Nobody has read the unlock yet, or it is answered by itself: what [MobileUnlockOnlyChannel] is for. */
+    fun byItself(unlockId: String) = unlocks[unlockId]?.person != true
+    /** An answer would go out now. */
+    fun answerable(unlockId: String) = unlocks[unlockId]?.paths?.isNotEmpty() == true
     /** An unlock of [host] waits for this custodian's answer. */
     fun isOpen(host: String) = unlocks.values.any { it.host == host && it.isOpen }
 
@@ -178,12 +185,16 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
     /** A path closed. An unlock no path can answer stops prompting and is forgotten, so the host's resend on a
      * new path starts it again. */
     fun pathLost(path: Path) {
-        for (unlock in unlocks.values.toList()) {
-            if (unlock.paths.remove(path) && unlock.paths.isEmpty() && unlock.isOpen) {
-                close(unlock)
-                unlocks.remove(unlock.id)
-            }
-        }
+        for (unlock in unlocks.values.toList()) if (unlock.paths.remove(path)) forgetUnanswerable(unlock)
+    }
+
+    /** The app leaves the front. */
+    fun stopped() { unlocks.values.toList().forEach(::forgetUnanswerable) }
+
+    private fun forgetUnanswerable(unlock: Unlock) {
+        if (unlock.paths.isNotEmpty() || !unlock.isOpen) return
+        close(unlock)
+        unlocks.remove(unlock.id)
     }
 
     /** The `unlock_result` on [host]'s channel: only that host's own unlock. */
@@ -264,6 +275,10 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
         val request = checked.request()
         unlock.grant = grant
         unlock.held = held
+        if (unlock.automatic || unlock.ask.by != UnlockAskedBy.Auto) {
+            unlock.person = true
+            unlock.paths.removeAll { it is Path.Channel && it.unlockOnly }
+        }
         val cancel = env.present(Prompt(unlock.id, request.deviceId, request.bootId, request.time, checked.held().rotation.createdAt,
             custodian.lastRelease(request.deviceId), (checked.verdict() as? UnlockVerdict.StaleKeyPrompt)?.staleKey,
             checked.confirmations(), unlock.ask, change)) { decide(unlock, it) }
