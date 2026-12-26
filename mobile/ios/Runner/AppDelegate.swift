@@ -102,9 +102,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   /// False when an earlier list's state would not go: no list is then read or set up.
   private var listEraBegun = false
-  private var enrollmentAvailable: Bool {
-    listEraBegun && developmentBuild && environment == "development" && accountLogin?.subject != nil
-  }
+  private var enrollmentAvailable: Bool { listEraBegun && accountLogin?.subject != nil }
 
   init(messenger: FlutterBinaryMessenger) {
     #if DEBUG || ASTATION_DEV_PHONE_MANAGER
@@ -800,6 +798,35 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let failure = RemotePhoneCustody.requestFailure(error, replying: method == "replyToAgentRequest")
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }
+    }
+  }
+
+  /// A page of a project's Activity, or a decision on one of its items, on a host whose agents this phone isn't showing:
+  /// over a channel the owner confirms, as an agent's request opens one.
+  private func otherHostActivity(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    func failed(_ error: Error) {
+      let failure = RemotePhoneCustody.activityFailure(error)
+      reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+    }
+    guard let custody, let applicant = custodyApplicant(), (try? applicant.trustedDevices()) != nil,
+          let host = args["host"] as? String, (try? applicant.localMembership())?.host(hostId: host) != nil else {
+      failed(RemoteHostReadError.unavailable); return
+    }
+    Task {
+      do {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this project's activity")) {
+          if method == "projectActivity" {
+            guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+              throw RemoteHostReadError.unavailable
+            }
+            return try await custody.projectActivity(host: host, project: project, after: after).presentation
+          }
+          guard let id = args["id"] as? String, let request = args["request"] as? String else { throw RemoteHostReadError.unavailable }
+          try await custody.sendWorkRequest(request, id: id, host: host)
+          return nil
+        }
+        reply(answer)
+      } catch { failed(error) }
     }
   }
 
@@ -1681,9 +1708,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let failure = RemoteHostItems.failure(error)
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }
-      // The phone has a channel to one host at a time: the one whose agents it shows.
       guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id else {
-        failed(.unavailable); return
+        otherHostActivity(call.method, args, reply: reply); return
       }
       if call.method == "projectActivity" {
         guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {

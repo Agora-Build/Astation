@@ -2967,7 +2967,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     private func service(_ coordinator: AstationRecoveryCoordinator, sessions: [String]? = nil,
                          projects: [String]? = nil, operations: [String] = ["prompt", "view"],
-                         stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test") async throws -> RemoteServiceApproval {
+                         stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test",
+                         station: String = "https://configured.example") async throws -> RemoteServiceApproval {
         let log = try await coordinator.serviceMembership()
         let time = AstationRecoveryCoordinator.clock()
         var scope: [String: Any] = ["hosts": ["host-a"], "ops": operations]
@@ -2978,7 +2979,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 ?? ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)],
             "scope": scope, "expires_at": time.wallMs + 600_000]]
         return try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: "i-01234567890123456789012345",
-            issuer: "https://auth.example", ownerAccount: "ab01234567890123456789012345", stationOrigin: "https://configured.example",
+            issuer: "https://auth.example", ownerAccount: "ab01234567890123456789012345", stationOrigin: station,
             bodyJSON: log.draftEntry(signer: "manager-a", signedAt: time.wallMs, actionJson: recoveryTestJSON(action)),
             log: log, managerID: "manager-a", now: time)
     }
@@ -3046,7 +3047,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let unasked = h.ownerRequests.count
         approve.performClick(nil)
         for _ in 0..<200 where !load.isEnabled { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(shows("Agent launch and messaging are not enabled on this Station yet."))
+        XCTAssertEqual(try coordinator.pendingServiceApproval(), hosted, "the hosts didn't pass, so nothing is signed")
         XCTAssertEqual(h.ownerRequests.count, unasked)
         XCTAssertTrue(load.isEnabled)
         try coordinator.cancelUnsignedService(hosted)
@@ -3187,15 +3188,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         enum Scenario: CaseIterable {
             case healthy, noHostCheck, otherStation, unlistedHost, silentHost, silentStation, olderDuringPrompt, declined, olderAtKey, scopeAtKey
         }
-        let origin = "https://configured.example"
         for (index, scenario) in Scenario.allCases.enumerated() {
             let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
-            let coordinator = try h.coordinator(enrollmentTestStation: scenario == .otherStation ? nil : origin)
+            let coordinator = try h.coordinator()
             _ = try await coordinator.setup()
             // host-b is outside the integration's scope and reads the account's list all the same.
             _ = try await pairedHosts(["host-a", "host-b"], keyed: [], h, coordinator)
             let operations = [["launch", "view"], ["message", "view"], ["message", "notify", "prompt", "view"]][index % 3]
-            let approval = try await service(coordinator, operations: operations)
+            let approval = try await service(coordinator, operations: operations,
+                station: scenario == .otherStation ? "https://other.example" : coordinator.relayURL)
             try await coordinator.prepareService(approval)
             await server.setScopes(operations.map { "agent." + $0 })
             if scenario == .silentStation { await h.relay.setVerifierConnection(nil) }
@@ -3275,7 +3276,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testServiceConfirmationExpiresWhileTheHostsAreCheckedAtTheKey() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        let coordinator = try h.coordinator(enrollmentTestStation: "https://configured.example")
+        let coordinator = try h.coordinator()
         _ = try await coordinator.setup()
         let approval = try await service(coordinator, operations: ["launch", "view"])
         try await coordinator.prepareService(approval)
@@ -3296,7 +3297,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testAlreadySignedServiceOperationsRecoverWithoutAnotherCheckOrOwnerConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(enrollmentTestStation: "https://configured.example")
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
         _ = try await coordinator!.setup()
         let approval = try await service(coordinator!, operations: ["launch", "view"])
         await transport.setScopes(["agent.launch", "agent.view"])

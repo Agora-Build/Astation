@@ -330,9 +330,13 @@ final class ActivityListTests: XCTestCase {
         var refuses = false
         /// A read waits until it is cancelled.
         var hangs = false
+        /// Hosts it was asked to connect to.
+        var asked: [String] = []
+        var connect: (String) throws -> Void = { _ in }
 
         func model(_ hosts: [String] = ["truck", "genie"], project: String? = "p1") -> ActivityModel {
-            ActivityModel(project: project, hosts: hosts, reading: ActivityReading(
+            var owners: [OwnerConfirmation] = []
+            return ActivityModel(project: project, hosts: hosts, reading: ActivityReading(
                 list: { host, after in
                     self.reads.append("\(host) \(after)")
                     if self.hangs { try await Task.sleep(nanoseconds: 60_000_000_000) }
@@ -341,7 +345,12 @@ final class ActivityListTests: XCTestCase {
                 send: { request, entry in
                     self.sent.append((request, entry.row))
                     if self.refuses { throw Refused() }
-                }))
+                }), connect: { host, owner in
+                    if host == hosts.first { owners = [owner] }
+                    XCTAssertTrue(owners.last === owner, "one confirmation for all the hosts")
+                    self.asked.append(host)
+                    try self.connect(host)
+                })
         }
     }
 
@@ -550,6 +559,49 @@ final class ActivityListTests: XCTestCase {
         await empty.load()
         XCTAssertTrue(empty.read, "A project with no hosts has nothing to read")
         XCTAssertFalse(empty.unread)
+    }
+
+    @MainActor
+    func testOpeningConnectsToTheProjectsHostsOnceAndReadsWhatTheyHave() async {
+        let hosts = Hosts()
+        for host in ["truck", "genie"] { hosts.answers["\(host) 0"] = .failure(Refused()) }
+        let model = hosts.model()
+        hosts.connect = { host in
+            XCTAssertFalse(model.unread, "still connecting")
+            hosts.answers["\(host) 0"] = .success(ActivityAnswer(entries: [self.entry(host, seq: 1)], next: 1, more: false))
+        }
+        await model.open()
+        XCTAssertEqual(hosts.asked, ["truck", "genie"])
+        XCTAssertEqual(Set(model.list.entries.map(\.id)), ["truck", "genie"])
+        await model.load()
+        XCTAssertEqual(hosts.asked.count, 2, "a host that connects later is only read")
+    }
+
+    @MainActor
+    func testAHostThatCantBeReachedDoesntKeepTheNextFromBeingAsked() async {
+        let hosts = Hosts()
+        hosts.connect = { if $0 == "truck" { throw Refused() } }
+        await hosts.model().open()
+        XCTAssertEqual(hosts.asked, ["truck", "genie"])
+    }
+
+    @MainActor
+    func testDecliningAsksForNoFurtherHostUntilTryAgain() async {
+        let hosts = Hosts()
+        for host in ["truck", "genie"] { hosts.answers["\(host) 0"] = .failure(Refused()) }
+        hosts.connect = { _ in throw CancellationError() }
+        let model = hosts.model()
+        await model.open()
+        XCTAssertEqual(hosts.asked, ["truck"])
+        XCTAssertTrue(model.unread)
+
+        hosts.connect = { host in
+            hosts.answers["\(host) 0"] = .success(ActivityAnswer(entries: [self.entry(host, seq: 1)], next: 1, more: false))
+        }
+        await model.open() // Try Again
+        XCTAssertEqual(hosts.asked, ["truck", "truck", "genie"])
+        XCTAssertFalse(model.unread)
+        XCTAssertEqual(model.list.entries.count, 2)
     }
 
     @MainActor

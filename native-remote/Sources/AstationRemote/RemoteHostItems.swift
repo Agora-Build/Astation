@@ -73,6 +73,10 @@ public final class RemoteHostItems {
         send(.activityList(project: project, after: after), .page(project: project, completion))
     }
 
+    public func list(project: String?, after: UInt64) async throws -> ActivityPage {
+        try await answer { list(project: project, after: after, completion: $0) }
+    }
+
     /// Reads on in the list of every project, from where this channel last read it.
     public func readAll() {
         // A read on its way goes on to the end.
@@ -143,6 +147,20 @@ public final class RemoteHostItems {
     /// `work_cancel {task_id}`, with a task's ID or a message's.
     public func cancel(id: String, completion: @escaping Answer<ItemInfo>) {
         send(.workCancel(item: id), .item(id: id, completion))
+    }
+
+    /// The owner's Cancel, Resume (Try Again) or Mark Done on an item, by the request's name in the Flutter bridge.
+    public func decide(_ request: String, id: String, completion: @escaping Answer<ItemInfo>) {
+        switch request {
+        case "cancel": cancel(id: id, completion: completion)
+        case "resume": resume(taskID: id, requestID: makeID(), completion: completion)
+        case "done": done(taskID: id, requestID: makeID(), completion: completion)
+        default: completion(.failure(.unavailable))
+        }
+    }
+
+    public func decide(_ request: String, id: String) async throws -> ItemInfo {
+        try await answer { decide(request, id: id, completion: $0) }
     }
 
     /// `work_query {task_id}`: a task's status.

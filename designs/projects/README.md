@@ -299,7 +299,6 @@ Security**, with four tabs, and actions move onto the thing they act on.
 | Review Manager Requests… | A line at the top of Devices, only when a device asks. Phones and other Macs are notified, as today |
 | Remove… (list) and Remove a Device… | One **Remove Device…** in the ⋯ menu. The device doesn't have to be online |
 | Finish Removing… | Astation finishes it by itself. If it can't, that device's row says so |
-| Merge…, Leave Shared Group… | In a Mac's ⋯ menu, only when they apply |
 | — | **Rename This Mac…**, new on the Mac (below) |
 | Refresh | Gone. The list updates by itself |
 | Leave Rows Behind… | Gone. Encryption offers Delete Unreadable Items…, only when a key change waits for items nobody can open or name |
@@ -497,6 +496,7 @@ Sender Atem                   Station                      Target Atem          
 - The sender reads the newest status with `atem message status <id>`. Nobody needs a host terminal.
 - **Astation's Activity list asks the hosts.** Each host lists its own items, sent and received, with
   the newest status, reason and times, and no content. It pushes changes while a manager is connected.
+  A project's Activity connects to the project's online hosts when it opens, with one confirmation.
   Either host of a pair has the whole picture of an item, so one of them online is enough. Station
   keeps no copy.
 - Queueing rules:

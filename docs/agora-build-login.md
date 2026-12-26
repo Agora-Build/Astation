@@ -197,8 +197,7 @@ It checks that they identify the same account before publishing the sign-in.
 The grant is an internal authorization detail with no separate recovery
 sign-in block. Security explains when online recovery is not configured.
 Portal access tokens never authenticate relay recovery. The native client must be registered for the relay resource
-and scope too. Fresh offline merge still requires verified `auth_time` in an
-API token; an ID token's timestamp is not substituted.
+and scope too.
 
 The user confirmed keeping Agora.Build login for the current work. Self-hosted
 and shared relays can use the same separation: their operator configures a

@@ -369,19 +369,13 @@ final class PhoneAgentWorkspace {
   /// The owner's Cancel, Resume (Try Again) or Mark Done on an item, by the request's name.
   func sendWorkRequest(_ request: String, id: String, completion: @escaping RemoteHostItems.Answer<ItemInfo>) {
     guard isCurrent, let items else { completion(.failure(.unavailable)); return }
-    let answered: RemoteHostItems.Answer<ItemInfo> = { [weak self] answer in
+    items.decide(request, id: id) { [weak self] answer in
       if case .success(let item) = answer, let self {
         tasks.take(item)
         changed()
         if !readsTasks { queryTask(id) }
       }
       completion(answer)
-    }
-    switch request {
-    case "cancel": items.cancel(id: id, completion: answered)
-    case "resume": items.resume(taskID: id, requestID: UUID().uuidString.lowercased(), completion: answered)
-    case "done": items.done(taskID: id, requestID: UUID().uuidString.lowercased(), completion: answered)
-    default: completion(.failure(.unavailable))
     }
   }
 

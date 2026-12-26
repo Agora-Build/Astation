@@ -1526,8 +1526,7 @@ public final class RemotePhoneEnrollment {
             }) else { throw StationIntegrationError.hostUpgradeRequired }
         }
         try await publishDecision(.service(grant), genesis: genesis, head: review.predecessor, current: current,
-            deviceCheck: { [self] need, pinned in
-                guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
+            deviceCheck: { need, pinned in
                 let authorize = try await check(need, pinned)
                 try requireFeatures(pinned)
                 return { try requireFeatures($0); try authorize($0) }

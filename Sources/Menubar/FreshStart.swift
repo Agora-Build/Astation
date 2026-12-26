@@ -16,6 +16,7 @@ struct FreshStart {
         (AtemIdentityKeychainStorage.service, true), // this Mac's member keys, Recovery Kit secret, host pins
         (AtemCredentialService.keystoreService, true), // the credential keys
         ("build.agora.astation.atem-credentials-v1", true), // the credential keys an earlier build kept
+        ("build.agora.astation.local-credentials-v1", true), // the values an earlier build saved only on this Mac
         (AtemHostCeremonyStore.service, true) // the hosts' certificates
     ]
 
