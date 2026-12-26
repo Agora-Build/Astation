@@ -213,7 +213,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "bridgeVersion" to 1, "context" to contextId, "revision" to revision, "appVersion" to appVersion,
             "canChangeEnvironment" to developmentBuild,
             "station" to (account?.config?.station ?: savedStation(environment)),
-            "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
+            "environment" to environment, "account" to account?.let { active ->
+                active.subject?.let { mapOf("id" to it, "name" to active.profile?.name, "picture" to active.profile?.picture) }
+            },
             "access" to (agentWorkspace?.access ?: managerAccess),
             "deviceName" to MobilePhoneName.current(this), "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
             "deviceListHead" to deviceListHead,
