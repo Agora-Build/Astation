@@ -233,6 +233,7 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
     case withheld(UInt64)
     case stale(String)
     case invalidStation(String)
+    /// No manager can open or sign the credentials again: only starting over replaces them.
     case takeoverRequired(signer: String?)
     /// Another current manager made the keys and hasn't handed them to this device yet.
     case waitingForKeys(signer: String?)
@@ -256,7 +257,7 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
         case .withheld(let floor): return "The Station holds no credentials, but this device already saw directory \(floor). The Station may be withholding them; nothing was changed."
         case .stale(let detail): return "The Station's credentials are older than this device's record (\(detail)). Nothing was changed."
         case .invalidStation(let detail): return "The Station's credentials didn't verify (\(detail)). Nothing was trusted or changed."
-        case .takeoverRequired: return "Another manager, or an earlier setup of this device, wrote this account's credentials. This device doesn't hold their keys."
+        case .takeoverRequired: return "The devices that could open this account’s saved credentials are gone. Start over, then enter them again."
         case .waitingForKeys: return "This device is waiting for the credential keys from another manager of this account. Nothing was changed."
         case .localProject: return "A local project (no Git remote) has no credential scope. Use Global, or a project with a remote."
         case .invalidProject: return "Enter a Git remote or a project key such as github.com/owner/repo."

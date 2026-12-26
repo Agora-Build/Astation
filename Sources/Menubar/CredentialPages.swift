@@ -9,6 +9,8 @@ final class CredentialPages: ObservableObject {
     @Published private(set) var saved: AccountConnection?
     /// Why what was saved can't be read now; nil while it can.
     @Published private(set) var unread: String?
+    /// No device can open the saved credentials any more: Connections offers to start over.
+    @Published private(set) var lost = false
     private let custodian: @MainActor () throws -> RemoteCredentialCustodian
     private let rows: @MainActor () throws -> any RemoteScopedStore
     private let projects: @MainActor () -> [AgoraProject]?
@@ -36,7 +38,8 @@ final class CredentialPages: ObservableObject {
     /// The named values, the memory and the vaults, each in the store of its kind.
     var items: ScopedItemStore {
         ScopedItemStore(read: { try await self.store($0).read($0) }, save: { try await self.store($0.item.kind).save($0, $1) },
-            unfinished: { try await self.store(.credential).unfinished() }, finish: { try await self.store(.credential).finish() })
+            unfinished: { try await self.store(.credential).unfinished() }, finish: { try await self.store(.credential).finish() },
+            startOver: { try await self.startOver() })
     }
 
     private func store(_ kind: ScopedItem.Kind) throws -> ScopedItemStore {
@@ -49,7 +52,16 @@ final class CredentialPages: ObservableObject {
     }
 
     private func agora() throws -> ConnectionSaving {
-        .agora(try custodian(), projects: projects, key: key, read: { self.saved = $0; self.unread = nil })
+        .agora(try custodian(), projects: projects, key: key, read: { self.saved = $0; self.unread = nil; self.lost = false })
+    }
+
+    /// Starts the account's credentials over. It may have gone through though it failed here, a lost answer say: what
+    /// was saved is read again either way.
+    func startOver() async throws {
+        let done: Result<Void, Error>
+        do { done = .success(try await store(.credential).startOver()) } catch { done = .failure(error) }
+        await refresh()
+        try done.get()
     }
 
     /// A page appeared. What was saved for another account, or can't be read now, isn't shown.
@@ -59,6 +71,7 @@ final class CredentialPages: ObservableObject {
             guard !Task.isCancelled else { return }
             saved = nil
             unread = error.localizedDescription
+            lost = ScopedList.startsOver(error)
             Log.info("[Connections] What was saved couldn't be read: \(error.localizedDescription)")
         }
     }
@@ -108,7 +121,8 @@ struct ConnectionsPane: View {
 
     var body: some View {
         AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
-            saving: pages.connections, requests: hubManager.agentRequests, showCredentials: showCredentials)
+            saving: pages.connections, startOver: pages.lost ? { try await pages.startOver() } : nil,
+            requests: hubManager.agentRequests, showCredentials: showCredentials)
             .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
             .task { await hubManager.agentRequests.read() }
     }

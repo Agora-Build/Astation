@@ -2490,6 +2490,13 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    /// Deletes credentials that no device can open any more, and gives the hosts new keys, under one device check.
+    public func startCredentialsOver(current: @escaping () -> Bool) async throws {
+        try await RemotePhoneCredentialFollow.$running.withValue(RemotePhoneCredentialFollow(current: current)) {
+            try await withCredentials(current: current) { try await $0.startOver() }
+        }
+    }
+
     /// Waits for another use of this phone's list to end, a key rotation after a removal say.
     private func waitForListTurn(current: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(30)

@@ -310,6 +310,10 @@ final class RemotePhoneCredentialsTests: XCTestCase {
             ["stale", "This changed on another device. Check it and try again."])
         XCTAssertEqual(failure(RemoteCredentialError.waitingForKeys(signer: "manager-a")), ["account_error",
             "This device is waiting for the credential keys from another manager of this account. Nothing was changed."])
+        let lost = RemoteCredentialError.takeoverRequired(signer: "manager-a")
+        let start = "The devices that could open this account’s saved credentials are gone. Start over, then enter them again."
+        XCTAssertEqual(failure(lost), ["credentials_lost", start])
+        XCTAssertEqual(RemotePhoneConnectionPage.failure(lost).code, "credentials_lost")
         XCTAssertEqual(failure(RemoteCredentialError.invalidName),
             ["account_error", RemoteCredentialError.invalidName.localizedDescription])
         XCTAssertEqual(failure(RemoteCredentialStationError.unavailable),

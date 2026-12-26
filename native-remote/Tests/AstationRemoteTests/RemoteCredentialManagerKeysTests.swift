@@ -372,7 +372,7 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
             _ = try await first.custodian.overview()
             try leave()
             do { _ = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log); XCTFail("followed") }
-            catch RemoteCredentialError.stale {}
+            catch RemoteCredentialError.takeoverRequired {}
             XCTAssertThrowsError(try station.hostValue("TOKEN"))
             // Its credentials can't be saved this way, and the next manager can still be removed.
             let sent = commits(station)
@@ -495,6 +495,149 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
             XCTAssertTrue(try kids(station).isDisjoint(with: before))
             XCTAssertEqual(try station.hostValue("TOKEN"), "one")
         }
+    }
+
+    // MARK: - Starting over
+
+    private func assertLost(_ manager: Manager, _ message: String = "", line: UInt = #line) async throws {
+        do {
+            _ = try await RemoteCredentialStore(manager.custodian).items(.credential) { _ in "" }
+            XCTFail("read \(message)", line: line)
+        } catch RemoteCredentialError.takeoverRequired {}
+    }
+
+    /// Nothing is left and nothing is owed, and the next saves reach the host.
+    private func assertSavesAgain(_ manager: Manager, _ station: CredMemoryStation, _ message: String = "", line: UInt = #line) async throws {
+        let empty = try await manager.custodian.overview(), owed = try await manager.custodian.unfinished()
+        XCTAssertEqual(empty.status, .ready, message, line: line)
+        XCTAssertEqual(empty.scopes, [], message, line: line)
+        XCTAssertEqual(empty.hosts.map(\.indexGranted), [true], message, line: line)
+        XCTAssertFalse(owed, message, line: line)
+        try await manager.custodian.save("TOKEN", "again")
+        try await manager.custodian.save("DEPLOY_TOKEN", "again", in: .host("dev-1"))
+        XCTAssertEqual(try station.hostValue("TOKEN"), "again", message, line: line)
+        XCTAssertEqual(try station.hostValue("DEPLOY_TOKEN", in: .host("dev-1")), "again", message, line: line)
+        let full = try await manager.custodian.overview()
+        XCTAssertEqual(full.scopes.map(\.scope), [.global, .host("dev-1")], message, line: line)
+        XCTAssertEqual(full.grantsDue, 0, message, line: line)
+    }
+
+    /// The directory, one manifest or one row is the manager's that left: no device can open or sign the credentials
+    /// again, also one that read them before.
+    func testWhatAManagerThatLeftSignedIsStartedOver() async throws {
+        let wrote: [(String, (Manager, Manager) async throws -> Void)] = [
+            ("the directory", { first, second in
+                try await second.custodian.save("TOKEN", "two")
+                _ = try await first.custodian.overview()
+            }),
+            ("a manifest", { first, second in
+                try await second.custodian.save("REPO_TOKEN", "two", in: CredVectors.repo)
+                try await first.custodian.save("OTHER", "one")
+            }),
+            ("a row", { first, second in
+                try await second.custodian.save("REPO_TOKEN", "two", in: CredVectors.repo)
+                try await first.custodian.save("OTHER", "one", in: CredVectors.repo)
+            }),
+        ]
+        for (what, write) in wrote {
+            for (how, leave) in leaving {
+                try setUpWithError()
+                let (station, first, second) = try await pair()
+                try await write(first, second)
+                let read = try XCTUnwrap(station.directoryStatement).counter, before = try kids(station)
+                try leave()
+                try await assertLost(first, "\(what), \(how)")
+
+                let asked = first.signer.summaries.count, changed = first.handed.changed
+                try await first.custodian.startOver()
+                XCTAssertEqual(first.signer.summaries.dropFirst(asked).map(\.text), [
+                    "Delete the saved credentials and start over with new keys.",
+                    "Grant access to Atem credentials. Grants dev-1: the credential index."])
+                let directory = try XCTUnwrap(station.directoryStatement)
+                XCTAssertEqual(directory.counter, read + 1 << 32)
+                XCTAssertEqual(directory.entries, [])
+                XCTAssertFalse(before.contains(directory.indexKid))
+                XCTAssertEqual(first.handed.changed, changed + 1, "another manager gets the new keys")
+                try await assertSavesAgain(first, station, "\(what), \(how)")
+            }
+        }
+    }
+
+    /// This device's keystore is gone and no other manager is there: also when an answer is lost, before the commit
+    /// lands or after.
+    func testADirectoryWhoseKeysNobodyHasIsStartedOver() async throws {
+        for fault in [nil, CredMemoryStation.Fault.applyThenLose, .loseBeforeApply] {
+            (log, genesis, now) = try CredVectors.list()
+            let station = try await certified()
+            try await manager("mgr-1", station).custodian.save("TOKEN", "one")
+            let fresh = manager("mgr-1", station), sent = commits(station)
+            try await assertLost(fresh)
+            guard let fault else {
+                try await fresh.custodian.startOver()
+                XCTAssertEqual(commits(station), sent + 1)
+                XCTAssertEqual(station.directoryStatement?.counter, 1 + 1 << 32)
+                try await assertSavesAgain(fresh, station)
+                continue
+            }
+            station.locked { station.faults = [fault] }
+            do { try await fresh.custodian.startOver(); XCTFail("the answer was lost") }
+            catch { XCTAssertEqual(error as? RemoteCredentialStationError, .unavailable) }
+            let owed = try await fresh.custodian.unfinished()
+            XCTAssertTrue(owed, "the hosts' keys")
+            XCTAssertEqual(fresh.signer.signed, 1)
+            try await fresh.custodian.finish()
+            XCTAssertEqual(fresh.signer.signed, 2, "the directory once, then the host's key")
+            let bodies = station.locked { station.commitBodies.dropFirst(sent) }
+            XCTAssertEqual(bodies.count, fault == .loseBeforeApply ? 2 : 1)
+            XCTAssertEqual(Set(bodies).count, 1, "the same bytes")
+            XCTAssertEqual(station.directoryStatement?.counter, 1 + 1 << 32)
+            try await assertSavesAgain(fresh, station, "\(fault)")
+        }
+    }
+
+    func testCredentialsThatCanStillBeOpenedAreNotStartedOver() async throws {
+        func assertStale(_ manager: Manager, line: UInt = #line) async throws {
+            do { try await manager.custodian.startOver(); XCTFail("started over", line: line) }
+            catch RemoteCredentialStoreError.stale {}
+        }
+        let station = try await certified()
+        let first = manager("mgr-1", station)
+        try await assertStale(first)
+        try await first.custodian.save("TOKEN", "one")
+        try await assertStale(first)
+        // mgr-1 can still hand the keys over.
+        do { try await manager("mgr-2", station).custodian.startOver(); XCTFail("started over") }
+        catch RemoteCredentialError.waitingForKeys(let signer) { XCTAssertEqual(signer, "mgr-1") }
+        XCTAssertEqual(commits(station), 1)
+        XCTAssertEqual(first.signer.summaries.count, 1)
+    }
+
+    /// The owner declines, or another manager started over first: nothing of this device's lands.
+    func testStartingOverThatIsDeclinedOrComesSecondChangesNothing() async throws {
+        try CredVectors.addManager("mgr-3", secret: Self.thirdManagerSecret, to: log, now: now)
+        let (station, first, second) = try await pair()
+        try await second.custodian.save("TOKEN", "two")
+        try CredVectors.removeMember("mgr-2", from: log, now: now)
+        let lost = station.locked { station.directory }, sent = commits(station)
+        first.signer.cancel = true
+        do { try await RemoteCredentialStore(first.custodian).startOver(); XCTFail("the owner declined") } catch is CancellationError {}
+        first.signer.cancel = false
+        XCTAssertEqual(commits(station), sent)
+
+        let third = manager("mgr-3", station)
+        try await third.custodian.startOver()
+        let theirs = station.locked { station.directory }
+        station.locked {
+            station.directory = lost
+            station.beforeCommit = { station.directory = theirs }
+        }
+        do { try await first.custodian.startOver(); XCTFail("wrote over it") } catch RemoteCredentialStoreError.stale {}
+        XCTAssertEqual(station.locked { station.directory }, theirs)
+        XCTAssertNil(try first.storage.keystore().pending)
+        first.handed.sets = [try await keys(third)]
+        station.locked { station.beforeCommit = nil }
+        try await first.custodian.finish()
+        try await assertSavesAgain(first, station)
     }
 
     // MARK: - Taking a handed set

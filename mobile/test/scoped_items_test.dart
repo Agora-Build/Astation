@@ -1383,6 +1383,15 @@ void main() {
     // Facts and vaults stay.
     expect(gateway.scoped, isNotEmpty);
     await gateway.dispose();
+
+    // A project's own tab only says so: it would delete every scope's.
+    final project = _gateway()..credentialsLost = true;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _openProject(tester, project, 'Credentials');
+    expect(find.text(StartOver.text), findsOneWidget);
+    expect(start, findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    await project.dispose();
   });
 
   testWidgets('Credentials lists the named values when the connections '

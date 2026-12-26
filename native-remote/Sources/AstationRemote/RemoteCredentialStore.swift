@@ -286,7 +286,7 @@ private extension CredContent {
 
 private extension RemoteCredentialCustodian {
     /// What this device can read. Credentials whose keys it doesn't hold can't be read here: it waits for another
-    /// manager to hand them over, or only a takeover replaces them.
+    /// manager to hand them over, or only starting over replaces them.
     func readable() async throws -> RemoteCredentialOverview {
         let overview = try await overview()
         if case .takeoverRequired(let signer) = overview.status {
@@ -335,6 +335,12 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
     @discardableResult
     public func finish() async throws -> [CredScope]? {
         do { return try await custodian.finish()?.deleted } catch RemoteCredentialError.cancelled { throw CancellationError() }
+    }
+
+    /// Deletes credentials that no device can open any more, and gives the hosts new keys. One the owner doesn't confirm
+    /// throws `CancellationError`.
+    public func startOver() async throws {
+        do { try await custodian.startOver() } catch RemoteCredentialError.cancelled { throw CancellationError() }
     }
 
     // MARK: - Credentials

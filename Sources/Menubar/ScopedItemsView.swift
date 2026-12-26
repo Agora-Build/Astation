@@ -54,6 +54,7 @@ struct ScopedItemsView: View {
     @State private var busy = false
     /// Why the list couldn't be read.
     @State private var unread: String?
+    @State private var startsOver = false
     @State private var failure: String?
 
     var body: some View {
@@ -75,6 +76,7 @@ struct ScopedItemsView: View {
                 if !connected.isEmpty { Text(ScopedList.named).font(.headline) }
                 if let unread {
                     Text(unread).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if startsOver { StartOverButton(busy: busy, start: startOver) }
                 } else if let items {
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(ScopedList.groups(kind, items, in: project, projects: projects, hosts: hosts, filter: filter),
@@ -249,6 +251,17 @@ struct ScopedItemsView: View {
         } catch is CancellationError {} catch {
             items = nil
             unread = error.localizedDescription
+            startsOver = ScopedList.startsOver(error, in: project)
+        }
+    }
+
+    /// It may have gone through though it failed here, a lost answer say: the list is read again either way.
+    private func startOver() {
+        working {
+            do { try await store.startOver() } catch {
+                await read()
+                throw error
+            }
         }
     }
 

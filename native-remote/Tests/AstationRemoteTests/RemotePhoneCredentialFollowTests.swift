@@ -258,6 +258,56 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         try await f.settle()
     }
 
+    /// The credentials of a manager that left can't be read or signed again. One device check starts them over, and
+    /// covers the hosts' new keys.
+    func testCredentialsOfAManagerThatLeftAreStartedOverUnderOneDeviceCheck() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        let host = try PhoneHostPairing(identity: f.phones.identity, list: f.phones.list)
+        var paired: (certificate: RemoteCredentialCertificate, confirmed: HostClock)?
+        _ = try await host.pair { paired = ($1, $2) }
+        let (certificate, confirmed) = try XCTUnwrap(paired)
+        f.phones.station.entries = f.phones.list.log.entries()
+        _ = try await phone.currentMembership(current: { true })
+        await phone.hostVerified("host-a", certificate, confirmed: confirmed, account: "account-a",
+            genesis: f.phones.list.log.genesisHash()).value
+        // They can be opened: nothing is deleted.
+        let sent = f.commits, asked = f.check.shown.count
+        do { try await phone.startCredentialsOver(current: { true }); XCTFail("started over") }
+        catch { XCTAssertEqual(RemotePhoneCredentialPage.failure(error).code, "stale") }
+
+        try await f.otherManager(phone).save("GLOBAL_TOKEN", "by manager-a")
+        f.credentials.locked { f.credentials.faults = [.tooLarge] }
+        _ = try await f.leave(false, phone)
+        func items() async throws -> NSArray? {
+            try await phone.withCredentials(current: { true }) { try await RemotePhoneCredentialPage.items("credential", in: $0) }["items"] as? NSArray
+        }
+        do {
+            _ = try await items()
+            XCTFail("read")
+        } catch { XCTAssertEqual(RemotePhoneCredentialPage.failure(error).code, "credentials_lost") }
+
+        f.check.allow = false
+        do { try await phone.startCredentialsOver(current: { true }); XCTFail("the owner declined") }
+        catch { XCTAssertEqual(RemotePhoneCredentialPage.failure(error).message, "Authentication was cancelled. Nothing was changed.") }
+        XCTAssertEqual(f.commits, sent + 2, "manager-a's save, and the one refused as too large")
+        f.check.allow = true
+        try await phone.startCredentialsOver(current: { true })
+        XCTAssertEqual(Array(f.check.shown.dropFirst(asked)),
+            Array(repeating: "Delete the saved credentials and start over with new keys.", count: 2))
+        XCTAssertEqual(f.keys, [:])
+        let empty = try await items()
+        XCTAssertEqual(empty, [])
+        let index = try XCTUnwrap(f.credentials.directoryStatement).indexKid
+        XCTAssertTrue(f.credentials.locked { f.credentials.grants.contains { $0.grant.deviceId == "host-a" && $0.grant.kid == index } })
+        try await phone.credentials().save("GLOBAL_TOKEN", "again")
+        let read = try await phone.credentials().content(scope: .global, reference: "GLOBAL_TOKEN")
+        XCTAssertEqual(read, .value(value: "again", sessions: []))
+        try await f.settle()
+    }
+
     /// A read of the credentials that waits for the list's turn, which the removal has, gives way to the removal.
     func testAReadThatWaitsForTheListGivesWayToTheRemoval() async throws {
         let f = try FollowFixture()
