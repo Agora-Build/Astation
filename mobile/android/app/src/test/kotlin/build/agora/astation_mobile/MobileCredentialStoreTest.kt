@@ -15,9 +15,7 @@ import uniffi.atem_client_ffi.CredLiveProject
 import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
-import uniffi.atem_client_ffi.DefaultScope
 import uniffi.atem_client_ffi.HostClock
-import uniffi.atem_client_ffi.HostDefault
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.NoHandle
 
@@ -1030,8 +1028,8 @@ class MobileCredentialStoreRequestTest {
         repo: String? = dialf) = CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", reference, "Publish the test package", session, projectId,
         repo, 1_800_000_000_000uL, 1_800_086_400_000uL)
 
-    private suspend fun approve(request: CredRequest, answer: CredAnswer, defaults: List<HostDefault> = emptyList()) =
-        store.approve(request, "dev-1", answer, defaults, { appId -> "Astation dev".takeIf { appId == devApp } }) { reference ->
+    private suspend fun approve(request: CredRequest, answer: CredAnswer) =
+        store.approve(request, "dev-1", answer, { appId -> "Astation dev".takeIf { appId == devApp } }) { reference ->
             fetched += reference
             MobileAgoraKey(devApp, "00112233445566778899aabbccddeeff")
         }
@@ -1108,26 +1106,6 @@ class MobileCredentialStoreRequestTest {
         assertEquals(key, account.hostRead(project, devRef))
     }
 
-    @Test fun aServiceMeansItsClosestDefault() = run {
-        connection(global)
-        value("AGORA_TEST_KEY", project, "test-1", service = "Agora")
-        val list = account.names()
-        fun host(reference: String, scope: DefaultScope) = HostDefault("Agora", reference, scope)
-        suspend fun meant(vararg defaults: HostDefault): Set<String> {
-            approve(request("agora"), CredAnswer.SESSION, defaults.toList())
-            return store.sessionAccesses().map { it.reference }.toSet().also { store.endSessionAccesses { true } }
-        }
-        val refusal = failure(MobileCredentialFailure.REFUSED) { meant() }
-        assertEquals("agora has several credentials here and no default. Set its default first, then approve the request.", refusal.detail)
-
-        account.custodian.apply(listOf(MobileCredentialChange.Names(list.copy(defaults = listOf(CredListDefault("Agora", devRef, projectId))))))
-        assertEquals("the list's for the project", setOf(devRef), meant())
-        val project = host("AGORA_TEST_KEY", DefaultScope.Project(projectId))
-        assertEquals("the host's own for the project comes first", setOf("AGORA_TEST_KEY"), meant(project))
-        assertEquals("then the session's", setOf(devRef), meant(project, host(devRef, DefaultScope.Session(session))))
-        assertEquals("another session's isn't", setOf("AGORA_TEST_KEY"), meant(project, host(devRef, DefaultScope.Session(other))))
-    }
-
     @Test fun whatNobodyCanGiveIsRefusedAndWritesNothing() = run {
         value("NPM_TOKEN", project, "npm-1")
         value("NPM_TOKEN", global, "npm-2")
@@ -1147,12 +1125,8 @@ class MobileCredentialStoreRequestTest {
         assertEquals("the owner declined", commits + 1, account.commits)
     }
 
-    @Test fun aRequestIsShownForWhatItsReferenceIs() = run {
-        connection(global)
-        value("NPM_TOKEN", project, "npm-1")
-        value("FISH_AUDIO_API_KEY", global, "fa-1", service = "Fish Audio")
-        assertEquals(mapOf("npm_token" to "credential", "Fish audio" to "credential", devRef to "connection", devApp to "connection",
-            "Agora" to "connection"), store.kinds(setOf("npm_token", "Fish audio", devRef, devApp, "Agora")))
+    @Test fun aRequestIsShownForWhatItsReferenceIs() {
+        assertEquals(listOf("npm_token"), listOf("npm_token", devRef, devApp).filterNot(MobileCredentialStore::namesConnection))
     }
 
     @Test fun forOneSessionIsEveryRowWithSessionsAndEndsWithNobodyAsked() = run {

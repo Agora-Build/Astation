@@ -915,7 +915,7 @@ class MobileCredentialCustodianDeviceTest {
         val sessions = listOf("ses-abcdefghij23", "ses-zyxwvutsrq76")
         custodian.save("NPM_TOKEN", "npm-1", repo)
         suspend fun approve(session: String, answer: CredAnswer) = store.approve(CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", "npm_token",
-            "Publish the test package", session, projectId, dialf, 1_800_000_000_000uL, 1_800_086_400_000uL), "dev-1", answer, emptyList(),
+            "Publish the test package", session, projectId, dialf, 1_800_000_000_000uL, 1_800_086_400_000uL), "dev-1", answer,
             { null }) { throw AssertionError("a named value needs no service") }
         val asked = signer.summaries.size
         for (session in sessions) approve(session, CredAnswer.SESSION)

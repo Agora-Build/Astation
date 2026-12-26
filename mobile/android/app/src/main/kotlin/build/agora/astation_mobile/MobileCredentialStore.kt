@@ -11,8 +11,6 @@ import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredScopeKind
-import uniffi.atem_client_ffi.DefaultScope
-import uniffi.atem_client_ffi.HostDefault
 
 // The Credentials and Connections pages' store, kept in Atem's credentials, as native-remote's RemoteCredentialStore.
 // Its values are the pages' own, in the JSON `mobile/lib/src/scoped_item.dart` and `account_connection.dart` write. A
@@ -208,9 +206,6 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
     /** Service names that differ only in case are one to Atem, as references are. */
     private fun sameService(one: String, other: String) = one.lowercase() == other.lowercase()
-
-    /** A `:` makes a reference a connection's. */
-    private fun isConnection(reference: String) = ':' in reference
 
     /** A place as the scope of a row. One that names no scope is refused. */
     private fun scope(place: MobileConnectionPlace?): CredScope = place?.let { MobileCredentialScope.of(it.scope, it.id) }
@@ -505,49 +500,20 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
     // What agents ask access for
 
-    /** Whether an agent's [reference] means a named value, else a connection. */
-    private fun namesValue(reference: String, list: CredNamesList) =
-        !isConnection(reference) && list.entries.any { key(it.reference) == key(reference) }
-
-    /** "credential" or "connection", as Dart's `AgentRequestKind` names them, for each of [references]. */
-    suspend fun kinds(references: Set<String>): Map<String, String> {
-        val list = readable().names
-        return references.associateWith { reference ->
-            // A service is what its credentials are.
-            val value = namesValue(reference, list) || list.entries.any { it.service?.let { sameService(it, reference) } == true }
-            if (value) "credential" else "connection"
-        }
-    }
-
-    /**
-     * What [request]'s reference means on [host], by its spelling in the list of names (Atem credentials.md "Lookup"): a
-     * reference, an App ID, or a service, whose closest default it is, else its only credential.
-     */
-    private suspend fun meant(request: CredRequest, host: List<HostDefault>, list: CredNamesList,
-        project: suspend (appId: String) -> String?): String {
-        val asked = request.reference
+    /** The spelling in [list] of what an agent [asked] for: a credential's reference, or an App ID, which is its project's. */
+    private suspend fun meant(asked: String, list: CredNamesList, project: suspend (appId: String) -> String?): String {
         fun listed(reference: String?) = reference?.let { list.entries.firstOrNull { entry -> key(entry.reference) == key(it) }?.reference }
+        return listed(asked) ?: listed(if (isAppId(asked)) project(asked)?.let { reference("Agora", it) } else null)
             ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
-        if (isConnection(asked) || namesValue(asked, list)) return listed(asked)
-        if (APP_ID.matches(asked)) return listed(project(asked)?.let { reference("Agora", it) })
-        fun reported(scope: DefaultScope) = host.firstOrNull { it.scope == scope && sameService(it.service, asked) }?.reference
-        fun saved(project: String?) = list.defaults.firstOrNull { it.projectId == project && sameService(it.service, asked) }?.reference
-        val default = request.sessionId?.let { reported(DefaultScope.Session(it)) } ?: request.projectId?.let { reported(DefaultScope.Project(it)) }
-            ?: request.projectId?.let { saved(it) } ?: reported(DefaultScope.Host) ?: saved(null)
-        if (default != null) return listed(default)
-        return list.entries.filter { sameService(if (isConnection(it.reference)) it.reference.substringBefore(':') else it.service.orEmpty(), asked) }
-            .map { it.reference }.distinctBy { key(it) }.singleOrNull()
-            ?: throw MobileCredentialFailure(MobileCredentialFailure.REFUSED, "$asked has several credentials here and no default. " +
-                "Set its default first, then approve the request.")
     }
 
     /**
      * The owner's [answer] to an agent's [request] on [host], as one ordinary change that they confirm: the credential
      * gets a row where the answer says. For this session that is a row of the host for this session alone, or the
-     * session joins the ones it names. Where agents have the access already, nothing is written. [defaults] are the
-     * host's own; [project] names the Agora project of an App ID, and [fetch] gets a project's key by its reference.
+     * session joins the ones it names. Where agents have the access already, nothing is written. [project] names the
+     * Agora project of an App ID, and [fetch] gets a project's key by its reference.
      */
-    suspend fun approve(request: CredRequest, host: String, answer: CredAnswer, defaults: List<HostDefault>,
+    suspend fun approve(request: CredRequest, host: String, answer: CredAnswer,
         project: suspend (appId: String) -> String?, fetch: suspend (reference: String) -> MobileAgoraKey) {
         val place = scope(when (answer) {
             CredAnswer.SESSION, CredAnswer.HOST -> MobileConnectionPlace("host", host)
@@ -561,7 +527,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         custodian.finish()
         val overview = readable()
         val list = overview.names
-        val ref = meant(request, defaults, list, project)
+        val ref = meant(request.reference, list, project)
         val entries = list.entries.filter { key(it.reference) == key(ref) }
         if (entries.any { place in it.scopes }) return
         val content = if (isConnection(ref)) entries.single().scopes.firstOrNull()?.let { custodian.content(it, ref) }
@@ -645,6 +611,14 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
 
     companion object {
         private val APP_ID = Regex("[0-9a-f]{32}")
+        private fun isAppId(reference: String) = APP_ID.matches(reference)
+
+        /** A `:` makes a reference a connection's. */
+        private fun isConnection(reference: String) = ':' in reference
+
+        /** Whether an agent asks for a connection, else for a named value. */
+        fun namesConnection(reference: String) = isConnection(reference) || isAppId(reference)
+
         const val CONTEXT_CHANGED = "context_changed"
         /** The gateway's `GatewayFailure.stale`: what a change was based on changed meanwhile, and nothing was written. */
         const val STALE = "stale"

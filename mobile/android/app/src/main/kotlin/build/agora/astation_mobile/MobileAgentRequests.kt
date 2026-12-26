@@ -14,11 +14,10 @@ internal object MobileAgentRequests {
         else -> provider
     }
 
-    /** [kind] is null when the list of names can't be read: the reference's form says it then. */
-    fun row(open: MobileCredRequests.Open, kind: String?, session: MobileSessionName?): Map<String, Any> {
+    fun row(open: MobileCredRequests.Open, session: MobileSessionName?): Map<String, Any> {
         val request = open.request
         val row = mutableMapOf<String, Any>("id" to request.requestId,
-            "kind" to (kind ?: if (':' in request.reference) "connection" else "credential"), "ref" to request.reference,
+            "kind" to if (MobileCredentialStore.namesConnection(request.reference)) "connection" else "credential", "ref" to request.reference,
             "why" to request.why, "host" to open.host, "expiresAt" to request.expiresAt.toLong())
         request.sessionId?.let { row["session"] = it }
         request.projectId?.let { row["project"] = it }

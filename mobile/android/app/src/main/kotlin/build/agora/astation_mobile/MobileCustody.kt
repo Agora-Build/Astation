@@ -436,9 +436,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** The requests the hosts have open, oldest first. */
     suspend fun credRequests(): List<MobileCredRequests.Open> = current()?.requests?.open.orEmpty()
 
-    /** The defaults [host] reported for a session, its project and itself, which say what a service's name means there. */
-    suspend fun credDefaults(host: String) = current()?.locks?.cred(host)?.defaults.orEmpty()
-
     /**
      * The owner's [answer] to a request: [write] commits what an approval gives at the Station, then the host is told,
      * over a channel that is open or one opened for it. One that is over writes nothing.

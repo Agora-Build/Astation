@@ -76,8 +76,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
-    /** What the references that agents ask for are, once the list of names said it. */
-    private val requestKinds = mutableMapOf<String, String>()
     private var endedSessionsJob: Job? = null
     /** Sessions went that [endedSessionsJob] hasn't followed yet. */
     private var endedSessions = false
@@ -1003,7 +1001,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val outcome = custody.answerCredRequest(requireNotNull(host), requireNotNull(id), requireNotNull(answer)) { open ->
                         homeJob?.cancelAndJoin()
                         directoryJob?.cancelAndJoin()
-                        val defaults = custody.credDefaults(open.host)
                         withCredentials(active, owner, ::current, reading = false, confirm = { summary ->
                             // The answer may need a channel of its own: this confirmation counts for it too.
                             current() && foreground && channelApproval.fresh { confirmOwner("Change Atem credentials", summary) }
@@ -1014,7 +1011,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     MobileConnectionsPage.NEEDS_CONSENT_TEXT)
                                 return use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
                             }
-                            store.approve(open.request, open.host, answer, defaults, { appId -> agora { it.projectName(appId) } }) { reference ->
+                            store.approve(open.request, open.host, answer, { appId -> agora { it.projectName(appId) } }) { reference ->
                                 agora { it.key(reference) }
                             }
                         }
@@ -1027,7 +1024,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         requireNotNull(call.argument<String>("text")))
                     result.success(null)
                 } else {
-                    val rows = agentRequestRows(active, owner, ::current)
+                    val rows = agentRequestRows()
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     result.success(mapOf("requests" to rows))
                 }
@@ -1047,17 +1044,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     /** What the cards show, oldest first. */
-    private suspend fun agentRequestRows(active: MobileAccountAuth, owner: String, current: () -> Boolean): List<Map<String, Any>> {
-        val open = custody.credRequests().filter { it.host in hostDirectory }
-        val references = open.map { it.request.reference }.toSet()
-        requestKinds.keys.retainAll(references)
-        val unknown = references - requestKinds.keys
-        if (unknown.isNotEmpty()) try {
-            requestKinds += withCredentials(active, owner, current, reading = true) { MobileCredentialStore(it).kinds(unknown) }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
-        val asked = open.map { row ->
-            row.request.createdAt.toLong() to MobileAgentRequests.row(row, requestKinds[row.request.reference],
-                row.request.sessionId?.let { sessionName(row.host, it) })
+    private suspend fun agentRequestRows(): List<Map<String, Any>> {
+        val asked = custody.credRequests().filter { it.host in hostDirectory }.map { row ->
+            row.request.createdAt.toLong() to MobileAgentRequests.row(row, row.request.sessionId?.let { sessionName(row.host, it) })
         }
         val needs = agentWorkspace?.let { workspace ->
             workspace.needs().map { it.createdAt to MobileAgentRequests.row(workspace.host, it, workspace.sessionName(it.session)) }

@@ -178,10 +178,10 @@ class MobileCredRequestsTest {
         val open = MobileCredRequests.Open(host, request("q-1"))
         assertEquals(mapOf("id" to "q-1", "kind" to "credential", "ref" to "NPM_TOKEN", "why" to "Publish the test package", "host" to host,
             "expiresAt" to wall + 86_400_000, "session" to "ses-1", "project" to "p-1", "repo" to "github.com/agora-build/astation",
-            "agent" to "Claude Code", "workspace" to "Astation"), MobileAgentRequests.row(open, "credential", chat))
+            "agent" to "Claude Code", "workspace" to "Astation"), MobileAgentRequests.row(open, chat))
         val terminal = CredRequest("q-2", "Agora:Playground", "Try it", null, null, null, wall.toULong(), (wall + 1).toULong())
         assertEquals("nothing about it isn't said", mapOf("id" to "q-2", "kind" to "connection", "ref" to "Agora:Playground", "why" to "Try it",
-            "host" to host, "expiresAt" to wall + 1), MobileAgentRequests.row(MobileCredRequests.Open(host, terminal), null, null))
+            "host" to host, "expiresAt" to wall + 1), MobileAgentRequests.row(MobileCredRequests.Open(host, terminal), null))
         assertEquals(mapOf("id" to "m-1", "kind" to "need", "why" to "A Docker Hub token", "host" to host, "session" to "ses-1",
             "agent" to "Claude Code", "workspace" to "Astation"),
             MobileAgentRequests.row(host, MobileAgentNeeds.Need("m-1", "ses-1", null, wall, "A Docker Hub token"), chat))
