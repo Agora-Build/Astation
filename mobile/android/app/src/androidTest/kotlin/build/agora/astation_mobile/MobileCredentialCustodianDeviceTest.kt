@@ -255,6 +255,8 @@ class MobileCredentialCustodianDeviceTest {
         var loseApplied: Boolean? = null
         /** Runs as a commit arrives, before it is weighed (another write landing first, say). */
         var beforeCommit: (() -> Unit)? = null
+        /** Runs as rows are asked for, before they are read. */
+        var beforeRows: (() -> Unit)? = null
 
         var held: Held
             get() = Held(directory, manifests, rows)
@@ -288,7 +290,10 @@ class MobileCredentialCustodianDeviceTest {
 
         override suspend fun state(genesis: String) = MobileCredentialState(directory, manifests)
 
-        override suspend fun rows(genesis: String, scope: String, names: List<String>) = rows[scope].orEmpty().filterKeys { it in names }
+        override suspend fun rows(genesis: String, scope: String, names: List<String>): Map<String, MobileCredentialRowWire> {
+            beforeRows?.invoke()
+            return rows[scope].orEmpty().filterKeys { it in names }
+        }
 
         override suspend fun commit(genesis: String, body: ByteArray): MobileCredentialFloorRecord {
             commitBodies += body
@@ -870,6 +875,114 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals(value("two"), first.content(global, "TOKEN"))
         first.save("TOKEN", "three")
         assertEquals("three", station.hostValue("TOKEN"))
+    }
+
+    /** mgr-2 with every key of [first]. */
+    private suspend fun secondManager(first: MobileCredentialCustodian, station: Station, key: PrivateKey): MobileCredentialCustodian {
+        val handed = checkNotNull(first.handing()).keys
+        return custodian(station, signer = Signer("mgr-2-key", key), view = { projectView }, device = "mgr-2", handedKeys = { listOf(handed) })
+    }
+
+    /** mgr-2 signed the directory, both manifests and both rows; [entry] then takes `manage` from it. */
+    private fun aManagerGoes(entry: JSONObject) = run {
+        val key = addManager("mgr-2")
+        val station = certified()
+        val signer = Signer()
+        val first = custodian(station, signer = signer, view = { projectView })
+        first.save("TOKEN", "one")
+        first.save("REPO_TOKEN", "one", repo)
+        val second = secondManager(first, station, key)
+        second.save("TOKEN", "two")
+        second.save("REPO_TOKEN", "two", repo)
+        assertEquals("mgr-2", station.directoryStatement?.signer)
+        val before = first.overview()
+        val asked = signer.summaries.size
+        val commits = station.commitBodies.size
+
+        first.signAgain("mgr-2")
+        assertEquals("one commit", commits + 1, station.commitBodies.size)
+        assertEquals("under one confirmation", asked + 1, signer.summaries.size)
+        assertEquals(0, first.overview().grantsDue)
+        val place = append(entry)
+
+        // At the new head everything still verifies, and the host still reads it.
+        val signed = first.overview()
+        assertEquals(MobileCredentialOverview.Status.Ready, signed.status)
+        assertEquals(before.scopes.map { scope -> scope.scope to scope.rows.map { it.reference to it.version } },
+            signed.scopes.map { scope -> scope.scope to scope.rows.map { it.reference to it.version } })
+        assertEquals(listOf(value("two"), value("two")), listOf(first.content(global, "TOKEN"), first.content(repo, "REPO_TOKEN")))
+        assertEquals(listOf("two", "two"), listOf(station.hostValue("TOKEN"), station.hostValue("REPO_TOKEN", repo)))
+
+        first.follow(place)
+        assertEquals("the key change after it", commits + 2, station.commitBodies.size)
+        val after = first.overview()
+        for ((old, new) in signed.scopes.zip(after.scopes)) assertNotEquals(old.kid, new.kid)
+        assertEquals(listOf("two", "two"), listOf(station.hostValue("TOKEN"), station.hostValue("REPO_TOKEN", repo)))
+    }
+
+    @Test fun whatARemovedManagerSignedIsSignedAgainFirst() =
+        aManagerGoes(JSONObject().put("action", "remove").put("device_id", "mgr-2"))
+
+    @Test fun whatADemotedManagerSignedIsSignedAgainFirst() =
+        aManagerGoes(JSONObject().put("action", "set_roles").put("device_id", "mgr-2").put("roles", JSONArray(listOf("control", "view"))))
+
+    @Test fun onlyCurrentStatementsAreSignedAgain() = run {
+        val key = addManager("mgr-2")
+        val station = certified()
+        val signer = Signer()
+        val first = custodian(station, signer = signer, view = { projectView })
+        first.save("TOKEN", "one")
+        val second = secondManager(first, station, key)
+        suspend fun signsAgain(): Int {
+            val before = station.commitBodies.size to signer.summaries.size
+            first.signAgain("mgr-2")
+            assertEquals("asked once a commit", station.commitBodies.size - before.first, signer.summaries.size - before.second)
+            return station.commitBodies.size - before.first
+        }
+        assertEquals("it signed nothing", 0, signsAgain())
+        second.save("TOKEN", "two")
+        first.save("TOKEN", "three")
+        assertEquals("nothing it signed is current", 0, signsAgain())
+
+        // Its row stays current under this phone's manifest and directory.
+        second.save("TOKEN", "four")
+        first.save("OTHER", "mine")
+        assertEquals("mgr-1", station.directoryStatement?.signer)
+        assertEquals(1, signsAgain())
+        assertEquals(0, signsAgain())
+        assertEquals("four", station.hostValue("TOKEN"))
+    }
+
+    /** The entry waits for the commit: another write starts it over, a failure throws, and a phone without the keys can't make it. */
+    @Test fun signingAgainStartsOverAfterAnotherWriteAndThrowsOnAFailure() = run {
+        val key = addManager("mgr-2")
+        val station = certified()
+        val first = custodian(station, view = { projectView })
+        first.save("TOKEN", "one")
+        val second = secondManager(first, station, key)
+        second.save("TOKEN", "two")
+
+        station.loseApplied = false
+        stationFailure(MobileCredentialStationFailure.UNAVAILABLE) { first.signAgain("mgr-2") }
+        assertEquals("mgr-2", station.directoryStatement?.signer)
+
+        val waiting = assertThrows(MobileCredentialFailure::class.java) { run { custodian(station, view = { projectView }).signAgain("mgr-2") } }
+        assertEquals(MobileCredentialFailure.WAITING_FOR_KEYS to true, waiting.reason to waiting.unreadable)
+
+        second.save("TOKEN", "three")
+        station.beforeRows = {
+            station.beforeRows = null
+            run { second.save("TOKEN", "four") }
+            station.beforeCommit = {
+                station.beforeCommit = null
+                run { second.save("TOKEN", "five") }
+            }
+        }
+        first.signAgain("mgr-2")
+        assertEquals("mgr-1", station.directoryStatement?.signer)
+        append(JSONObject().put("action", "remove").put("device_id", "mgr-2"))
+        assertEquals(value("five"), first.content(global, "TOKEN"))
+        assertEquals("five", station.hostValue("TOKEN"))
     }
 
     // The Credentials page's store (the rest runs on the JVM, in MobileCredentialStoreTest)

@@ -299,6 +299,9 @@ internal interface MobileCredentialKeystoreStorage {
  */
 internal class MobileCredentialFailure(val reason: String, val detail: String = "", val floor: ULong? = null,
     val signer: String? = null) : Exception("Credentials: $reason" + if (detail.isEmpty()) "" else " ($detail)") {
+    /** This phone doesn't hold the credentials' keys, or can't verify what the Station holds: it can't sign them again. */
+    val unreadable get() = reason in setOf(KEYSTORE_UNREADABLE, WITHHELD, STALE, INVALID_STATION, TAKEOVER_REQUIRED, WAITING_FOR_KEYS)
+
     companion object {
         /** This phone's credential keys are unreadable. They were kept; nothing was changed. */
         const val KEYSTORE_UNREADABLE = "keystore_unreadable"

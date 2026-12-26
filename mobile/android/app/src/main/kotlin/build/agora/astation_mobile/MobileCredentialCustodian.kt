@@ -560,6 +560,41 @@ internal class MobileCredentialCustodian(
     }
 
     /**
+     * What a manager signed no longer verifies once it isn't one, and no key change can start from that. So before the
+     * entry that takes `manage` from [device], this phone signs everything again, as one commit of new keys with their
+     * grants. Nothing when no current statement is [device]'s, or when only a takeover replaces the credentials' keys.
+     */
+    suspend fun signAgain(device: String) = turn.withLock {
+        var last = MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING)
+        repeat(MAX_COMMIT_ATTEMPTS) {
+            try {
+                val loaded = load()
+                loaded.base.waiting?.let { throw it }
+                val mine = loaded.base as? Base.Mine
+                if (mine == null || !signed(device, loaded, mine)) return@withLock
+                val scopes = loaded.keystore.scopes.values.mapNotNull { it.scope }
+                return@withLock write(listOf(MobileCredentialChange.NewIndexKey) + scopes.map { MobileCredentialChange.NewKey(it) }, loaded)
+            } catch (_: MobileCredentialStaleRevision) {
+            } catch (failure: MobileCredentialFailure) {
+                // A write that lands between reading the directory and its rows looks like this too.
+                if (failure.reason != MobileCredentialFailure.INVALID_STATION) throw failure
+                last = failure
+            } catch (failure: MobileCredentialStationFailure) {
+                throw if (failure.reason == MobileCredentialStationFailure.TOO_LARGE)
+                    MobileCredentialFailure(MobileCredentialFailure.KEYS_TOO_LARGE) else failure
+            }
+        }
+        throw last
+    }
+
+    /** Whether [device] signed the directory, a manifest or a row. */
+    private suspend fun signed(device: String, loaded: Loaded, mine: Base.Mine) = mine.directory.signer == device ||
+        mine.manifests.values.any { it.manifest.signer == device } ||
+        mine.manifests.any { (scopeHmac, pinned) ->
+            storedRows(loaded, mine, scopeHmac, pinned.manifest.entries.map { it.nameHmac }).any { it.row.signer == device }
+        }
+
+    /**
      * Makes the credentials follow the device-list entry this phone signed after the list's first [place] ones, and any
      * they missed before it. It is owed until this succeeds ([MobileCredentialKeystore.behind]).
      */

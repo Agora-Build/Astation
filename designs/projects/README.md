@@ -166,7 +166,9 @@ memory and vaults. Credentials are managed only in Astation.
   could read, so they can be changed at the provider. Atem removes the project's memory and vaults from that
   host. What's in the host's own scope stays with it.
 - **Revoking a host** also deletes what's in its own scope.
-- **Removing a manager,** or taking Manage away from a device, gives every credential a new key.
+- **Removing a manager,** or taking Manage away from a device, gives every credential a new key. What that
+  manager signed is signed again first, so the credentials stay readable; if that fails, nothing is removed.
+  A device that doesn't hold the credential keys goes on without it.
 - **Deleting a project** deletes its credentials. Astation asks whether its memory and vaults move to
   Global or are deleted too.
 

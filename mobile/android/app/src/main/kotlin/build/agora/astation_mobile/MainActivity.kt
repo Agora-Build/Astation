@@ -2268,7 +2268,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "confirmation_required" -> "Device access change cancelled."
                     "approval_pending" -> MobileDeviceInvitations.PENDING
                     "offer_pending" -> MobileManagerOfferMade.PENDING
-                    else -> "Refresh the signed device list and check the request before retrying."
+                    else -> when (failure) {
+                        is MobileCredentialFailure, is MobileCredentialStationFailure ->
+                            MobileCredentialStore.failure(failure, saving = true).second
+                        else -> "Refresh the signed device list and check the request before retrying."
+                    }
                 }
                 result.error("device_decision", message, null)
             } finally {
