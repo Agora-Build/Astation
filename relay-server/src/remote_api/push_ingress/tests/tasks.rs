@@ -2,7 +2,7 @@ use super::*;
 use atem_client::{
     membership::Entry,
     push::{task_hint, TaskHint, TaskHintKey, TaskPlain, Verifier},
-    session::host_work::WorkState,
+    session::items::Status,
     Hash32,
 };
 
@@ -11,9 +11,9 @@ const TASK: &str = "66666666-6666-4666-8666-666666666666";
 
 impl Fixture {
     /// One `task_status` hint of the task `HINT` to `device`, signed at `created`.
-    pub(crate) fn task(&self, device: &str, created: u64, state: WorkState) -> SignedObject {
+    pub(crate) fn task(&self, device: &str, created: u64, status: Status) -> SignedObject {
         let key = TaskHintKey::new(&self.log, "host-a", 1, HINT);
-        let plain = TaskPlain { task_id: TASK.into(), state, detail: String::new() };
+        let plain = TaskPlain { task_id: TASK.into(), status, reason: None };
         let enc = self.keys.public_key(&self.enc_key).unwrap();
         task_hint(&self.keys, &self.host_key, &key, created, created + 900_000, device, &enc, &plain).unwrap()
     }
@@ -121,7 +121,7 @@ fn a_sender_reads_only_its_tasks_latest_hint_until_it_is_stale() {
         assert_eq!(state.task_hints("dev-phone", now), vec![text(1)], "{order:?}");
         assert_eq!(state.task_hints("dev-mac", now), vec![text(2)]);
         assert!(state.task_hints("dev-other", now).is_empty());
-        assert!(state.unlock_hints("dev-phone", now).is_empty());
+        assert!(state.episode_hints(EpisodeKind::Unlock, "dev-phone", now).is_empty());
         let end = hints[1]["body"]["expires_at"].as_u64().unwrap() + CLIENT_SKEW_MS;
         assert_eq!(state.task_hints("dev-phone", end - 1).len(), 1);
         assert!(state.task_hints("dev-phone", end).is_empty());
@@ -133,10 +133,10 @@ fn a_tasks_later_hint_is_never_an_invalid_time_for_its_earlier_one() {
     let f = Fixture::new(900_000);
     let mut state = PushState::default();
     // Another kind's identity never shares a task hint's times.
-    let alert = f.alert("11111111-1111-4111-8111-111111111111", f.created - 5_000, "phone");
-    assert_eq!(state.receive(&f.ingress(alert), &f.log, f.created).unwrap()["code"], "accepted");
-    let admitted = f.task("phone", f.created, WorkState::Queued);
-    let settled = f.task("phone", f.created + 30_000, WorkState::Completed);
+    let request = f.cred_open("phone", f.created - 5_000);
+    assert_eq!(state.receive(&f.ingress(request), &f.log, f.created).unwrap()["code"], "accepted");
+    let admitted = f.task("phone", f.created, Status::Delivered);
+    let settled = f.task("phone", f.created + 30_000, Status::Completed);
     assert_eq!(state.receive(&f.ingress(admitted.clone()), &f.log, f.created).unwrap()["code"], "accepted");
     let receipt = state.receive(&f.ingress(settled.clone()), &f.log, f.created + 30_000).unwrap();
     assert_eq!(receipt["code"], "accepted");
@@ -163,8 +163,8 @@ async fn a_task_sender_reads_its_task_hints_from_the_station() {
     let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
     let store = RecoveryStore::memory();
     f.publish(&store).await;
-    let admitted = f.task("phone", f.created - 2_000, WorkState::Queued);
-    let settled = f.task("phone", f.created, WorkState::Failed);
+    let admitted = f.task("phone", f.created - 2_000, Status::Delivered);
+    let settled = f.task("phone", f.created, Status::Completed);
     let message = push::push_hint_message(&[settled.clone(), admitted]).to_string();
     let acks = handle(&store, f.context(), &message).await.unwrap();
     let ack: Value = serde_json::from_str(&acks[0]).unwrap();

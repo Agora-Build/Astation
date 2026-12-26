@@ -59,6 +59,7 @@ pub fn routes() -> Router<AppState> {
         .route("/logs/:genesis/custody/unlocks/:device", get(recovery::custody::unlocks))
         .route("/logs/:genesis/task-hints/:device", get(recovery::custody::tasks))
         .route("/logs/:genesis/key-hints/:device", get(recovery::custody::keys))
+        .route("/logs/:genesis/cred-request-hints/:device", get(recovery::custody::cred_requests))
         .route("/logs/:genesis/message-hints/:device", get(recovery::custody::messages))
         .route("/logs/:genesis/binding", get(recovery::binding))
         .route("/logs/:genesis/hosts/:host/custody/:device", get(recovery::custody::read))

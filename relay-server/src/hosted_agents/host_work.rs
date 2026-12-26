@@ -3,8 +3,8 @@
 use super::{client::HostedConnection, invalid, lost, stale};
 use crate::station_integrations::{error, IntegrationState};
 use atem_client::session::{
-    host_work::{HostTarget, Request as WorkRequest, Resolution},
-    messages::{Destination, Message as AgentMessage},
+    host_work::{HostTarget, Request as WorkRequest},
+    items::{Message as AgentMessage, Request as ItemRequest},
     new_id,
     workspace::WorkspaceSpec,
 };
@@ -52,10 +52,6 @@ pub(super) fn routes() -> Router<IntegrationState> {
             "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/interrupt",
             post(interrupt_task),
         )
-        .route(
-            "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/resolve",
-            post(resolve_task),
-        )
         .layer(DefaultBodyLimit::max(262_144))
         .route(
             "/api/agent/v1/integrations/:id/hosts/:host/sessions/:session/marks",
@@ -81,6 +77,8 @@ struct Launch {
     profile_revision: u64,
     expires_at: u64,
     workspace: WorkspaceSpec,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,13 +92,6 @@ struct Publish {
 #[serde(deny_unknown_fields)]
 struct Query {
     host: HostTarget,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Resolve {
-    host: HostTarget,
-    resolution: Resolution,
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +119,8 @@ impl Operation {
 
     fn additional_scopes(self) -> &'static [&'static str] {
         match self {
+            // A message is delivered to an agent, as a task is.
+            Self::Publish => &["agent.notify", "agent.prompt"],
             Self::Task => &["agent.message", "agent.prompt"],
             Self::Interrupt => &["agent.notify", "agent.message", "agent.prompt"],
             _ => &[],
@@ -162,6 +155,7 @@ async fn launch(
         workspace: call.workspace,
         auth: None,
         model: None,
+        project_id: call.project_id,
     };
     execute(state.0, id, host, headers, Operation::Launch, Some(request))
         .await
@@ -174,12 +168,7 @@ async fn publish(
     headers: HeaderMap,
     Json(call): Json<Publish>,
 ) -> Response {
-    let request = WorkRequest::Publish {
-        v: 1,
-        id: new_id(),
-        host: call.host,
-        message: call.message,
-    };
+    let request = WorkRequest::Item(ItemRequest::message_publish(&new_id(), &call.host, call.message));
     execute(
         state.0,
         id,
@@ -193,56 +182,42 @@ async fn publish(
 }
 
 macro_rules! request_by_id {
-    ($handler:ident, $operation:ident, $request:ident, $field:ident $(, $extra:ident: $value:expr)*) => {
+    ($handler:ident, $operation:ident, $request:expr) => {
         async fn $handler(
             State(state): State<IntegrationState>,
             Path((id, host, identity)): Path<(String, String, String)>,
             headers: HeaderMap,
             Json(call): Json<Query>,
         ) -> Response {
-            let request = WorkRequest::$request {
-                v: 1,
-                id: new_id(),
-                host: call.host,
-                $field: identity,
-                $($extra: $value,)*
-            };
-            execute(
-                state.0,
-                id,
-                host,
-                headers,
-                Operation::$operation,
-                Some(request),
-            )
-            .await
-            .unwrap_or_else(|e| e)
+            let build: fn(&HostTarget, &str) -> WorkRequest = $request;
+            let request = Some(build(&call.host, &identity));
+            execute(state.0, id, host, headers, Operation::$operation, request)
+                .await
+                .unwrap_or_else(|e| e)
         }
     };
 }
-request_by_id!(launch_query, LaunchQuery, LaunchQuery, request_id);
-request_by_id!(message_query, MessageQuery, MessageQuery, message_id);
-request_by_id!(work_query, Task, WorkQuery, task_id);
-request_by_id!(reply_query, Task, ReplyQuery, task_id);
-request_by_id!(interrupt_task, Interrupt, WorkInterrupt, task_id, rollback: None);
-
-async fn resolve_task(
-    State(state): State<IntegrationState>,
-    Path((id, host, task_id)): Path<(String, String, String)>,
-    headers: HeaderMap,
-    Json(call): Json<Resolve>,
-) -> Response {
-    let request = WorkRequest::WorkResolve {
-        v: 1,
-        id: new_id(),
-        host: call.host,
-        task_id,
-        resolution: call.resolution,
-    };
-    execute(state.0, id, host, headers, Operation::Task, Some(request))
-        .await
-        .unwrap_or_else(|e| e)
-}
+request_by_id!(launch_query, LaunchQuery, |host, id| WorkRequest::LaunchQuery {
+    v: 1,
+    id: new_id(),
+    host: host.clone(),
+    request_id: id.into(),
+});
+request_by_id!(message_query, MessageQuery, |host, id| {
+    WorkRequest::Item(ItemRequest::message_query(&new_id(), host, id))
+});
+request_by_id!(work_query, Task, |host, id| {
+    WorkRequest::Item(ItemRequest::work_query(&new_id(), host, id))
+});
+request_by_id!(reply_query, Task, |host, id| WorkRequest::ReplyQuery {
+    v: 1,
+    id: new_id(),
+    host: host.clone(),
+    task_id: id.into(),
+});
+request_by_id!(interrupt_task, Interrupt, |host, id| {
+    WorkRequest::Item(ItemRequest::work_interrupt(&new_id(), host, id, None))
+});
 
 async fn execute(
     state: Option<std::sync::Arc<crate::station_integrations::StationIntegrations>>,
@@ -271,29 +246,16 @@ async fn execute(
         admission.additional_operations.extend_from_slice(additional);
         runtime.recheck(&admission).await?;
     }
-    // An executable recipient additionally needs both token permissions. The
-    // host independently enforces message/notify/prompt membership and route consent.
-    if let Some(WorkRequest::Publish { message, .. }) = &request {
+    if let Some(WorkRequest::Item(ItemRequest::MessagePublish { message, .. })) = &request {
         if message.sender != format!("service:{}", admission.context.service_id) {
             return Err(error(StatusCode::FORBIDDEN, "invalid_message_sender"));
         }
-        // Immutable context publication and PNG upload use their dedicated
-        // authorized paths; this first generic adapter accepts inline messages.
-        if !message.context.is_empty() || message.mark.is_some() {
+        // This generic adapter accepts inline text only, no context snapshots.
+        if !message.context.is_empty() {
             return Err(error(
                 StatusCode::BAD_REQUEST,
                 "context_publication_not_supported",
             ));
-        }
-        if message
-            .recipients
-            .iter()
-            .any(|r| matches!(r.destination, Destination::Agent { .. }))
-        {
-            admission
-                .additional_operations
-                .extend(["agent.notify", "agent.prompt"]);
-            runtime.recheck(&admission).await?;
         }
     }
     let mut connection = HostedConnection::open(
@@ -387,12 +349,6 @@ mod tests {
                 "tasks/11111111-1111-4111-8111-111111111111/interrupt",
                 json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1}}),
             ),
-            (
-                "POST",
-                "tasks/11111111-1111-4111-8111-111111111111/resolve",
-                json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1},
-                    "resolution":{"kind":"failed","detail":"Agent exited"}}),
-            ),
         ] {
             let response = router
                 .clone()
@@ -449,6 +405,8 @@ mod tests {
         assert!(serde_json::from_value::<Launch>(valid.clone()).is_err());
         valid["workspace"] = json!({"id":"ws-aaaaaaaaaaaa"});
         assert!(serde_json::from_value::<Launch>(valid.clone()).is_ok());
+        valid["project_id"] = json!(new_id());
+        assert!(serde_json::from_value::<Launch>(valid.clone()).unwrap().project_id.is_some());
         for field in ["command", "cwd", "args", "env", "takeover", "text"] {
             let mut bad = valid.clone();
             bad[field] = json!("unapproved");
@@ -457,10 +415,11 @@ mod tests {
     }
 
     #[test]
-    fn prompt_scope_never_implies_launch_and_notice_scope_never_implies_execution() {
+    fn prompt_scope_never_implies_launch_and_a_message_needs_every_scope_of_its_delivery() {
         assert_eq!(Operation::Launch.scope(), "agent.launch");
         assert_eq!(Operation::Profiles.scope(), "agent.launch");
         assert_eq!(Operation::Publish.scope(), "agent.message");
+        assert_eq!(Operation::Publish.additional_scopes(), ["agent.notify", "agent.prompt"]);
         assert_eq!(Operation::Task.scope(), "agent.notify");
         assert_eq!(Operation::Interrupt.scope(), "agent.interrupt");
     }

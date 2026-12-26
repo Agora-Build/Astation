@@ -1,8 +1,7 @@
 use super::*;
 use atem_client::{
     push::{
-        unlock_hint, unlock_resolved_hint, DeviceClass, RecipientInfo, UnlockHint, UnlockKey, UnlockPlain,
-        UnlockReason, Verifier,
+        DeviceClass, EpisodeKey, RecipientInfo, UnlockHint, UnlockPlain, UnlockReason, Verifier,
     },
     Hash32,
 };
@@ -10,21 +9,22 @@ use atem_client::{
 pub(crate) const UNLOCK: &str = "33333333-3333-4333-8333-333333333333";
 
 impl Fixture {
-    pub(crate) fn unlock_key(&self) -> UnlockKey {
-        UnlockKey::new(&self.log, "host-a", 1, UNLOCK)
+    pub(crate) fn unlock_key(&self) -> EpisodeKey {
+        EpisodeKey::new(&self.log, "host-a", 1, UNLOCK)
     }
 
     pub(crate) fn unlock_open(&self, device: &str, created: u64, expires: u64) -> SignedObject {
         let enc = self.keys.public_key(&self.enc_key).unwrap();
         let plain = UnlockPlain { request_hash: Hash32([5; 32]) };
-        unlock_hint(&self.keys, &self.host_key, &self.unlock_key(), created, expires, device, &enc, &plain).unwrap()
+        UnlockHint::sign_open(&self.keys, &self.host_key, &self.unlock_key(), created, expires, device, &enc, &plain)
+            .unwrap()
     }
 
     pub(crate) fn unlock_resolved(&self) -> SignedObject {
         let (created, expires) = (self.created, self.created + 300_000);
         let key = self.unlock_key();
-        unlock_resolved_hint(&self.keys, &self.host_key, &key, created, expires, UnlockReason::Denied, created + 5_000)
-            .unwrap()
+        let (reason, at) = (UnlockReason::Denied, created + 5_000);
+        UnlockHint::sign_resolved(&self.keys, &self.host_key, &key, created, expires, reason, at).unwrap()
     }
 }
 
@@ -43,15 +43,15 @@ fn due(state: &PushState, f: &Fixture, at: u64, recipient: &dyn Fn(&str) -> Reci
 fn unlock_hints_are_acknowledged_by_the_core_and_scheduled_desktop_first() {
     let f = Fixture::new(900_000);
     let mut state = PushState::default();
-    // An alert with other times is another identity, never a mismatch.
-    let alert = f.alert("11111111-1111-4111-8111-111111111111", f.created - 5_000, "phone");
-    assert_eq!(state.receive(&f.ingress(alert), &f.log, f.created).unwrap()["code"], "accepted");
+    // An access request with other times is another identity, never a mismatch.
+    let request = f.cred_open("phone", f.created - 5_000);
+    assert_eq!(state.receive(&f.ingress(request), &f.log, f.created).unwrap()["code"], "accepted");
     let open = f.unlock_open("phone", f.created, f.created + 300_000);
     let receipt = state.receive(&f.ingress(open.clone()), &f.log, f.created).unwrap();
     assert_eq!(receipt["code"], "accepted");
     let identity = UnlockHint::verify(&open, &f.log, f.created, Verifier::Relay).unwrap().identity();
     assert_eq!(receipt["ack"], identity.to_ack());
-    assert_eq!((receipt["ack"]["kind"].as_str(), receipt["ack"]["device_id"].as_str()), (Some(push::UNLOCK_KIND), Some("phone")));
+    assert_eq!((receipt["ack"]["kind"].as_str(), receipt["ack"]["device_id"].as_str()), (Some(EpisodeKind::Unlock.as_str()), Some("phone")));
     assert_eq!(state.receive(&f.ingress(open.clone()), &f.log, f.created + 1).unwrap()["code"], "idempotent");
     let resealed = f.unlock_open("phone", f.created, f.created + 300_000);
     assert_eq!(state.receive(&f.ingress(resealed), &f.log, f.created + 1).unwrap()["code"], "duplicate");
@@ -74,14 +74,15 @@ fn unlock_hints_are_acknowledged_by_the_core_and_scheduled_desktop_first() {
     let resolved = f.unlock_resolved();
     assert_eq!(state.receive(&f.ingress(resolved.clone()), &f.log, f.created + 5_000).unwrap()["code"], "accepted");
     assert!(due(&state, &f, f.created + 5_000, &device(DeviceClass::Mobile, false)).iter().all(|p| p.kind == "replace"));
+    assert_eq!(state.receive(&f.ingress(open.clone()), &f.log, f.created + 5_001).unwrap()["code"], "ignored_after_resolved");
     let late = f.unlock_open("watch", f.created + 6_000, f.created + 300_000);
     assert_eq!(state.receive(&f.ingress(late), &f.log, f.created + 6_000).unwrap()["code"], "ignored_after_resolved");
 
     // Each custodian's in-app list: its own opens and the resolved hint.
     let text = |o: &SignedObject| o.to_json().to_string();
-    assert_eq!(state.unlock_hints("phone", f.created + 6_000), vec![text(&open), text(&resolved)]);
-    assert_eq!(state.unlock_hints("tablet", f.created + 6_000), vec![text(&resolved), text(&promoted)]);
-    assert!(state.unlock_hints("phone", f.created + 600_000).is_empty());
+    assert_eq!(state.episode_hints(EpisodeKind::Unlock, "phone", f.created + 6_000), vec![text(&open), text(&resolved)]);
+    assert_eq!(state.episode_hints(EpisodeKind::Unlock, "tablet", f.created + 6_000), vec![text(&resolved), text(&promoted)]);
+    assert!(state.episode_hints(EpisodeKind::Unlock, "phone", f.created + 600_000).is_empty());
 }
 
 #[tokio::test]

@@ -3,10 +3,10 @@ use super::*;
 use crate::push_delivery::PushNotice;
 use atem_client::{
     push::{
-        astation_message_hint, AlertHint, AstationMessageHint, AstationMessagePlain, Hint, KeyHint, TaskHint,
-        TaskHintKey, UnlockHint, Verifier,
+        astation_message_hint, AstationMessageHint, AstationMessagePlain, Hint, KeyHint, TaskHint, TaskHintKey,
+        UnlockHint, Verifier,
     },
-    session::host_work::WorkState,
+    session::items::Status,
 };
 
 pub(crate) const MESSAGE_HINT: &str = "99999999-9999-4999-8999-999999999999";
@@ -106,7 +106,6 @@ fn each_kinds_verifier_refuses_the_others_and_the_relay_dispatches_astation_mess
         let object = SignedObject::parse(hint.to_string().as_bytes()).unwrap();
         let refused = match case["verifier"].as_str().unwrap() {
             "approval" => Hint::verify(&object, &log, now, Verifier::Relay).err(),
-            "alert" => AlertHint::verify(&object, &log, now, Verifier::Relay).err(),
             "unlock" => UnlockHint::verify(&object, &log, now, Verifier::Relay).err(),
             "task" => TaskHint::verify(&object, &log, now, Verifier::Relay).err(),
             "key" => KeyHint::verify(&object, &log, now, Verifier::Relay).err(),
@@ -159,9 +158,9 @@ fn a_messages_hint_keeps_its_own_times_and_only_its_first_is_kept() {
     let f = Fixture::new(900_000);
     let mut state = PushState::default();
     // Another kind's identity never shares a message hint's times.
-    let alert = f.alert("11111111-1111-4111-8111-111111111111", f.created - 5_000, "phone");
-    assert_eq!(state.receive(&f.ingress(alert), &f.log, f.created).unwrap()["code"], "accepted");
-    let task = f.task("phone", f.created - 1_000, WorkState::Queued);
+    let request = f.cred_open("phone", f.created - 5_000);
+    assert_eq!(state.receive(&f.ingress(request), &f.log, f.created).unwrap()["code"], "accepted");
+    let task = f.task("phone", f.created - 1_000, Status::Delivered);
     assert_eq!(state.receive(&f.ingress(task.clone()), &f.log, f.created).unwrap()["code"], "accepted");
     let first = f.astation_message(MESSAGE_HINT, "phone", f.created);
     let receipt = state.receive(&f.ingress(first.clone()), &f.log, f.created).unwrap();
@@ -274,8 +273,5 @@ async fn postgres_astation_message_hints_are_served_from_the_root() {
         .await
         .unwrap();
     assert_eq!(events, 2);
-    // The provider queue takes outcome alerts only.
-    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM station_outcome_push_outbox").fetch_one(&db.pool).await.unwrap();
-    assert_eq!(queued, 0);
     db.cleanup().await;
 }

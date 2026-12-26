@@ -14,9 +14,9 @@ use crate::push_tokens::{PushPlatform, RegisteredPushToken};
 use atem_client::{
     membership::Membership,
     push::{
-        guard, AlertHint, AstationMessageHint, Hint, HintState, Identity, KeyHint, KeyHintState,
-        Reported, TaskHint, UnlockHint, UnlockHintState, Verifier, ASTATION_MESSAGE_KIND,
-        CLIENT_SKEW_MS, KEY_KIND, TASK_KIND, UNLOCK_KIND,
+        guard, AstationMessageHint, CredRequestHint, CredRequestHintState, EpisodeKind, Hint, HintState,
+        Identity, KeyHint, KeyHintState, Reported, TaskHint, UnlockHint, UnlockHintState, Verifier,
+        ASTATION_MESSAGE_KIND, CLIENT_SKEW_MS, TASK_KIND,
     },
     SignedObject,
 };
@@ -24,8 +24,8 @@ use atem_client::{
 /// Every variant carries an envelope authenticated by the shared verifier.
 pub enum PushNotice {
     Approval(Hint),
-    Outcome(AlertHint),
     Unlock(UnlockHint),
+    CredRequest(CredRequestHint),
     /// Only ever addressed to the task's sender device.
     Task(TaskHint),
     /// Silent (owner, 2026-12-20): never sent to a provider. Custodians read
@@ -42,29 +42,32 @@ impl PushNotice {
         now_ms: u64,
     ) -> Result<Self, Reported> {
         match object.body().get("kind") {
-            Some(kind) if kind == UNLOCK_KIND => {
+            Some(kind) if kind == EpisodeKind::Unlock.as_str() => {
                 UnlockHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Unlock)
+            }
+            Some(kind) if kind == EpisodeKind::CredRequest.as_str() => {
+                CredRequestHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::CredRequest)
+            }
+            Some(kind) if kind == EpisodeKind::KeyNeed.as_str() => {
+                KeyHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Key)
             }
             Some(kind) if kind == TASK_KIND => {
                 TaskHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Task)
-            }
-            Some(kind) if kind == KEY_KIND => {
-                KeyHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Key)
             }
             Some(kind) if kind == ASTATION_MESSAGE_KIND => {
                 AstationMessageHint::verify_reporting(object, log, now_ms, Verifier::Relay)
                     .map(Self::AstationMessage)
             }
-            Some(_) => AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome),
-            None => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
+            // An approval has no `kind`: its verifier refuses any other as malformed.
+            _ => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
         }
     }
 
     pub(crate) fn identity(&self) -> Identity {
         match self {
             Self::Approval(hint) => hint.identity(),
-            Self::Outcome(hint) => hint.identity(),
             Self::Unlock(hint) => hint.identity(),
+            Self::CredRequest(hint) => hint.identity(),
             Self::Task(hint) => hint.identity(),
             Self::Key(hint) => hint.identity(),
             Self::AstationMessage(hint) => hint.identity(),
@@ -74,11 +77,11 @@ impl PushNotice {
     fn collapse_id(&self) -> String {
         match self {
             Self::Approval(hint) => hint.key().approval_id.clone(),
-            Self::Outcome(hint) => hint.key().alert_id.clone(),
-            Self::Unlock(hint) => hint.key().unlock_id.clone(),
+            Self::Unlock(hint) => hint.key().id.clone(),
+            Self::CredRequest(hint) => hint.key().id.clone(),
             Self::Task(hint) => hint.key().hint_id.clone(),
             // Never delivered: `valid` refuses key notices (`key_needed` is silent).
-            Self::Key(hint) => hint.key().need_id.clone(),
+            Self::Key(hint) => hint.key().id.clone(),
             Self::AstationMessage(hint) => hint.key().hint_id.clone(),
         }
     }
@@ -86,8 +89,8 @@ impl PushNotice {
     fn object(&self) -> &SignedObject {
         match self {
             Self::Approval(hint) => hint.object(),
-            Self::Outcome(hint) => hint.object(),
             Self::Unlock(hint) => hint.object(),
+            Self::CredRequest(hint) => hint.object(),
             Self::Task(hint) => hint.object(),
             Self::Key(hint) => hint.object(),
             Self::AstationMessage(hint) => hint.object(),
@@ -100,10 +103,13 @@ impl PushNotice {
                 HintState::Open { device_id, .. } => device_id == device,
                 HintState::Resolved { .. } => true,
             },
-            Self::Outcome(hint) => hint.device_id() == device,
             Self::Unlock(hint) => match hint.state() {
                 UnlockHintState::Open { device_id, .. } => device_id == device,
                 UnlockHintState::Resolved { .. } => true,
+            },
+            Self::CredRequest(hint) => match hint.state() {
+                CredRequestHintState::Open { device_id, .. } => device_id == device,
+                CredRequestHintState::Resolved { .. } => true,
             },
             Self::Task(hint) => hint.device_id() == device,
             Self::Key(hint) => match hint.state() {
@@ -119,8 +125,8 @@ impl PushNotice {
         let id = self.collapse_id();
         let sealed = match self {
             Self::Approval(hint) => hint.check_sealed(),
-            Self::Outcome(hint) => hint.check_sealed(),
             Self::Unlock(hint) => hint.check_sealed(),
+            Self::CredRequest(hint) => hint.check_sealed(),
             Self::Task(hint) => hint.check_sealed(),
             Self::AstationMessage(hint) => hint.check_sealed(),
             Self::Key(_) => return false,
@@ -138,9 +144,10 @@ impl PushNotice {
         let end = match self {
             Self::Approval(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Approval(hint) => guard(hint.expires_at()),
-            Self::Outcome(hint) => guard(hint.expires_at()),
             Self::Unlock(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Unlock(hint) => guard(hint.expires_at()),
+            Self::CredRequest(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
+            Self::CredRequest(hint) => guard(hint.expires_at()),
             Self::Task(hint) => guard(hint.expires_at()),
             Self::Key(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Key(hint) => guard(hint.expires_at()),
@@ -152,8 +159,9 @@ impl PushNotice {
     fn resolved(&self) -> bool {
         match self {
             Self::Approval(hint) => matches!(hint.state(), HintState::Resolved { .. }),
-            Self::Outcome(_) | Self::Task(_) | Self::AstationMessage(_) => false,
+            Self::Task(_) | Self::AstationMessage(_) => false,
             Self::Unlock(hint) => matches!(hint.state(), UnlockHintState::Resolved { .. }),
+            Self::CredRequest(hint) => matches!(hint.state(), CredRequestHintState::Resolved { .. }),
             Self::Key(hint) => matches!(hint.state(), KeyHintState::Resolved { .. }),
         }
     }
@@ -161,8 +169,8 @@ impl PushNotice {
     fn notification_text(&self) -> Value {
         match self {
             Self::Approval(_) => json!({"title":"Agent approval requested", "body":"Open Astation to review this request."}),
-            Self::Outcome(_) => json!({"title":"Task outcome needs review", "body":"Open Astation to review this task."}),
             Self::Unlock(_) => json!({"title":"Host unlock requested", "body":"Open Astation to review this request."}),
+            Self::CredRequest(_) => json!({"title":"Credential requested", "body":"Open Astation to review this request."}),
             Self::Task(_) => json!({"title":"Task updated", "body":"Open Astation to see your task."}),
             Self::Key(_) => json!({"title":"Host needs a key", "body":"Open Astation to answer this host."}),
             Self::AstationMessage(_) => json!({"title":"New message", "body":"Open Astation to read this message."}),
@@ -658,7 +666,7 @@ fn classify_rejection(platform: PushPlatform, status: u16, body: &Value) -> Push
 mod tests {
     use super::*;
     use ring::signature::KeyPair;
-    use crate::remote_api::push_ingress::tests::Fixture;
+    use crate::remote_api::push_ingress::tests::{creds::REQUEST, Fixture};
 
     fn notice() -> PushNotice {
         let f = Fixture::new(700_000);
@@ -670,11 +678,9 @@ mod tests {
         PushNotice::verify_reporting(&f.resolved(), &f.log, f.created).unwrap()
     }
 
-    const ALERT_ID: &str = "33333333-3333-4333-8333-333333333333";
-
-    fn outcome(alert_id: &str) -> PushNotice {
+    fn cred_request() -> PushNotice {
         let f = Fixture::new(700_000);
-        PushNotice::verify_reporting(&f.alert(alert_id, f.created, "phone"), &f.log, f.created).unwrap()
+        PushNotice::verify_reporting(&f.cred_open("phone", f.created), &f.log, f.created).unwrap()
     }
 
     struct RecordingTransport {
@@ -939,9 +945,9 @@ mod tests {
             delivery.send_at(&token, &approval, 902).await,
             PushDeliveryResult::Retry
         );
-        let alert = outcome(ALERT_ID);
-        assert_eq!(delivery.send_at(&token, &alert, 985).await, PushDeliveryResult::Expired);
-        assert_eq!(delivery.send_at(&token, &alert, 984).await, PushDeliveryResult::Sent);
+        let asked = cred_request();
+        assert_eq!(delivery.send_at(&token, &asked, 1585).await, PushDeliveryResult::Expired);
+        assert_eq!(delivery.send_at(&token, &asked, 1584).await, PushDeliveryResult::Sent);
         let requests = transport.requests.lock().unwrap();
         assert_eq!(
             requests[0].url().host_str(),
@@ -958,70 +964,64 @@ mod tests {
         assert_eq!(requests[0].headers()["apns-priority"], "10");
         assert_eq!(requests[1].headers()["apns-push-type"], "background");
         assert_eq!(requests[1].headers()["apns-priority"], "5");
-        let outcome_request = &requests[3];
-        assert_eq!(outcome_request.headers()["apns-collapse-id"], ALERT_ID);
-        assert_eq!(outcome_request.headers()["apns-expiration"], "985");
-        assert_eq!(outcome_request.headers()["apns-push-type"], "alert");
-        let payload: Value = serde_json::from_slice(outcome_request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(requests[3].headers()["apns-collapse-id"], REQUEST);
+        assert_eq!(requests[3].headers()["apns-expiration"], "1585");
+        assert_eq!(requests[3].headers()["apns-push-type"], "alert");
+        let payload: Value = serde_json::from_slice(requests[3].body().unwrap().as_bytes().unwrap()).unwrap();
         assert!(payload["aps"]["category"].is_null());
-        assert_eq!(payload["aps"]["alert"]["title"], "Task outcome needs review");
-        assert_sealed_outcome(&payload, &payload["r9_hint"], &alert);
+        assert_eq!(payload["aps"]["alert"]["title"], "Credential requested");
+        assert_sealed_request(&payload, &payload["r9_hint"], &asked);
         assert_eq!(
             requests[0].headers()["authorization"],
             requests[2].headers()["authorization"]
         );
     }
 
-    fn assert_sealed_outcome(payload: &Value, envelope: &Value, alert: &PushNotice) {
+    fn assert_sealed_request(payload: &Value, envelope: &Value, asked: &PushNotice) {
         let original: Value = serde_json::from_str(envelope.as_str().unwrap()).unwrap();
-        assert_eq!(original, alert.object().to_json());
+        assert_eq!(original, asked.object().to_json());
         let bytes = payload.to_string();
-        for fact in ["44444444-4444-4444-8444-444444444444", "ses-aaaaaaaaaaaa", "service:svc-test", "test agent exited"] {
+        for fact in ["FISH_AUDIO_DEMO_KEY", "Run the audio test", "ses-aaaaaaaaaaaa"] {
             assert!(!bytes.contains(fact));
         }
     }
 
     #[tokio::test]
-    async fn fcm_outcomes_use_the_signed_recipient_deadline_and_each_alerts_own_tag() {
+    async fn fcm_cred_requests_use_the_signed_recipient_and_deadline_and_the_requests_tag() {
         let (delivery, transport, _) = fcm_delivery(vec![
             ProviderResponse { status: 200, body: json!({"access_token":"synthetic-oauth","expires_in":3600}) },
             ProviderResponse { status: 200, body: Value::Null },
-            ProviderResponse { status: 200, body: Value::Null },
         ]);
         let mut token = fcm_token();
-        let alerts = [outcome(ALERT_ID), outcome("55555555-5555-4555-8555-555555555555")];
+        let asked = cred_request();
         token.device_id = "other".into();
-        assert_eq!(delivery.send_at(&token, &alerts[0], 900).await, PushDeliveryResult::Rejected);
+        assert_eq!(delivery.send_at(&token, &asked, 900).await, PushDeliveryResult::Rejected);
         token.device_id = "phone".into();
-        assert_eq!(delivery.send_at(&token, &alerts[0], 985).await, PushDeliveryResult::Expired);
+        assert_eq!(delivery.send_at(&token, &asked, 1585).await, PushDeliveryResult::Expired);
         assert!(transport.requests.lock().unwrap().is_empty());
-        for alert in &alerts {
-            assert_eq!(delivery.send_at(&token, alert, 984).await, PushDeliveryResult::Sent);
-        }
+        assert_eq!(delivery.send_at(&token, &asked, 1584).await, PushDeliveryResult::Sent);
         let requests = transport.requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        for (request, alert) in requests[1..].iter().zip(&alerts) {
-            let payload: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
-            let message = &payload["message"];
-            assert_eq!(message["android"]["notification"]["tag"], alert.collapse_id());
-            assert_eq!(message["android"]["ttl"], "1s");
-            assert_eq!(message["notification"]["title"], "Task outcome needs review");
-            assert_sealed_outcome(&payload, &message["data"]["r9_hint"], alert);
-        }
+        assert_eq!(requests.len(), 2);
+        let payload: Value = serde_json::from_slice(requests[1].body().unwrap().as_bytes().unwrap()).unwrap();
+        let message = &payload["message"];
+        assert_eq!(message["android"]["notification"]["tag"], REQUEST);
+        assert_eq!(message["android"]["ttl"], "1s");
+        assert_eq!(message["notification"]["title"], "Credential requested");
+        assert_sealed_request(&payload, &message["data"]["r9_hint"], &asked);
     }
 
     #[tokio::test]
-    async fn an_outcome_with_changed_ciphertext_never_reaches_the_provider() {
+    async fn a_cred_request_with_changed_ciphertext_never_reaches_the_provider() {
         let fixture = Fixture::new(700_000);
-        let mut envelope = fixture.alert(ALERT_ID, fixture.created, "phone").to_json();
+        let mut envelope = fixture.cred_open("phone", fixture.created).to_json();
         let mut ciphertext = URL_SAFE_NO_PAD.decode(envelope["ct"].as_str().unwrap()).unwrap();
         ciphertext[0] ^= 1;
         envelope["ct"] = json!(URL_SAFE_NO_PAD.encode(ciphertext));
         let object = SignedObject::parse(envelope.to_string().as_bytes()).unwrap();
         // The signed body is intact. Its sealed hash identifies the original ciphertext.
-        let alert = PushNotice::verify_reporting(&object, &fixture.log, fixture.created).unwrap();
+        let asked = PushNotice::verify_reporting(&object, &fixture.log, fixture.created).unwrap();
         let (delivery, transport, _) = fcm_delivery(vec![]);
-        assert_eq!(delivery.send_at(&fcm_token(), &alert, 900).await, PushDeliveryResult::Rejected);
+        assert_eq!(delivery.send_at(&fcm_token(), &asked, 900).await, PushDeliveryResult::Rejected);
         assert!(transport.requests.lock().unwrap().is_empty());
     }
 
@@ -1105,15 +1105,35 @@ mod tests {
         assert_eq!(resolved.apns_payload()["aps"], json!({"content-available":1}));
         assert!(resolved.fcm_payload("device-token", 700)["message"].get("notification").is_none());
         // Another kind's verifier never reads it.
-        let refused = AlertHint::verify(open.object(), &f.log, f.created, Verifier::Relay);
+        let refused = CredRequestHint::verify(open.object(), &f.log, f.created, Verifier::Relay);
         assert!(refused.is_err());
     }
 
     #[test]
-    fn task_notices_go_only_to_the_sender_and_collapse_on_the_hint() {
-        use atem_client::session::host_work::WorkState;
+    fn a_resolved_cred_request_replaces_its_notification_data_only() {
         let f = Fixture::new(700_000);
-        let hint = f.task("phone", f.created, WorkState::Completed);
+        let resolved = PushNotice::verify_reporting(&f.cred_resolved(f.created), &f.log, f.created).unwrap();
+        assert!(resolved.valid() && resolved.addressed_to("phone") && resolved.addressed_to("tablet"));
+        assert_eq!(resolved.collapse_id(), cred_request().collapse_id());
+        assert_eq!(resolved.apns_payload()["aps"], json!({"content-available":1}));
+        assert!(resolved.fcm_payload("device-token", 700)["message"].get("notification").is_none());
+    }
+
+    #[test]
+    fn a_hint_of_an_unknown_kind_is_malformed() {
+        let f = Fixture::new(700_000);
+        let mut body = f.cred_open("phone", f.created).body().clone();
+        body["kind"] = json!("outcome_unknown");
+        let hint = SignedObject::sign(&f.keys, &f.host_key, body).unwrap();
+        let refused = PushNotice::verify_reporting(&hint, &f.log, f.created).err().unwrap();
+        assert_eq!((refused.0.code(), refused.1.is_none()), ("malformed", true));
+    }
+
+    #[test]
+    fn task_notices_go_only_to_the_sender_and_collapse_on_the_hint() {
+        use atem_client::session::items::Status;
+        let f = Fixture::new(700_000);
+        let hint = f.task("phone", f.created, Status::Completed);
         let notice = PushNotice::verify_reporting(&hint, &f.log, f.created).unwrap();
         assert!(matches!(notice, PushNotice::Task(_)) && notice.valid());
         assert!(notice.addressed_to("phone") && !notice.addressed_to("tablet"));
@@ -1124,9 +1144,9 @@ mod tests {
         assert_eq!(payload["aps"]["alert"]["title"], "Task updated");
         assert!(payload["aps"].get("category").is_none());
         assert_eq!(notice.fcm_payload("device-token", 700)["message"]["android"]["notification"]["tag"], notice.collapse_id());
-        // The sealed task, state and detail never reach a provider in the clear.
+        // The sealed task, status and reason never reach a provider in the clear.
         assert!(!payload.to_string().contains("66666666-6666-4666-8666-666666666666"));
-        assert!(AlertHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
+        assert!(UnlockHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
     }
 
     #[test]

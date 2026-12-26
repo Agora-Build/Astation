@@ -43,9 +43,8 @@ disables new launches. Started, failed and outcome-unknown are distinct states.
 **Attach** uses the existing terminal path only after the session registry
 contains the returned session and process generation. Process creation alone
 does not establish chat readiness. Message/task tracking is query-based because
-the current extension has no unsolicited progress subscriptions. A stored
-notice, a finished agent turn (`awaiting_result`) and explicit task completion
-are separate labels. Tracking IDs can be supplied by the caller; this increment
+the current extension has no unsolicited progress subscriptions. A task is
+completed when its turn ends. Tracking IDs can be supplied by the caller; this increment
 does not create a durable native message composer/outbox.
 
 An agent's **Chat** reads the session's shared ordered chat subscription without
@@ -79,14 +78,13 @@ these scopes requires the `host-work-api` build.
 | Method / suffix | Body | Token scope |
 | --- | --- | --- |
 | GET `profiles` | none | `agent.launch` |
-| POST `launches` | host, request_id, profile_id, profile_revision, expires_at | `agent.launch` |
+| POST `launches` | host, request_id, profile_id, profile_revision, workspace, expires_at, optional project_id | `agent.launch` |
 | POST `launches/:request_id` | host | `agent.launch` |
-| POST `messages` | host, immutable message envelope | `agent.message` |
+| POST `messages` | host, immutable message with one `target` | `agent.message` + `agent.notify` + `agent.prompt` |
 | POST `messages/:message_id` | host | `agent.message` |
 | POST `tasks/:task_id` | host | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `tasks/:task_id/reply` | host | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `tasks/:task_id/interrupt` | host | task query scopes plus `agent.interrupt` |
-| POST `tasks/:task_id/resolve` | host, resolution | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `sessions/:session/marks` | exact target, PNG bytes and typed mark | existing `agent.prompt`; lookup uses `agent.view` |
 
 `agent.view` is required on every integration. `agent.notify` requires both
@@ -103,31 +101,31 @@ Remote shell commands, paths, args and environment are never accepted.
 Profile IDs/revisions come from approved host configuration. Session-scoped
 service grants cannot create a new session.
 
-Executable message recipients additionally require token `agent.notify` and
-`agent.prompt`. Every additional scope is rechecked against current policy,
+A message is delivered to its target's agents, so it needs token
+`agent.notify` and `agent.prompt` as a task does. Every additional scope is rechecked against current policy,
 including after channel establishment and before returning a result. Atem
-independently enforces signed `message`/`notify`/`prompt`, local route consent,
-scope and principal control generation. Sender must equal the authenticated
+independently enforces signed `message`/`notify`/`prompt`, scope and principal
+control generation. Sender must equal the authenticated
 `service:<id>`; forwarding claims for another principal are refused.
 
 Responses contain `{host, result}` from the SDK-verified, correlated
-`host_work_result`. Each HTTP call has a fresh exchange ID; the caller retains
-the original launch/message/recipient IDs for retries and queries. Station does
+`host_work_result`. A message's or a task's result is its status,
+`{"kind":"item","item":{id, kind, status, reason?, n, at}}`, with the statuses
+and reasons of Atem messages-and-tasks.md §5 and §6. Each HTTP call has a fresh
+exchange ID; the caller retains the original launch/message/task IDs for retries and queries. Station does
 not silently replay a mutation after transport loss. Callers recover with the
 query routes. Scope, host, channel, attachment and original identity checks
 prevent results from being routed to another request or principal.
 
-This first generic message adapter accepts inline text only. It refuses typed
-marks and context snapshots rather than treating a digest as proof of committed
+This first generic message adapter accepts inline text only. It refuses
+context snapshots rather than treating a digest as proof of committed
 publication or access. PNG marks use their separate authenticated publisher,
 now included behind the same disabled host-work gate. Its HTTP response owns
-the live encrypted channel through verified attachment upload, durable message
+the live encrypted channel through verified attachment upload, durable task
 acceptance and task progress. See `station-online-marks.md` for the request,
 limits, uncertainty rules and Chisel sender fixture.
 Atomic memory/vault write-and-notify and durable cross-host delivery remain
-separate work. Task queries return an explicit result already recorded by an
-authorized coordinator; these adapters do not publish context or call
-`work_complete` on the coordinator's behalf.
+separate work. These adapters do not publish context.
 
 To read what the agent said, the original integration queries `tasks/:task_id/reply`.
 On hosts advertising `host.reply`, this sends the SDK's read-only `reply_query`.
@@ -136,17 +134,13 @@ non-null reply the SDK verifies its deterministic result ID against the requeste
 task before Station returns the host's text, context and publication state.
 Reading a reply leaves the task's completion state alone.
 
-On a host advertising `host.delegated`, the original sender can interrupt its
-task's current turn. The response carries the task status at acceptance. If
-the turn has ended, the host can return the status with detail `not running`.
-To settle an `outcome_unknown` task, send the SDK resolution with either
-`{"kind":"failed","detail":"Agent exited"}` or `{"kind":"done","result":...}`
-containing the reviewed memory or vault snapshot. The host checks the sender
-and task state. Station verifies the returned task ID and resolution through
-the SDK. If the response is lost, query the original task before acting again.
+The original sender can interrupt its task's current turn (`work_interrupt`).
+The response carries the task's status then; the task is `paused`, `interrupted`,
+when the turn has stopped, and the owner decides it in Astation or on the host.
+If the response is lost, query the original task before acting again.
 
-Each HTTP call needs an online authorized host. On a host advertising
-`host.delegated`, work accepted from a covered integration can run after its
+Each HTTP call needs an online authorized host. Work accepted from a covered
+integration can run after its
 sender disconnects or its grant expires, up to the task's original deadline.
 Queries stop at expiry. After a pure renewal, the same integration can use a
 fresh bearer to read the original task and reply. For session-v1 work, keep the
@@ -207,7 +201,7 @@ provisioned app is changed by these tests.
   opt-in, stale processes, policy denial, disconnect, heartbeats and lost replies.
   The generic host-work real-HTTP case
   verifies JWT scope separation, original launch identity recovery, authenticated
-  message senders, per-recipient task result routing, stale hosts and revocation.
+  message senders, task result routing, stale hosts and revocation.
 - The pinned production Apple library passes 36 consumer checks; artifact,
   source metadata and packaged fixture integrity are verified. Release/artifact
   tooling has 23 passing tests; workflow tooling has 67.

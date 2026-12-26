@@ -19,10 +19,10 @@ neither the integration token nor service keys.
 
 Station checks its existing OIDC token, current integration policy, signed
 membership, approved service key and proved host route. One encrypted R9
-channel uploads ordered `attachment_put` chunks then publishes one typed
-`message_publish.mark` as its own authenticated service principal. It cannot
-assert that it is the native user. Atem rechecks sender authority and its local
-route before submission. Marks and ordinary messages share the FIFO queue per
+channel uploads ordered `attachment_put` chunks, then enqueues one task whose
+`mark` field is the mark (`work_enqueue`), as its own authenticated service
+principal. It cannot assert that it is the native user. Atem rechecks sender
+authority before the turn starts. Marks and other tasks share the FIFO queue per
 session. Claude and Codex receive a verified local PNG path.
 
 The HTTP response owns the host channel while work waits or runs. Dispatch
@@ -40,9 +40,8 @@ cancellation. No mutation is automatically retried.
 
 Bearer scope: `agent.prompt`. Chisel also uses `agent.view` for target lookup.
 The signed service grant needs `view`, `message`, `notify` and `prompt` within
-the selected host/session/project scope. Atem must advertise `host.attachments`,
-`host.messages` and `host.work`, enable hosting, and approve this service in the
-profile and route. The endpoint never launches an agent, takes over control or
+the selected host/session/project scope. Atem must advertise `host.attachments`
+and `host.work`. The endpoint never launches an agent, takes over control or
 resolves approvals.
 
 The strict JSON body (maximum 12 MiB) has these fields:
@@ -50,9 +49,8 @@ The strict JSON body (maximum 12 MiB) has these fields:
 | Field | Meaning |
 | --- | --- |
 | `target` | Exact account, host, trust generation, session and process generation from the session list |
-| `route_id`, `route_revision` | Explicit locally approved Atem route |
-| `message_id`, `workflow_id`, `recipient_id` | UUID v4 immutable publication/work identities; recipient ID is task ID |
-| `created_at`, `expires_at` | Milliseconds; frozen before sending, within the message lifetime bounds |
+| `task_id`, `workflow_id` | UUID v4 immutable identities of the task |
+| `expires_at` | Milliseconds; frozen before sending, at most 24 hours ahead |
 | `mark` | Typed `mark_id`, URL, title, screenshot descriptor and annotation array from the Atem contract |
 | `png_base64` | Standard padded base64 of the entire PNG, never a URL or path |
 
@@ -61,7 +59,7 @@ The screenshot descriptor contains UUID v4 `attachment_id`, lowercase SHA-256
 `tool`, `text`, `x`, `y`; Chisel rounds positions to integer screenshot pixels.
 Station verifies metadata, size, digest, signature and IHDR bounds before any
 upload; Atem verifies them again. Limits: 8 MiB, dimensions 16384 each and
-40 million pixels. The shared SDK's mark/message bounds also apply. Uploads use
+40 million pixels. The shared SDK's mark and task bounds also apply. Uploads use
 at most 96 KiB decoded per chunk and wait for a bound durable acknowledgment.
 Station holds the image in memory for this request and creates no artifact store.
 
@@ -72,24 +70,28 @@ response uses `application/x-ndjson`, `Cache-Control: no-store` and
 `X-Accel-Buffering: no`:
 
 ```jsonl
-{"event":"accepted","message_id":"...","work":{"task_id":"...","receipt_id":"...","state":"queued","detail":"...","result":null}}
-{"event":"work","work":{"task_id":"...","receipt_id":"...","state":"submitted","detail":"...","result":null}}
-{"event":"work","work":{"task_id":"...","receipt_id":"...","state":"awaiting_result","detail":"...","result":null}}
-{"event":"end","state":"awaiting_result","task_id":"..."}
+{"event":"accepted","work":{"id":"...","kind":"task","status":"delivered","n":1,"at":1793620800000}}
+{"event":"work","work":{"id":"...","kind":"task","status":"delivered","reason":"agent working","n":2,"at":1793620801000}}
+{"event":"work","work":{"id":"...","kind":"task","status":"completed","n":5,"at":1793620900000}}
+{"event":"end","status":"completed","task_id":"..."}
 ```
 
-`accepted` means durable task acceptance, not successful implementation. `work`
-repeats at least every five seconds while monitoring, keeping ordinary HTTP
-proxies active. The stream ends at `awaiting_result` or a terminal task state.
-Only an explicit correlated `work_complete` result confirms completion.
+`work` is the task's status as the host answers it (Atem messages-and-tasks.md
+§5 to §7). `accepted` means durable task acceptance, not successful
+implementation. `work` repeats at least every five seconds while monitoring,
+keeping ordinary HTTP proxies active. The stream ends when the task is
+`completed` or `cancelled`, or `paused` with its turn over (`interrupted`,
+`failed`, `needs a decision`, `answer not read`), which waits for a person's
+decision. A task is `completed` when its turn ends; the agent's words are read
+with `tasks/:task_id/reply`.
 
 Failures after streaming starts produce:
 
 ```json
-{"event":"error","code":"host_connection_lost","delivery":"uncertain","message_id":"...","task_id":"..."}
+{"event":"error","code":"host_connection_lost","delivery":"uncertain","task_id":"..."}
 ```
 
-`delivery` is `not_published`, `uncertain` or `accepted`. A lost publish reply is
+`delivery` is `not_published`, `uncertain` or `accepted`. A lost enqueue reply is
 uncertain. Chisel retains the original IDs and files and never automatically
 reposts or creates replacement IDs. Sender acceptance has a 30-second timeout;
 monitoring lasts at most ten minutes. Node must stay running. Local task JSON

@@ -1,7 +1,8 @@
 //! The recovery-root lock serializes mailbox positions, quota and device-list
 //! changes across Station replicas. Socket delivery independently rechecks the route.
 use super::{
-    delegated, delegated_recovery::Binding, now, HostBinding, RecoveryStore, Root, RouteService,
+    delegated, delegated_recovery::Binding, host_presence::Listed, now, HostBinding, RecoveryStore,
+    Root, RouteService,
 };
 use atem_client::{
     canonical::StrictValue,
@@ -27,7 +28,15 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 
 pub(crate) enum MailboxResponse {
     RelayOnly(Value),
-    Served(Value, Option<HostRef>),
+    Served(Value),
+    /// A put's receipt. The relay fills in `online` after the commit: whether
+    /// `to` has a link now, on any replica. `wake` names the recipient of an
+    /// object that was not held before.
+    Stored {
+        receipt: MailboxStored,
+        to: Listed,
+        wake: Option<HostRef>,
+    },
 }
 
 struct MailboxRoute {
@@ -136,11 +145,11 @@ impl Mailboxes<'_> {
         &self,
         db: &mut PgConnection,
         link: &HostBinding,
-        log: &Membership,
+        route: &MailboxRoute,
         put: &MailboxPut,
-        wall_ms: u64,
-    ) -> Result<(Value, Option<HostRef>), Error> {
-        let refuse = |code| put_refused(put, code).map(|v| (v, None));
+    ) -> Result<MailboxResponse, Error> {
+        let (log, wall_ms) = (&route.log, route.clock.wall_ms);
+        let refuse = |code| put_refused(put, code).map(MailboxResponse::Served);
         // The Station keeps no native mailbox, and a host link never carries a native's object.
         if put.native().is_ok() {
             return refuse(PutRefusal::Forbidden);
@@ -162,12 +171,14 @@ impl Mailboxes<'_> {
         {
             return refuse(PutRefusal::Expired);
         }
-        let stored = MailboxStored {
+        let Some(to) = Listed::of(&route.root.routes, log, &recipient.host_id) else {
+            return refuse(PutRefusal::Forbidden);
+        };
+        let receipt = MailboxStored {
             request_id: put.request_id.clone(),
             id: body.id.clone(),
-        }
-        .to_json()
-        .map_err(invalid)?;
+            online: false,
+        };
         let existing = self
             .lookup(db, &recipient.host_id, recipient.host_trust_gen)
             .await?;
@@ -184,7 +195,7 @@ impl Mailboxes<'_> {
         .await?
         {
             return if held == hash.0 {
-                Ok((stored, None))
+                Ok(MailboxResponse::Stored { receipt, to, wake: None })
             } else {
                 refuse(PutRefusal::IdReused)
             };
@@ -251,7 +262,7 @@ impl Mailboxes<'_> {
             .bind(position)
             .execute(db)
             .await?;
-        Ok((stored, Some(body.recipient)))
+        Ok(MailboxResponse::Stored { receipt, to, wake: Some(body.recipient) })
     }
 
     async fn page(db: &mut PgConnection, sync: &MailboxSync, head: i64) -> Result<Value, Error> {
@@ -421,9 +432,7 @@ impl RecoveryStore {
             WHERE m.mailbox_id=b.mailbox_id AND b.origin=$1 AND b.genesis_hash=$2 AND m.expires_at<=$3")
             .bind(&station.origin).bind(&link.genesis).bind(clock.wall_ms as i64).execute(&mut *tx).await?;
         let reply = if let Some(MailboxToStation::Put(put)) = call {
-            boxes
-                .put(&mut tx, link, &route.log, put, clock.wall_ms)
-                .await?
+            boxes.put(&mut tx, link, &route, put).await?
         } else {
             let own = boxes
                 .lookup(&mut tx, &link.host, link.host_trust_gen)
@@ -471,9 +480,9 @@ impl RecoveryStore {
                 }
                 Some(call) => forbidden(call, echo)?,
             };
-            (value, None)
+            MailboxResponse::Served(value)
         };
         tx.commit().await?;
-        Ok(Some(MailboxResponse::Served(reply.0, reply.1)))
+        Ok(Some(reply))
     }
 }
