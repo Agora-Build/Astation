@@ -402,7 +402,10 @@ final class ScopedItemsTests: XCTestCase {
     func testOnlyTheAccountsListOffersToStartOver() {
         let lost = RemoteCredentialError.takeoverRequired(signer: "mgr-1")
         XCTAssertTrue(ScopedList.startsOver(lost))
+        XCTAssertEqual(ScopedList.unread(lost, in: nil), lost.localizedDescription)
         XCTAssertFalse(ScopedList.startsOver(lost, in: app), "it deletes the credentials of every scope")
+        XCTAssertEqual(ScopedList.unread(lost, in: app),
+            "The devices that could open this account’s saved credentials are gone. Start over in Settings › Credentials.")
         XCTAssertFalse(ScopedList.startsOver(RemoteCredentialError.waitingForKeys(signer: "mgr-1")), "another manager can hand them over")
         XCTAssertFalse(ScopedList.startsOver(AtemCredentialServiceError.signedOut))
     }

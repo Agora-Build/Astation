@@ -250,7 +250,7 @@ struct ScopedItemsView: View {
             unread = nil
         } catch is CancellationError {} catch {
             items = nil
-            unread = error.localizedDescription
+            unread = ScopedList.unread(error, in: project)
             startsOver = ScopedList.startsOver(error, in: project)
         }
     }

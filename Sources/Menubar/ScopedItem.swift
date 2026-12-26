@@ -125,6 +125,12 @@ enum ScopedList {
         return project == nil
     }
 
+    /// Why the list couldn't be read. A project's tab names the page that offers Start Over….
+    static func unread(_ error: Error, in project: AccountProject?) -> String {
+        guard project != nil, startsOver(error) else { return error.localizedDescription }
+        return "The devices that could open this account’s saved credentials are gone. Start over in Settings › Credentials."
+    }
+
     /// The scope filter: All, then each scope as Atem writes it, in the list's order.
     static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("project", "Project"),
         ("host", "Host"), ("global", "Global")]

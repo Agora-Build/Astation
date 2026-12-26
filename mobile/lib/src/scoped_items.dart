@@ -550,7 +550,7 @@ class _ScopedItemsState extends State<ScopedItems> {
                 title: widget.title,
                 onDone: _load,
               )
-            : const Text(StartOver.text, style: mutedText)
+            : const Text(StartOver.inProject, style: mutedText)
       else if (_problem case final problem?) ...[
         Text(problem, style: mutedText),
         Align(

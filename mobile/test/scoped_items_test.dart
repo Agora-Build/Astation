@@ -1388,7 +1388,7 @@ void main() {
     final project = _gateway()..credentialsLost = true;
     await tester.pumpWidget(const SizedBox.shrink());
     await _openProject(tester, project, 'Credentials');
-    expect(find.text(StartOver.text), findsOneWidget);
+    expect(find.text(StartOver.inProject), findsOneWidget);
     expect(start, findsNothing);
     expect(find.text('Try again'), findsNothing);
     await project.dispose();
