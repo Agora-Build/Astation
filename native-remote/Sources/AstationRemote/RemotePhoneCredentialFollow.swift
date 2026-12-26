@@ -20,7 +20,7 @@ public final class RemotePhoneCredentialFollow {
 
     public private(set) var missed = false
     let current: () -> Bool
-    private var confirmed: HostClock?
+    private(set) var confirmed: HostClock?
     private var landed: [AppendRequest] = []
 
     /// `current`: whether what the change was made for still holds.
@@ -34,11 +34,11 @@ public final class RemotePhoneCredentialFollow {
     /// The owner's answer an entry was signed under.
     func confirmed(at time: HostClock) { confirmed = time }
 
-    /// `entry` is on the list, and the credentials follow it.
-    func landed(_ entry: AppendRequest, _ decision: RemotePhoneMemberDecision) {
+    /// `entry` is on the list, and the credentials follow it. `log`: a list before or after it.
+    func landed(_ entry: AppendRequest, _ decision: RemotePhoneMemberDecision, in log: MembershipLog) {
         switch decision {
         case .removeHost, .project: landed.append(entry)
-        default: break
+        default: if decision.managerLeaving(log) != nil { landed.append(entry) }
         }
     }
 

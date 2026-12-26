@@ -513,6 +513,9 @@ Sender Atem                   Station                      Target Atem          
 - **Revoke Host from Account…** asks for confirmation, then Touch ID. The host is removed from every
   project and from the account device list, and the account key rotates, as removal does today.
   The Mac gets the same action the phones already have.
+- **Removing a manager, or its Manager role, changes every credential key,** under the same Touch ID (the owner, 2026-12-26).
+  What it signed counts only while it's a manager, so Astation signs the credentials again just before the change. The
+  removal waits for that only when you decline or Station can't be reached.
 - **A removed host deletes its keys only on signed proof.** When it reads its own removal in the device
   list, it locks and deletes. If Station only refuses it, it locks and keeps its data. Station keeps
   serving the device list to a host it refuses, so the host can read its removal.

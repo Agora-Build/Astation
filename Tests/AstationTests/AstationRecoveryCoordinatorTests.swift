@@ -2100,6 +2100,50 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
     }
 
+    /// Under the owner's answer and before the entry that takes `manage` from a manager. When it throws, nothing is signed.
+    func testTheCredentialsAreSignedAgainBeforeAManagersEntry() async throws {
+        for demoted in [false, true] {
+            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+            _ = try await coordinator.setup()
+            _ = try await addSecondManager(harness: h)
+            _ = try await addNativeMember("phone-c", roles: ["control", "view"], harness: h)
+            func leave(_ device: String, confirm: () -> Void = {}) async throws {
+                if demoted { try await coordinator.changeDeviceAccess(device, control: false, current: { true }) { confirm() } }
+                else { try await coordinator.removeTrustedDevice(device, current: { true }) { confirm() } }
+            }
+            let before = await h.relay.appends.count
+            var steps: [String] = [], fails = true, lists: [MembershipLog] = []
+            var answered: UInt64?
+            coordinator.signCredentialsAgain = { manager, log, owner in
+                steps.append(manager)
+                lists.append(log)
+                answered = owner.at
+                XCTAssertTrue(coordinator.signingCredentialsAgain)
+                let appended = await h.relay.appends.count
+                XCTAssertEqual(appended, before)
+                if fails { throw RemoteCredentialError.cancelled }
+            }
+            do { try await leave("manager-b") { steps.append("confirmed") }; XCTFail("signed") }
+            catch { XCTAssertEqual(error as? RemoteCredentialError, .cancelled) }
+            XCTAssertFalse(coordinator.signingCredentialsAgain)
+            XCTAssertNotNil(answered)
+            let unsigned = await h.relay.appends.count
+            XCTAssertEqual(unsigned, before)
+            XCTAssertNil(try checkpoint(h.store)["deviceRemoval"])
+
+            fails = false
+            await h.relay.dropNextAppendReply()
+            do { try await leave("manager-b") { steps.append("confirmed") }; XCTFail("reply lost") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+            XCTAssertEqual(steps, ["confirmed", "manager-b", "confirmed", "manager-b"])
+            XCTAssertEqual(lists.last?.member(deviceId: "manager-b")?.roles.contains("manage"), true, "the list before the entry")
+            // The signed entry is sent again as it is, and a device that manages nothing signed none of them.
+            try await leave("manager-b")
+            try await leave("phone-c")
+            XCTAssertEqual(steps.count, 4)
+        }
+    }
+
     func testChangeAccessIsRefusedOnceThisMacStopsManaging() async throws {
         for change in endsThisMacsManagement {
             let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()

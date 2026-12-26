@@ -45,6 +45,7 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         let custodian: RemoteCredentialCustodian
         let storage: CredMemoryStorage
         let handed: Handed
+        let signer: CredTestSigner
     }
 
     /// `device`'s custodian with its own keystore. Without `hook` the app supplies no handed keys.
@@ -57,7 +58,7 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         let custodian = RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: device,
             keyID: signer.keyID, station: station, storage: storage, membership: { log }, signing: signer, clock: { now },
             handedKeys: hook ? { _ in handed.read() } : nil, keysChanged: { handed.report() })
-        return Manager(custodian: custodian, storage: storage, handed: handed)
+        return Manager(custodian: custodian, storage: storage, handed: handed, signer: signer)
     }
 
     /// A Station that holds dev-1's certificate.
@@ -288,6 +289,212 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         XCTAssertNil(try third.storage.keystore().index)
         do { try await third.custodian.save("TOKEN", "three"); XCTFail("wrote over it") }
         catch RemoteCredentialError.takeoverRequired(let signer) { XCTAssertEqual(signer, "mgr-2") }
+    }
+
+    // MARK: - A manager that leaves
+
+    /// The two entries that take `manage` from mgr-2.
+    private var leaving: [(String, () throws -> Void)] {
+        [("removed", { try CredVectors.removeMember("mgr-2", from: self.log, now: self.now) }),
+         ("demoted", { try CredVectors.setRoles("mgr-2", ["control", "view"], in: self.log, now: self.now) })]
+    }
+
+    /// Two managers that hold every key of Global and the repo, all signed by mgr-1.
+    private func pair() async throws -> (station: CredMemoryStation, first: Manager, second: Manager) {
+        let station = try await certified()
+        let first = manager("mgr-1", station), second = manager("mgr-2", station)
+        try await first.custodian.save("TOKEN", "one")
+        try await first.custodian.save("REPO_TOKEN", "repo", in: CredVectors.repo)
+        second.handed.sets = [try await keys(first)]
+        _ = try await second.custodian.overview()
+        return (station, first, second)
+    }
+
+    private func commits(_ station: CredMemoryStation) -> Int { station.locked { station.commitBodies.count } }
+
+    /// Every key's ID: the index's and each scope's.
+    private func kids(_ station: CredMemoryStation) throws -> Set<String> {
+        let directory = try XCTUnwrap(station.directoryStatement)
+        return Set([directory.indexKid] + directory.entries.map(\.kid))
+    }
+
+    /// Whatever mgr-2 signed, mgr-1 signs it again before the entry. The credentials then read at the new list, here
+    /// and on a host, and the entry's own change makes new keys once more: mgr-2 held the ones before.
+    func testWhatALeavingManagerSignedIsSignedAgainBeforeItsEntry() async throws {
+        let wrote: [(String, (Manager, Manager) async throws -> Void)] = [
+            ("the directory", { _, second in try await second.custodian.save("TOKEN", "two") }),
+            // Global's list of names, its manifest and the directory are mgr-1's again.
+            ("a manifest", { first, second in
+                try await second.custodian.save("REPO_TOKEN", "two", in: CredVectors.repo)
+                try await first.custodian.save("OTHER", "one")
+            }),
+            ("a row", { first, second in
+                try await second.custodian.save("REPO_TOKEN", "two", in: CredVectors.repo)
+                try await first.custodian.save("OTHER", "one", in: CredVectors.repo)
+            }),
+        ]
+        for (what, write) in wrote {
+            for (how, leave) in leaving {
+                try setUpWithError()
+                let (station, first, second) = try await pair()
+                try await write(first, second)
+                let before = try kids(station), sent = commits(station)
+                let repo = try await first.custodian.content(scope: CredVectors.repo, reference: "REPO_TOKEN")
+                let token = try station.hostValue("TOKEN")
+
+                try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+                XCTAssertEqual(commits(station), sent + 1, "\(what), \(how)")
+                let between = try kids(station)
+                XCTAssertTrue(between.isDisjoint(with: before))
+                XCTAssertEqual(try station.hostValue("TOKEN"), token, "its grants went with it")
+
+                try leave()
+                let read = try await first.custodian.content(scope: CredVectors.repo, reference: "REPO_TOKEN")
+                XCTAssertEqual(read, repo, "\(what), \(how)")
+                XCTAssertEqual(try station.hostValue("TOKEN"), token)
+                let calls = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log)
+                XCTAssertTrue(calls.indexKey)
+                XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.repo])
+                XCTAssertEqual(commits(station), sent + 2, "one commit")
+                XCTAssertTrue(try kids(station).isDisjoint(with: between))
+                XCTAssertEqual(try station.hostValue("TOKEN"), token)
+                XCTAssertNil(try first.storage.keystore().behind)
+            }
+        }
+    }
+
+    /// Without that step nothing of it reads any more, and no key can change.
+    func testWhatALeavingManagerSignedIsLostWithoutThatStep() async throws {
+        for (_, leave) in leaving {
+            try setUpWithError()
+            let (station, first, second) = try await pair()
+            try await second.custodian.save("TOKEN", "two")
+            _ = try await first.custodian.overview()
+            try leave()
+            do { _ = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log); XCTFail("followed") }
+            catch RemoteCredentialError.stale {}
+            XCTAssertThrowsError(try station.hostValue("TOKEN"))
+            // Its credentials can't be saved this way, and the next manager can still be removed.
+            let sent = commits(station)
+            try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+            XCTAssertEqual(commits(station), sent)
+        }
+    }
+
+    /// Nothing current is the leaving manager's, or this device can't sign it again: no commit goes before the entry.
+    func testNothingIsSignedAgainWhenTheManagerSignedNothingCurrentOrTheKeysAreMissing() async throws {
+        let (station, first, second) = try await pair()
+        try await second.custodian.save("TOKEN", "two")
+        try await first.custodian.save("TOKEN", "three")
+        let sent = commits(station), state = station.locked { station.directory }
+        try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(commits(station), sent)
+
+        // A manager without the keys goes on too.
+        try await second.custodian.signAgain(before: "mgr-1", leaves: log.snapshot())
+        XCTAssertEqual(commits(station), sent + 1, "it holds them")
+        try await manager("mgr-1", station).custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(commits(station), sent + 1)
+        XCTAssertNotEqual(station.locked { station.directory }, state)
+        let empty = CredMemoryStation(log: log)
+        try await manager("mgr-1", empty).custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(commits(empty), 0)
+    }
+
+    /// Another manager's commit first: the state is read again. Only an owner who declines and a Station that can't be
+    /// reached hold back the entry; whatever else fails, the manager can't stop its own removal.
+    func testSigningAgainRepeatsAfterAConflictAndHoldsBackTheEntryOnlyForTheOwnerOrTheStation() async throws {
+        let (station, first, second) = try await pair()
+        try await second.custodian.save("TOKEN", "two")
+        typealias Kept = (RemoteCredentialSigned?, [String: RemoteCredentialSigned], [String: [String: RemoteCredentialRowWire]])
+        let old: Kept = station.locked { (station.directory, station.manifests, station.rows) }
+        try await second.custodian.save("TOKEN", "three")
+        let later: Kept = station.locked { (station.directory, station.manifests, station.rows) }
+        station.locked {
+            (station.directory, station.manifests, station.rows) = old
+            station.beforeCommit = {
+                (station.directory, station.manifests, station.rows) = later
+                station.beforeCommit = nil
+            }
+        }
+        let sent = commits(station)
+        try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(commits(station), sent + 2)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "three")
+        XCTAssertEqual(station.directoryStatement?.signer, "mgr-1")
+
+        second.handed.sets = [try await keys(first)]
+        try await second.custodian.save("TOKEN", "four")
+        let held = station.locked { station.directory }
+        first.signer.cancel = true
+        do { try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot()); XCTFail("the owner declined") }
+        catch { XCTAssertEqual(error as? RemoteCredentialError, .cancelled) }
+        first.signer.cancel = false
+
+        for fault in [CredMemoryStation.Fault.tooLarge, .conflict] {
+            station.locked { station.faults = [fault] }
+            try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+            XCTAssertEqual(station.locked { station.directory }, held)
+        }
+        // The other manager writes every time.
+        var states: [Kept] = []
+        for number in 0..<4 {
+            try await second.custodian.save("TOKEN", "again \(number)")
+            states.append(station.locked { (station.directory, station.manifests, station.rows) })
+        }
+        let start = states.removeFirst()
+        station.locked {
+            (station.directory, station.manifests, station.rows) = start
+            station.beforeCommit = { (station.directory, station.manifests, station.rows) = states.removeFirst() }
+        }
+        try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(station.directoryStatement?.signer, "mgr-2")
+        // Its row can't be read.
+        station.locked {
+            station.beforeCommit = nil
+            station.rows = station.rows.mapValues { $0.mapValues { RemoteCredentialRowWire(row: $0.row, value: "broken", name: $0.name) } }
+        }
+        try await first.custodian.signAgain(before: "mgr-2", leaves: log.snapshot())
+        XCTAssertEqual(station.directoryStatement?.signer, "mgr-2")
+
+        let (offline, manager, other) = try await pair()
+        try await other.custodian.save("TOKEN", "two")
+        offline.locked { offline.faults = [.loseBeforeApply] }
+        do { try await manager.custodian.signAgain(before: "mgr-2", leaves: log.snapshot()); XCTFail("the Station can't be reached") }
+        catch { XCTAssertEqual(error as? RemoteCredentialStationError, .unavailable) }
+        XCTAssertEqual(offline.directoryStatement?.signer, "mgr-2")
+    }
+
+    /// Every key changes in one commit when a manager leaves, and none does for a device that managed nothing.
+    func testOnlyAManagerThatLeavesCallsForNewKeys() async throws {
+        for (how, leave) in leaving {
+            try setUpWithError()
+            let (station, first, _) = try await pair()
+            let before = try kids(station), sent = commits(station)
+            try CredVectors.setRoles("viewer-1", ["control", "view"], in: log, now: now)
+            var calls = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log)
+            try CredVectors.removeMember("viewer-1", from: log, now: now)
+            calls = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log)
+            XCTAssertEqual(calls, CredKeyChanges(indexKey: false, newKeys: [], deleted: []))
+            XCTAssertEqual(commits(station), sent)
+
+            try leave()
+            // Signed on another device, it is left to that one.
+            do {
+                try await first.custodian.listChanged(before: MembershipLog.verify(accountId: log.accountId(), genesisHash: genesis,
+                    entries: Array(log.entries().dropLast()), now: now), after: log, routineOnly: true)
+                XCTFail("changed with nobody asked")
+            } catch RemoteCredentialError.refused {}
+            XCTAssertEqual(commits(station), sent)
+
+            calls = try await first.custodian.listChanged(signedAt: log.entries().count - 1, in: log)
+            XCTAssertTrue(calls.indexKey, how)
+            XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.repo])
+            XCTAssertEqual(calls.deleted, [])
+            XCTAssertEqual(commits(station), sent + 1)
+            XCTAssertTrue(try kids(station).isDisjoint(with: before))
+            XCTAssertEqual(try station.hostValue("TOKEN"), "one")
+        }
     }
 
     // MARK: - Taking a handed set

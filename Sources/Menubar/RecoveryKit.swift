@@ -80,7 +80,7 @@ enum DeviceOwnerAuth {
 /// follow its answer within 30; after that the owner is asked again.
 @MainActor
 final class OwnerConfirmation {
-    private var at: UInt64?
+    private(set) var at: UInt64?
     private let now: () -> UInt64
 
     /// `at` is an answer the change was already signed under.

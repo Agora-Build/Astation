@@ -586,6 +586,40 @@ public actor RemoteCredentialCustodian {
         return try await follow(to: after)
     }
 
+    /// Before the entry that takes `manage` from `manager` goes on `list`: what that manager signed counts only while it
+    /// manages the account, so this device signs everything again, in one commit with new keys. Nothing is done when none
+    /// of it is that manager's. Throws, and the entry waits, only when the owner declines or the Station can't be
+    /// reached: nothing the manager wrote may hold back its own removal. The caller holds the turn on `list`.
+    public func signAgain(before manager: String, leaves list: MembershipLog) async throws {
+        await enter()
+        defer { leave() }
+        for attempt in 0..<Self.maxCommitAttempts {
+            do {
+                let loaded = try await load(list)
+                guard case .mine(let mine) = loaded.base, try await signed(by: manager, loaded, mine) else { return }
+                let keys = loaded.keystore.scopes.values.compactMap(\.scope).map(RemoteCredentialChange.newKey)
+                if try await write([.newIndexKey] + keys, on: loaded, retry: attempt > 0) { return }
+            } catch RemoteCredentialError.invalidStation {
+                // Another write between the directory and its rows reads like this too.
+            } catch {
+                guard error is CancellationError || error as? RemoteCredentialError == .cancelled
+                    || error as? RemoteCredentialStationError == .unavailable
+                    || error as? RemoteProjectReposError == .unavailable else { return }
+                throw error
+            }
+        }
+    }
+
+    /// Whether `manager` signed the directory, a manifest or a row.
+    private func signed(by manager: String, _ loaded: Loaded, _ mine: Mine) async throws -> Bool {
+        if mine.directory.signer == manager || mine.manifests.values.contains(where: { $0.manifest.signer == manager }) { return true }
+        for (scopeHmac, manifest) in mine.manifests {
+            let rows = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: manifest.manifest.entries.map(\.nameHmac))
+            if rows.contains(where: { $0.row.signer == manager }) { return true }
+        }
+        return false
+    }
+
     /// Whether the credentials haven't followed an entry signed on this device.
     public func unfinished() async throws -> Bool {
         await enter()
@@ -634,10 +668,19 @@ public actor RemoteCredentialCustodian {
         return calls
     }
 
-    /// What one entry calls for among `scopes`, by the core.
+    /// What one entry calls for among `scopes`: by the core for the hosts, and every key when it takes `manage` from a
+    /// member, which held them all.
     private func calls(before: MembershipLog, after: MembershipLog, scopes: [CredScope]) async throws -> CredKeyChanges {
-        let (before, after) = (try await listView(before), try await listView(after))
-        return try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) }
+        let (old, new) = (try await listView(before), try await listView(after))
+        var calls = try Self.core { try credChangeCallsFor(before: old, after: new, scopes: scopes) }
+        func managers(_ log: MembershipLog) -> Set<String> {
+            Set(log.members().filter { $0.status == .active && $0.roles.contains("manage") }.map(\.deviceId))
+        }
+        if !managers(before).isSubset(of: managers(after)) {
+            calls.indexKey = true
+            calls.newKeys = scopes.filter { !calls.deleted.contains($0) }
+        }
+        return calls
     }
 
     /// What device-list entries call for, with lists that name the projects the current one no longer has. `followed`
@@ -755,8 +798,10 @@ public actor RemoteCredentialCustodian {
         let base: Base
     }
 
-    private func load() async throws -> Loaded {
-        let log = try await membership()
+    /// `list`: the one to check at, when the caller holds its turn.
+    private func load(_ list: MembershipLog? = nil) async throws -> Loaded {
+        let log: MembershipLog
+        if let list { log = list } else { log = try await membership() }
         try requireSigner(log)
         var keystore = try readKeystore()
         var state = try await station.state(genesis: genesis)

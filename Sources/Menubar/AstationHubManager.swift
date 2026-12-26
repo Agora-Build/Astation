@@ -1163,6 +1163,10 @@ class AstationHubManager: ObservableObject {
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
             self.atemCredentials.listEntryApplied(before: before, after: after, confirmedAt: confirmedAt)
         }
+        coordinator.signCredentialsAgain = { [weak self] manager, log, owner in
+            guard let self else { throw AccountLoginError.changed }
+            try await self.atemCredentials.signAgain(before: manager, leaves: log, under: owner)
+        }
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }

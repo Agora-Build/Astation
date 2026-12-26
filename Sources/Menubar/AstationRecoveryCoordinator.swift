@@ -289,6 +289,11 @@ final class AstationRecoveryCoordinator {
     /// Each device-list entry this Mac applies, as the list before and after it, in order and ahead of
     /// `onMembershipCommit`. `confirmedAt` is the owner's answer it was signed under here, on `clock()`.
     var onListEntry: ((_ before: MembershipLog, _ after: MembershipLog, _ confirmedAt: UInt64?) -> Void)?
+    /// Signs the credentials again under the owner's answer, before the entry that takes `manage` from the manager who
+    /// may have signed them goes on the list. When it throws, the entry isn't signed.
+    var signCredentialsAgain: ((_ manager: String, _ log: MembershipLog, _ owner: OwnerConfirmation) async throws -> Void)?
+    /// Set meanwhile: another use of the credentials that waits for the account lock gives way.
+    private(set) var signingCredentialsAgain = false
     /// A `k_backup` this Mac committed lists this kid first, and its key is installed. True once the key
     /// controller durably recorded it; until then `announceCommittedKey` offers it again.
     var onKeyCommitted: ((String) -> Bool)?
@@ -2482,7 +2487,14 @@ final class AstationRecoveryCoordinator {
                 operationContext: context) == removal.bodyJSON else { throw RemoteRecoveryError.requiresReview }
             publication = candidate
             try await confirm()
-            confirmedAt = Self.clock().monoMs
+            let owner = OwnerConfirmation(at: Self.clock().monoMs)
+            if let sign = signCredentialsAgain, log.member(deviceId: device)?.roles.contains("manage") == true {
+                signingCredentialsAgain = true
+                defer { signingCredentialsAgain = false }
+                try await sign(device, log, owner)
+                guard current() else { throw AccountLoginError.changed }
+            }
+            confirmedAt = owner.at
         }
         guard let removal = try pendingDeviceChange() else { throw RemoteRecoveryError.requiresReview }
         guard removal.deviceID == device, removal.roles == roles else { throw removal.pending }

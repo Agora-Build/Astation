@@ -84,6 +84,35 @@ private final class FollowFixture {
             current: { true }, credentials: follow, confirm: { self.confirmations += 1; return true })
         return follow
     }
+
+    /// manager-a's own client, with the keys the phone would hand it.
+    func otherManager(_ phone: RemotePhoneEnrollment) async throws -> RemoteCredentialCustodian {
+        let held = await (try phone.credentials()).handing(), log = phones.list.log, now = phones.list.now
+        let keys = try XCTUnwrap(held).keys
+        let signer = CredTestSigner(secret: phones.list.manager.key.rawRepresentation, keyID: "key-a")
+        return RemoteCredentialCustodian(account: log.accountId(), genesis: log.genesisHash(), signer: "manager-a", keyID: "key-a",
+            station: credentials, storage: CredMemoryStorage(), membership: { log },
+            listView: { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: []) }, signing: signer, clock: { now },
+            handedKeys: { _ in [keys] })
+    }
+
+    /// Removes manager-a, or takes its `manage`.
+    func leave(_ demoted: Bool, _ phone: RemotePhoneEnrollment) async throws -> RemotePhoneCredentialFollow {
+        let follow = RemotePhoneCredentialFollow(current: { true })
+        let row = try XCTUnwrap(phone.trustedDevices()?.first { $0.device == "manager-a" })
+        if demoted {
+            try await phone.changeDeviceRole(on: row, control: true, current: { true }, credentials: follow) {
+                self.confirmations += 1
+                return true
+            }
+        } else {
+            try await phone.removeTrustedDevice(genesis: row.genesis, head: row.head, device: row.device, current: { true },
+                credentials: follow) { self.confirmations += 1; return true }
+        }
+        return follow
+    }
+
+    var commits: Int { credentials.locked { credentials.commitBodies.count } }
 }
 
 private final class ReposDocuments: @unchecked Sendable {
@@ -138,6 +167,136 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         // The answer was the removal's: a save of the Credentials page asks for its own.
         try await phone.credentials().save("ANOTHER_TOKEN", "test-value")
         XCTAssertEqual(f.check.shown.count, asked + 1)
+        try await f.settle()
+    }
+
+    /// manager-a wrote the credentials last. Under the one confirmation of its removal, or of its demotion, the phone
+    /// signs them again before the entry, and gives them new keys after it.
+    func testALeavingManagersCredentialsAreSignedAgainAndGetNewKeys() async throws {
+        for demoted in [false, true] {
+            let f = try FollowFixture()
+            defer { f.close() }
+            let phone = try await f.phone()
+            try await f.fill(phone)
+            try await f.otherManager(phone).save("GLOBAL_TOKEN", "by manager-a")
+            XCTAssertEqual(f.credentials.directoryStatement?.signer, "manager-a")
+            let asked = f.check.shown.count, sent = f.commits
+            var between: (signer: String?, keys: [String: String])?
+            f.phones.station.beforeAppend = { DispatchQueue.main.sync { MainActor.assumeIsolated {
+                between = (f.credentials.directoryStatement?.signer, f.keys)
+            } } }
+
+            let follow = try await f.leave(demoted, phone)
+            let member = try XCTUnwrap(phone.localMembership().member(deviceId: "manager-a"))
+            XCTAssertTrue(demoted ? member.roles == ["control", "view"] : member.status == .removed)
+            XCTAssertEqual(between?.signer, f.phones.phoneID, "signed again before the entry")
+            XCTAssertEqual(f.confirmations, 1)
+            XCTAssertEqual(f.check.shown.count, asked, "no second prompt")
+            XCTAssertFalse(follow.missed)
+            XCTAssertEqual(f.commits, sent + 2)
+            XCTAssertTrue(Set(f.keys.values).isDisjoint(with: try XCTUnwrap(between).keys.values))
+            let read = try await phone.credentials().content(scope: .global, reference: "GLOBAL_TOKEN")
+            XCTAssertEqual(read, .value(value: "by manager-a", sessions: []))
+            try await f.settle()
+        }
+    }
+
+    /// manager-a signed none of it: only the change after its entry is made.
+    func testAManagerThatSignedNoCredentialsLeavesWithOneChange() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone(), before = try await f.fill(phone), sent = f.commits
+        let follow = try await f.leave(false, phone)
+        XCTAssertFalse(follow.missed)
+        XCTAssertEqual(f.commits, sent + 1)
+        XCTAssertTrue(Set(f.keys.values).isDisjoint(with: before.values))
+        try await f.settle()
+    }
+
+    /// The manager stays while the Station can't be reached. A confirmation that ran out while the credentials were
+    /// signed again is asked for again before the entry.
+    func testAManagerStaysOnlyWhileTheStationCannotBeReached() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        try await f.otherManager(phone).save("GLOBAL_TOKEN", "by manager-a")
+        let appended = f.phones.station.appended.count
+        f.credentials.locked { f.credentials.faults = [.loseBeforeApply] }
+        do {
+            _ = try await f.leave(false, phone)
+            XCTFail("removed")
+        } catch { XCTAssertEqual(error as? RemoteCredentialStationError, .unavailable) }
+        XCTAssertEqual(f.phones.station.appended.count, appended)
+        XCTAssertEqual(try phone.localMembership().member(deviceId: "manager-a")?.status, .active)
+
+        f.credentials.locked { f.credentials.beforeCommit = {
+            f.credentials.beforeCommit = nil
+            DispatchQueue.main.sync { MainActor.assumeIsolated {
+                f.clock = HostClock(wallMs: f.clock.wallMs + 26_000, monoMs: f.clock.monoMs + 26_000, bootId: f.clock.bootId)
+            } }
+        } }
+        let follow = try await f.leave(false, phone)
+        XCTAssertFalse(follow.missed)
+        XCTAssertEqual(f.confirmations, 3)
+        XCTAssertEqual(try phone.localMembership().member(deviceId: "manager-a")?.status, .removed)
+        try await f.settle()
+    }
+
+    /// What can't be signed again never holds back the removal; the page says the credentials weren't changed.
+    func testAManagerIsRemovedWhenItsCredentialsCannotBeSignedAgain() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        try await f.otherManager(phone).save("GLOBAL_TOKEN", "by manager-a")
+        f.credentials.locked { f.credentials.faults = [.tooLarge] }
+        let follow = try await f.leave(false, phone)
+        XCTAssertEqual(try phone.localMembership().member(deviceId: "manager-a")?.status, .removed)
+        XCTAssertEqual(f.confirmations, 1)
+        XCTAssertTrue(follow.missed)
+        try await f.settle()
+    }
+
+    /// A read of the credentials that waits for the list's turn, which the removal has, gives way to the removal.
+    func testAReadThatWaitsForTheListGivesWayToTheRemoval() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let phone = try await f.phone()
+        try await f.fill(phone)
+        try await f.otherManager(phone).save("GLOBAL_TOKEN", "by manager-a")
+        let row = try XCTUnwrap(phone.trustedDevices()?.first { $0.device == "manager-a" }), start = ContinuousClock.now
+        var read: Task<Void, Error>?
+        try await phone.removeTrustedDevice(genesis: row.genesis, head: row.head, device: row.device, current: { true }) {
+            read = Task { _ = try await phone.credentials().overview() }
+            try? await Task.sleep(for: .milliseconds(200))
+            return true
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(10))
+        do {
+            try await read?.value
+            XCTFail("read")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .busy) }
+        try await f.settle()
+    }
+
+    /// A device that managed nothing held no credential key: its removal changes none, and says nothing about them.
+    func testARemovedDeviceThatManagedNothingLeavesTheCredentialsAlone() async throws {
+        let f = try FollowFixture()
+        defer { f.close() }
+        let before = try await f.fill(f.phone())
+        try f.phones.list.append(["action": "add", "member": ["device_id": "tablet", "kind": "native", "roles": ["control", "view"],
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(HandoffManagerKeys().raw)],
+            "enc_key": ["alg": "x25519",
+                        "pub": RemoteRecoveryKit.base64URL(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)]]])
+        f.phones.station.entries = f.phones.list.log.entries()
+        // The credentials couldn't change now.
+        f.documents.keep(nil, as: f.reposHash)
+        let phone = try await f.phone(), follow = RemotePhoneCredentialFollow(current: { true }), log = try f.phones.station.log()
+        try await phone.removeTrustedDevice(genesis: log.genesisHash(), head: log.head().hash, device: "tablet", current: { true },
+            credentials: follow) { true }
+        XCTAssertFalse(follow.missed)
+        XCTAssertEqual(f.keys, before)
         try await f.settle()
     }
 
