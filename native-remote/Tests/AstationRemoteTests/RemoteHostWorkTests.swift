@@ -94,6 +94,33 @@ final class RemoteHostWorkTests: XCTestCase {
     }
 
     @MainActor
+    func testTheWorkspacesAreAskedForAgainWhileTheHostReadsThem() async throws {
+        let f = HostWorkFixture()
+        /// Answers each ask after the ones so far, in turn. nil: `busy`.
+        func list(_ answers: [[String: Any]?]) async throws -> [String: Any]? {
+            let asked = Task { await f.client.listWorkspaces(pause: .milliseconds(1)) }
+            for answer in answers {
+                let before = f.sent.count
+                while f.sent.count == before { await Task.yield() }
+                XCTAssertEqual(f.sent.last?["op"] as? String, "workspace_list")
+                if let answer { XCTAssertTrue(f.client.receive(f.reply(answer))) } else {
+                    let busy: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "re": f.sent.last!["id"]!,
+                        "code": "busy", "detail": "reading the workspaces' projects"]]
+                    f.client.receive(String(decoding: try JSONSerialization.data(withJSONObject: busy), as: UTF8.self))
+                }
+            }
+            return await asked.value
+        }
+        f.profiles()
+        let listing: [String: Any] = ["kind": "workspaces", "roots": ["~/Dev"], "repos": [], "workspaces": [], "more": false]
+        let read = try await list([nil, nil, listing])
+        XCTAssertEqual(read?["roots"] as? [String], ["~/Dev"])
+        f.client.connected(host: nil, attachment: nil, features: [], control: false)
+        let gone = await f.client.listWorkspaces()
+        XCTAssertNil(gone)
+    }
+
+    @MainActor
     func testTaskDeadlineIsChosenWithinAtemsRange() throws {
         let f = HostWorkFixture()
         f.connect(features: ["host.work", "host.delegated"])

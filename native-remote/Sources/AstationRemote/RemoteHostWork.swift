@@ -265,6 +265,27 @@ public final class RemoteHostWork {
             completion(.failure(.unavailable)); return
         }
     }
+
+    /// The host's workspaces, asked again each second while it answers `busy`: its first answer starts the read. nil when
+    /// it gives none on this attachment.
+    public func listWorkspaces(pause: Duration = .seconds(1)) async -> [String: Any]? {
+        guard let asked = workspaceAttachment else { return nil }
+        for _ in 0..<45 {
+            guard !Task.isCancelled, workspaceAttachment == asked else { return nil }
+            var listing: [String: Any]?
+            let busy = await withCheckedContinuation { continuation in
+                readWorkspaces(folder: nil) { answer in
+                    if case .success(let read) = answer { listing = read }
+                    if case .failure(.refused("busy")) = answer { continuation.resume(returning: true) }
+                    else { continuation.resume(returning: false) }
+                }
+            }
+            guard busy else { return listing }
+            try? await Task.sleep(for: pause)
+        }
+        return nil
+    }
+
     private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
     public var supportsAgentOptions: Bool { features.contains("host.agent_options") }
