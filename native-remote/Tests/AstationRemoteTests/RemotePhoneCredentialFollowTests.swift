@@ -129,8 +129,10 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertEqual(f.check.shown.count, asked, "no second prompt")
         XCTAssertFalse(follow.missed)
         XCTAssertNoThrow(try follow.check("The device list was changed."))
-        XCTAssertEqual(Set(f.keys.keys), Set(before.keys))
-        for (scope, kid) in before { XCTAssertNotEqual(f.keys[scope], kid) }
+        // A new index key names every scope anew.
+        XCTAssertEqual(f.keys.count, before.count)
+        XCTAssertTrue(Set(f.keys.keys).isDisjoint(with: before.keys))
+        XCTAssertTrue(Set(f.keys.values).isDisjoint(with: before.values))
         XCTAssertEqual(f.credentials.directoryStatement?.signer, f.phones.phoneID)
 
         // The answer was the removal's: a save of the Credentials page asks for its own.
@@ -311,33 +313,68 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         try await f.settle()
     }
 
-    /// Before the `on` of a new account key, the project's document is stored again under it; one that can't be, or
-    /// another list's scope, throws, so no `on` is signed.
-    func testTheReposAreStoredAgainUnderANewAccountKey() async throws {
+    /// Before the `on` of a new account key, with the phone's own keys and signature: the project's document is stored
+    /// again under it, then every row. What nobody can seal is counted. A document that can't be stored, or another
+    /// list's scope, throws, so no `on` is signed.
+    func testWhatNoHostSealedIsStoredAgainUnderANewAccountKey() async throws {
         let f = try FollowFixture()
         defer { f.close() }
         let phone = try await f.phone(), old = f.phones.key
         let rotated = try await phone.rotateKey(on: [], current: { true })
-        let kid = try XCTUnwrap(rotated), log = try phone.localMembership()
-        let key = AccountKey(kid: kid, k: try XCTUnwrap(phone.custodyAccountKeys(f.phones.scope)[kid]))
+        let kid = try XCTUnwrap(rotated), log = try phone.localMembership(), scope = f.phones.scope
+        let key = AccountKey(kid: kid, k: try XCTUnwrap(phone.custodyAccountKeys(scope)[kid]))
         let sealed = try XCTUnwrap(f.documents.copy(f.reposHash))
         XCTAssertEqual(try fieldKid(text: sealed), old.kid)
 
-        try await phone.resealRepos(f.phones.scope, in: log, under: kid, station: f.documents.client())
+        let memory = RowsStation(device: f.phones.phoneID, genesis: log.genesisHash(), key: f.phones.identity.publicIdentity.authKey)
+        try memory.fact("Deploy on Friday", in: rowScopeProject(projectId: projectID), key: old)
+        try memory.skill("build", version: 1, in: rowScopeHost(atemId: "host-b"), files: ["SKILL.md": "make"], key: old)
+        try memory.vault("Plans", in: rowScopeGlobal(), entries: ["one"], key: old)
+        let lost = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
+        try memory.fact("Lost", in: lost, key: old)
+        let host = "reseal-rows.station.invalid", config = URLSessionConfiguration.ephemeral, identity = f.phones.identity
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        RecoveryHTTPStub.install(host: host, handler: memory.take)
+        defer { RecoveryHTTPStub.remove(host: host) }
+        let http = try RemoteRowsHTTP(relayURL: "https://" + host, configuration: config, device: f.phones.phoneID,
+            genesis: log.genesisHash(), time: { 1_798_761_600_000 }, sign: { input in
+                let signature: @MainActor () throws -> Data = { try identity.signRowsRequest(input) }
+                return try Thread.isMainThread ? MainActor.assumeIsolated(signature)
+                    : DispatchQueue.main.sync { try MainActor.assumeIsolated(signature) }
+            }, accessToken: { "test-account-token" })
+        func reseal(_ scope: RemotePhoneCustody.Scope? = nil, retired: Set<String> = [], deleting count: Int = 0) async throws -> Int {
+            try await phone.reseal(scope ?? f.phones.scope, in: log, under: kid, retired: retired, deleting: count,
+                repos: f.documents.client(), rows: http)
+        }
+
+        let left = try await reseal()
+        XCTAssertEqual(left, 1)
         let again = try XCTUnwrap(f.documents.copy(f.reposHash))
         XCTAssertEqual(try fieldKid(text: again), kid)
         XCTAssertEqual(try projectReposOpen(kid: kid, accountKey: key.k, projectId: projectID, text: again),
             try projectReposOpen(kid: old.kid, accountKey: old.k, projectId: projectID, text: sealed))
+        XCTAssertEqual(memory.refused, 0)
+        let kept = memory.facts.removeLast()
+        XCTAssertEqual(memory.kids, [kid])
+        memory.facts.append(kept)
+        let rest = try await reseal(deleting: left)
+        XCTAssertEqual(rest, 0)
+        XCTAssertEqual(memory.kids, [kid])
+        XCTAssertEqual(memory.facts.last?["deleted"] as? Bool, true)
 
-        let another = RemotePhoneCustody.Scope(account: "account-a", genesis: String(repeating: "0", count: 64),
-            device: f.phones.phoneID, station: f.phones.origin)
+        // A key that an `on` retired opens nothing, though the phone still holds it.
+        try memory.fact("Forged", in: rowScopeGlobal(), key: old)
+        let refused = try await reseal(retired: [old.kid])
+        XCTAssertEqual(refused, 1)
+
         do {
-            try await phone.resealRepos(another, in: log, under: kid, station: f.documents.client())
+            _ = try await reseal(RemotePhoneCustody.Scope(account: "account-a", genesis: String(repeating: "0", count: 64),
+                device: f.phones.phoneID, station: f.phones.origin))
             XCTFail("another list")
         } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
         f.documents.keep(nil, as: f.reposHash)
         do {
-            try await phone.resealRepos(f.phones.scope, in: log, under: kid, station: f.documents.client())
+            _ = try await reseal()
             XCTFail("the document is missing")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
         try await f.settle()

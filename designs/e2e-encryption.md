@@ -77,19 +77,21 @@ kids they retire, the last committed kid, and the states the Station keeps.
   state that won; `migration_incomplete` and `migration_not_started` mean the
   `on` waits and is tried again; `account_state_changed` means the list is read
   again.
-- `on` goes to a host only after that host's migration report verifies with no
-  rows left (`remaining` 0) and the Station stored the `on`, or at once when the
+- `on` goes to a host only after that host's migration report verifies, no row is
+  left under an older key and the Station stored the `on`, or at once when the
   backup lists one kid.
-- Before a manager signs a new `on`, it seals every memory, skill and vault row
-  still under an older kid itself, with the names in the directory of repo names.
-  It opens rows only with the current K and older ones no `on` has retired: a
-  removed device may have forged a row under a retired one.
-- A row that doesn't open, or whose repo nobody can name, holds the `on` back.
-  Encryption shows how many there are and offers **Delete Unreadable Items…**
-  (Mac) or **Delete unreadable items** (phones). After one in-app confirmation
-  the device deletes them, unless it finds more than it showed. A deleted row
-  keeps the hash of its repo; when nobody can name that repo, the device gives
-  the row the hash of a stand-in name under the current K.
+- What no host sealed again, the app seals itself before it signs the `on` or
+  sends it to the Station: every memory, skill and vault row, under the new key,
+  opened with the current key and the older ones no `on` has retired. A retired
+  key opens nothing, also when the backup still lists it, because a removed
+  device may have forged rows under it.
+- A row that doesn't open, or whose repo no name in the repo directory matches,
+  holds the `on` back. Settings and the phones show how many there are, and
+  **Delete Unreadable Items…** (Mac) or **Delete unreadable items** (phones)
+  deletes them after one in-app confirmation; when more are found by then,
+  nothing is deleted and the new number shows. Of a deleted row in such a repo
+  only the repo's hash is left: once nothing else is, it gets the hash of a name
+  no repo has, under the new key.
 
 ## Hosts
 

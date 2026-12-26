@@ -335,7 +335,9 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
 
     /// One change, as one commit.
     public func save(_ change: RemoteScopedChange) async throws {
-        try await finish()
+        do { try await finish() }
+        // Deleting makes the room that replacing the keys waits for.
+        catch RemoteCredentialError.tooMuchToReplace where change.op == .delete {}
         let (list, counter) = try await custodian.namesRead()
         try await custodian.commit(changes(change, list), readAt: counter)
     }

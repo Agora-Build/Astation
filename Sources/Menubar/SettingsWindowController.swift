@@ -81,7 +81,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var recoveryKeyDetailLabel: NSTextField?
     private var recoveryKitSavedState: NSView?
     private var recoveryKeySavedState: NSView?
-    private var encryptionLeaveRowsButton: NSButton?
+    private var encryptionDeleteButton: NSButton?
     private var pendingEncryptionRecoveryKey: String?
     /// The last key action's progress or error, under the key status.
     private var encryptionMessage: String?
@@ -801,16 +801,16 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         encryptionChangingState = changing
         let change = roundedButton("Change Key…", #selector(rotateEncryptionKey))
         encryptionChangeButton = change
-        let leaveRows = roundedButton("Leave Rows Behind…", #selector(leaveEncryptionRowsBehind))
-        leaveRows.isHidden = true
-        encryptionLeaveRowsButton = leaveRows
+        let delete = roundedButton("Delete Unreadable Items…", #selector(deleteUnreadableItems))
+        delete.isHidden = true
+        encryptionDeleteButton = delete
         let message = labelled("")
         encryptionMessageLabel = message
         add(lead("Memory, vaults and skills are encrypted before they leave your devices. Station can’t read them."),
             group([
                 actionRow(title: rowTitle("Account key"), detail: detail, trailing: [on, changing]),
                 actionRow(title: rowTitle("Change the key"),
-                    detail: labelled("This happens by itself when you remove a device or host."), trailing: [change, leaveRows])
+                    detail: labelled("This happens by itself when you remove a device or host."), trailing: [change, delete])
             ]).box, message, to: content)
         return pane
     }
@@ -1060,7 +1060,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         encryptionChangeButton?.isHidden = status.changing
         encryptionChangeButton?.isEnabled = hasKey && !rotatingKey
         encryptionShowButton?.isEnabled = hasKey
-        encryptionLeaveRowsButton?.isHidden = Self.rowsToLeave(status) == nil
+        if case .rotating(_, _, _, let unreadable) = status, unreadable > 0 {
+            encryptionDeleteButton?.isHidden = false
+        } else {
+            encryptionDeleteButton?.isHidden = true
+        }
         let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
         recoveryKeyDetailLabel?.stringValue = stale ? AtemKeyStatus.staleRecoveryKeyText
             : "Opens your encrypted memory, vaults and skills"
@@ -1074,29 +1078,34 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return UserDefaults.standard.string(forKey: AstationHubManager.shownRecoveryKidKey + account) == kid
     }
 
-    /// The kid and row count the owner can choose to leave behind: a rotation whose hosts report rows they can't move.
-    private static func rowsToLeave(_ status: AtemKeyStatus) -> (kid: String, rows: UInt64)? {
-        guard case let .rotating(kid, _, _, rows, leaving) = status, rows > 0, !leaving else { return nil }
-        return (kid, rows)
-    }
-
-    @objc private func leaveEncryptionRowsBehind() {
-        guard let (kid, rows) = Self.rowsToLeave(MainActor.assumeIsolated({ hubManager.accountKeyStatus() })) else {
+    @objc private func deleteUnreadableItems() {
+        guard case let .rotating(kid, _, _, count) = MainActor.assumeIsolated({ hubManager.accountKeyStatus() }), count > 0 else {
             renderEncryptionState()
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Leave \(rows) \(rows == 1 ? "row" : "rows") behind?"
-        alert.informativeText = "No host knows the project these rows belong to, so they can't move to the new key. "
-            + "They stay on Station, but no device or host can read them again. The key switch then finishes."
-        // Cancel is the default: leaving rows behind can't be undone.
+        alert.messageText = "Delete \(AtemKeyStatus.items(count))?"
+        alert.informativeText = "These are memories, skill versions and vaults that don’t open, or whose repo nobody can name. "
+            + "If a host is off, turn it on first: it may still know the name. This Mac can’t show which ones. "
+            + "A vault is deleted whole, even when only one of its entries doesn’t open. You can’t undo this."
+        // Cancel is the default: a delete can't be undone.
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Leave Behind").hasDestructiveAction = true
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        let left = MainActor.assumeIsolated { hubManager.leaveKeyRowsBehind(kid: kid) }
-        encryptionMessage = left ? nil : "The key changed or its record is unavailable. Try again."
+        encryptionDeleteButton?.isEnabled = false
+        encryptionMessage = "Deleting \(AtemKeyStatus.items(count))…"
         renderEncryptionState()
+        Task { @MainActor in
+            do {
+                try await hubManager.deleteUnreadable(kid: kid, count: count)
+                encryptionMessage = nil
+            } catch {
+                encryptionMessage = error.localizedDescription
+            }
+            encryptionDeleteButton?.isEnabled = true
+            renderEncryptionState()
+        }
     }
 
     /// The same change a removal starts.

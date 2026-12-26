@@ -22,16 +22,7 @@ public protocol RemoteKeyStation: Sendable {
     /// own list.
     func keyStates(genesis: String, signer: String) async throws -> [KeySignedState]
     /// Stores the signer's own state. Throws for a state the Station finds malformed (400 `invalid_account_state`).
-    /// `leaveObsolete`: the owner chose to leave rows no host could move behind, so an `on` finishes with fields
-    /// still under older kids (`?leave_obsolete=true`) instead of waiting for them.
-    func storeKeyState(_ state: KeySignedState, genesis: String, signer: String, leaveObsolete: Bool) async throws
-        -> RemoteKeyStateStore
-}
-
-extension RemoteKeyStation {
-    public func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
-        try await storeKeyState(state, genesis: genesis, signer: signer, leaveObsolete: false)
-    }
+    func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore
 }
 
 public enum RemoteKeyStateWire {
@@ -90,16 +81,8 @@ extension RemoteCustodyHTTP: RemoteKeyStation {
         catch RemoteCustodyStationError.refused(404, "account_state_not_found") { return [] }
     }
 
-    public func storeKeyState(_ state: KeySignedState, genesis: String, signer: String, leaveObsolete: Bool) async throws
-        -> RemoteKeyStateStore {
-        var url = try url(genesis, ["account-states", signer])
-        if leaveObsolete {
-            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw RemoteChannelError.invalidInput }
-            parts.query = "leave_obsolete=true"
-            guard let leaving = parts.url else { throw RemoteChannelError.invalidInput }
-            url = leaving
-        }
-        var request = URLRequest(url: url)
+    public func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
+        var request = URLRequest(url: try url(genesis, ["account-states", signer]))
         request.httpMethod = "PUT"
         request.httpBody = try RemoteKeyStateWire.json(state)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

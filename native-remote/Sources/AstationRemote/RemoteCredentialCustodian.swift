@@ -68,6 +68,9 @@ public enum RemoteCredentialChange: Equatable, Sendable {
     case deleteScope(CredScope)
     /// A scope's new key: each row sealed again at its version.
     case newKey(CredScope)
+    /// The account's new index key: every scope and row written again under its new name. Beside it go only
+    /// `deleteScope` and `newKey`.
+    case newIndexKey
     /// The list of names, written in the same commit as the rows it describes.
     case names(CredNamesList)
     /// Session ids taken from a `sessions` row; the row goes when none is left.
@@ -410,9 +413,9 @@ public actor RemoteCredentialCustodian {
     }
 
     /// Commits `changes` on `loaded`. False, with nothing changed, when another manager's commit came first.
-    /// `named` are earlier lists, which name the projects that the current one no longer has.
+    /// `named` are earlier lists, which name the projects that the current one no longer has. `followed` is `Called`'s.
     private func write(_ changes: [RemoteCredentialChange], on loaded: Loaded, named: [MembershipLog] = [],
-        routineOnly: Bool = false, retry: Bool = false) async throws -> Bool {
+        followed: Int? = nil, routineOnly: Bool = false, retry: Bool = false) async throws -> Bool {
         let draft = try await build(changes, loaded: loaded, named: named, retry: retry)
         let requests = draft.commit.signRequests()
         let signatures: [Data]
@@ -434,7 +437,7 @@ public actor RemoteCredentialCustodian {
         let body = try draft.body(signed, grants: grantWires)
         // Bytes the Station can never take are never kept to resend.
         guard body.count <= RemoteCredentialWire.maxCommit else { throw RemoteCredentialStationError.tooLarge }
-        let pending = try draft.pending(body: body, grants: grants.map(\.issued))
+        let pending = try draft.pending(body: body, grants: grants.map(\.issued), followed: followed)
         var next = loaded.keystore
         next.usedKids = draft.usedKids
         next.pending = pending
@@ -545,7 +548,7 @@ public actor RemoteCredentialCustodian {
     /// What one device-list entry calls for, by the core: `before` is the list before that entry,
     /// `after` the list after it. A scope that lost a holder gets a new key and a removed
     /// project's or host's scope is deleted, in one commit; then every grant due is sent.
-    /// `indexKey` in the answer asks for a new index key, which this core doesn't build yet.
+    /// After a host was removed that commit replaces the index key too, with every key's grants in it.
     /// `routineOnly` is for an entry applied with nobody there to confirm it: a commit that asks
     /// the owner throws with nothing changed, and no grant is sent.
     @discardableResult
@@ -553,7 +556,7 @@ public actor RemoteCredentialCustodian {
         await enter()
         defer { leave() }
         return try await changeKeys(routineOnly: routineOnly) { _, scopes in
-            (try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) }, [])
+            Called(calls: try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) })
         }
     }
 
@@ -563,7 +566,7 @@ public actor RemoteCredentialCustodian {
         await enter()
         defer { leave() }
         return try await changeKeys(routineOnly: routineOnly) { _, scopes in
-            (try await self.calls(before: before, after: after, scopes: scopes), [before])
+            Called(calls: try await self.calls(before: before, after: after, scopes: scopes), named: [before])
         }
     }
 
@@ -580,7 +583,7 @@ public actor RemoteCredentialCustodian {
             keystore.behind = behind
             try save(keystore)
         }
-        return try await follow(from: behind, to: after)
+        return try await follow(to: after)
     }
 
     /// Whether the credentials haven't followed an entry signed on this device.
@@ -596,15 +599,17 @@ public actor RemoteCredentialCustodian {
     public func finish() async throws -> CredKeyChanges? {
         await enter()
         defer { leave() }
-        guard let behind = try readKeystore().behind else { return nil }
-        return try await follow(from: behind, to: nil)
+        guard try readKeystore().behind != nil else { return nil }
+        return try await follow(to: nil)
     }
 
     /// `list`: nil for the one as it is now. Each entry signed on this device is asked about alone, since a host that
     /// was removed and paired again is in both ends of the list. The device that signed another makes its change.
-    private func follow(from behind: Int, to list: MembershipLog?) async throws -> CredKeyChanges {
-        let calls = try await changeKeys(routineOnly: false) { log, scopes in
-            let entries = (list ?? log).entries()
+    private func follow(to list: MembershipLog?) async throws -> CredKeyChanges {
+        let calls = try await changeKeys(routineOnly: false) { loaded, scopes in
+            let log = loaded.log, entries = (list ?? log).entries()
+            // Read after the Station was: a commit whose answer was lost may have followed the entries already.
+            let behind = loaded.keystore.behind ?? entries.count
             var all = CredKeyChanges(indexKey: false, newKeys: [], deleted: []), lists: [MembershipLog] = []
             let after = try MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
                 entries: Array(entries.prefix(behind)), now: self.clock())
@@ -621,7 +626,7 @@ public actor RemoteCredentialCustodian {
                 lists.append(before)
             }
             all.newKeys.removeAll(where: all.deleted.contains)
-            return (all, lists)
+            return Called(calls: all, named: lists, followed: entries.count)
         }
         var keystore = try readKeystore()
         keystore.behind = nil
@@ -635,12 +640,20 @@ public actor RemoteCredentialCustodian {
         return try Self.core { try credChangeCallsFor(before: before, after: after, scopes: scopes) }
     }
 
-    /// `ask` says what is called for among the scopes the directory holds, with lists that name the projects the
-    /// current one no longer has. It is asked only once there are credentials to change, and again when another
-    /// manager changed them first.
-    private func changeKeys(routineOnly: Bool, ask: (_ log: MembershipLog, _ scopes: [CredScope]) async throws
-        -> (calls: CredKeyChanges, named: [MembershipLog])) async throws -> CredKeyChanges {
-        for attempt in 0..<Self.maxCommitAttempts {
+    /// What device-list entries call for, with lists that name the projects the current one no longer has. `followed`
+    /// is how many entries the list has once they are followed.
+    private struct Called {
+        let calls: CredKeyChanges
+        var named: [MembershipLog] = []
+        var followed: Int?
+    }
+
+    /// `ask` says what is called for among the scopes the directory holds. It is asked only once there are credentials
+    /// to change, and again when another manager changed them first.
+    private func changeKeys(routineOnly: Bool, ask: (Loaded, _ scopes: [CredScope]) async throws -> Called) async throws
+        -> CredKeyChanges {
+        var attempt = 0, gone: [CredScope] = []
+        while attempt < Self.maxCommitAttempts {
             let loaded = try await load()
             if !routineOnly { try await certify(loaded.log) }
             switch loaded.base {
@@ -649,18 +662,27 @@ public actor RemoteCredentialCustodian {
             case .waiting(_, let other): throw RemoteCredentialError.waitingForKeys(signer: other)
             case .foreign(_, let other): throw RemoteCredentialError.takeoverRequired(signer: other)
             }
-            let (calls, named) = try await ask(loaded.log, loaded.keystore.scopes.values.compactMap(\.scope))
-            var changes = calls.newKeys.map(RemoteCredentialChange.newKey) + calls.deleted.map(RemoteCredentialChange.deleteScope)
+            let called = try await ask(loaded, loaded.keystore.scopes.values.compactMap(\.scope)), calls = called.calls
+            let deletions = calls.deleted.map(RemoteCredentialChange.deleteScope)
+            var names: [RemoteCredentialChange] = []
             if !calls.deleted.isEmpty {
-                let list = try await names(loaded)
-                let without = Self.removing(calls.deleted, from: list)
-                if without != list { changes.append(.names(without)) }
+                let list = try await self.names(loaded), without = Self.removing(calls.deleted, from: list)
+                if without != list { names = [.names(without)] }
             }
+            // A commit with a new index key changes no list: the names go first, with the scopes they named, and what
+            // is left is asked again.
+            let first = calls.indexKey && !names.isEmpty
+            let changes = first ? deletions + names
+                : (calls.indexKey ? [.newIndexKey] : []) + calls.newKeys.map(RemoteCredentialChange.newKey) + deletions + names
             if !changes.isEmpty {
-                guard try await write(changes, on: loaded, named: named, routineOnly: routineOnly, retry: attempt > 0) else { continue }
+                do {
+                    guard try await write(changes, on: loaded, named: called.named, followed: first ? nil : called.followed,
+                        routineOnly: routineOnly, retry: attempt > 0) else { attempt += 1; continue }
+                } catch RemoteCredentialStationError.tooLarge { throw RemoteCredentialError.tooMuchToReplace }
+                if first { gone += calls.deleted; continue }
             }
             if !routineOnly { _ = try await sendGrants() }
-            return calls
+            return CredKeyChanges(indexKey: calls.indexKey, newKeys: calls.newKeys, deleted: gone + calls.deleted)
         }
         throw RemoteCredentialError.stationKeptChanging
     }
@@ -916,6 +938,7 @@ public actor RemoteCredentialCustodian {
         } catch AtemError.Credential(let code, let detail) {
             if code.hasPrefix("signer_") { throw RemoteCredentialError.notManager(detail) }
             if code == "not_listed" { throw RemoteCredentialError.notFound }
+            if code == "too_large" { throw RemoteCredentialStationError.tooLarge }
             throw RemoteCredentialError.refused(detail)
         }
     }
@@ -947,8 +970,8 @@ public actor RemoteCredentialCustodian {
     struct Draft {
         let commit: CredCommit
         let base: String?
+        /// The index key, the scopes and their keys once the commit lands.
         let index: RemoteCredentialKey
-        /// The scopes and their keys once the commit lands.
         let scopes: [String: RemoteCredentialScopeRecord]
         let usedKids: [String]
         let grants: [GrantDraft]
@@ -968,7 +991,7 @@ public actor RemoteCredentialCustodian {
                 "manifests": signed[rows.count..<(signed.count - 1)].map(wire), "rows": rowWires, "grants": grants])
         }
 
-        func pending(body: Data, grants: [RemoteCredentialIssuedGrant]) throws -> RemoteCredentialPendingCommit {
+        func pending(body: Data, grants: [RemoteCredentialIssuedGrant], followed: Int?) throws -> RemoteCredentialPendingCommit {
             let statement = commit.directory()
             guard case .directory(let directory) = try RemoteCredentialCustodian.core({
                 try credStatementParse(kind: .directory, statement: statement)
@@ -982,13 +1005,13 @@ public actor RemoteCredentialCustodian {
             }
             return RemoteCredentialPendingCommit(base: base, body: body,
                 directory: RemoteCredentialFloorRecord(counter: directory.counter, hash: credStatementHash(statement: statement)),
-                manifests: floors, index: index, scopes: scopes, grants: grants)
+                manifests: floors, index: index, scopes: scopes, grants: grants, followed: followed)
         }
     }
 
     /// The core's commit for `changes` on the verified state: the scopes it touches with the
     /// stored rows the core asks for, a new key for each scope added or given one, and the
-    /// grants of the keys it makes to the hosts the device list gives them to.
+    /// grants of the keys it makes, or names again, to the hosts the device list gives them to.
     private func build(_ changes: [RemoteCredentialChange], loaded: Loaded, named: [MembershipLog], retry: Bool) async throws -> Draft {
         var used = Set(loaded.keystore.usedKids)
         var drawn: [String] = []
@@ -1024,6 +1047,7 @@ public actor RemoteCredentialCustodian {
         var added: [CredChange] = []
         var core: [CredChange] = []
         var lines: [String] = []
+        var nextIndex: RemoteCredentialKey?
         /// Committed scopes whose state the commit needs, each with the stored rows it needs.
         var states: [String: Set<String>] = [:]
         var needsList = false
@@ -1074,6 +1098,11 @@ public actor RemoteCredentialCustodian {
                 states[scopeHmac] = Set(mine?.manifests[scopeHmac]?.manifest.entries.map(\.nameHmac) ?? [])
                 core.append(.newKey(scope: scope, key: key.cred))
                 lines.append("Give \(await title(scope, in: lists)) a new key and seal its credentials again.")
+            case .newIndexKey:
+                let key = try fresh()
+                nextIndex = key
+                core.append(.newIndexKey(key: key.cred))
+                lines.append("Replace the key that names this account's credentials.")
             case .names(let list):
                 _ = try target(.global)
                 core.append(.names(list: list))
@@ -1095,6 +1124,13 @@ public actor RemoteCredentialCustodian {
             }
         }
 
+        if nextIndex != nil {
+            // It names every scope and row again, those of a deleted scope too, so the core is given them all.
+            for (scopeHmac, manifest) in mine?.manifests ?? [:] {
+                states[scopeHmac] = Set(manifest.manifest.entries.map(\.nameHmac))
+            }
+        }
+
         var input = CredCommitInput(signer: signer, index: index.cred, floor: mine?.floor ?? CredFloor(counter: 0, hash: nil),
             directory: mine?.signed.cred, scopes: [])
         if let mine {
@@ -1110,13 +1146,19 @@ public actor RemoteCredentialCustodian {
         let log = loaded.log
         let commit = try Self.core { try CredCommit(log: log, input: input, changes: added + core, keyId: keyID) }
 
+        let landed = nextIndex ?? index
+        if nextIndex != nil {
+            scopes = Dictionary(uniqueKeysWithValues: try scopes.values.compactMap { record in
+                try record.scope.map { scope in (try Self.core { try credScopeHmac(indexKey: landed.key, scope: scope) }, record) }
+            })
+        }
         var grants: [GrantDraft] = []
         let keys = commit.grants()
         if !keys.isEmpty {
             let hosts = try await hostStates(log)
             let called = try await calledFor(log, scopes: scopes.values.compactMap(\.scope))
             for key in keys {
-                let material = key.scopeHmac.flatMap { scopes[$0]?.key } ?? index
+                let material = key.scopeHmac.flatMap { scopes[$0]?.key } ?? landed
                 for host in called.keys.sorted() {
                     guard let pub = hosts[host]?.devicePub, key.scope.map({ called[host]?.contains($0) == true }) ?? true else {
                         continue
@@ -1127,7 +1169,7 @@ public actor RemoteCredentialCustodian {
         }
         var details = Array(lines.dropFirst()) + (await grantDetails(grants, in: lists))
         if retry { details.insert("The Station changed while saving; approve again.", at: 0) }
-        return Draft(commit: commit, base: loaded.state.directory?.hash, index: index, scopes: scopes,
+        return Draft(commit: commit, base: loaded.state.directory?.hash, index: landed, scopes: scopes,
             usedKids: loaded.keystore.usedKids + drawn, grants: grants,
             summary: RemoteCredentialSummary(title: lines.first ?? "Change Atem credentials.", details: details))
     }

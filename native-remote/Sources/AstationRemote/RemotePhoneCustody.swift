@@ -179,8 +179,8 @@ public final class RemotePhoneCustody {
         public var keyBook: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
         public var keySigner: @MainActor (Scope) throws -> RemoteKeySigner
         public var keyStation: @MainActor (Scope) throws -> RemoteKeyStation
-        /// `RemoteKeyController.Environment.resealRepos`.
-        public var resealRepos: (@MainActor (Scope, MembershipLog, _ kid: String) async throws -> Void)?
+        /// `RemoteKeyController.Environment.reseal`.
+        public var reseal: (@MainActor (Scope, MembershipLog, _ kid: String, _ retired: Set<String>, _ deleting: Int) async throws -> Int)?
         /// Each foreground poll: a rotation that is due runs, by rule and silently.
         public var rotateIfDue: @MainActor () -> Void
         public var hostName: @MainActor (_ host: String) -> String?
@@ -226,7 +226,7 @@ public final class RemotePhoneCustody {
             },
             keySigner: @escaping @MainActor (Scope) throws -> RemoteKeySigner = { _ in throw RemoteChannelError.staleLink },
             keyStation: @escaping @MainActor (Scope) throws -> RemoteKeyStation = { _ in throw RemoteChannelError.staleLink },
-            resealRepos: (@MainActor (Scope, MembershipLog, _ kid: String) async throws -> Void)? = nil,
+            reseal: (@MainActor (Scope, MembershipLog, _ kid: String, _ retired: Set<String>, _ deleting: Int) async throws -> Int)? = nil,
             rotateIfDue: @escaping @MainActor () -> Void = {},
             hostName: @escaping @MainActor (String) -> String? = { _ in nil },
             bridge: @escaping @MainActor (MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])? = { _ in nil },
@@ -249,7 +249,7 @@ public final class RemotePhoneCustody {
             self.scope = scope; self.log = log; self.refreshLog = refreshLog; self.station = station; self.keys = keys
             self.store = store; self.sendLink = sendLink; self.connect = connect; self.connectQuietly = connectQuietly
             self.accountKeys = accountKeys; self.keyBook = keyBook; self.keySigner = keySigner; self.keyStation = keyStation
-            self.resealRepos = resealRepos; self.rotateIfDue = rotateIfDue; self.hostName = hostName
+            self.reseal = reseal; self.rotateIfDue = rotateIfDue; self.hostName = hostName
             self.bridge = bridge; self.bridgeTaken = bridgeTaken
             self.authenticate = authenticate; self.releaseOldKey = releaseOldKey; self.inFront = inFront
             self.sendLock = sendLock; self.revoke = revoke; self.pendingRemoval = pendingRemoval
@@ -1034,7 +1034,7 @@ public final class RemotePhoneCustody {
                 guard let self, let session = self.session else { return }
                 self.reach(host, session: session)
             },
-            changed: { [weak self] in self?.env.changed() }, resealRepos: env.resealRepos,
+            changed: { [weak self] in self?.env.changed() }, reseal: env.reseal,
             wall: env.wall)
     }
 

@@ -612,8 +612,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
       keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
       keyStation: { [weak self] _ in try Self.custodyApplicant(self).custodyKeyStation() },
-      resealRepos: { [weak self] scope, log, kid in
-        try await Self.custodyApplicant(self).custodyResealRepos(scope, in: log, under: kid)
+      reseal: { [weak self] scope, log, kid, retired, count in
+        try await Self.custodyApplicant(self).custodyReseal(scope, in: log, under: kid, retired: retired, deleting: count)
       },
       rotateIfDue: { [weak self] in
         guard let self, let applicant = custodyApplicant() else { return }
@@ -1210,12 +1210,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     // The owner confirmed in the app; no biometric prompt.
-    case "leaveKeyRowsBehind":
+    case "deleteUnreadableRows":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
-            let kid = args["kid"] as? String, kid.utf8.count <= 64 else {
+            let kid = args["kid"] as? String, kid.utf8.count <= 64, let count = args["count"] as? Int, count > 0 else {
         reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
       }
-      reply(custody.keys.leaveRowsBehind(kid: kid))
+      Task { @MainActor in
+        do {
+          try await custody.keys.deleteUnreadable(kid: kid, count: count)
+          reply(nil)
+        } catch {
+          let failure = RemotePhoneCredentialPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     // The owner's own key change: the rotation a removal starts, once they confirm.
     case "changeAccountKey":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
@@ -1636,7 +1644,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             return nil
           }
           if call.method == "finishCredentials" {
-            try await device.withCredentials(current: current) { _ = try await $0.finish() }
+            try await device.finishCredentials(current: current)
             guard current() else { throw AccountLoginError.changed }
             reply(nil)
             return

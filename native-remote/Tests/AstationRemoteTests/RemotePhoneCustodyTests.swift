@@ -199,9 +199,11 @@ final class RemotePhoneCustodyTests: XCTestCase {
                 observers[host] = observe
                 return channel
             },
-            resealRepos: { [unowned self] scope, log, kid in
+            reseal: { [unowned self] scope, log, kid, retired, count in
                 XCTAssertEqual(scope.genesis, log.genesisHash())
+                XCTAssertEqual([retired.count, count], [0, 0])
                 resealed.append(kid)
+                return 0
             },
             hostName: { [unowned self] in names[$0] },
             bridge: { [unowned self] _ in bridged },
@@ -223,11 +225,11 @@ final class RemotePhoneCustodyTests: XCTestCase {
             wall: { wall.now }))
     }
 
-    /// The account-key controller stores the projects' repos again through this phone, before a new key's `on`.
-    func testTheKeyControllerStoresTheReposAgainThroughThePhone() async throws {
-        let custody = subject(), env = custody.keyEnvironment(), reseal = try XCTUnwrap(env.resealRepos)
+    /// The account-key controller seals what no host did through this phone, before a new key's `on`.
+    func testTheKeyControllerSealsWhatNoHostDidThroughThePhone() async throws {
+        let custody = subject(), env = custody.keyEnvironment(), reseal = try XCTUnwrap(env.reseal)
         let scope = try XCTUnwrap(env.scope()), log = try env.log()
-        try await reseal(scope, log, "0a0b0c0d")
+        _ = try await reseal(scope, log, "0a0b0c0d", [], 0)
         withExtendedLifetime(custody) {}
         XCTAssertEqual(resealed, ["0a0b0c0d"])
     }
