@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'account_widgets.dart' show ManagerScope;
 import 'agent_auth.dart';
+import 'agent_requests.dart';
 import 'chat.dart';
 import 'connections.dart';
 import 'controller.dart';
@@ -22,12 +24,20 @@ import 'workspace_browser.dart';
 import 'reveal.dart';
 import 'projects.dart';
 import 'scoped_items.dart';
+import 'session_accesses.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
   final WorkspaceController controller;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
+  Widget build(BuildContext context) => ManagerScope<AgentRequests>(
+    controller: controller,
+    open: (state) => AgentRequests(controller, state),
+    read: (requests) => requests.read(),
+    builder: _page,
+  );
+
+  Widget _page(BuildContext context, AgentRequests? requests) => DecoratedBox(
     decoration: const BoxDecoration(
       border: Border(right: BorderSide(color: AppColors.line)),
     ),
@@ -64,7 +74,10 @@ class WorkspaceMaster extends StatelessWidget {
           ),
         Expanded(
           child: switch (controller.tab) {
-            WorkspaceTab.chats => ChatsHome(controller: controller),
+            WorkspaceTab.chats => ChatsHome(
+              controller: controller,
+              requests: requests,
+            ),
             WorkspaceTab.agents => AgentsHome(controller: controller),
             WorkspaceTab.account => AccountHome(controller: controller),
           },
@@ -77,8 +90,8 @@ class WorkspaceMaster extends StatelessWidget {
           destinations: [
             NavigationDestination(
               icon: Badge(
-                isLabelVisible: controller.pendingApprovals.isNotEmpty,
-                label: Text('${controller.pendingApprovals.length}'),
+                isLabelVisible: _waiting(requests) > 0,
+                label: Text('${_waiting(requests)}'),
                 child: const Icon(Icons.chat_bubble_outline_rounded),
               ),
               label: 'Chats',
@@ -96,6 +109,9 @@ class WorkspaceMaster extends StatelessWidget {
       ],
     ),
   );
+
+  int _waiting(AgentRequests? requests) =>
+      controller.pendingApprovals.length + (requests?.open.length ?? 0);
 }
 
 /// The signed-in account's picture, else its initials, else a person.
@@ -143,8 +159,11 @@ String _initials(String name) {
 }
 
 class ChatsHome extends StatefulWidget {
-  const ChatsHome({super.key, required this.controller});
+  const ChatsHome({super.key, required this.controller, this.requests});
   final WorkspaceController controller;
+
+  /// What agents ask a manager for. They join the approvals.
+  final AgentRequests? requests;
   @override
   State<ChatsHome> createState() => _ChatsHomeState();
 }
@@ -246,8 +265,13 @@ class _ChatsHomeState extends State<ChatsHome> {
                   ],
                 ),
               ),
-            if (controller.pendingApprovals.isNotEmpty)
-              ApprovalDeck(controller: controller)
+            if (controller.pendingApprovals.isNotEmpty ||
+                (widget.requests?.open.isNotEmpty ?? false))
+              ApprovalDeck(
+                controller: controller,
+                requests: widget.requests,
+                noteBelow: _title,
+              )
             else if (controller.snapshot!.recoveryRequests.isEmpty &&
                 (locks == null || locks.asking.isEmpty) &&
                 state.managerRequests.isEmpty)
@@ -366,8 +390,17 @@ class _EnrollmentCard extends StatelessWidget {
 }
 
 class ApprovalDeck extends StatefulWidget {
-  const ApprovalDeck({super.key, required this.controller});
+  const ApprovalDeck({
+    super.key,
+    required this.controller,
+    this.requests,
+    this.noteBelow,
+  });
   final WorkspaceController controller;
+  final AgentRequests? requests;
+
+  /// The page's title, which notes show under.
+  final GlobalKey? noteBelow;
   @override
   State<ApprovalDeck> createState() => _ApprovalDeckState();
 }
@@ -375,28 +408,66 @@ class ApprovalDeck extends StatefulWidget {
 class _ApprovalDeckState extends State<ApprovalDeck> {
   String? _active;
   double _drag = 0;
-  int get _index {
-    final index = widget.controller.pendingApprovals.indexWhere(
-      (item) => item.key == _active,
-    );
+
+  /// The approvals, then what agents ask a manager for. [leave] closes what
+  /// the cards show on before one goes to another page.
+  List<({String key, Widget card})> _cards({VoidCallback? leave}) {
+    final controller = widget.controller, requests = widget.requests;
+    return [
+      for (final item in controller.pendingApprovals)
+        (
+          key: item.key,
+          card: ApprovalPreview(
+            controller: controller,
+            request: item,
+            beforeOpen: leave,
+          ),
+        ),
+      if (requests != null)
+        for (final request in requests.open)
+          (
+            key: 'request-${request.id}',
+            card: AgentRequestCard(
+              key: ValueKey('request-${request.id}'),
+              requests: requests,
+              request: request,
+              onAddCredential: () {
+                leave?.call();
+                controller.addCredential();
+              },
+              onAddConnection: () => unawaited(
+                controller.openExternal(
+                  Uri.parse(
+                    '${controller.snapshot!.environment.portal}/account/',
+                  ),
+                ),
+              ),
+              noteBelow: widget.noteBelow,
+            ),
+          ),
+    ];
+  }
+
+  int _index(List<({String key, Widget card})> items) {
+    final index = items.indexWhere((item) => item.key == _active);
     return index < 0 ? 0 : index;
   }
 
   void _move(int offset) {
-    final items = widget.controller.pendingApprovals;
+    final items = _cards();
     if (items.isNotEmpty) {
       setState(
         () => _active =
-            items[(_index + offset + items.length) % items.length].key,
+            items[(_index(items) + offset + items.length) % items.length].key,
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final pending = widget.controller.pendingApprovals;
+    final pending = _cards();
     if (pending.isEmpty) return const SizedBox.shrink();
-    final current = pending[_index];
+    final index = _index(pending);
     return Column(
       children: [
         SectionLabel(
@@ -431,10 +502,7 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
                       ),
                     ),
                   ),
-                ApprovalPreview(
-                  controller: widget.controller,
-                  request: current,
-                ),
+                pending[index].card,
               ],
             ),
           ),
@@ -453,7 +521,7 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
                     icon: const Icon(Icons.chevron_left, size: 19),
                   ),
                   Text(
-                    '${_index + 1} of ${pending.length}',
+                    '${index + 1} of ${pending.length}',
                     style: const TextStyle(
                       fontFamily: 'PlexMono',
                       fontSize: 10,
@@ -484,31 +552,29 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
       expand: false,
       initialChildSize: .7,
       builder: (context, scroll) => ListenableBuilder(
-        listenable: widget.controller,
-        builder: (context, _) => RevealNewContent(
-          child: ListView(
-            controller: scroll,
-            padding: const EdgeInsets.all(20),
-            children: [
-              const Text(
-                'Pending approvals',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
-              ),
-              const SizedBox(height: 16),
-              for (final item in widget.controller.pendingApprovals)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: ApprovalPreview(
-                    controller: widget.controller,
-                    request: item,
-                    beforeOpen: () => Navigator.pop(context),
-                  ),
+        listenable: Listenable.merge([widget.controller, widget.requests]),
+        builder: (context, _) {
+          final pending = _cards(leave: () => Navigator.pop(context));
+          return RevealNewContent(
+            child: ListView(
+              controller: scroll,
+              padding: const EdgeInsets.all(20),
+              children: [
+                const Text(
+                  'Pending approvals',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
                 ),
-              if (widget.controller.pendingApprovals.isEmpty)
-                const Text('No approvals waiting.'),
-            ],
-          ),
-        ),
+                const SizedBox(height: 16),
+                for (final item in pending)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: item.card,
+                  ),
+                if (pending.isEmpty) const Text('No approvals waiting.'),
+              ],
+            ),
+          );
+        },
       ),
     ),
   );
@@ -2233,6 +2299,14 @@ class _AccountHomeState extends State<AccountHome> {
   ({String connection, String item})? _connection;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.controller.addingCredential) {
+      _credentials = widget.controller.snapshot;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final state = controller.snapshot!;
@@ -2256,16 +2330,22 @@ class _AccountHomeState extends State<AccountHome> {
       );
     }
     if (_credentials case final reviewed?) {
-      return CredentialsPage(
+      return ManagerScope<SessionAccesses>(
         controller: controller,
-        reviewed: reviewed,
-        onBack: () => setState(() => _credentials = null),
-        // A connection's row opens its page, where its access is changed.
-        onConnection: (connection, item) => setState(() {
-          _connection = (connection: connection, item: item);
-          _credentials = null;
-          _connections = reviewed;
-        }),
+        open: (state) => SessionAccesses(controller, state),
+        read: (sessions) => sessions.read(),
+        builder: (context, sessions) => CredentialsPage(
+          controller: controller,
+          reviewed: reviewed,
+          onBack: () => setState(() => _credentials = null),
+          // A connection's row opens its page, where its access is changed.
+          onConnection: (connection, item) => setState(() {
+            _connection = (connection: connection, item: item);
+            _credentials = null;
+            _connections = reviewed;
+          }),
+          sessions: sessions,
+        ),
       );
     }
     if (_connections case final reviewed?) {

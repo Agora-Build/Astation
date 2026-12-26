@@ -6,11 +6,13 @@ import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_requests.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/session_access.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart' show ApprovalDeck;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'open_target_test.dart' show ManagerGateway;
+import 'open_target_test.dart' show ManagerGateway, launch, selectedTab, tapTab;
 
 const _truck = 'Truck-1a2b3c4d';
 const _genie = 'genie-preview';
@@ -946,5 +948,135 @@ void main() {
     expect(_problem(tester), 'Review the request again.');
     expect(gateway.requestAnswers, isEmpty);
     await gateway.dispose();
+  });
+
+  group('in Chats', () {
+    // The app's own clock.
+    final open = _named('q1', expiresAt: DateTime.utc(2100));
+    Finder deckTitle() => find.text('NEEDS YOUR APPROVAL');
+    Finder count(String text) => find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text(text),
+    );
+
+    testWidgets('requests join the approvals: count, arrows and Show all', (
+      tester,
+    ) async {
+      final gateway = _gateway([open, _docker])..approvals = true;
+      await launch(tester, gateway, null);
+      final approvals = tester
+          .widget<ApprovalDeck>(find.byType(ApprovalDeck))
+          .controller
+          .pendingApprovals
+          .length;
+      expect(approvals, greaterThan(0));
+      final all = approvals + 2;
+      expect(count('$all'), findsOneWidget);
+      expect(find.text('1 of $all'), findsOneWidget);
+      expect(_card('q1'), findsNothing);
+
+      // The approvals first, and before the first comes the last request.
+      await _tap(tester, find.byTooltip('Previous approval'));
+      expect(find.text('$all of $all'), findsOneWidget);
+      expect(_card('q3'), findsOneWidget);
+      await _tap(tester, find.byTooltip('Previous approval'));
+      expect(_card('q1'), findsOneWidget);
+      expect(find.text('Asks for NPM_TOKEN'), findsOneWidget);
+
+      // One answered leaves the deck and the count.
+      await _open(tester, 'q1');
+      await _tap(tester, _deny);
+      expect(gateway.requestAnswers.single.id, 'q1');
+      expect(count('${all - 1}'), findsOneWidget);
+      expect(_card('q1'), findsNothing);
+
+      await _tap(tester, find.text('Show all'));
+      expect(find.text('Pending approvals'), findsOneWidget);
+      final listed = find.descendant(
+        of: find.byType(DraggableScrollableSheet),
+        matching: _card('q3'),
+      );
+      await tester.scrollUntilVisible(
+        listed,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(DraggableScrollableSheet),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(listed, findsOneWidget);
+      await gateway.dispose();
+    });
+
+    testWidgets('requests alone make the deck, and only for a manager', (
+      tester,
+    ) async {
+      final gateway = _gateway([open]);
+      await launch(tester, gateway, null);
+      expect(deckTitle(), findsOneWidget);
+      expect(find.text('No approvals waiting'), findsNothing);
+      expect(count('1'), findsOneWidget);
+
+      // The phone says something changed, and the list is read again.
+      gateway.openRequests = [];
+      gateway.lockRevision++;
+      gateway.emit();
+      await tester.pumpAndSettle();
+      expect(deckTitle(), findsNothing);
+      expect(find.text('No approvals waiting'), findsOneWidget);
+
+      gateway.openRequests = [open];
+      gateway.lockRevision++;
+      gateway.emit();
+      await tester.pumpAndSettle();
+      expect(deckTitle(), findsOneWidget);
+      gateway
+        ..managesList = false
+        ..emit();
+      await tester.pumpAndSettle();
+      expect(deckTitle(), findsNothing);
+      expect(count('1'), findsNothing);
+      await gateway.dispose();
+    });
+
+    testWidgets('Add a credential opens Add credential in Account, once', (
+      tester,
+    ) async {
+      final gateway = _gateway([_docker])
+        ..forOneSession = const [
+          SessionAccess(
+            id: 's1',
+            name: 'NPM_TOKEN',
+            host: _genie,
+            agent: 'Claude Code',
+          ),
+        ];
+      await launch(tester, gateway, null);
+      await _open(tester, 'q3');
+      await _tap(tester, find.text('Add a connection'));
+      expect(gateway.lastExternal?.path, '/account/');
+      expect(selectedTab(tester), 0);
+
+      await _open(tester, 'q3');
+      await _tap(tester, find.text('Add a credential'));
+      expect(selectedTab(tester), 2);
+      expect(find.text('Pick where agents should find it.'), findsOneWidget);
+      Navigator.pop(
+        tester.element(find.text('Pick where agents should find it.')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('For one session'), findsOneWidget);
+
+      // Opened from Account again, it only lists.
+      await _tap(tester, _key('credentials-back'));
+      await _tap(tester, find.text('Credentials'));
+      expect(_key('add-scoped'), findsOneWidget);
+      expect(find.text('Pick where agents should find it.'), findsNothing);
+      await tapTab(tester, 'Chats');
+      expect(_card('q3'), findsOneWidget);
+      await gateway.dispose();
+    });
   });
 }

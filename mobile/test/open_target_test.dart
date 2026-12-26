@@ -28,6 +28,9 @@ class ManagerGateway extends PreviewGateway {
   bool managesList = true;
   bool managerRequest = false;
 
+  /// The preview's agents wait for their approvals.
+  bool approvals = false;
+
   /// The signed device list has arrived from Station.
   bool listLoaded = true;
 
@@ -69,6 +72,7 @@ class ManagerGateway extends PreviewGateway {
             if (!removed.contains(host.id)) host,
       ],
       agents: base.agents,
+      approvals: approvals ? base.approvals : const [],
       lockRevision: base.lockRevision,
     );
   }

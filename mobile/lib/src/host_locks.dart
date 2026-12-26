@@ -177,7 +177,7 @@ class HostLocks extends ChangeNotifier {
 }
 
 /// The paired hosts' locks, while a page shows them on a manager.
-class HostLocksScope extends StatefulWidget {
+class HostLocksScope extends StatelessWidget {
   const HostLocksScope({
     super.key,
     required this.controller,
@@ -189,66 +189,12 @@ class HostLocksScope extends StatefulWidget {
   final Widget Function(BuildContext context, HostLocks? locks) builder;
 
   @override
-  State<HostLocksScope> createState() => _HostLocksScopeState();
-}
-
-class _HostLocksScopeState extends State<HostLocksScope> {
-  HostLocks? _locks;
-
-  /// What the locks were last read on.
-  (int, String)? _read;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_left);
-    _follow();
-  }
-
-  /// No frame is built while the app is away, so the controller says it left.
-  void _left() {
-    if (!widget.controller.foreground) _read = null;
-  }
-
-  @override
-  void didUpdateWidget(HostLocksScope old) {
-    super.didUpdateWidget(old);
-    _follow();
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_left);
-    _locks?.dispose();
-    super.dispose();
-  }
-
-  /// Reads the locks when they first show, when the phone says one may have
-  /// changed, and when the app is back. While it is away they stay, for the
-  /// sheets that use them.
-  void _follow() {
-    final controller = widget.controller, state = controller.snapshot;
-    if (!controller.foreground) return;
-    if (_locks case final locks?
-        when !managesAccount(controller, locks.reviewed)) {
-      locks.dispose();
-      _locks = _read = null;
-    }
-    if (state?.account == null || !managesAccount(controller, state!)) return;
-    final locks = _locks ??= HostLocks(controller, state)..addListener(_show);
-    final now = (
-      state.lockRevision,
-      [for (final host in state.hosts) host.id].join(' '),
-    );
-    if (now == _read) return;
-    _read = now;
-    unawaited(locks.read());
-  }
-
-  void _show() => setState(() {});
-
-  @override
-  Widget build(BuildContext context) => widget.builder(context, _locks);
+  Widget build(BuildContext context) => ManagerScope<HostLocks>(
+    controller: controller,
+    open: (state) => HostLocks(controller, state),
+    read: (locks) => locks.read(),
+    builder: builder,
+  );
 }
 
 /// Null once [change] went, else why not.

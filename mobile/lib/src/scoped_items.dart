@@ -178,12 +178,6 @@ class _SessionRows extends StatefulWidget {
 class _SessionRowsState extends State<_SessionRows> {
   bool _busy = false;
 
-  @override
-  void initState() {
-    super.initState();
-    unawaited(widget.sessions.read());
-  }
-
   /// Nothing to confirm, and no check on the device.
   Future<void> _remove(SessionAccess access) async {
     setState(() => _busy = true);
@@ -329,6 +323,10 @@ class _ScopedItemsState extends State<ScopedItems> {
         _connections = connections;
         _problem = null;
       });
+      if (kind == ScopedKind.credential && widget.controller.addingCredential) {
+        widget.controller.addingCredential = false;
+        unawaited(_add());
+      }
     } catch (error) {
       if (!_current || read != _reads) return;
       setState(
@@ -399,6 +397,16 @@ class _ScopedItemsState extends State<ScopedItems> {
       showNote(context, failure, problem: true, below: widget.title);
     }
   }
+
+  Future<void> _add() => _pick(
+    ScopePick.add(
+      kind,
+      project: widget.project,
+      projects: projects,
+      hosts: widget.hosts,
+      repos: widget.loaded.repos,
+    ),
+  );
 
   /// Add, Change scope or Copy to.
   Future<void> _pick(ScopePick pick) async {
@@ -606,17 +614,7 @@ class _ScopedItemsState extends State<ScopedItems> {
           const SizedBox(height: 14),
         OutlinedButton(
           key: const ValueKey('add-scoped'),
-          onPressed: !_idle
-              ? null
-              : () => _pick(
-                  ScopePick.add(
-                    kind,
-                    project: project,
-                    projects: projects,
-                    hosts: hosts,
-                    repos: widget.loaded.repos,
-                  ),
-                ),
+          onPressed: !_idle ? null : _add,
           child: Text(kind.addButton),
         ),
         if (groups.isEmpty)

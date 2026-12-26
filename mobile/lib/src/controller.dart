@@ -758,8 +758,17 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Account opens Credentials with Add open, for an agent that needs one.
+  bool addingCredential = false;
+
+  void addCredential() {
+    selectTab(WorkspaceTab.account);
+    addingCredential = true;
+  }
+
   void selectTab(WorkspaceTab value) {
     _dropOpenTarget();
+    addingCredential = false;
     tab = value;
     securityTab = null;
     if (value == WorkspaceTab.agents) selectedHost = null;
