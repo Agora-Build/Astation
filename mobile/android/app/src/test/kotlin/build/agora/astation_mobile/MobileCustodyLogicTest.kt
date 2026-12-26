@@ -61,5 +61,13 @@ class MobileCustodyLogicTest {
             grant(7).copy(label = "atem-unlock-grant-v1"), grant(7).copy(bodyJson = null))) {
             assertThrows(IllegalArgumentException::class.java) { approval.approve(bad) }
         }
+
+        // The core's own request for an automatic unlock, and only as it makes it.
+        val routine = grant(7).copy(purpose = SigningPurpose.UNLOCK_GRANT_ROUTINE, freshConfirmation = false)
+        approval.approve(routine)
+        assertThrows("not the owner's", MobileDeviceIdentityFailure::class.java) { approval.consume(grant(7)) }
+        approval.approve(routine)
+        approval.consume(routine)
+        assertThrows(IllegalArgumentException::class.java) { approval.approve(routine.copy(freshConfirmation = true)) }
     }
 }

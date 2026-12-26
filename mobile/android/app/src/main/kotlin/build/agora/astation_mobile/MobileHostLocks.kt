@@ -1,58 +1,41 @@
 package build.agora.astation_mobile
 
 import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import org.json.JSONObject
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredCause
 import uniffi.atem_client_ffi.CredConfirmation
 import uniffi.atem_client_ffi.CredSigned
+import uniffi.atem_client_ffi.CredState
+import uniffi.atem_client_ffi.DefaultScope
 import uniffi.atem_client_ffi.HostLock
 import uniffi.atem_client_ffi.HostLockRequest
 import uniffi.atem_client_ffi.HostLockRequestInterface
+import uniffi.atem_client_ffi.LockState
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.hostLockParse
 import uniffi.atem_client_ffi.verifyHostLockForCustodian
 
-/** Whether a host's keys are open, as the host says it: the `cred` of its welcome and of `cred_changed` (Atem
- * credentials.md "Lock states"). */
-internal data class MobileHostCred(val state: String, val since: Long, val cause: String, val by: String?,
-    val sessions: List<String>, val lock: ULong, val defaults: List<Default> = emptyList()) {
-    /** A service's default set on this host (`atem cred default`), `ref` as `Service:name`: for the agents of [project]
-     * there, or with none for the host itself. One that an agent set for its own session isn't among them. */
-    data class Default(val ref: String, val project: String?)
-
-    val open get() = state != "locked"
-
-    companion object {
-        /** Null when [message] carries none or it doesn't read: then nothing says whether the host is locked. */
-        fun read(message: String): MobileHostCred? = try {
-            val cred = JSONObject(message).getJSONObject("data").getJSONObject("cred")
-            val state = cred.get("state") as String
-            val cause = cred.get("cause") as String
-            require(when (state) {
-                "locked" -> cause in setOf("start", "command", "manager", "session_end", "removed")
-                "unlocked", "session" -> cause == "grant"
-                else -> false
-            })
-            require(cred.has("sessions") == (state == "session"))
-            val sessions = if (state != "session") emptyList() else cred.getJSONArray("sessions").let { rows ->
-                (0 until rows.length()).map { rows.get(it) as String }.also { list -> require(list.all(String::isNotEmpty)) }
-            }
-            MobileHostCred(state, MobileDeviceEnrollment.number(cred, "since"), cause,
-                if (cred.has("by")) (cred.get("by") as String).also { require(it.isNotEmpty()) } else null, sessions,
-                requireNotNull(MobileCredentialWire.counter(cred.get("lock"))), defaults(cred))
-        } catch (_: Exception) { null }
-
-        private fun defaults(cred: JSONObject): List<Default> {
-            val rows = cred.optJSONArray("defaults") ?: return emptyList()
-            return (0 until rows.length()).map(rows::getJSONObject).filter { !it.has("session_id") }.map {
-                Default(it.get("ref") as String, if (it.has("project_id")) it.get("project_id") as String else null)
-            }
-        }
+/** The names of a host's `cred` report, as Atem writes them and Dart's `HostLockState` reads them. */
+internal object MobileHostCred {
+    fun state(cred: CredState) = when (cred.state) {
+        LockState.Locked -> "locked"
+        LockState.Unlocked -> "unlocked"
+        is LockState.Session -> "session"
     }
+
+    fun cause(cred: CredState) = when (cred.cause) {
+        CredCause.START -> "start"
+        CredCause.COMMAND -> "command"
+        CredCause.MANAGER -> "manager"
+        CredCause.SESSION_END -> "session_end"
+        CredCause.REMOVED -> "removed"
+        CredCause.GRANT -> "grant"
+    }
+
+    fun sessions(cred: CredState) = (cred.state as? LockState.Session)?.sessions.orEmpty()
 }
 
 /**
@@ -70,7 +53,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
          * confirmed this change; without it only a routine one is signed. */
         suspend fun sign(request: SignRequest, log: MembershipLog, confirmed: Boolean): ByteArray
         /** Sends `host_lock` over a channel this phone has open to [host]. With none the host reads it from the Station. */
-        fun send(host: String, message: String)
+        fun send(host: String, lock: CredSigned)
         /** The Station's record that [host] accepted an unlock. */
         suspend fun reportUnlocked(host: String)
         /** The Station holds a new statement of this phone's. */
@@ -97,22 +80,23 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
     /** A call that did nothing, in the page's words. */
     class Refused(val code: String, message: String) : Exception(message)
 
-    private val creds = mutableMapOf<String, MobileHostCred>()
+    private val creds = mutableMapOf<String, CredState>()
     private val seen = mutableMapOf<String, Newest>()
 
     /** The state [host] last reported. The lock statement never stands in for it. */
-    fun cred(host: String): MobileHostCred? = creds[host]
+    fun cred(host: String): CredState? = creds[host]
 
-    /** The defaults that hosts set for themselves, as Dart's `AccountConnection.withHostDefaults` reads them. */
+    /** The defaults that hosts set for themselves, as Dart's `AccountConnection.withHostDefaults` reads them. One that an
+     * agent set for its own session isn't among them. */
     fun defaults(): List<Map<String, Any?>> = creds.flatMap { (host, cred) ->
-        cred.defaults.map { mapOf("host" to host, "ref" to it.ref, "project" to it.project) }
+        cred.defaults.filter { it.scope !is DefaultScope.Session }.map {
+            mapOf("host" to host, "ref" to it.reference, "project" to (it.scope as? DefaultScope.Project)?.projectId)
+        }
     }
 
-    /** A welcome's or `cred_changed`'s [message]. */
-    fun heard(host: String, message: String): MobileHostCred? {
-        val cred = MobileHostCred.read(message)
+    /** The `cred` of a welcome (null: the host sent none, so nothing says whether it is locked) or of `cred_changed`. */
+    fun heard(host: String, cred: CredState?) {
         if (cred == null) creds.remove(host) else creds[host] = cred
-        return cred
     }
 
     /** The last statement of [host]'s that checked, for a page while the Station can't be read. */
@@ -167,7 +151,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
                     custodian.sawLock(host, stored.counter)
                     seen[host] = Newest(lock.cred, stored.counter, locked, auto)
                     env.stored()
-                    env.send(host, message(lock))
+                    env.send(host, lock.cred)
                     return true
                 }
                 is MobileHostLockStore.Conflict -> newest = check(host, stored.lock, log)
@@ -245,15 +229,11 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
 
         const val UNCHANGED = "The lock wasn’t changed. Try again."
 
-        fun unsupported() = Refused("unsupported", "Atem doesn’t support this yet.")
+        fun alreadyUnlocked() = Refused("already_unlocked", "This host is already unlocked.")
         fun ended() = Refused("request_ended", "This request has ended.")
 
         /** The page's code and sentence for a call that failed. */
         fun failure(error: Exception): Pair<String, String> =
             (error as? Refused)?.let { it.code to it.message.orEmpty() } ?: ("lock_unchanged" to UNCHANGED)
-
-        /** `host_lock {id, lock}` (feature `host.creds`). */
-        fun message(lock: MobileCredentialSigned): String = JSONObject().put("type", "session").put("data", JSONObject()
-            .put("v", 1).put("op", "host_lock").put("id", UUID.randomUUID().toString()).put("lock", JSONObject(lock.wire))).toString()
     }
 }

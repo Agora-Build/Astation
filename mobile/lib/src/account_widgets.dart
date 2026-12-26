@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -33,6 +35,92 @@ bool managesAccount(
       state.deviceId == reviewed.deviceId &&
       state.account?.id == reviewed.account?.id &&
       state.deviceListGenesis == reviewed.deviceListGenesis;
+}
+
+/// What a manager reads of the account while a page shows it, such as the
+/// hosts' locks.
+class ManagerScope<T extends ChangeNotifier> extends StatefulWidget {
+  const ManagerScope({
+    super.key,
+    required this.controller,
+    required this.open,
+    required this.read,
+    required this.builder,
+  });
+  final WorkspaceController controller;
+
+  /// Makes it for the manager's state it is read on.
+  final T Function(WorkspaceSnapshot reviewed) open;
+  final Future<void> Function(T value) read;
+
+  /// Null on a device that doesn't manage the account.
+  final Widget Function(BuildContext context, T? value) builder;
+
+  @override
+  State<ManagerScope<T>> createState() => _ManagerScopeState<T>();
+}
+
+class _ManagerScopeState<T extends ChangeNotifier>
+    extends State<ManagerScope<T>> {
+  ({T value, WorkspaceSnapshot reviewed})? _open;
+
+  /// What it was last read on.
+  (int, String)? _read;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_left);
+    _follow();
+  }
+
+  /// No frame is built while the app is away, so the controller says it left.
+  void _left() {
+    if (!widget.controller.foreground) _read = null;
+  }
+
+  @override
+  void didUpdateWidget(ManagerScope<T> old) {
+    super.didUpdateWidget(old);
+    _follow();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_left);
+    _open?.value.dispose();
+    super.dispose();
+  }
+
+  /// Reads it when it first shows, when the phone says it may have changed,
+  /// and when the app is back. While the app is away it stays, for the sheets
+  /// that use it.
+  void _follow() {
+    final controller = widget.controller, state = controller.snapshot;
+    if (!controller.foreground) return;
+    if (_open case final open?
+        when !managesAccount(controller, open.reviewed)) {
+      open.value.dispose();
+      _open = _read = null;
+    }
+    if (state?.account == null || !managesAccount(controller, state!)) return;
+    final open = _open ??= (
+      value: widget.open(state)..addListener(_show),
+      reviewed: state,
+    );
+    final now = (
+      state.lockRevision,
+      [for (final host in state.hosts) host.id].join(' '),
+    );
+    if (now == _read) return;
+    _read = now;
+    unawaited(widget.read(open.value));
+  }
+
+  void _show() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _open?.value);
 }
 
 /// A host's row title: its short name, with its ID when another host has the

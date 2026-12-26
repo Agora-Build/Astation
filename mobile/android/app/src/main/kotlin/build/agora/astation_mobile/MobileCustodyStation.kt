@@ -4,8 +4,12 @@ import com.google.crypto.tink.subtle.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uniffi.atem_client_ffi.AutoUnlockEvidence
 import uniffi.atem_client_ffi.KeySignedState
+import uniffi.atem_client_ffi.StationLock
 import uniffi.atem_client_ffi.UnlockAnswerBody
+import uniffi.atem_client_ffi.UnlockAsk
+import uniffi.atem_client_ffi.UnlockAskedBy
 import uniffi.atem_client_ffi.UnlockDeniedCode
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.custodyReadLabel
@@ -22,6 +26,8 @@ internal interface MobileCustodyStationApi {
     /** This device's copy of `host`, as the Station's bytes; null when it holds none. */
     suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray): String?
     suspend fun unlockHints(genesis: String, device: String): List<String>
+    /** The `cred_requested` hints addressed to this device: an open one and its resolved one for each access request. */
+    suspend fun credRequestHints(genesis: String, device: String): List<String>
     /** The `astation_message` hints addressed to this device: one per message, until it is stale. */
     suspend fun messageHints(genesis: String, device: String): List<String>
     /** The latest `task_status` hint of each task this device sent. */
@@ -30,14 +36,20 @@ internal interface MobileCustodyStationApi {
     suspend fun keyHints(genesis: String, device: String): List<String>
     /** [host]'s newest lock statement, unchecked; null when it has none (designs/projects/host-lock-station.md). */
     suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned?
-    /** Whether a second copy of [host] is connected, with its newest lock statement as [hostLock] gives it. */
+    /** What the Station says of [host]'s link and of its newest lock statement, in one read. */
     suspend fun hostLink(genesis: String, host: String): MobileHostLink
     suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore
     /** Records the network of [host]'s link: this device's grant opened it, or this device just paired it. */
     suspend fun unlocked(genesis: String, host: String, device: String, challenge: String, signature: ByteArray)
 }
 
-internal class MobileHostLink(val copies: Boolean, val lock: MobileCredentialSigned?)
+/** [network] is `same` as at the host's last unlock, `changed` or `unknown`; [copies]: another link claims to be this host. */
+internal class MobileHostLink(val connected: Boolean, val network: String, val copies: Boolean, val lock: MobileCredentialSigned?) {
+    /** For the core's check of a request that this phone's own channel gave. */
+    fun evidence(highestSeen: ULong) = AutoUnlockEvidence(ownChannel = true,
+        lock = lock?.let { StationLock.Statement(it.cred) } ?: StationLock.HasNone, highestSeen = highestSeen,
+        sameNetwork = connected && network == "same", onlyLink = !copies)
+}
 
 /** What the Station did with a host's lock statement. */
 internal sealed class MobileHostLockStore {
@@ -90,7 +102,10 @@ internal class MobileCustodyStation(private val station: String, private val tok
 
     override suspend fun hostLink(genesis: String, host: String): MobileHostLink {
         val reply = JSONObject(call(url(genesis, "hosts", host, "link"), "GET", null, MAXIMUM_LOCK))
-        return MobileHostLink(reply.get("copies") as Boolean, lock(reply, setOf("connected", "network", "copies", "lock")))
+        val lock = lock(reply, setOf("connected", "network", "copies", "lock"))
+        val network = reply.get("network") as? String
+        if (network !in setOf("same", "changed", "unknown")) throw IOException("The Station's host link is invalid.")
+        return MobileHostLink(reply.get("connected") as Boolean, requireNotNull(network), reply.get("copies") as Boolean, lock)
     }
 
     override suspend fun storeHostLock(genesis: String, host: String, lock: MobileCredentialSigned): MobileHostLockStore = try {
@@ -110,6 +125,8 @@ internal class MobileCustodyStation(private val station: String, private val tok
     }
 
     override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
+
+    override suspend fun credRequestHints(genesis: String, device: String) = hints(url(genesis, "cred-request-hints", device))
 
     override suspend fun messageHints(genesis: String, device: String) = hints(url(genesis, "message-hints", device))
 
@@ -216,7 +233,8 @@ internal object MobileCustodyRead {
 /** The custody messages on a host's home link (Atem `websocket_client.rs`): a request names its `unlock_id`,
  * and every answer echoes it. */
 internal object MobileCustodyLink {
-    class Request(val statement: ByteArray, val signature: ByteArray, val unlockId: String)
+    /** [ask] has no machine proof: only a request over this phone's own channel is ever answered by itself. */
+    class Request(val statement: ByteArray, val signature: ByteArray, val unlockId: String, val ask: UnlockAsk)
 
     /** A request under `unlock_id`; fields that don't read reach the custodian empty, to be refused `bad_request`. */
     fun request(data: JSONObject): Request? {
@@ -228,8 +246,23 @@ internal object MobileCustodyLink {
         }
         val statement = bytes("request")
         val signature = bytes("signature")
-        if (statement == null || signature == null) return Request(ByteArray(0), ByteArray(0), id)
-        return Request(statement, signature, id)
+        val ask = ask(data.optJSONObject("ask"))
+        if (statement == null || signature == null || ask == null)
+            return Request(ByteArray(0), ByteArray(0), id, UnlockAsk(UnlockAskedBy.Person, null, null))
+        return Request(statement, signature, id, ask)
+    }
+
+    /** Who asks, beside the request (Atem credentials.md "Unlock"). */
+    private fun ask(data: JSONObject?): UnlockAsk? {
+        val session = data?.opt("session_id")
+        val by = when (data?.opt("by")) {
+            "auto" -> UnlockAskedBy.Auto
+            "person" -> UnlockAskedBy.Person
+            "session" -> UnlockAskedBy.Session((session as? String)?.takeIf { it.isNotEmpty() } ?: return null)
+            else -> return null
+        }
+        if (session != null && by !is UnlockAskedBy.Session) return null
+        return UnlockAsk(by, data.opt("why")?.let { it as? String ?: return null }, null)
     }
 
     fun code(code: UnlockDeniedCode) = when (code) {

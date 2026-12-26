@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.atem_client_ffi.CredAnswer
 import uniffi.atem_client_ffi.CredContent
 import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredListDefault
@@ -12,8 +13,11 @@ import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredLiveProject
 import uniffi.atem_client_ffi.CredNamesList
+import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
+import uniffi.atem_client_ffi.DefaultScope
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.HostDefault
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.NoHandle
 
@@ -1010,6 +1014,175 @@ class MobileCredentialStoreConnectionTest {
     }
 }
 
+/** An agent's request approved in each scope, and what single sessions have, against the same in-memory Station. */
+class MobileCredentialStoreRequestTest {
+    private val account = Account()
+    private val store = account.store
+    private val session = "ses-abcdefghij23"
+    private val other = "ses-zyxwvutsrq76"
+    private val devRef = "Agora:Astation dev"
+    private val devApp = "0123456789abcdef0123456789abcdef"
+    private val fetched = mutableListOf<String>()
+
+    private fun run(block: suspend () -> Unit) = runBlocking { block() }
+
+    private fun request(reference: String, session: String? = this.session, projectId: String? = build.agora.astation_mobile.projectId,
+        repo: String? = dialf) = CredRequest("6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f", reference, "Publish the test package", session, projectId,
+        repo, 1_800_000_000_000uL, 1_800_086_400_000uL)
+
+    private suspend fun approve(request: CredRequest, answer: CredAnswer, defaults: List<HostDefault> = emptyList()) =
+        store.approve(request, "dev-1", answer, defaults, { appId -> "Astation dev".takeIf { appId == devApp } }) { reference ->
+            fetched += reference
+            MobileAgoraKey(devApp, "00112233445566778899aabbccddeeff")
+        }
+
+    private suspend fun value(name: String, scope: CredScope, value: String, service: String? = null, isDefault: Boolean = false) =
+        store.save(MobileScopedChange(MobileScopedChange.Op.ADD, MobileScopedItem(kind = MobileScopedItem.Kind.CREDENTIAL, name = name,
+            description = "Publishes", scope = place(scope), service = service, isDefault = isDefault), value = value))
+
+    /** The connection as a page ticked it, in [places]. */
+    private suspend fun connection(vararg places: CredScope) = account.custodian.apply(
+        places.map { MobileCredentialChange.Put(it, devRef, key) } +
+            MobileCredentialChange.Names(CredNamesList(account.names().entries + entry(devRef, places.toList()), emptyList())))
+
+    private val key = agoraContent(devApp, "00112233445566778899aabbccddeeff")
+
+    private fun failure(reason: String, block: suspend () -> Unit): MobileCredentialFailure {
+        val failure = assertThrows(MobileCredentialFailure::class.java) { run(block) }
+        assertEquals(reason, failure.reason)
+        return failure
+    }
+
+    @Test fun thisSessionIsARowOnTheAskingHostForItAlone() = run {
+        value("NPM_TOKEN", project, "npm-1")
+        val names = account.names()
+        approve(request("npm_token"), CredAnswer.SESSION)
+        assertEquals("one confirmation for the approval", 2, account.asked)
+        assertEquals("under the name's own spelling", CredContent.Value("npm-1", listOf(session)), account.hostRead(host, "NPM_TOKEN"))
+        assertEquals("the project's stays", namedValue("npm-1"), account.hostRead(project, "NPM_TOKEN"))
+        assertEquals("the list of names doesn't show it", names, account.names())
+
+        approve(request("NPM_TOKEN", session = other), CredAnswer.SESSION)
+        assertEquals("a second session joins that row", CredContent.Value("npm-1", listOf(session, other)), account.hostRead(host, "NPM_TOKEN"))
+        val commits = account.commits
+        approve(request("NPM_TOKEN"), CredAnswer.SESSION)
+        assertEquals("one that has it already writes nothing", commits, account.commits)
+    }
+
+    @Test fun aWiderScopeIsARowOfItsOwnInTheListOfNames() = run {
+        value("NPM_TOKEN", host, "npm-1")
+        for ((answer, scope) in listOf(CredAnswer.REPO to repo, CredAnswer.PROJECT to project, CredAnswer.GLOBAL to global)) {
+            approve(request("NPM_TOKEN"), answer)
+            assertEquals(namedValue("npm-1"), account.hostRead(scope, "NPM_TOKEN"))
+        }
+        assertEquals(listOf(host, repo, project, global).map { entry("NPM_TOKEN", listOf(it), description = "Publishes") }, account.names().entries)
+        val commits = account.commits
+        approve(request("NPM_TOKEN"), CredAnswer.HOST)
+        approve(request("NPM_TOKEN"), CredAnswer.SESSION)
+        assertEquals("the host has it for everyone", commits, account.commits)
+    }
+
+    @Test fun anApprovalForTheHostTakesTheSessionsOffItsRow() = run {
+        value("NPM_TOKEN", project, "npm-1")
+        approve(request("NPM_TOKEN"), CredAnswer.SESSION)
+        approve(request("NPM_TOKEN", session = other), CredAnswer.HOST)
+        assertEquals(namedValue("npm-1"), account.hostRead(host, "NPM_TOKEN"))
+        assertEquals(emptyList<Any>(), store.sessionAccesses())
+    }
+
+    @Test fun aConnectionsRowsStayOneContent() = run {
+        connection(project)
+        approve(request(devRef), CredAnswer.SESSION)
+        assertEquals(agoraContent(devApp, "00112233445566778899aabbccddeeff", listOf(session)), account.hostRead(host, devRef))
+        approve(request(devApp), CredAnswer.GLOBAL)
+        assertEquals("an App ID means its project", key, account.hostRead(global, devRef))
+        assertEquals(key, account.hostRead(project, devRef))
+        assertEquals(listOf(entry(devRef, listOf(project, global))), account.names().entries)
+        assertEquals("the saved key was enough", emptyList<String>(), fetched)
+    }
+
+    @Test fun aConnectionTickedNowhereGetsItsKeyFromTheService() = run {
+        connection()
+        approve(request(devRef), CredAnswer.PROJECT)
+        assertEquals(listOf(devRef), fetched)
+        assertEquals(key, account.hostRead(project, devRef))
+    }
+
+    @Test fun aServiceMeansItsClosestDefault() = run {
+        connection(global)
+        value("AGORA_TEST_KEY", project, "test-1", service = "Agora")
+        val list = account.names()
+        fun host(reference: String, scope: DefaultScope) = HostDefault("Agora", reference, scope)
+        suspend fun meant(vararg defaults: HostDefault): Set<String> {
+            approve(request("agora"), CredAnswer.SESSION, defaults.toList())
+            return store.sessionAccesses().map { it.reference }.toSet().also { store.endSessionAccesses { true } }
+        }
+        val refusal = failure(MobileCredentialFailure.REFUSED) { meant() }
+        assertEquals("agora has several credentials here and no default. Set its default first, then approve the request.", refusal.detail)
+
+        account.custodian.apply(listOf(MobileCredentialChange.Names(list.copy(defaults = listOf(CredListDefault("Agora", devRef, projectId))))))
+        assertEquals("the list's for the project", setOf(devRef), meant())
+        val project = host("AGORA_TEST_KEY", DefaultScope.Project(projectId))
+        assertEquals("the host's own for the project comes first", setOf("AGORA_TEST_KEY"), meant(project))
+        assertEquals("then the session's", setOf(devRef), meant(project, host(devRef, DefaultScope.Session(session))))
+        assertEquals("another session's isn't", setOf("AGORA_TEST_KEY"), meant(project, host(devRef, DefaultScope.Session(other))))
+    }
+
+    @Test fun whatNobodyCanGiveIsRefusedAndWritesNothing() = run {
+        value("NPM_TOKEN", project, "npm-1")
+        value("NPM_TOKEN", global, "npm-2")
+        val commits = account.commits
+        val refusal = failure(MobileCredentialFailure.REFUSED) { approve(request("NPM_TOKEN"), CredAnswer.SESSION) }
+        assertEquals("NPM_TOKEN has different values in different scopes. In Credentials, copy the one the agent needs.", refusal.detail)
+        failure(MobileCredentialFailure.NOT_FOUND) { approve(request("Agora:Gone"), CredAnswer.HOST) }
+        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", session = null), CredAnswer.SESSION) }
+        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", projectId = null), CredAnswer.PROJECT) }
+        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", repo = null), CredAnswer.REPO) }
+
+        assertEquals(commits, account.commits)
+
+        value("GITHUB_TOKEN", project, "gh-1")
+        account.signer.cancel = true
+        failure(MobileCredentialFailure.CANCELLED) { approve(request("GITHUB_TOKEN"), CredAnswer.HOST) }
+        assertEquals("the owner declined", commits + 1, account.commits)
+    }
+
+    @Test fun aRequestIsShownForWhatItsReferenceIs() = run {
+        connection(global)
+        value("NPM_TOKEN", project, "npm-1")
+        value("FISH_AUDIO_API_KEY", global, "fa-1", service = "Fish Audio")
+        assertEquals(mapOf("npm_token" to "credential", "Fish audio" to "credential", devRef to "connection", devApp to "connection",
+            "Agora" to "connection"), store.kinds(setOf("npm_token", "Fish audio", devRef, devApp, "Agora")))
+    }
+
+    @Test fun forOneSessionIsEveryRowWithSessionsAndEndsWithNobodyAsked() = run {
+        connection(project)
+        value("NPM_TOKEN", project, "npm-1")
+        value("GITHUB_TOKEN", host, "gh-1")
+        approve(request("NPM_TOKEN"), CredAnswer.SESSION)
+        approve(request("NPM_TOKEN", session = other), CredAnswer.SESSION)
+        approve(request(devRef), CredAnswer.SESSION)
+        val npm = MobileCredentialStore.SessionAccess("dev-1", session, "NPM_TOKEN")
+        val agora = MobileCredentialStore.SessionAccess("dev-1", session, devRef)
+        assertEquals("not the host's own", setOf(npm, npm.copy(session = other), agora), store.sessionAccesses().toSet())
+        for (access in store.sessionAccesses()) assertEquals(access, MobileCredentialStore.SessionAccess.parse(access.id))
+        assertNull(MobileCredentialStore.SessionAccess.parse("dev-1 $session"))
+
+        val asked = account.asked
+        store.endSessionAccesses { it == npm }
+        assertEquals("the id is taken off", CredContent.Value("npm-1", listOf(other)), account.hostRead(host, "NPM_TOKEN"))
+        val commits = account.commits
+        store.endSessionAccesses { it == npm }
+        assertEquals("gone already", commits, account.commits)
+        store.endSessionAccesses { true }
+        assertEquals("both rows in one commit", commits + 1, account.commits)
+        assertEquals(emptyList<Any>(), store.sessionAccesses())
+        assertEquals("nobody is asked", asked, account.asked)
+        assertEquals("what others have stays", listOf(namedValue("npm-1"), key, namedValue("gh-1")),
+            listOf(account.hostRead(project, "NPM_TOKEN"), account.hostRead(project, devRef), account.hostRead(host, "GITHUB_TOKEN")))
+    }
+}
+
 /**
  * The Connections page's calls on the JVM: the store on the stand-in core, and Agora Console's Portal answered here.
  * No request leaves the test.
@@ -1093,6 +1266,18 @@ class MobileConnectionsPageTest {
         assertEquals(MobileAgoraPortalFailure.INVALID_RESPONSE, failure.reason)
         assertEquals(0, account.commits)
         assertEquals(0, account.asked)
+    }
+
+    @Test fun aProjectIsFoundByItsReferenceOrItsAppID() = run {
+        assertEquals("Playground", page.projectName(playgroundApp))
+        assertNull(page.projectName("0".repeat(32)))
+        val key = page.key("agora:ASTATION dev")
+        assertEquals(devApp to "00112233445566778899aabbccddeeff", key.appId to key.certificate)
+        assertEquals(MobileCredentialFailure.NOT_FOUND,
+            assertThrows(MobileCredentialFailure::class.java) { run { page.key("Agora:Gone") } }.reason)
+        replies[connections] = 200 to """{"agora":{"ready":true,"connect":true,"connected":false}}"""
+        assertEquals(MobileAgoraPortalFailure.CONNECT_AGORA,
+            assertThrows(MobileAgoraPortalFailure::class.java) { run { page.key(devRef) } }.reason)
     }
 
     @Test fun aReadBringsTheSavedCertificatesUpToDateWithNobodyAsked() = run {

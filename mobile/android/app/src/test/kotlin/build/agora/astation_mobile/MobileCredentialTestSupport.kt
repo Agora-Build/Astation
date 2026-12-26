@@ -416,13 +416,18 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         val name = nameHmac(input.index.key, scopeHmac, change.reference)
                         val entry = from.entries[name] ?: refuse("not_listed")
                         val stored = from.stored[name] ?: refuse("malformed", "a row whose sessions change wasn't given")
-                        val content = open(from.key.key, from.key.kid, stored.valueC1) as CredContent.Connection
-                        val left = content.sessions - change.sessions.toSet()
+                        val content = open(from.key.key, from.key.kid, stored.valueC1)
+                        fun kept(sessions: List<String>) = sessions - change.sessions.toSet()
+                        val (left, next) = when (content) {
+                            is CredContent.Value -> kept(content.sessions).let { it to content.copy(sessions = it) }
+                            is CredContent.Connection -> kept(content.sessions).let { it to content.copy(sessions = it) }
+                            is CredContent.Names -> refuse("malformed")
+                        }
                         if (left.isEmpty()) {
                             from.entries.remove(name)
                             from.touched = true
                         } else {
-                            put(scopeHmac, from, stored.nameC1, content.copy(sessions = left), entry.version + 1uL)
+                            put(scopeHmac, from, stored.nameC1, next, entry.version + 1uL)
                         }
                     }
                 }
