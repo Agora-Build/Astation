@@ -238,7 +238,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     // No status until Station first answers; with no poller, no host is present.
                     "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
                         failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
-                    "attachment" to workspace?.attachment,
+                    "attachment" to workspace?.attachment, "activityChanges" to (workspace?.activityChanges ?: 0),
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,
                     "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,

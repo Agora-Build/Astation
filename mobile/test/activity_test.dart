@@ -980,6 +980,42 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a connected host that says an item changed is read on', (
+    tester,
+  ) async {
+    HostSummary truck(int changes) => HostSummary(
+      id: _truck,
+      name: 'Truck',
+      platform: 'macOS',
+      status: HostStatus.connected,
+      activityChanges: changes,
+    );
+    final gateway = _gateway()
+      ..extraHosts = [truck(3)]
+      ..activityPages['$_truck 0'] = _page([_entry('aaaaaaaa')], 1)
+      ..activityPages['$_truck 1'] = _page([
+        _entry('aaaaaaaa', status: MessageStatus.delivered, n: 1),
+        _entry('bbbbbbbb', minutes: 1),
+      ], 3);
+    await _open(tester, gateway);
+    expect(_rows(tester), ['aaaaaaaa']);
+    gateway.activityReads.clear();
+
+    gateway
+      ..extraHosts = [truck(5)]
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(gateway.activityReads, ['$_truck p1 1'], reason: 'only that host');
+    expect(_rows(tester), ['bbbbbbbb', 'aaaaaaaa']);
+    expect(_in(_row('aaaaaaaa'), 'Delivered'), findsOneWidget);
+
+    // Anything else the phone says reads nothing.
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(gateway.activityReads, ['$_truck p1 1']);
+    await gateway.dispose();
+  });
+
   testWidgets('a page whose cursor doesn’t move ends that host’s read', (
     tester,
   ) async {

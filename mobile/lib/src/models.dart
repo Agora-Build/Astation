@@ -206,6 +206,7 @@ class HostSummary {
     this.hostName,
     this.pairedOn,
     this.machineProof,
+    this.activityChanges = 0,
   });
   final String id;
   final String name;
@@ -232,6 +233,10 @@ class HostSummary {
   /// The kind of the machine proof it gave when it was paired, as the device
   /// list has it. Null without one.
   final String? machineProof;
+
+  /// How many changed messages and tasks the host has told of on this
+  /// connection, so an open Activity page knows when to read on.
+  final int activityChanges;
 
   /// The host as a sentence names it: its own name, else the one it paired
   /// under.
@@ -285,6 +290,9 @@ class HostSummary {
     hostName: json['hostName'] as String?,
     pairedOn: json['pairedOn'] as String?,
     machineProof: json['machineProof'] as String?,
+    activityChanges: json['activityChanges'] == null
+        ? 0
+        : _integer(json, 'activityChanges'),
   );
 }
 
