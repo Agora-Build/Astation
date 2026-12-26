@@ -212,10 +212,11 @@ Custodians read with these routes, specified in
 | GET | `/logs/{genesis_hash}/custody/unlocks/{device_id}` | The custodian's accepted `unlock_requested` hints |
 | GET | `/logs/{genesis_hash}/task-hints/{device_id}` | A task sender's latest accepted `task_status` hint per task |
 | GET | `/logs/{genesis_hash}/key-hints/{device_id}` | The custodian's accepted `key_needed` hints (K rotation v2) |
+| GET | `/logs/{genesis_hash}/cred-request-hints/{device_id}` | The custodian's accepted `cred_requested` hints |
 | GET | `/logs/{genesis_hash}/message-hints/{device_id}` | A manager device's accepted `astation_message` hints, one per message |
 
-Custodians see unlock hints only by polling the unlocks route; provider push
-comes in a later release. `key_needed` hints are silent: custodians poll the
+Custodians see unlock and credential request hints only by polling their
+routes; provider push comes in a later release. `key_needed` hints are silent: custodians poll the
 key-hints route, and no provider push is ever sent for them.
 
 Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`);

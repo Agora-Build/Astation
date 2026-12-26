@@ -6,7 +6,7 @@ use atem_client::connect::{Connector, Event, Identity};
 use atem_client::membership::Admission;
 use atem_client::principal::Authority;
 use atem_client::session::r9::{Hello, Welcome, R9_FEATURES};
-use atem_client::session::revision::KNOWN_FEATURES;
+use atem_client::session::revision::FEATURES;
 use atem_client::{KeyId, KeyProvider, SignedObject, SoftwareKeys};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -173,6 +173,7 @@ async fn independent_native_verifies_host_and_exchanges_encrypted_registry_witho
     let welcome = Welcome {
         verifier: None,
         display_name: None,
+        cred: None,
         id: uuid::Uuid::new_v4().to_string(),
         re: hello.id,
         account_id: log.account_id().into(),
@@ -186,7 +187,7 @@ async fn independent_native_verifies_host_and_exchanges_encrypted_registry_witho
         authorization_ms_left: 86_400_000,
         server_time: clock.wall_ms,
         revision: 9,
-        features: KNOWN_FEATURES
+        features: FEATURES
             .iter()
             .chain(R9_FEATURES.iter())
             .map(|s| s.to_string())
