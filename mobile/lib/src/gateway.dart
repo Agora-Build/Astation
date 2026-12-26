@@ -445,10 +445,9 @@ abstract class AstationGateway {
   /// pass the device's check.
   Future<void> changeAccountKey(String context, String account);
 
-  /// The owner confirmed leaving the rows no host could move behind for
-  /// [kid], the current key, so the key switch finishes. False when [kid] is
-  /// no longer current.
-  Future<bool> leaveKeyRowsBehind(String context, String kid);
+  /// The owner confirmed deleting the [count] rows nobody can seal under
+  /// [kid], the current key. Fails when more are found, or some are left.
+  Future<void> deleteUnreadableRows(String context, String kid, int count);
   Future<void> openExternal(Uri uri);
   Future<void> openSignIn(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
@@ -1317,12 +1316,12 @@ class NativeGateway implements AstationGateway {
         'account': account,
       });
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async =>
-      await _invoke<bool>('leaveKeyRowsBehind', {
+  Future<void> deleteUnreadableRows(String context, String kid, int count) =>
+      _invoke<void>('deleteUnreadableRows', {
         'context': context,
         'kid': kid,
-      }) ==
-      true;
+        'count': count,
+      });
   @override
   Future<void> dismissHostRemoval(String context, String host) =>
       _invoke<void>('dismissHostRemoval', {'context': context, 'host': host});

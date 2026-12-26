@@ -9,11 +9,17 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.ResealedRowData
 import uniffi.atem_client_ffi.RowScopeData
 import uniffi.atem_client_ffi.SealedFactData
 import uniffi.atem_client_ffi.SealedSkillData
 import uniffi.atem_client_ffi.SkillFileData
+import uniffi.atem_client_ffi.StoredFactData
+import uniffi.atem_client_ffi.StoredSkillData
+import uniffi.atem_client_ffi.StoredVaultData
+import uniffi.atem_client_ffi.StoredVaultEntryData
 import uniffi.atem_client_ffi.factOpen
+import uniffi.atem_client_ffi.factReseal
 import uniffi.atem_client_ffi.factSeal
 import uniffi.atem_client_ffi.fieldKid
 import uniffi.atem_client_ffi.repoDirectoryEntrySeal
@@ -24,9 +30,11 @@ import uniffi.atem_client_ffi.rowScopeHost
 import uniffi.atem_client_ffi.rowScopeProject
 import uniffi.atem_client_ffi.rowScopeRepo
 import uniffi.atem_client_ffi.skillOpen
+import uniffi.atem_client_ffi.skillReseal
 import uniffi.atem_client_ffi.skillSeal
 import uniffi.atem_client_ffi.vaultEntryOpen
 import uniffi.atem_client_ffi.vaultEntrySeal
+import uniffi.atem_client_ffi.vaultReseal
 import uniffi.atem_client_ffi.vaultSummaryOpen
 import uniffi.atem_client_ffi.vaultSummarySeal
 
@@ -62,6 +70,14 @@ internal open class MobileRowsCore {
     /** The repo keys in a directory's sealed entries, by the hash under [key] that a `repo` scope carries. */
     open fun readRepos(key: AccountKey, vault: String, entries: List<String>): Map<String, String> =
         repoDirectoryRead(key.kid, key.k, vault, entries).names
+
+    /** A stored row sealed again under the one of [keys] that [kid] names. [keys] never holds a retired key. */
+    open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredFactData): ResealedRowData =
+        factReseal(keys, kid, repoKeys, row)
+    open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredSkillData): ResealedRowData =
+        skillReseal(keys, kid, repoKeys, row)
+    open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredVaultData): ResealedRowData =
+        vaultReseal(keys, kid, repoKeys, row)
 }
 
 /** Why a call for memory, skills or vaults failed: its [reason], and the HTTP [status] of a `refused`. */
@@ -80,14 +96,14 @@ internal class MobileRowsFailure(val reason: String, val status: Int? = null) : 
 }
 
 /** A fact as the Station keeps it. Its times are seconds since the Unix epoch. */
-internal data class MobileFactRow(val id: String, val scope: RowScopeData, val content: String, val confidence: String,
-    val agent: String, val machine: String, val createdAt: Long, val validAt: Long?,
+internal data class MobileFactRow(val id: String, val scope: RowScopeData, val content: String, val contentHash: String,
+    val confidence: String, val agent: String, val machine: String, val createdAt: Long, val validAt: Long?, val deleted: Boolean,
     /** Neither deleted nor outdated. */
     val valid: Boolean)
 
 /** One version of a skill. [files] is null when they aren't sealed. */
 internal data class MobileSkillRow(val scope: RowScopeData, val name: String, val version: Long, val files: Map<String, String>?,
-    val agent: String, val machine: String, val deleted: Boolean)
+    val contentHash: String, val agent: String, val machine: String, val deleted: Boolean)
 
 /** A vault as the Station lists it. [writtenAt] is milliseconds since the Unix epoch. */
 internal data class MobileVaultRow(val id: String, val scope: RowScopeData, val summary: String, val entries: Long,
@@ -99,20 +115,28 @@ internal fun RowScopeData.fields(): Map<String, Any?> = mapOf("scope" to scope, 
 /**
  * The Station's memory, skill and vault calls (relay-server/README.md), as a manager's app makes them: with the
  * account's sign-in and this device's signature of the path and the body. [sign] is the routine `auth_key` signature of
- * a rows request, [time] milliseconds since the Unix epoch.
+ * a rows request, [time] milliseconds since the Unix epoch. Open because a device test has no Station to connect to.
  */
-internal class MobileRowsHTTP(private val station: String, private val device: String, private val genesis: String,
+internal open class MobileRowsHTTP(private val station: String, private val device: String, private val genesis: String,
     private val sign: (ByteArray) -> ByteArray, private val time: () -> Long = System::currentTimeMillis,
     private val token: suspend () -> String) {
 
     init { require(MobileDeviceEnrollment.id(device) && MobileDeviceEnrollment.hash(genesis)) }
 
     /** Every fact, deleted and outdated ones too. One that changes between two pages comes again: the later one counts. */
-    suspend fun facts(): Collection<MobileFactRow> = pages("memory", "memories", MEMORY_PAGE) { row ->
-        MobileFactRow(row.getString("id"), scope(row), row.getString("content"), row.getString("confidence"),
-            row.getString("source_agent"), row.getString("source_machine"), row.getLong("created_at"),
-            if (row.isNull("valid_at")) null else row.getLong("valid_at"), !row.optBoolean("deleted") && row.isNull("invalid_at"))
-    }.associateBy { it.id }.values
+    suspend fun facts(): Collection<MobileFactRow> {
+        val facts = linkedMapOf<String, MobileFactRow>()
+        eachFacts { page -> page.associateByTo(facts) { it.id } }
+        return facts.values
+    }
+
+    /** [facts], a page at a time. */
+    suspend fun eachFacts(use: suspend (List<MobileFactRow>) -> Unit) = pages("memory", "memories", PAGE, MEMORY_PAGE, { row ->
+        val deleted = row.optBoolean("deleted")
+        MobileFactRow(row.getString("id"), scope(row), row.getString("content"), row.getString("content_hash"),
+            row.getString("confidence"), row.getString("source_agent"), row.getString("source_machine"), row.getLong("created_at"),
+            if (row.isNull("valid_at")) null else row.getLong("valid_at"), deleted, !deleted && row.isNull("invalid_at"))
+    }, use)
 
     /** Adds facts and answers the id each is kept under: an equal fact's, when the Station had one. */
     suspend fun addFacts(facts: List<Map<String, Any?>>): List<String> =
@@ -131,13 +155,18 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
     suspend fun deleteFact(id: String) { batch("memory", listOf(mapOf("op" to "delete", "id" to id))) {} }
 
     /** Every version of every skill. The files of one that [keep] refuses are left out, so they don't fill the memory. */
-    suspend fun skills(keep: (RowScopeData) -> Boolean): List<MobileSkillRow> = pages("skills", "skills", SKILLS_PAGE) { row ->
-        val scope = scope(row)
-        val files = row.getJSONObject("files").takeIf { keep(scope) && row.getString("files_encoding") == SEALED_FILES }
-        MobileSkillRow(scope, row.getString("name"), row.getLong("version"),
-            files?.let { all -> all.keys().asSequence().associateWith(all::getString) }, row.getString("source_agent"),
-            row.getString("source_machine"), row.optBoolean("deleted"))
-    }
+    suspend fun skills(keep: (RowScopeData) -> Boolean): List<MobileSkillRow> =
+        mutableListOf<MobileSkillRow>().also { all -> eachSkills(PAGE, keep) { all.addAll(it) } }
+
+    /** [skills], a page of at most [limit] at a time. */
+    suspend fun eachSkills(limit: Int, keep: (RowScopeData) -> Boolean = { true }, use: suspend (List<MobileSkillRow>) -> Unit) =
+        pages("skills", "skills", limit, SKILLS_PAGE, { row ->
+            val scope = scope(row)
+            val files = row.getJSONObject("files").takeIf { keep(scope) && row.getString("files_encoding") == SEALED_FILES }
+            MobileSkillRow(scope, row.getString("name"), row.getLong("version"),
+                files?.let { all -> all.keys().asSequence().associateWith(all::getString) }, row.getString("content_hash"),
+                row.getString("source_agent"), row.getString("source_machine"), row.optBoolean("deleted"))
+        }, use)
 
     /** Adds one version of a skill, the one after [base] (0 for a skill's first). */
     suspend fun pushSkill(skill: Map<String, Any?>, base: Long) {
@@ -170,8 +199,27 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
         objects(JSONArray(text)).sortedBy { it.getLong("entry_no") }.map { it.getString("content") }
     }
 
+    /** Every version of every entry, in the history's order. */
+    suspend fun history(vault: String): List<StoredVaultEntryData> =
+        call("GET", path(vault), query = "&history=true", maximum = HISTORY) { text ->
+            objects(JSONArray(text)).sortedBy { it.getLong("seq") }.map {
+                StoredVaultEntryData(it.getInt("entry_no").toUInt(), it.getInt("version").toUInt(), it.getString("content"))
+            }
+        }
+
     /** Adds an entry. */
     suspend fun write(vault: String, text: String) = call("POST", path(vault), mapOf("text" to text)) {}
+
+    /** Replaces the texts of a vault that [body], from [MobileRowsCore.reseal], names. */
+    suspend fun rewrite(vault: String, body: String) = call("POST", path(vault) + "/encryption", text = body) {}
+
+    /** Sends [ops], each JSON text, in one request of [route]. False when the Station refused one: its row changed since it was read. */
+    suspend fun send(route: String, ops: List<String>): Boolean =
+        call("POST", "/api/$route/batch", text = ops.joinToString(",", "{\"ops\":[", "]}")) { text ->
+            val results = objects(JSONObject(text).getJSONArray("results"))
+            require(results.size == ops.size)
+            results.all { it.getBoolean("ok") }
+        }
 
     private fun path(vault: String): String {
         require(vaultId.matches(vault))
@@ -184,15 +232,15 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
     private fun objects(rows: JSONArray): List<JSONObject> = (0 until rows.length()).map(rows::getJSONObject)
 
     /** Every row from the first on. The Station names no cursor: a page's highest `seq` is where the next one starts. */
-    private suspend fun <T> pages(route: String, member: String, maximum: Int, row: (JSONObject) -> T): List<T> {
-        val rows = mutableListOf<T>()
+    private suspend fun <T> pages(route: String, member: String, limit: Int, maximum: Int, row: (JSONObject) -> T,
+        use: suspend (List<T>) -> Unit) {
         var since = 0L
         while (true) {
-            val page = call("GET", "/api/$route", query = "&since=$since&limit=$PAGE", maximum = maximum) { text ->
+            val page = call("GET", "/api/$route", query = "&since=$since&limit=$limit", maximum = maximum) { text ->
                 objects(JSONObject(text).getJSONArray(member)).map { it.getLong("seq") to row(it) }
             }
-            page.mapTo(rows) { it.second }
-            if (page.size < PAGE) return rows
+            use(page.map { it.second })
+            if (page.size < limit) return
             since = page.maxOf { it.first }.also { if (it <= since) throw MobileRowsFailure(MobileRowsFailure.INVALID_RESPONSE) }
         }
     }
@@ -209,15 +257,15 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
             }
         }
 
-    /** One signed call and what [read] makes of its answer. */
+    /** One signed call and what [read] makes of its answer. [text] is the body as it is sent. */
     private suspend fun <T> call(method: String, path: String, body: Map<String, Any?>? = null, query: String = "",
-        maximum: Int = ANSWER, read: (String) -> T): T {
+        maximum: Int = ANSWER, text: String? = body?.let(MobileManagerCoding::jcs), read: (String) -> T): T {
         val access = token()
         if (access.isEmpty() || !access.all { it.code in 0x21..0x7e }) throw MobileRowsFailure(MobileRowsFailure.UNAUTHORIZED)
         return withContext(Dispatchers.IO) {
             // The device signs the path with its query string and the body exactly as they are sent.
             val target = "$path?id=$device&genesis=$genesis$query"
-            val sent = body?.let { MobileManagerCoding.jcs(it).toByteArray(Charsets.UTF_8) }
+            val sent = text?.toByteArray(Charsets.UTF_8)
             val headers = MobileRowsRequest.headers(device, genesis, method, target, sent ?: ByteArray(0), time(), sign)
             val (status, bytes) = try { send(method, target, access, headers, sent, maximum) }
                 catch (_: IOException) { throw MobileRowsFailure(MobileRowsFailure.UNAVAILABLE) }
@@ -236,7 +284,7 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
 
     private fun error(answer: ByteArray): Any? = try { JSONObject(String(answer)).opt("error") } catch (_: Exception) { null }
 
-    private fun send(method: String, target: String, access: String, headers: Map<String, String>, body: ByteArray?,
+    protected open fun send(method: String, target: String, access: String, headers: Map<String, String>, body: ByteArray?,
         maximum: Int): Pair<Int, ByteArray> {
         val connection = URI(station.trimEnd('/') + target).toURL().openConnection() as HttpURLConnection
         try {
@@ -274,6 +322,7 @@ internal class MobileRowsHTTP(private val station: String, private val device: S
         private const val ANSWER = 2 shl 20
         private const val MEMORY_PAGE = 8 shl 20
         private const val SKILLS_PAGE = 32 shl 20
+        private const val HISTORY = 32 shl 20
         /** The Station's words for a scope whose host or project isn't live. */
         private const val OUT_OF_SCOPE = "out of scope"
         /** How a skill's sealed files travel. */

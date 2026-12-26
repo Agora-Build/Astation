@@ -696,13 +696,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "changeAccountKey" -> changeAccountKey(call, result)
             // The owner confirmed in the app; no biometric prompt.
-            "leaveKeyRowsBehind" -> {
+            "deleteUnreadableRows" -> {
                 val kid = call.argument<String>("kid")
+                val count = call.argument<Int>("count")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || !managesList || kid == null ||
-                    kid.toByteArray().size > 64) {
+                    kid.toByteArray().size > 64 || count == null || count < 1) {
                     result.error("context_changed", "Open Account again and retry.", null); return
                 }
-                accountScope.launch { result.success(custody.keyController.leaveRowsBehind(kid)) }
+                accountScope.launch {
+                    if (custody.keyController.deleteUnreadableRows(kid, count)) result.success(null)
+                    else result.error("rows_left", "Some items weren't deleted. Check how many are left, then try again.", null)
+                }
             }
             "readIntegrationRevocation" -> accountScope.launch {
                 try {
@@ -1051,6 +1055,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
             val active = requireNotNull(account)
             withManager(scope, active) { manager, _ -> manager.resealProjects(kid) { current(scope, active) } }
+        }
+
+        override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
+            val active = requireNotNull(account)
+            return withManager(scope, active) { manager, _ -> manager.resealRows(kids, delete) { current(scope, active) } }
         }
 
         override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)

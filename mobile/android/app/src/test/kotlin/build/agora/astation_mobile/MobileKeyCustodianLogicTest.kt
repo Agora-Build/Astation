@@ -91,9 +91,9 @@ class MobileKeyCustodianLogicTest {
     }
 
     private fun custodian(device: String = "dev-mac", keys: List<String>? = null, states: List<String> = emptyList(),
-        retired: Set<String> = emptySet(), committed: String? = null, leaveRowsFor: String? = null) =
+        retired: Set<String> = emptySet(), committed: String? = null) =
         MobileKeyCustodian(device, keys?.let { names -> allKeys.filterKeys { it in names } } ?: allKeys, states.map(::known), retired,
-            committed, leaveRowsFor, check)
+            committed, check)
 
     private fun put(state: MobileKeyCustodian.StatePlan?, vararg grants: String) = MobileKeyCustodian.Answer.Put(state, grants.toList())
     private fun nothing(reason: MobileKeyCustodian.Reason) = MobileKeyCustodian.Answer.NoPut(reason)
@@ -221,17 +221,6 @@ class MobileKeyCustodianLogicTest {
             Triple("no key yet", { custodian().answer(info(head(7), held = listOf()), "host-a", head(7)) }, nothing(Reason.NoKey)),
         )
         for ((name, answer, expected) in rows) assertEquals(name, expected, answer())
-    }
-
-    @Test fun theOwnersChoiceLetsAnOnPastAReportThatLeftRows() {
-        val two = head(11)
-        val left = info("migrating_with_rows_left")
-        assertEquals("a choice for another kid changes nothing", nothing(Reason.RowsLeft(37uL)),
-            custodian(states = listOf("S4"), leaveRowsFor = k1).answer(left, "host-a", two))
-        val subject = custodian(states = listOf("S4"), leaveRowsFor = k2)
-        assertEquals(put(sign(KeyModeKind.ON, k2)), subject.answer(left, "host-a", two))
-        val tampered = left.copy(migration = left.migration!!.copy(keyProof = "0".repeat(64)))
-        assertEquals("the report must still check", nothing(Reason.ReportRefused), subject.answer(tampered, "host-a", two))
     }
 
     @Test fun atMostEightGrantsGoInOnePut() {
