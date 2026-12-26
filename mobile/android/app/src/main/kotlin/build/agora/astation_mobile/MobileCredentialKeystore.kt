@@ -299,9 +299,6 @@ internal interface MobileCredentialKeystoreStorage {
  */
 internal class MobileCredentialFailure(val reason: String, val detail: String = "", val floor: ULong? = null,
     val signer: String? = null) : Exception("Credentials: $reason" + if (detail.isEmpty()) "" else " ($detail)") {
-    /** This phone doesn't hold the credentials' keys, or can't verify what the Station holds: it can't sign them again. */
-    val unreadable get() = reason in setOf(KEYSTORE_UNREADABLE, WITHHELD, STALE, INVALID_STATION, TAKEOVER_REQUIRED, WAITING_FOR_KEYS)
-
     companion object {
         /** This phone's credential keys are unreadable. They were kept; nothing was changed. */
         const val KEYSTORE_UNREADABLE = "keystore_unreadable"
@@ -313,7 +310,7 @@ internal class MobileCredentialFailure(val reason: String, val detail: String = 
         const val STALE = "stale"
         /** The Station's credentials didn't verify. Nothing was trusted or changed. */
         const val INVALID_STATION = "invalid_station"
-        /** Another manager, or an earlier setup of this phone, wrote this account's credentials. */
+        /** No manager can open this account's credentials or sign them again: [MobileCredentialCustodian.startOver]. */
         const val TAKEOVER_REQUIRED = "takeover_required"
         /** Another current manager made the keys and hasn't handed them to this phone yet. Nothing was changed. */
         const val WAITING_FOR_KEYS = "waiting_for_keys"

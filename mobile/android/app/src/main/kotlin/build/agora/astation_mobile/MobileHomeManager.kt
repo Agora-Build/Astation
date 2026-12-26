@@ -594,8 +594,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * Signs and appends [asked]'s entry after [confirm], once a saved one is sent ([sendSaved]). An entry the core holds
      * for the device check (designs/projects/README.md, 5.2) passes it first: [confirmConnections] is asked only before
      * this phone connects to hosts, which are those it remembers no confirming answer of and an integration's own. Once
-     * on the list, the entry's credentials change is made with [credentials]; one that takes `manage` away is signed only
-     * after [signAgain].
+     * on the list, the entry's credentials change is made with [credentials]; [signAgain] comes before one that takes
+     * `manage` away.
      */
     suspend fun decideMembership(asked: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         validateService: (suspend () -> Unit)? = null, reusing: HostClock? = null, credentials: MobileCredentialFollow? = null,
@@ -624,12 +624,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             /** For an entry that waits for the device check: [lease] ends the Station's answer, [features] is an integration's host check. */
             suspend fun sign(lease: Long = 0, features: (MembershipLog) -> Unit = {}): AppendRequest {
                 validateService?.invoke()
-                val confirmed = MobileOwnerConfirmation.confirm(reusing, ::now, confirm)
-                if (credentials != null) {
+                var confirmed = MobileOwnerConfirmation.confirm(reusing, ::now, confirm)
+                credentials?.confirmed(confirmed)
+                val body = JSONObject(exact)
+                if (credentials != null && MobileKeyRotation.takesManage(body) { "manage" in log.member(it)?.roles.orEmpty() }) {
+                    signAgain(body.getString("device_id"), credentials, current)
+                    // A large account's can outlast the owner's answer.
+                    confirmed = MobileOwnerConfirmation.confirm(confirmed, ::now, confirm)
                     credentials.confirmed(confirmed)
-                    val body = JSONObject(exact)
-                    if (MobileKeyRotation.takesManage(body) { "manage" in log.member(it)?.roles.orEmpty() })
-                        signAgain(body.getString("device_id"), credentials, current)
                 }
                 // The Station's answer counts for its lease only: one that ran out while the owner confirmed is read again.
                 val until = if (required == null || now().monoMs.toLong() < lease) lease else stationLease(check, log, required, current)
@@ -719,16 +721,20 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         withCredentials(credentials, current) { it.follow(place) }
 
     /**
-     * [MobileCredentialCustodian.signAgain] under the confirmation of the entry that takes `manage` from [device]. A
-     * failure throws, so that entry isn't signed. Credentials this phone can't read don't hold it back.
+     * [MobileCredentialCustodian.signAgain] under the confirmation of the entry that takes `manage` from [device]. Only
+     * a failure that [MobileCredentialFollow.holdsBack] throws, so that entry isn't signed.
      */
     private suspend fun signAgain(device: String, credentials: MobileCredentialFollow, current: () -> Boolean) {
         try {
             withCredentials(credentials, current) { it.signAgain(device) }
-        } catch (failure: MobileCredentialFailure) {
-            if (!failure.unreadable) throw failure
+        } catch (failure: Exception) {
+            if (MobileCredentialFollow.holdsBack(failure)) throw failure
         }
     }
+
+    /** [MobileCredentialCustodian.startOver]: one confirmation covers the new directory and the hosts' keys. */
+    suspend fun startCredentialsOver(credentials: MobileCredentialFollow, current: () -> Boolean) =
+        withCredentials(credentials, current) { it.startOver() }
 
     private suspend fun withCredentials(credentials: MobileCredentialFollow, current: () -> Boolean,
         use: suspend (MobileCredentialCustodian) -> Unit) =

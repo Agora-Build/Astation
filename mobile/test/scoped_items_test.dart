@@ -7,6 +7,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/scoped_items.dart';
+import 'package:astation_mobile/src/start_over.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1340,6 +1341,48 @@ void main() {
     expect(_key('scoped-c2'), findsOneWidget);
     expect(find.text(ScopedList.unfinished), findsNothing);
     await project.dispose();
+  });
+
+  testWidgets('credentials no device can open are started over', (
+    tester,
+  ) async {
+    final gateway = _gateway()..credentialsLost = true;
+    await _openCredentials(tester, gateway);
+    // The page's own words, whatever the phone's native side says.
+    expect(find.text(StartOver.text), findsOneWidget);
+    expect(find.text('Lost.'), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(_key('add-scoped'), findsNothing);
+
+    // Cancel changes nothing.
+    final start = _key('start-over'), confirm = _key('confirm-start-over');
+    await _tap(tester, start);
+    expect(find.text('Start over with credentials?'), findsOneWidget);
+    expect(find.text(StartOver.consequence), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
+    expect(gateway.credentialsLost, isTrue);
+
+    // Nor does the device's check, declined.
+    gateway.startOverFailure = 'Authentication was cancelled.';
+    await _tap(tester, start);
+    await _noted(tester, confirm);
+    expect(_in(_key('note'), 'Authentication was cancelled.'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text(StartOver.text), findsOneWidget);
+
+    gateway.startOverFailure = null;
+    await _tap(tester, start);
+    await _tap(tester, confirm);
+    expect(find.text(StartOver.text), findsNothing);
+    expect(start, findsNothing);
+    expect(find.text('Nothing here yet.'), findsOneWidget);
+    expect(
+      tester.widget<OutlinedButton>(_key('add-scoped')).onPressed,
+      isNotNull,
+    );
+    // Facts and vaults stay.
+    expect(gateway.scoped, isNotEmpty);
+    await gateway.dispose();
   });
 
   testWidgets('Credentials lists the named values when the connections '

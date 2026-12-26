@@ -14,6 +14,7 @@ import 'reveal.dart';
 import 'scoped_item.dart';
 import 'session_access.dart';
 import 'session_accesses.dart';
+import 'start_over.dart';
 import 'theme.dart';
 
 /// Opens a connection's item, from its row in Credentials.
@@ -278,6 +279,9 @@ class _ScopedItemsState extends State<ScopedItems> {
   /// Why the newest read failed. It shows over the rows of the read before,
   /// and nothing is changed until a read succeeds.
   String? _problem;
+
+  /// It failed because no device can open the credentials any more.
+  bool _lost = false;
   bool _busy = false;
 
   /// The reads begun, so an older one's answer never replaces a newer one's.
@@ -329,11 +333,11 @@ class _ScopedItemsState extends State<ScopedItems> {
       }
     } catch (error) {
       if (!_current || read != _reads) return;
-      setState(
-        () => _problem = error is GatewayFailure
-            ? error.message
-            : 'The list didn’t load.',
-      );
+      final failure = error is GatewayFailure ? error : null;
+      setState(() {
+        _lost = failure?.code == GatewayFailure.credentialsLost;
+        _problem = failure?.message ?? 'The list didn’t load.';
+      });
     }
   }
 
@@ -536,7 +540,14 @@ class _ScopedItemsState extends State<ScopedItems> {
   Widget build(BuildContext context) {
     final items = _items;
     final problem = [
-      if (_problem case final problem?) ...[
+      if (_problem != null && _lost)
+        StartOver(
+          controller: widget.controller,
+          reviewed: widget.reviewed,
+          title: widget.title,
+          onDone: _load,
+        )
+      else if (_problem case final problem?) ...[
         Text(problem, style: mutedText),
         Align(
           alignment: AlignmentDirectional.centerStart,

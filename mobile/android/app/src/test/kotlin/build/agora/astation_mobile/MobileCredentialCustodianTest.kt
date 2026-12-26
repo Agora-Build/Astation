@@ -645,6 +645,13 @@ class MobileCredentialCustodianTest {
         assertEquals(40uL, overview.directoryCounter)
         failure(MobileCredentialFailure.TAKEOVER_REQUIRED) { custodian.save("TOKEN", "mine") }
         assertTrue(station.commitBodies.isEmpty())
+
+        custodian.startOver()
+        assertEquals("mgr-1" to 40uL + (1uL shl 32), station.directoryStatement?.let { it.signer to it.counter })
+        assertFalse(custodian.unfinished())
+        custodian.save("TOKEN", "mine")
+        assertEquals("mine", station.hostValue("TOKEN"))
+        assertThrows(MobileCredentialStaleRevision::class.java) { run { custodian.startOver() } }
     }
 
     @Test fun onlyACurrentP256ManagerWrites() = run {

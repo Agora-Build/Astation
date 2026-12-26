@@ -62,6 +62,18 @@ class MobileCredentialFollowTest {
         assertNull(follow.missed)
     }
 
+    @Test fun onlyTheOwnerOrAnUnreachableStationHoldsARemovalBack() {
+        assertTrue(listOf(CancellationException(), MobileCredentialFailure(MobileCredentialFailure.CANCELLED),
+            MobileCredentialStationFailure(MobileCredentialStationFailure.UNAVAILABLE), MobileProjectReposFailure("unavailable"))
+            .all(MobileCredentialFollow::holdsBack))
+        assertFalse(listOf(MobileCredentialFailure(MobileCredentialFailure.REFUSED), MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION),
+            MobileCredentialFailure(MobileCredentialFailure.WAITING_FOR_KEYS), MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED),
+            MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING),
+            MobileCredentialStationFailure(MobileCredentialStationFailure.TOO_LARGE),
+            MobileCredentialStationFailure(MobileCredentialStationFailure.REFUSED, 400), MobileProjectReposFailure("refused", 404),
+            IllegalStateException()).any(MobileCredentialFollow::holdsBack))
+    }
+
     @Test fun onlyEntriesThatChangeAKeysHoldersAreFollowed() {
         fun follows(action: String?, vararg roles: String, managed: Boolean = true) = MobileCredentialFollow.follows(
             JSONObject().put("action", action).put("device_id", "phone-2").put("roles", JSONArray(roles.toList()))) {

@@ -159,6 +159,12 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         return parsed
     }
 
+    override fun statementEncode(statement: CredStatement) = statement(statement)
+
+    override fun takeoverCounter(highestRead: ULong) = highestRead + (1uL shl 32)
+
+    override fun length(log: MembershipLog) = entries.size
+
     override fun statementHash(statement: ByteArray) = MobileManagerCoding.hex(MobileManagerCoding.sha256(statement))
 
     override fun checkDirectory(log: MembershipLog, floor: CredFloor, directory: CredSigned): CredCheckedDirectory {

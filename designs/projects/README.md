@@ -167,8 +167,9 @@ memory and vaults. Credentials are managed only in Astation.
   host. What's in the host's own scope stays with it.
 - **Revoking a host** also deletes what's in its own scope.
 - **Removing a manager,** or taking Manage away from a device, gives every credential a new key. What that
-  manager signed is signed again first, so the credentials stay readable; if that fails, nothing is removed.
-  A device that doesn't hold the credential keys goes on without it.
+  manager signed is signed again first, so the credentials stay readable. Only a declined confirmation or a
+  Station that can't be reached stops the removal there. Otherwise it goes ahead, and if the credentials can't
+  be opened after it, you start over with them (section 3).
 - **Deleting a project** deletes its credentials. Astation asks whether its memory and vaults move to
   Global or are deleted too.
 
@@ -263,7 +264,8 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
     Git repo, Project, Host and Global. Adding something asks for its scope and says which hosts will
     get it. A credential that a closer scope overrides is marked. Only credentials need Touch ID.
 - **Settings › Credentials** stays as the list of every credential in every scope. Its **Host access**
-  checkboxes go away.
+  checkboxes go away. When every device that could open the saved ones is gone, Credentials and Connections
+  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys.
 - **Add Project** opens a sheet with a name, a list of hosts to tick, a list of repos to tick, and
   an "Enable messaging between these hosts" checkbox. **Create with Touch ID** finishes it.
 - **Security loses its Host Sending Access section** (decided by the owner, 2026-12-23), with **Manage Host
@@ -697,7 +699,8 @@ upgrade to the unified version", to keep the architecture clean.
   starts over ([DEPLOY.md](../../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost)).
 - **Station starts with empty memory, skill and vault tables.**
 - **A host's first run of v0.20.0 sets its old profile aside whole** and keeps only its identity, so nothing on it needs converting.
-- **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones.
+- **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones. The same goes after a Recovery Kit
+  restore with every manager lost: **Start Over…** (section 3).
 - **Memory, skills and vaults can't be typed again,** so a script outside the apps copies them once, and isn't shipped. Atem writes
   it: export with the old build on one host, import with v0.20.0. Nothing old is deleted until you've seen the copy.
 - **Old design text goes with what it describes** (the owner, 2026-12-24).

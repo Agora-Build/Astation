@@ -61,8 +61,10 @@ import uniffi.atem_client_ffi.credOpenName
 import uniffi.atem_client_ffi.credOpenValue
 import uniffi.atem_client_ffi.credReference
 import uniffi.atem_client_ffi.credScopeHmac
+import uniffi.atem_client_ffi.credStatementEncode
 import uniffi.atem_client_ffi.credStatementHash
 import uniffi.atem_client_ffi.credStatementParse
+import uniffi.atem_client_ffi.credTakeoverCounter
 import uniffi.atem_client_ffi.displayNameCheck
 import uniffi.atem_client_ffi.repoKeyOfRemote
 import uniffi.atem_client_ffi.signedObjectInfo
@@ -93,6 +95,8 @@ internal open class MobileCredentialCore {
         credOpenValue(scopeKey, binding, reference, scope, text)
     open fun statementParse(kind: CredStatementKind, statement: ByteArray): CredStatement = credStatementParse(kind, statement)
     open fun statementHash(statement: ByteArray): String = credStatementHash(statement)
+    open fun statementEncode(statement: CredStatement): ByteArray = credStatementEncode(statement)
+    open fun takeoverCounter(highestRead: ULong): ULong = credTakeoverCounter(highestRead)
     open fun checkDirectory(log: MembershipLog, floor: CredFloor, directory: CredSigned): CredCheckedDirectory =
         credCheckDirectory(log, floor, directory)
     open fun checkManifest(log: MembershipLog, floor: CredFloor, directory: CredSigned, scopeHmac: String, manifest: CredSigned): CredManifestPin =
@@ -120,6 +124,7 @@ internal open class MobileCredentialCore {
     open fun displayName(input: String): String? = displayNameCheck(input).displayName
 
     // The device list.
+    open fun length(log: MembershipLog): Int = log.entries().size
     /** Runs [use] on the list's first [count] entries. */
     open suspend fun <T> listAt(log: MembershipLog, count: Int, now: HostClock, use: suspend (MembershipLog) -> T): T =
         MembershipLog.verify(log.accountId(), log.genesisHash(), log.entries().take(count), now).use { list ->
@@ -462,13 +467,17 @@ internal class MobileCredentialCustodian(
         val body = draft.body(signed, grants.zip(signatures.drop(requests.size)).map { (grant, signature) -> grant.wire(signature) })
         // Bytes the Station can never take are never kept to resend.
         if (body.size > MobileCredentialWire.MAX_COMMIT) throw MobileCredentialStationFailure(MobileCredentialStationFailure.TOO_LARGE)
-        val pending = draft.pending(body, grants.map { it.issued }, followed)
-        val next = loaded.keystore.copy(usedKids = draft.usedKids, pending = pending)
-        save(next)
-        when (val sent = send(pending, next).first) {
+        commit(loaded.keystore.copy(usedKids = draft.usedKids, pending = draft.pending(body, grants.map { it.issued }, followed)))
+    }
+
+    /** Saves [keystore], then sends its pending commit. */
+    private suspend fun commit(keystore: MobileCredentialKeystore) {
+        save(keystore)
+        val pending = checkNotNull(keystore.pending)
+        when (val sent = send(pending, keystore).first) {
             Sent.Landed -> {}
             is Sent.Refused -> throw sent.failure
-            is Sent.Conflict -> throw if (sent.state.directory?.let(::hashOf) != draft.base) MobileCredentialStaleRevision()
+            is Sent.Conflict -> throw if (sent.state.directory?.let(::hashOf) != pending.base) MobileCredentialStaleRevision()
                 else MobileCredentialFailure(MobileCredentialFailure.REFUSED,
                     "The Station refused this change${if (sent.detail.isEmpty()) "" else " (${sent.detail})"}. " +
                         "Its credentials are as they were; nothing was saved.")
@@ -562,10 +571,9 @@ internal class MobileCredentialCustodian(
     /**
      * What a manager signed no longer verifies once it isn't one, and no key change can start from that. So before the
      * entry that takes `manage` from [device], this phone signs everything again, as one commit of new keys with their
-     * grants. Nothing when no current statement is [device]'s, or when only a takeover replaces the credentials' keys.
+     * grants. Nothing when no current statement is [device]'s, or when only [startOver] replaces the credentials.
      */
     suspend fun signAgain(device: String) = turn.withLock {
-        var last = MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING)
         repeat(MAX_COMMIT_ATTEMPTS) {
             try {
                 val loaded = load()
@@ -578,21 +586,62 @@ internal class MobileCredentialCustodian(
             } catch (failure: MobileCredentialFailure) {
                 // A write that lands between reading the directory and its rows looks like this too.
                 if (failure.reason != MobileCredentialFailure.INVALID_STATION) throw failure
-                last = failure
-            } catch (failure: MobileCredentialStationFailure) {
-                throw if (failure.reason == MobileCredentialStationFailure.TOO_LARGE)
-                    MobileCredentialFailure(MobileCredentialFailure.KEYS_TOO_LARGE) else failure
             }
         }
-        throw last
+        throw MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING)
     }
 
     /** Whether [device] signed the directory, a manifest or a row. */
     private suspend fun signed(device: String, loaded: Loaded, mine: Base.Mine) = mine.directory.signer == device ||
-        mine.manifests.values.any { it.manifest.signer == device } ||
-        mine.manifests.any { (scopeHmac, pinned) ->
-            storedRows(loaded, mine, scopeHmac, pinned.manifest.entries.map { it.nameHmac }).any { it.row.signer == device }
+        mine.manifests.values.any { it.manifest.signer == device } || rows(loaded, mine).any { it.row.signer == device }
+
+    private suspend fun rows(loaded: Loaded, mine: Base.Mine) = mine.manifests.flatMap { (scopeHmac, pinned) ->
+        storedRows(loaded, mine, scopeHmac, pinned.manifest.entries.map { it.nameHmac })
+    }
+
+    /**
+     * Starts the credentials over, for ones that no manager can open or sign again: a directory with no scope and a new
+     * index key, above every counter read here by the core's margin. Once it is on the Station the hosts get that key;
+     * until they have it, it is owed like a follow ([finish]). The next save makes its scope.
+     */
+    suspend fun startOver() = turn.withLock {
+        val loaded = load()
+        loaded.base.waiting?.let { throw it }
+        val read = lost(loaded) ?: throw MobileCredentialStaleRevision()
+        val keystore = loaded.keystore
+        val index = newKey(keystore.usedKids.toSet())
+        val counter = ask { takeoverCounter(maxOf(read, keystore.directory?.counter ?: 0uL)) }
+        val statement = ask { statementEncode(CredStatement.Directory(CredDirectory(account, signer, counter, index.kid, emptyList()))) }
+        val request = ask { statementRequest(loaded.log, CredStatementKind.DIRECTORY, statement, signer, keyId) }
+        val signature = signing.sign(listOf(request.signRequest()),
+            MobileCredentialSummary("Delete the saved credentials and start over with new keys.", emptyList())).singleOrNull()
+            ?: throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
+        val directory = MobileCredentialSigned(statement, ask { request.finish(signature) })
+        val base = loaded.state.directory?.let(::hashOf)
+        val body = MobileCredentialWire.encode(mapOf("v" to 1, "base" to base, "directory" to directory.wire,
+            "manifests" to emptyList<Any>(), "rows" to emptyList<Any>(), "grants" to emptyList<Any>()))
+        // There is nothing left of what they missed before: only the hosts' grants are owed.
+        val followed = core.length(loaded.log)
+        commit(keystore.owing(followed).copy(usedKids = keystore.usedKids + index.kid, pending = MobileCredentialPendingCommit(base, body,
+            MobileCredentialFloorRecord(counter, hashOf(directory)), emptyMap(), index, emptyMap(), emptyList(), followed)))
+        catchUp(null)
+    }
+
+    /**
+     * The counter of a directory that only [startOver] replaces: its keys are gone, or it or a row under it was signed
+     * by a manager that is. Null for any other.
+     */
+    private suspend fun lost(loaded: Loaded): ULong? = when (val base = loaded.base) {
+        is Base.Foreign -> base.readCounter
+        is Base.Mine -> try {
+            rows(loaded, base)
+            null
+        } catch (failure: MobileCredentialFailure) {
+            if (failure.reason != MobileCredentialFailure.TAKEOVER_REQUIRED) throw failure
+            base.directory.counter
         }
+        else -> null
+    }
 
     /**
      * Makes the credentials follow the device-list entry this phone signed after the list's first [place] ones, and any
@@ -694,7 +743,7 @@ internal class MobileCredentialCustodian(
             val manifests: Map<String, Pinned>) : Base()
         /** A verified directory whose keys another current manager can hand to this phone. */
         class Waiting(val readCounter: ULong, val signer: String?) : Base()
-        /** A directory whose keys only a takeover replaces. */
+        /** Credentials that only [startOver] replaces: their keys, or the manager that signed them, are gone. */
         class Foreign(val readCounter: ULong, val signer: String?) : Base()
 
         val directoryCounter: ULong?
@@ -782,8 +831,10 @@ internal class MobileCredentialCustodian(
                     if (parsed == null || parsed.account != account)
                         throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, refusal.detail)
                     val mine = held.directory
-                    if (mine != null && parsed.counter <= mine.counter) throw MobileCredentialFailure(MobileCredentialFailure.STALE,
-                        "directory ${parsed.counter} isn't above this phone's ${mine.counter}")
+                    // This phone may have read it while its signer was a manager.
+                    if (mine != null && parsed.counter <= mine.counter && hashOf(signed) != mine.hash)
+                        throw MobileCredentialFailure(MobileCredentialFailure.STALE,
+                            "directory ${parsed.counter} isn't above this phone's ${mine.counter}")
                     return Classified(Base.Foreign(parsed.counter, parsed.signer), held)
                 }
                 else -> throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, refusal.detail)
@@ -806,6 +857,7 @@ internal class MobileCredentialCustodian(
             val pinned = try {
                 core.checkManifest(log, checked.floor, signed.cred, pin.scopeHmac, manifest.cred)
             } catch (refusal: AtemException.Credential) {
+                if (signerGone(refusal)) return Classified(Base.Foreign(directory.counter, directory.signer), keystore)
                 throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, refusal.detail)
             }
             val verified = (pinned as? CredManifestPin.Pinned)?.manifest
@@ -820,6 +872,9 @@ internal class MobileCredentialCustodian(
         return Classified(Base.Mine(signed, directory, checked.floor, manifests),
             keystore.copy(manifests = floors, scopes = keystore.scopes.filterKeys { it in manifests }))
     }
+
+    /** Its signer was removed, or lost `manage`. */
+    private fun signerGone(refusal: AtemException.Credential) = refusal.code in setOf("signer_unknown", "signer_not_manager")
 
     /** A current native manager with a P-256 device-list key: the kind that signs credentials. */
     private fun isManager(member: MemberInfo) = member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
@@ -865,7 +920,8 @@ internal class MobileCredentialCustodian(
                 val row = try {
                     core.checkRow(loaded.log, mine.floor, mine.signed.cred, scopeHmac, manifest.signed.cred, name, wire.row.cred, value, wire.name)
                 } catch (refusal: AtemException.Credential) {
-                    throw MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION, refusal.detail)
+                    throw MobileCredentialFailure(if (signerGone(refusal)) MobileCredentialFailure.TAKEOVER_REQUIRED
+                        else MobileCredentialFailure.INVALID_STATION, refusal.detail)
                 }
                 rows += StoredRow(row, wire.row, value, wire.name)
             }

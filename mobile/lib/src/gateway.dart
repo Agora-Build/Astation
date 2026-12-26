@@ -25,6 +25,10 @@ class GatewayFailure implements Exception {
   /// The code of a read of the connections on a phone that hasn't been
   /// allowed to use Agora.Build's Portal yet.
   static const needsConsent = 'needs_consent';
+
+  /// The code of a read or a save of the credentials that no device can open
+  /// any more: only [AstationGateway.startCredentialsOver] helps.
+  static const credentialsLost = 'credentials_lost';
   final String code;
   final String message;
   @override
@@ -234,6 +238,11 @@ abstract class AstationGateway {
   /// Finishes what `unfinished` says: new keys, and hosts' access. The
   /// device's check may come first.
   Future<void> finishCredentials(String context, String account);
+
+  /// Deletes the credentials that no device can open any more, and gives the
+  /// hosts new keys, once the device's check passes. Fails as
+  /// [GatewayFailure.stale] when they can be opened after all.
+  Future<void> startCredentialsOver(String context, String account);
 
   /// One change to the scoped lists. A credential's is made once the device's
   /// check showing [reason] passes. A fact's or a vault's has no reason and
@@ -770,6 +779,13 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> finishCredentials(String context, String account) =>
       _invoke<void>('finishCredentials', {
+        'context': context,
+        'account': account,
+      });
+
+  @override
+  Future<void> startCredentialsOver(String context, String account) =>
+      _invoke<void>('startCredentialsOver', {
         'context': context,
         'account': account,
       });

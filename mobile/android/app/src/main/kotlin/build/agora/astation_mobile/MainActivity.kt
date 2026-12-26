@@ -778,7 +778,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
-            "scopedItems", "saveScopedItem", "finishCredentials" -> scopedItems(call, result)
+            "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
             "accountProjects", "setAccountProject", "removeAccountProject" -> accountProjects(call, result)
             "projectActivity", "sendWorkRequest" -> accountScope.launch {
@@ -2294,16 +2294,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
      * The Credentials, Memory and Vaults pages' lists and their changes, made by this phone as a manager. A credential's
      * change is signed after one device check that shows what changes ([MobileCredentialStore]); a fact's or a vault's
      * is saved at once ([MobileRowsStore]). `finishCredentials` makes the credentials follow what they missed of the
-     * hosts and projects.
+     * hosts and projects. `startCredentialsOver` deletes the ones nobody can open.
      */
     private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
         val finishing = call.method == "finishCredentials"
-        val saving = finishing || call.method == "saveScopedItem"
-        val change = if (saving && !finishing) MobileScopedChange.parse(call.argument<Any>("change")) else null
-        val kind = if (finishing) MobileScopedItem.Kind.CREDENTIAL else if (saving) change?.item?.kind
+        val startingOver = call.method == "startCredentialsOver"
+        val saving = finishing || startingOver || call.method == "saveScopedItem"
+        val change = if (call.method == "saveScopedItem") MobileScopedChange.parse(call.argument<Any>("change")) else null
+        val kind = if (finishing || startingOver) MobileScopedItem.Kind.CREDENTIAL else if (saving) change?.item?.kind
             else MobileScopedItem.Kind.entries.find { it.wire == call.argument<String>("kind") }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
             !managerSetupAvailable || !managesList || managerAccess != "enrolled" || kind == null || (saving && managerJob != null)) {
@@ -2326,6 +2327,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 store.save(change)
                                 null
                             } else mapOf("items" to store.items(kind, ::fetchTime).map { it.json() })
+                        } else if (startingOver) {
+                            manager.startCredentialsOver(credentialFollow(::current), ::current)
+                            null
                         } else manager.withCredentials(::current,
                             inFront = { current() && foreground },
                             confirm = { summary -> current() && foreground && confirmOwner("Change Atem credentials", summary) },

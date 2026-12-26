@@ -45,6 +45,19 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         const val UNCHANGED = "The credentials weren’t changed. Open Credentials to finish."
         const val KEYS_TOO_LARGE = "This account holds too much to replace its credential keys. Delete some credentials, then choose Update in Credentials."
 
+        /**
+         * Whether [failure] of signing a leaving manager's credentials again holds its removal back: the owner declined, or
+         * the Station can't be reached, so the entry couldn't be saved either. A manager can't block its own removal with
+         * what it wrote.
+         */
+        fun holdsBack(failure: Exception) = when (failure) {
+            is CancellationException -> true
+            is MobileCredentialFailure -> failure.reason == MobileCredentialFailure.CANCELLED
+            is MobileCredentialStationFailure -> failure.reason == MobileCredentialStationFailure.UNAVAILABLE
+            is MobileProjectReposFailure -> failure.reason == "unavailable"
+            else -> false
+        }
+
         /** The entries that change which hosts hold which keys. */
         private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")
 

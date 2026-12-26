@@ -471,8 +471,8 @@ class MobileCredentialStoreTest {
             failure(MobileCredentialFailure(MobileCredentialFailure.CANCELLED)))
         assertEquals(shown to "This device is waiting for the credential keys from another manager of this account. Nothing was changed.",
             failure(MobileCredentialFailure(MobileCredentialFailure.WAITING_FOR_KEYS, signer = "mgr-1"), saving = false))
-        assertEquals(shown to "Another manager, or an earlier setup of this phone, wrote this account's credentials. " +
-            "This phone doesn't hold their keys.", failure(MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED)))
+        assertEquals(MobileCredentialStore.LOST to "The devices that could open this account’s saved credentials are gone. " +
+            "Start over, then enter them again.", failure(MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED), saving = false))
         assertEquals(shown to "This phone can't sign Atem credentials: this device isn't a current manager of the account",
             failure(MobileCredentialFailure(MobileCredentialFailure.NOT_MANAGER, "this device isn't a current manager of the account")))
         assertEquals(shown to "The Station holds no credentials, but this phone already saw directory 7. The Station may be " +
