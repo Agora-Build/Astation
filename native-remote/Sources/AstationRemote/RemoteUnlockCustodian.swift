@@ -335,6 +335,24 @@ public final class RemoteUnlockCustodian {
 
     public func knows(_ unlockID: String) -> Bool { unlocks[unlockID] != nil }
 
+    /// Whether a hinted unlock may still be answered with nobody asked: it is yet to be read over this app's own
+    /// channel, or read there and not decided. Once a person has to approve it, it doesn't.
+    public func needsChannel(_ unlockID: String) -> Bool {
+        guard let unlock = unlocks[unlockID] else { return true }
+        switch unlock.phase {
+        case .checking, .retrying: return unlock.isOwn || unlock.ask.by == .auto
+        // Over the Astation link everything asks the owner, but over this app's own channel this one may need nobody.
+        case .prompting: return !unlock.isOwn && unlock.ask.by == .auto
+        case .approving, .answered, .closed: return false
+        }
+    }
+
+    /// Whether the owner's answer to an open unlock needs this app's own channel to its host: no Astation link asked.
+    public func answersOverChannel(_ unlockID: String) -> Bool {
+        guard let unlock = unlocks[unlockID], unlock.isOpen else { return false }
+        return !unlock.paths.contains { if case .link = $0 { return true }; return false }
+    }
+
     /// A path closed. An unlock no path can answer stops prompting and is forgotten, so the host's
     /// resend on a new path starts it again.
     public func pathLost(_ path: Path) {

@@ -69,13 +69,12 @@ public struct RemoteLinkUnlockAsk: Decodable, Equatable, Sendable {
     public let ask: UnlockAsk
 
     private enum CodingKeys: String, CodingKey {
-        case by, why
+        case by
         case session = "session_id"
     }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        let why = try fields.decodeIfPresent(String.self, forKey: .why)
         let by: UnlockAskedBy
         switch (try fields.decode(String.self, forKey: .by), try fields.decodeIfPresent(String.self, forKey: .session)) {
         case ("auto", nil): by = .auto
@@ -83,10 +82,7 @@ public struct RemoteLinkUnlockAsk: Decodable, Equatable, Sendable {
         case ("session", let id?) where RemoteRecoveryKit.validID(id): by = .session(sessionId: id)
         default: throw DecodingError.dataCorruptedError(forKey: .by, in: fields, debugDescription: "by")
         }
-        guard why.map({ (1...256).contains($0.utf8.count) && RemotePhoneCustody.display($0, limit: 256) == $0 }) ?? true else {
-            throw DecodingError.dataCorruptedError(forKey: .why, in: fields, debugDescription: "why")
-        }
-        ask = UnlockAsk(by: by, why: why, machine: nil)
+        ask = UnlockAsk(by: by, why: nil, machine: nil)
     }
 }
 
@@ -150,18 +146,14 @@ public enum RemoteCustodyLink {
     }
 }
 
-/// A channel the phone opened to fetch and answer an unlock (`host.unlock`), a key need (`host.keys`) or an agent's
-/// request (`host.creds`).
+/// A channel the phone opened for an unlock (`host.unlock`), a key need (`host.keys`) or an agent's request (`host.creds`).
 @MainActor
-public protocol RemotePhoneUnlockChannel: AnyObject {
-    /// The operation's id, or nil when it wasn't sent.
-    func sendUnlock(_ operation: RemoteAgentOperation) -> String?
+public protocol RemotePhoneUnlockChannel: RemoteUnlockChannel {
     func sendKeys(_ operation: RemoteAgentOperation) -> String?
     /// Every other operation: its id.
     func perform(_ operation: RemoteAgentOperation) throws -> String
     /// The host's sessions, once `list` is answered.
     var sessions: [SessionInfo] { get }
-    func close()
 }
 
 extension RemotePhoneUnlockChannel {
@@ -177,8 +169,8 @@ extension RemoteRelayClient: RemotePhoneUnlockChannel {
 /// The phone as an unlock and key custodian (e2e-encryption.md "Unlock custody (#234)", "K rotation v2"). Unlock
 /// requests arrive on a
 /// paired host's home link (`unlockRequest` with `unlock_id`) and, from the Station's hints polled while
-/// the app is in front, through `unlock_get` on a channel this phone opens to the host. The host's pages show each,
-/// and lock and unlock a host here.
+/// the app is in front, through `unlock_get` on this phone's channel to the host, or on one it opens by itself for the
+/// unlock alone (`RemoteUnlockChannels`). The host's pages show each, and lock and unlock a host here.
 @MainActor
 public final class RemotePhoneCustody {
     public struct Scope: Equatable, Sendable {
@@ -200,13 +192,15 @@ public final class RemotePhoneCustody {
         public var store: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
         /// Sends an answer on the home link it arrived on; false once that link is gone.
         public var sendLink: @MainActor (_ link: String, _ unlockID: String, UnlockAnswerBody) -> Bool
-        /// Opens this phone's own channel to `host` (a routine owner confirmation signs it).
+        /// Opens this phone's own channel to `host` for what the owner asked for (a routine owner confirmation signs it).
         public var connect: @MainActor (_ host: String, _ events: @escaping @MainActor (RemoteAgentChannel.Event) -> Void)
             async throws -> RemotePhoneUnlockChannel
         /// The same channel only when the routine confirmation is still live: it never asks the owner. A key need
         /// is silent.
         public var connectQuietly: @MainActor (_ host: String, _ events: @escaping @MainActor (RemoteAgentChannel.Event) -> Void)
             async throws -> RemotePhoneUnlockChannel
+        /// A channel that only answers an unlock, opened with nobody asked.
+        public var connectForUnlock: RemoteUnlockChannels.Open
         /// K rotation v2: the account keys this phone holds by kid, its key book's store, its routine key signer and
         /// the Station's copies of the managers' states.
         public var accountKeys: @MainActor (Scope) throws -> [String: Data]
@@ -240,8 +234,6 @@ public final class RemotePhoneCustody {
         public var changed: @MainActor () -> Void
         /// A verified, opened hint about one of this phone's own tasks.
         public var taskHinted: @MainActor (RemoteTaskHint) -> Void
-        /// A verified, opened hint of an agent's message to the people in Astation.
-        public var messageHinted: @MainActor (RemoteAstationMessage) -> Void
         public var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
         /// The wait between polls.
         public var pause: (TimeInterval) async -> Void
@@ -256,6 +248,7 @@ public final class RemotePhoneCustody {
             connect: @escaping @MainActor (String, @escaping @MainActor (RemoteAgentChannel.Event) -> Void) async throws -> RemotePhoneUnlockChannel,
             connectQuietly: @escaping @MainActor (String, @escaping @MainActor (RemoteAgentChannel.Event) -> Void) async throws
                 -> RemotePhoneUnlockChannel = { _, _ in throw RemoteOwnerAuthenticationError.expired },
+            connectForUnlock: @escaping RemoteUnlockChannels.Open = { _, _ in throw RemoteOwnerAuthenticationError.notForeground },
             accountKeys: @escaping @MainActor (Scope) throws -> [String: Data] = { _ in [:] },
             keyBook: @escaping @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void) = { _ in
                 throw RemoteChannelError.staleLink
@@ -277,7 +270,6 @@ public final class RemotePhoneCustody {
             cancelRemoval: @escaping @MainActor (String) throws -> Void = { _ in },
             changed: @escaping @MainActor () -> Void = {},
             taskHinted: @escaping @MainActor (RemoteTaskHint) -> Void = { _ in },
-            messageHinted: @escaping @MainActor (RemoteAstationMessage) -> Void = { _ in },
             after: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
             },
@@ -285,14 +277,14 @@ public final class RemotePhoneCustody {
             wall: @escaping () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970 * 1000)) }) {
             self.scope = scope; self.log = log; self.refreshLog = refreshLog; self.station = station; self.keys = keys
             self.store = store; self.sendLink = sendLink; self.connect = connect; self.connectQuietly = connectQuietly
+            self.connectForUnlock = connectForUnlock
             self.accountKeys = accountKeys; self.keyBook = keyBook; self.keySigner = keySigner; self.keyStation = keyStation
             self.reseal = reseal; self.rotateIfDue = rotateIfDue; self.hostName = hostName
             self.bridge = bridge; self.bridgeTaken = bridgeTaken
             self.authenticate = authenticate; self.releaseOldKey = releaseOldKey; self.inFront = inFront
             self.sendLock = sendLock; self.requests = requests; self.revoke = revoke; self.pendingRemoval = pendingRemoval
             self.cancelRemoval = cancelRemoval; self.changed = changed; self.taskHinted = taskHinted
-            self.messageHinted = messageHinted; self.after = after; self.pause = pause
-            self.wall = wall
+            self.after = after; self.pause = pause; self.wall = wall
         }
     }
 
@@ -382,9 +374,10 @@ public final class RemotePhoneCustody {
         var agents: [String: [String: RemoteAgentRequests.Agent]] = [:]
         /// Home links with an unlock on them, by link key.
         var links: [String: String] = [:]
-        /// Hosts with an authenticated home link: their requests arrive there, so no channel is opened for them.
-        var linked: [String: Set<String>] = [:]
+        /// The channels opened for the owner, or for a key need under a live confirmation.
         var channels: [String: Channel] = [:]
+        /// Those opened for a waiting unlock with nobody asked. Nothing else uses them.
+        var unlocks: RemoteUnlockChannels!
         /// When a host's channel may be tried again after it failed to open.
         var channelRetry: [String: (failures: Int, at: UInt64)] = [:]
         /// Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires.
@@ -439,17 +432,8 @@ public final class RemotePhoneCustody {
             ask: request.ask, via: .link(link))
     }
 
-    /// `host` authenticated on `link`: its requests come there.
-    public func linkUp(host: String, link: String) {
-        guard let session = current() else { return }
-        session.linked[host, default: []].insert(link)
-    }
-
     public func linkLost(host: String, link: String) {
-        guard let session else { return }
-        session.linked[host]?.remove(link)
-        if session.linked[host]?.isEmpty == true { session.linked[host] = nil }
-        guard session.links.removeValue(forKey: link) != nil else { return }
+        guard let session, session.links.removeValue(forKey: link) != nil else { return }
         session.flow.pathLost(.link(link))
     }
 
@@ -479,7 +463,7 @@ public final class RemotePhoneCustody {
             session.unopened[unlock.unlockId] = nil
             session.waiting[unlock.hostId]?[unlock.unlockId] = nil
             session.flow.resolved(unlockID: unlock.unlockId)
-            closeIdleChannel(unlock.hostId, session: session)
+            fetch(host: unlock.hostId, session: session)
         case nil:
             break
         }
@@ -511,9 +495,11 @@ public final class RemotePhoneCustody {
         for (host, entry) in channels {
             entry.channel?.close()
             entry.ended()
-            session.flow.pathLost(.channel(host))
             keys.channelClosed(host: host)
         }
+        session.unlocks.closeAll()
+        // The prompts of unlocks read over a channel close too, and those are read again.
+        for host in Set(channels.keys).union(session.waiting.keys) { session.flow.pathLost(.channel(host)) }
     }
 
     /// One poll; returns the delay before the next. Failures double it up to a minute.
@@ -532,7 +518,7 @@ public final class RemotePhoneCustody {
             pollFailures = 0
             guard self.session === session, self.front == front else { return Self.pollInterval }
             for hint in hints { receiveHint(hint) }
-            for host in session.waiting.keys { fetch(host: host, session: session) }
+            for host in Set(session.waiting.keys).union(session.unlocks.hosts) { fetch(host: host, session: session) }
             await readRequestHints(session, log: log, front: front)
             await readKeyHints(session, front: front)
             return Self.pollInterval
@@ -560,7 +546,7 @@ public final class RemotePhoneCustody {
               let hints = try? await session.station.messageHints(genesis: session.scope.genesis, device: session.scope.device),
               self.session === session, self.front == front else { return }
         for json in hints {
-            if let hint = try? session.messages.receive(json, log: log, now: env.wall()) { env.messageHinted(hint) }
+            if let hint = try? session.messages.receive(json, log: log, now: env.wall()) { session.requests.hinted(hint) }
         }
     }
 
@@ -598,6 +584,7 @@ public final class RemotePhoneCustody {
         session = nil
         if !keepOffers { keys.reset() }
         ended?.flow.closeAll()
+        ended?.unlocks.closeAll()
         for entry in ended.map({ Array($0.channels.values) }) ?? [] {
             entry.channel?.close()
             entry.ended()
@@ -672,7 +659,6 @@ public final class RemotePhoneCustody {
                 request["by"] = "session"
                 request["session"] = agent(id)
             }
-            request["why"] = prompt.ask.why
             page["request"] = request
         }
         return page
@@ -735,17 +721,32 @@ public final class RemotePhoneCustody {
                 try await session.flow.unlock(host, begin: { try channel.perform(.unlockBegin) }, confirm: confirm)
             }
         }
-        do { try await session.flow.approve(entry.prompt.unlockID) { try await confirm(entry.prompt) } } catch {
+        do {
+            try await answering(entry.prompt, session: session) {
+                try await session.flow.approve(entry.prompt.unlockID) { try await confirm(entry.prompt) }
+            }
+        } catch {
             guard queue.contains(where: { $0 === entry }) else { throw LockRefused.requestEnded }
             throw error
         }
     }
 
-    public func denyHostUnlock(_ host: String, _ unlockID: String) throws {
-        guard let entry = queue.first(where: { $0.prompt.hostID == host && $0.prompt.unlockID == unlockID }),
-              session?.flow.isPrompting(unlockID) == true else { throw LockRefused.requestEnded }
-        remove(entry)
-        entry.decide(.deny)
+    public func denyHostUnlock(_ host: String, _ unlockID: String) async throws {
+        let session = try lockSession()
+        guard let entry = queue.first(where: { $0.prompt.hostID == host && $0.prompt.unlockID == unlockID }) else {
+            throw LockRefused.requestEnded
+        }
+        try await answering(entry.prompt, session: session) {
+            guard session.flow.isPrompting(unlockID) else { throw LockRefused.requestEnded }
+            remove(entry)
+            entry.decide(.deny)
+        }
+    }
+
+    /// The channel that read the unlock with nobody asked is closed by now: the owner's answer goes over another.
+    private func answering(_ prompt: RemoteUnlockCustodian.Prompt, session: Session, _ answer: @MainActor () async throws -> Void) async throws {
+        guard session.flow.answersOverChannel(prompt.unlockID) else { return try await answer() }
+        try await using(prompt.hostID, session: session) { _, _ in try await answer() }
     }
 
     /// `host`'s welcome or `cred_changed` on this phone's agent channel.
@@ -1050,25 +1051,19 @@ public final class RemotePhoneCustody {
         let now = env.wall()
         session.waiting[host] = session.waiting[host]?.filter { $0.value.expires > now }
         if session.waiting[host]?.isEmpty == true { session.waiting[host] = nil }
+        session.unlocks.update(host)
         guard let waiting = session.waiting[host] else { return closeIdleChannel(host, session: session) }
-        if let entry = session.channels[host] {
-            guard entry.ready, let channel = entry.channel, entry.retryAt <= now else { return }
-            for (unlockID, value) in waiting where !session.flow.knows(unlockID) && entry.asked[unlockID] == nil {
-                entry.asked[unlockID] = channel.sendUnlock(.unlockGet(unlockID: unlockID, hinted: value.hinted))
-            }
-            return
+        guard let entry = session.channels[host], entry.ready, let channel = entry.channel, entry.retryAt <= now else { return }
+        for (unlockID, value) in waiting where session.flow.needsChannel(unlockID) && entry.asked[unlockID] == nil {
+            entry.asked[unlockID] = channel.sendUnlock(.unlockGet(unlockID: unlockID, hinted: value.hinted))
         }
-        // A linked host sends its request on the link; a known unlock needs no fetch.
-        guard session.linked[host] == nil, waiting.keys.contains(where: { !session.flow.knows($0) }) else { return }
-        if let retry = session.channelRetry[host], retry.at > now { return }
-        open(host: host, session: session)
     }
 
     /// Runs what the owner asked for over a ready channel to `host`, opening one when there is none.
     private func using<T>(_ host: String, session: Session,
         _ work: @MainActor (RemotePhoneUnlockChannel, RemoteHostItems) async throws -> T) async throws -> T {
         if let entry = session.channels[host], !entry.ready || entry.channel == nil {
-            // One is being opened with nobody asked. If that can't be, the owner is asked here.
+            // One is being opened for a key need, with nobody asked. If that can't be, the owner is asked here.
             try? await opened(entry)
         }
         guard self.session === session else { throw RemoteChannelError.staleLink }
@@ -1089,8 +1084,7 @@ public final class RemotePhoneCustody {
         try await withCheckedThrowingContinuation { entry.waiting.append($0) }
     }
 
-    /// Outside the routine confirmation's five minutes this asks the owner. Whether Astation may connect by itself only
-    /// to unlock a host automatically is the owner's to decide: that would go here.
+    /// Outside the routine confirmation's five minutes this asks the owner.
     private func open(host: String, session: Session) {
         let entry = Channel()
         session.channels[host] = entry
@@ -1111,17 +1105,7 @@ public final class RemotePhoneCustody {
                 entry.ended(error)
                 guard session.channels[host] === entry else { return }
                 session.channels[host] = nil
-                switch error as? RemoteOwnerAuthenticationError {
-                case .denied? where entry.uses > 0: break
-                case .denied?:
-                    // The owner declined to read the request: this phone leaves these unlocks to the others.
-                    session.waiting[host] = nil
-                case _?:
-                    // The owner couldn't be asked now (another prompt, the app not in front): the next poll asks.
-                    break
-                case nil:
-                    self.backOff(host, session: session)
-                }
+                if !(error is RemoteOwnerAuthenticationError) { self.backOff(host, session: session) }
             }
         }
     }
@@ -1188,13 +1172,12 @@ public final class RemotePhoneCustody {
             guard let result = try? unlockResultRead(messageJson: json) else { return }
             entry.answered = true
             entry.answering.remove(result.unlockId)
-            session.flow.result(unlockID: result.unlockId, outcome: result.outcome, host: host)
-            if result.outcome != .refused { session.waiting[host]?[result.unlockId] = nil }
+            unlockResult(result, host: host, session: session)
             closeIdleChannel(host, session: session)
         case .closed(let error):
             entry.ended(error ?? RemoteChannelError.notReady)
             session.channels[host] = nil
-            session.flow.pathLost(.channel(host))
+            if !session.unlocks.isReady(host) { session.flow.pathLost(.channel(host)) }
             keys.channelClosed(host: host)
             // Closed (or refused by the Station) before the host answered: the next try waits its turn.
             if !entry.answered, session.waiting[host]?.isEmpty == false { backOff(host, session: session) }
@@ -1332,6 +1315,7 @@ public final class RemotePhoneCustody {
             let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope))
             made.locks = RemoteHostLocks(custodian: custodian, environment: locksEnvironment(made))
             made.flow = RemoteUnlockCustodian(custodian: custodian, environment: flowEnvironment(made))
+            made.unlocks = RemoteUnlockChannels(environment: unlocksEnvironment(made))
             made.requests = RemoteAgentRequests(device: scope.device, environment: requestsEnvironment(made))
             session = made
             if offered != scope {
@@ -1371,7 +1355,11 @@ public final class RemotePhoneCustody {
                 return try signUnlockGrant(provider: session.keys, request: request, confirmed: confirmed, log: log,
                     clock: session.custodian)
             },
-            present: { [weak self] prompt, decide in self?.present(prompt, decide: decide) ?? {} },
+            present: { [weak self, weak session] prompt, decide in
+                // It needs a person now, so the channel that read it with nobody asked closes.
+                Task { @MainActor in session?.unlocks.update(prompt.hostID) }
+                return self?.present(prompt, decide: decide) ?? {}
+            },
             send: { [weak self, weak session] path, unlockID, body in
                 guard let self, let session, self.session === session else { return }
                 switch path {
@@ -1379,13 +1367,38 @@ public final class RemotePhoneCustody {
                 case .channel(let host):
                     if self.sendChannel(host, .unlockAnswer(unlockID: unlockID, body: body), session: session) {
                         session.channels[host]?.answering.insert(unlockID)
-                    }
+                    } else { _ = session.unlocks.answer(host, unlockID: unlockID, body) }
                 }
             },
             revoke: { [weak self] host, generation in self?.removeHost(host, generation: generation) },
             notify: { [weak self] notice in self?.notify(notice) },
             after: env.after,
             locks: session.locks)
+    }
+
+    private func unlocksEnvironment(_ session: Session) -> RemoteUnlockChannels.Environment {
+        RemoteUnlockChannels.Environment(
+            open: env.connectForUnlock,
+            waiting: { [weak session] host in
+                guard let session else { return [:] }
+                return (session.waiting[host] ?? [:]).filter { session.flow.needsChannel($0.key) }.mapValues(\.hinted)
+            },
+            hasChannel: { [weak session] host in session?.channels[host] != nil },
+            pending: { [weak session] pending, host in session?.flow.pending(pending, host: host) },
+            result: { [weak self, weak session] result, host in
+                guard let self, let session else { return }
+                self.unlockResult(result, host: host, session: session)
+            },
+            lost: { [weak session] host in
+                guard let session, session.channels[host]?.ready != true else { return }
+                session.flow.pathLost(.channel(host))
+            },
+            wall: env.wall)
+    }
+
+    private func unlockResult(_ result: UnlockResultInfo, host: String, session: Session) {
+        session.flow.result(unlockID: result.unlockId, outcome: result.outcome, host: host)
+        if result.outcome != .refused { session.waiting[host]?[result.unlockId] = nil }
     }
 
     /// The agent channel to a host stands before one of this object's own.

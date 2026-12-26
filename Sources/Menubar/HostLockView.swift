@@ -169,7 +169,7 @@ struct LockHostSheet: View {
     }
 }
 
-/// "Unlock Truck?": who asks and why, then Approve with Touch ID, or Deny.
+/// "Unlock Truck?": who asks, then Approve with Touch ID, or Deny.
 struct HostUnlockSheet: View {
     let review: HostUnlockReview
     /// The session to unlock for. nil unlocks the whole host.

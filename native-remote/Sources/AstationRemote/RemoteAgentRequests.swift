@@ -150,6 +150,8 @@ public final class RemoteAgentRequests {
     private struct Needs {
         var entries: [String: ActivityEntry] = [:]
         var texts: [String: String] = [:]
+        /// The start of a text, from the message's hint: shown until the host gives the whole.
+        var starts: [String: String] = [:]
         /// When a person last wrote to a session: what its agent said before that has its reply.
         var replied: [String: UInt64] = [:]
     }
@@ -158,6 +160,8 @@ public final class RemoteAgentRequests {
     static let messageLife: UInt64 = 86_400_000
     /// How often a `busy` host is told again, a second apart.
     static let tries = 5
+    /// How often a reply looks for a host's agents, a fifth of a second apart.
+    static let listReads = 25
 
     private let device: String
     private let env: Environment
@@ -188,7 +192,7 @@ public final class RemoteAgentRequests {
         }
         let said = needs.flatMap { host, needs in
             waiting(host, needs).compactMap { entry in
-                needs.texts[entry.id].map {
+                (needs.texts[entry.id] ?? needs.starts[entry.id]).map {
                     Request(id: entry.id, kind: .need, host: host, reference: nil, why: $0, session: entry.from.session,
                         project: entry.projectId, repo: nil, createdAt: entry.createdAt, expiresAt: nil)
                 }
@@ -240,6 +244,19 @@ public final class RemoteAgentRequests {
             settled.insert(request)
             listed((access[host] ?? []).filter { $0.requestId != request }, host: host)
         }
+    }
+
+    /// An agent's message with no channel to its host. Once the host's activity list has it, what that says counts.
+    public func hinted(_ message: RemoteAstationMessage) {
+        guard let session = message.fromSession, !message.text.isEmpty, env.now() < message.createdAt + Self.messageLife else { return }
+        let host = message.host.atem_device_id
+        needs[host, default: Needs()].starts[message.messageID] = message.text
+        if needs[host]?.entries[message.messageID] == nil {
+            needs[host]?.entries[message.messageID] = ActivityEntry(seq: 0, id: message.messageID, kind: .message, projectId: nil,
+                from: ActivityFrom(sender: "host:" + host, session: session), to: .astation, status: .sent, reason: nil, n: 0,
+                createdAt: message.createdAt, changedAt: message.createdAt)
+        }
+        env.changed()
     }
 
     /// An entry of `host`'s activity list: a message to Astation, or a person's message to a session, which answers it.
@@ -302,8 +319,13 @@ public final class RemoteAgentRequests {
 
     /// The owner's words to the session whose agent needs something.
     public func reply(_ id: String, _ text: String, over items: RemoteHostItems) async throws {
-        guard let request = open.first(where: { $0.id == id && $0.kind == .need }), let session = request.session,
-              let agent = env.agents(request.host)?[session], agent.isRunning else { throw Failure.agentStopped }
+        guard let request = open.first(where: { $0.id == id && $0.kind == .need }), let session = request.session else {
+            throw Failure.agentStopped
+        }
+        // A channel opened for this reply lists the host's agents a moment later.
+        for _ in 0..<Self.listReads where env.agents(request.host) == nil { await env.pause(0.2) }
+        guard let agents = env.agents(request.host) else { throw RemoteChannelError.notReady }
+        guard let agent = agents[session], agent.isRunning else { throw Failure.agentStopped }
         _ = try await items.publish(text, session: session, process: agent.process, device: device)
         settle(id)
     }

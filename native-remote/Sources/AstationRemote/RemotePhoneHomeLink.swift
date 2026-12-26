@@ -48,7 +48,6 @@ final class RemotePhoneHomeLink {
         remove(peer.device)
         let link = Link(connection: peer.connection, session: peer.session)
         links[peer.device] = link
-        custody?.linkUp(host: peer.device, link: link.id.uuidString)
     }
 
     /// Sends a custodian's answer on the authenticated link `link`; false once it is gone.
@@ -98,7 +97,6 @@ final class RemotePhoneHomeLink {
             return
         }
         links[host]?.session = id
-        custody?.linkUp(host: host, link: link.id.uuidString)
         let response = try JSONSerialization.data(withJSONObject: ["type": "statusUpdate", "data": [
             "status": "authenticated", "data": ["method": "session_proof", "session_id": id, "protocol": "2"]]])
         try await send(response, route)

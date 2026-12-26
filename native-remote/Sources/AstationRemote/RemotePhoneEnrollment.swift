@@ -74,6 +74,8 @@ public final class RemotePhoneEnrollment {
     private var credentialApp: (current: @MainActor @Sendable () -> Bool, confirm: @MainActor @Sendable (String) async -> Bool,
         pairedWithout: @MainActor @Sendable (String) -> Void)?
     private var credentialClient: (genesis: String, custodian: RemoteCredentialCustodian)?
+    /// The credentials are signed again under a list change that holds the list's turn.
+    private var signingAgain = false
     /// Opened repos documents by project and digest: a digest never names another text.
     private var openedRepos: [String: [String]] = [:]
     private var lastCustodyScope: RemotePhoneCustody.Scope?
@@ -1961,7 +1963,7 @@ public final class RemotePhoneEnrollment {
         let role: RemotePhoneTrustedDevice.Role = row.roles.contains("manage") ? .manage : .control
         try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
             head: row.head, current: current, credentials: credentials) { _ in await confirm() }
-        if role == .manage { await rotateKey(current: current) }
+        if role == .manage { await rotateAfterCredentials(current: current) }
     }
 
     public func removeRevokedIntegration(_ id: String, genesis: String, head: String, device: String, fingerprint: String,
@@ -1979,7 +1981,7 @@ public final class RemotePhoneEnrollment {
         current: () -> Bool, credentials: RemotePhoneCredentialFollow? = nil, confirm: () async -> Bool) async throws {
         try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
             current: current, credentials: credentials) { _ in await confirm() }
-        await rotateKey(current: current)
+        await rotateAfterCredentials(current: current)
     }
 
     public func removeHost(genesis: String, head: String, host: String, generation: UInt64,
@@ -1989,6 +1991,10 @@ public final class RemotePhoneEnrollment {
             guard log.host(hostId: host)?.hostTrustGen == generation else { throw RemoteRecoveryError.requiresReview }
             return await confirm()
         }
+        await rotateAfterCredentials(current: current)
+    }
+
+    private func rotateAfterCredentials(current: () -> Bool) async {
         // New credential keys are being handed to the other managers.
         try? await waitForListTurn(current: current)
         await rotateKey(current: current)
@@ -2138,7 +2144,8 @@ public final class RemotePhoneEnrollment {
             }
         } else {
             try await decision.publish(head: head, decision: change, verified: verified, check: check,
-                deviceCheck: deviceCheck, validate: validate, reusing: confirmation(), credentials: credentials, confirm: confirm)
+                deviceCheck: deviceCheck, validate: validate, reusing: confirmation(), credentials: credentials,
+                signAgain: { try await self.signCredentialsAgain(before: $0, leaves: $1, credentials) }, confirm: confirm)
         }
     }
 
@@ -2337,8 +2344,8 @@ public final class RemotePhoneEnrollment {
             confirmation: channelConfirmation, confirm: confirm)
     }
 
-    /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.
-    /// `quietly` for a key need: only under a live routine confirmation, never asking the owner.
+    /// This phone's own channel to `host`, for what the owner asked for. `quietly` for a key need: only under a live
+    /// routine confirmation, never asking the owner.
     public func openUnlockChannel(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
         quietly: Bool = false, observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
@@ -2357,6 +2364,13 @@ public final class RemotePhoneEnrollment {
         return relay
     }
 
+    /// This phone's own channel to `host` for an unlock that waits there and nothing else, with the owner not asked.
+    public func openForUnlock(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try await transport.openForUnlock(host: host, device: deviceID, signer: signer,
+            log: { try await currentMembership(current: current) }, isCurrent: current, observe: observe)
+    }
+
     /// Deny and Revoke: `remove_host` for `host` at `generation`, after the owner's own confirmation. True once
     /// the list no longer holds the host; false when it was paired again.
     public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, credentials: RemotePhoneCredentialFollow,
@@ -2366,7 +2380,7 @@ public final class RemotePhoneEnrollment {
             // Gone by this phone's own entry whose answer was lost: the credentials still follow it.
             await credentials.attempt {
                 if let own = try decisionPublisher(genesis: log.genesisHash()).landedEarlier(in: log) {
-                    credentials.landed(own.entry, own.decision)
+                    credentials.landed(own.entry, own.decision, in: log)
                 }
             }
             await follow(credentials)
@@ -2476,6 +2490,8 @@ public final class RemotePhoneEnrollment {
     private func waitForListTurn(current: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(30)
         while busy, ContinuousClock.now < deadline {
+            // It would wait for the turn on the credentials that this use has.
+            guard !signingAgain else { throw RemoteRecoveryError.busy }
             try await Task.sleep(for: .milliseconds(100))
             guard current() else { throw AccountLoginError.changed }
         }
@@ -2490,6 +2506,17 @@ public final class RemotePhoneEnrollment {
             genesis: log.genesisHash(), device: deviceID)
         openedRepos[id] = repos
         return repos
+    }
+
+    /// `RemoteCredentialCustodian.signAgain` under the answer of `credentials`, on the list whose turn this phone holds.
+    private func signCredentialsAgain(before manager: String, leaves log: MembershipLog,
+        _ credentials: RemotePhoneCredentialFollow?) async throws {
+        guard let custodian = try? self.credentials() else { return }
+        signingAgain = true
+        defer { signingAgain = false }
+        try await RemotePhoneCredentialFollow.$running.withValue(credentials) {
+            try await custodian.signAgain(before: manager, leaves: log)
+        }
     }
 
     /// Makes the credentials change each entry of `credentials` calls for (`RemoteCredentialCustodian.listChanged`),

@@ -101,7 +101,7 @@ extension HostUnlockRequest {
         case .person: by = .person
         case .session(let id): by = .session(session(id))
         }
-        self.init(id: prompt.unlockID, by: by, why: prompt.ask.why)
+        self.init(id: prompt.unlockID, by: by)
     }
 }
 
@@ -137,6 +137,7 @@ extension HostLockStore {
             }
             do {
                 if let prompt = requests.asking(host, for: session) {
+                    if custody.answersOverChannel(prompt.unlockID) { try await connect(host, reason, owner) }
                     try await custody.approve(prompt.unlockID) { try await confirmed(prompt) }
                 } else if session == nil {
                     // Unlock Host, and Until Locked on a session's request.
@@ -151,7 +152,8 @@ extension HostLockStore {
                 guard case .Custody(let code, _, _) = error else { throw error }
                 throw code == "cancelled" ? CancellationError() : HostLockError(reason: AstationR9Connection.connectionFailureMessage(error))
             }
-        }, deny: { @MainActor _, request in
+        }, deny: { @MainActor host, request in
+            if custody.answersOverChannel(request.id) { try await connect(host, "connect to this host", OwnerConfirmation()) }
             requests.deny(request.id)
         }, endSessions: { @MainActor host in
             try await locks().lock(host)

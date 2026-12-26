@@ -665,6 +665,11 @@ class AstationHubManager: ObservableObject {
             sendChannel: { [weak self] host, operation in
                 self?.r9Connections(to: host).lazy.compactMap { $0.sendUnlock(operation) }.first
             },
+            hasChannel: { [weak self] host in self?.r9Connections(to: host).contains(where: \.takesUnlocks) == true },
+            openForUnlock: { [weak self] host, events in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try await self.openForUnlock(host, events)
+            },
             present: { [weak self] prompt, decide in self?.hostUnlockRequests.present(prompt, decide) ?? {} },
             revoke: { [weak self] host, generation in self?.removeHostFromAccount(host, generation: generation) },
             notify: { [weak self] notice in self?.custodyNotice(notice) },
@@ -683,6 +688,17 @@ class AstationHubManager: ObservableObject {
                 self?.accountRecovery?.announceCommittedKey()
                 self?.rotateKeyIfDue()
             })
+    }
+
+    /// This Mac's own channel to `host` for an unlock that waits there and nothing else, with the owner not asked: only
+    /// while its session is in use and unlocked.
+    @MainActor private func openForUnlock(_ host: String, _ events: @escaping (RemoteAgentChannel.Event) -> Void) async throws
+        -> RemoteUnlockChannel {
+        let coordinator = try recoveryCoordinator(), current = try verifierContext(for: coordinator)
+        let signer = try AstationChannelSigner.forUnlocks(identity: atemE2EIdentity, keyID: AstationIdentity.shared.id,
+            active: { ManagerRequestWatcher.sessionPauses.isEmpty })
+        return try await verifierTransport(current: current).openForUnlock(host: host, device: AstationIdentity.shared.id,
+            signer: signer, log: { try await coordinator.refreshCustodyMembership() }, isCurrent: current, observe: events)
     }
 
     /// Agents' requests: over this Mac's channels, with the account's credentials and Agora Console's projects.
@@ -1177,6 +1193,10 @@ class AstationHubManager: ObservableObject {
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
             self.atemCredentials.listEntryApplied(before: before, after: after, confirmedAt: confirmedAt)
+        }
+        coordinator.signCredentialsAgain = { [weak self] manager, log, owner in
+            guard let self else { throw AccountLoginError.changed }
+            try await self.atemCredentials.signAgain(before: manager, leaves: log, under: owner)
         }
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,

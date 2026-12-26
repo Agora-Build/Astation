@@ -101,6 +101,16 @@ enum RemotePhoneMemberDecision: Equatable {
     case project(RemoteMessagingProjectChange)
     case service(RemotePhoneIntegrationGrant)
 
+    /// The device this takes `manage` from. `log`: a list before or after the entry, since a removed member keeps its
+    /// roles there.
+    func managerLeaving(_ log: MembershipLog) -> String? {
+        switch self {
+        case .removeDevice(let device): return log.member(deviceId: device)?.roles.contains("manage") == true ? device : nil
+        case .setRoles(let device, let roles, .manage): return roles.contains("manage") ? nil : device
+        default: return nil
+        }
+    }
+
     init(fields: [String: Any], changedRole: RemotePhoneTrustedDevice.Role? = nil) throws {
         switch fields["action"] as? String {
         case "project_set", "project_remove":
@@ -381,13 +391,15 @@ struct RemotePhoneDecisionPublisher {
     /// `reusing`: the owner's confirmation of the action this entry completes, read when the owner would be asked
     /// and asked again once it no longer `covers`. `credentials` learns the confirmation it was signed under, and the
     /// entries now on the list: this one, and an earlier one whose answer was lost. An earlier one that never arrived
-    /// is sent first; `validate` is `sendSaved`'s.
+    /// is sent first; `validate` is `sendSaved`'s. `signAgain` signs the credentials again, under the same answer, before
+    /// an entry that takes `manage` from the one who may have signed them.
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         deviceCheck: DeviceCheck? = nil,
         validate: (RemotePhoneMemberDecision) async throws -> Void = { _ in },
         reusing confirmation: @autoclosure () -> HostClock? = nil,
         credentials: RemotePhoneCredentialFollow? = nil,
+        signAgain: (_ manager: String, MembershipLog) async throws -> Void = { _, _ in },
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified(), head = head
@@ -417,7 +429,7 @@ struct RemotePhoneDecisionPublisher {
                 }
             } else {
                 let satisfied = try reconcile(pending, decision: saved.decision, in: log)
-                if satisfied { credentials?.landed(pending, saved.decision) }
+                if satisfied { credentials?.landed(pending, saved.decision, in: log) }
                 if satisfied && same { return }
             }
         }
@@ -436,13 +448,19 @@ struct RemotePhoneDecisionPublisher {
             }
             try check()
             try await validate(decision)
-            let confirmed: HostClock
-            if let earlier = confirmation(), Self.covers(earlier, now: now()) { confirmed = earlier }
-            else {
+            func answer(_ earlier: HostClock?) async throws -> HostClock {
+                if let earlier, Self.covers(earlier, now: now()) { return earlier }
                 guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
-                confirmed = now()
+                let time = now()
+                credentials?.confirmed(at: time)
+                return time
             }
+            var confirmed = try await answer(confirmation())
             credentials?.confirmed(at: confirmed)
+            if let manager = decision.managerLeaving(log) {
+                try await signAgain(manager, log)
+                confirmed = try await answer(credentials?.confirmed ?? confirmed)
+            }
             log = try await verified()
             var authorize: ((MembershipLog) throws -> Void)?
             if let need, let deviceCheck { authorize = try await deviceCheck(need, log) }
@@ -469,7 +487,7 @@ struct RemotePhoneDecisionPublisher {
         guard try await finishSigned(append, decision: decision, in: log, verified: verified, check: check) else {
             throw RemoteRecoveryError.requiresReview
         }
-        credentials?.landed(append, decision)
+        credentials?.landed(append, decision, in: log)
     }
 
     /// Sends the entry the owner confirmed earlier, if it is still the list's next one: nothing else can be signed
@@ -494,7 +512,7 @@ struct RemotePhoneDecisionPublisher {
             return (log, head)
         }
         let landed = try await finishSigned(saved.request, decision: saved.decision, in: log, verified: verified, check: check)
-        if landed { credentials?.landed(saved.request, saved.decision) }
+        if landed { credentials?.landed(saved.request, saved.decision, in: log) }
         let latest = try await verified(), expected = saved.request.expected
         let holds = landed && head == expected.hash && latest.head().seq == expected.seq + 1
         return (latest, holds ? latest.head().hash : head)

@@ -58,6 +58,18 @@ final class AstationChannelSignerTests: XCTestCase {
         XCTAssertThrowsError(try identity.signMembership(original, expectedPublicKey: expected))
     }
 
+    /// The signer for unlocks alone: the owner is never asked, so it signs no other channel.
+    @MainActor
+    func testTheSignerForUnlocksSignsNoOtherChannel() async throws {
+        let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography())
+        _ = try identity.remotePublicKeys()
+        let signer = try AstationChannelSigner.forUnlocks(identity: identity, keyID: "manager-a", active: { true })
+        for quietly in [false, true] {
+            do { _ = try await signer.sign(request(), isCurrent: { true }, quietly: quietly); XCTFail("signed with nobody asked") }
+            catch { XCTAssertTrue(error is RemoteOwnerAuthenticationError, "\(error)") }
+        }
+    }
+
     func testMissingOrUnreadableIdentityIsNeverReplacedForChannelSigning() throws {
         let crypto = TestAtemCryptography(), store = TestAtemStorage()
         let identity = AtemE2EIdentity(storage: store, crypto: crypto)

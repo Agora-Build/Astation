@@ -141,6 +141,8 @@ final class RemoteAgentRequestsTests: XCTestCase {
     private var host: RequestingHost!
     private var agents: [String: RemoteAgentRequests.Agent]? = [:]
     private var pauses = 0
+    /// Runs with each pause.
+    private var listed: () -> Void = {}
     private var changes = 0
     private var fetched: [String] = []
     private var now: UInt64 = 1_800_000_000_000
@@ -168,7 +170,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
                 return RemoteAgoraKey(appID: id, certificate: String(repeating: "0b", count: 16))
             },
             changed: { [unowned self] in changes += 1 },
-            pause: { [unowned self] _ in await MainActor.run { pauses += 1 } }, now: { [unowned self] in now }))
+            pause: { [unowned self] _ in await MainActor.run { pauses += 1; listed() } }, now: { [unowned self] in now }))
     }
 
     private func ask(_ reference: String = "NPM_TOKEN", id: String? = nil, terminal: Bool = false, at created: UInt64 = 1_799_999_999_000) -> [String: Any] {
@@ -433,6 +435,75 @@ final class RemoteAgentRequestsTests: XCTestCase {
         requests.take(try person(1_800_000_000_000, session, seq: 7), host: "dev-1")
         XCTAssertTrue(requests.open.isEmpty)
         XCTAssertTrue(host.published.isEmpty)
+    }
+
+    private func said(_ text: String = "I need the staging", from session: String? = "ses-abcdefgh2345", on host: String = "dev-1",
+        at created: UInt64 = 1_799_999_999_000) -> RemoteAstationMessage {
+        RemoteAstationMessage(host: RemoteWorkHost(account: RequestingHost.account, device: host, trust: 1), messageID: message,
+            fromSession: session, text: text, createdAt: created)
+    }
+
+    func testAMessagesHintIsACardUntilTheHostsListHasTheWholeText() async throws {
+        let requests = subject()
+        requests.hinted(said())
+        XCTAssertEqual(requests.open.map(\.id), [message], "no channel is needed")
+        XCTAssertEqual(requests.open[0].kind, .need)
+        XCTAssertEqual([requests.open[0].host, requests.open[0].why, requests.open[0].session], ["dev-1", "I need the staging", session])
+        XCTAssertTrue(host.sent.isEmpty)
+
+        host.entries = [need()]
+        host.texts[message] = "I need the staging password.\nWhere is it?"
+        requests.channelReady("dev-1")
+        try await settle { requests.open.first?.why == "I need the staging password.\nWhere is it?" }
+        XCTAssertEqual(requests.open.count, 1, "the same message once")
+        requests.hinted(said())
+        XCTAssertEqual(requests.open.map(\.why), ["I need the staging password.\nWhere is it?"], "a copy of the hint changes nothing")
+
+        try await requests.reply(message, "In the vault", over: host.items)
+        XCTAssertTrue(requests.open.isEmpty)
+        requests.hinted(said())
+        requests.take(try entry(need("consumed", seq: 2)), host: "dev-1")
+        XCTAssertTrue(requests.open.isEmpty, "it has its reply")
+    }
+
+    func testAHintedMessageEndsWithItsDayAndItsSession() async throws {
+        let requests = subject()
+        requests.hinted(said())
+        agents = [:]
+        XCTAssertTrue(requests.open.isEmpty, "its session is over")
+        agents = [session: .init(provider: "codex", process: "p", project: nil, state: "running")!]
+        XCTAssertEqual(requests.open.count, 1)
+        now = 1_800_086_399_000
+        XCTAssertTrue(requests.open.isEmpty, "a day after it was sent")
+
+        let late = subject()
+        late.hinted(said())
+        now = 1_800_000_000_000
+        XCTAssertTrue(late.open.isEmpty, "stale when it came")
+        late.hinted(said(from: nil))
+        late.hinted(said(""))
+        XCTAssertTrue(late.open.isEmpty, "a terminal's has nobody to answer, and one with no text says nothing")
+    }
+
+    /// The channel a reply opens lists the host's agents a moment after it is ready.
+    func testAReplyWaitsForTheListOfAChannelJustOpened() async throws {
+        let requests = subject(), running = agents
+        requests.hinted(said())
+        agents = nil
+        listed = { [unowned self] in if pauses == 2 { agents = running } }
+        try await requests.reply(message, "In the vault", over: host.items)
+        XCTAssertEqual(pauses, 2)
+        XCTAssertEqual(host.published.count, 1)
+        XCTAssertTrue(requests.open.isEmpty)
+
+        let other = subject()
+        other.hinted(said())
+        agents = nil
+        listed = {}
+        do { try await other.reply(message, "In the vault", over: host.items); XCTFail("nobody to tell yet") }
+        catch { XCTAssertEqual(error as? RemoteChannelError, .notReady) }
+        XCTAssertEqual(other.open.count, 1, "it stays, to be answered again")
+        XCTAssertEqual(host.published.count, 1)
     }
 
     func testAMessageFromTheOwnersOwnTerminalIsNoNeed() async throws {

@@ -80,6 +80,20 @@ public final class RemoteRoutineChannelSigner {
         catch { invalidate(); throw error }
     }
 
+    /// The handshake of a channel that carries an unlock and nothing else, with the owner not asked. Only
+    /// `RemoteRelayClient.connectForUnlock` calls it. The five minutes play no part in it, and it never moves them.
+    func signForUnlock(_ request: SignRequest, isCurrent: () -> Bool) throws -> Data {
+        try Self.validate(request, keyID: keyID)
+        try checkForUnlock(isCurrent)
+        return try primitive(request)
+    }
+
+    func checkForUnlock(_ isCurrent: () -> Bool) throws {
+        guard active() else { throw RemoteOwnerAuthenticationError.notForeground }
+        guard isCurrent() else { throw RemoteOwnerAuthenticationError.staleContext }
+        guard !Task.isCancelled else { throw RemoteOwnerAuthenticationError.cancelled }
+    }
+
     /// Prepare owner presence before starting a time-bounded network handshake.
     /// This grants no signing authority beyond routine, validated channel transcripts.
     public func prepare(isCurrent: () -> Bool, quietly: Bool = false) async throws {

@@ -22,6 +22,8 @@ public final class RemoteRelayClient {
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
     private var operationReply: ((RemoteAgentChannel.Event) -> Void)?
+    /// Ends the socket's session when it goes, so it stays as long as this does.
+    var transport: RemoteRecoveryHTTP?
     public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
@@ -57,12 +59,27 @@ public final class RemoteRelayClient {
     /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
     public func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck? = nil,
                         sign: @escaping (SignRequest) async throws -> Data) throws {
+        try connect(identity: identity, log: log, deviceCheck: deviceCheck, unlockOnly: false, sign: sign)
+    }
+
+    /// Connects with nobody asked, to answer an unlock that waits on the host and for nothing else
+    /// (`RemoteAgentChannel.unlockOnly`).
+    func connectForUnlock(identity: ClientIdentity, log: MembershipLog, signer: RemoteRoutineChannelSigner,
+                          isCurrent: @escaping () -> Bool) throws {
+        try connect(identity: identity, log: log, deviceCheck: nil, unlockOnly: true) { request in
+            try signer.signForUnlock(request, isCurrent: isCurrent)
+        }
+    }
+
+    private func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck?, unlockOnly: Bool,
+                         sign: @escaping (SignRequest) async throws -> Data) throws {
         guard !started else { throw RemoteChannelError.alreadyStarted }
         started = true
         connected = true
         socket.resume()
         do {
-            channel = try router.open(hostID: hostID, identity: identity, log: log, deviceCheck: deviceCheck, sign: sign,
+            channel = try router.open(hostID: hostID, identity: identity, log: log, deviceCheck: deviceCheck, unlockOnly: unlockOnly,
+                sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
                     self.operationReply?(event)

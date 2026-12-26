@@ -82,6 +82,44 @@ final class RemoteRoutineChannelSignerTests: XCTestCase {
         XCTAssertEqual(prompts, 3)
     }
 
+    /// An unlock's handshake is signed with nobody asked. It never counts as the owner's confirmation, and neither
+    /// needs, starts, extends nor ends one.
+    @MainActor
+    func testAnUnlocksHandshakeAsksNobodyAndNeverMovesTheConfirmation() async throws {
+        let h = RoutineSignerHarness()
+        func unlock() throws { _ = try h.signer.signForUnlock(h.request(), isCurrent: { h.current }) }
+        try unlock()
+        XCTAssertEqual(h.signed.count, 1)
+        let unconfirmed = await quietly(h.signer)
+        XCTAssertEqual(unconfirmed, .expired, "it started none")
+
+        try await h.signer.prepare(isCurrent: { true })
+        h.now += 299_999
+        try unlock()
+        let covered = await quietly(h.signer)
+        XCTAssertNil(covered, "it ended none")
+        h.now += 1
+        try unlock()
+        let expired = await quietly(h.signer)
+        XCTAssertEqual(expired, .expired, "it extended none")
+        XCTAssertEqual(h.confirmations, 1)
+        XCTAssertEqual(h.signed.count, 3)
+
+        h.active = false
+        XCTAssertThrowsError(try unlock()) { XCTAssertEqual($0 as? RemoteOwnerAuthenticationError, .notForeground) }
+        h.active = true
+        h.current = false
+        XCTAssertThrowsError(try unlock()) { XCTAssertEqual($0 as? RemoteOwnerAuthenticationError, .staleContext) }
+        h.current = true
+        var other = h.request()
+        other.keyId = "other"
+        XCTAssertThrowsError(try h.signer.signForUnlock(other, isCurrent: { true }))
+        var membership = h.request()
+        membership.purpose = .enroll
+        XCTAssertThrowsError(try h.signer.signForUnlock(membership, isCurrent: { true }))
+        XCTAssertEqual([h.signed.count, h.confirmations], [3, 1])
+    }
+
     /// The Wraith case: the owner's confirmation for a host's agents lets the custodian answer a key need on a quiet
     /// unlock channel, until lock or background ends it. Another enrollment's confirmation doesn't count.
     @MainActor

@@ -134,10 +134,13 @@ final class AstationR9Connection {
         catch { return false }
     }
 
+    /// Whether `sendUnlock` reaches the host.
+    var takesUnlocks: Bool { !closed && current() && channel?.phase == .ready && channel?.advertises("host.unlock") == true }
+
     /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`, and its
     /// `unlock_begin`: the operation's id.
     func sendUnlock(_ operation: RemoteAgentOperation) -> String? {
-        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return nil }
+        guard takesUnlocks, let channel else { return nil }
         switch operation {
         case .unlockBegin where channel.advertises("host.creds") != true: return nil
         case .unlockGet, .unlockAnswer, .unlockBegin:

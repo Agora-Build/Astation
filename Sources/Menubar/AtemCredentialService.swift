@@ -267,6 +267,8 @@ final class AtemCredentialService {
     private func listTurn() async throws {
         let deadline = AstationRecoveryCoordinator.clock().monoMs + 30_000
         while AstationRecoveryCoordinator.clock().monoMs < deadline, try context().1.isBusy {
+            // It would wait for the turn on the credentials that this use has.
+            guard try !context().1.signingCredentialsAgain else { throw RemoteRecoveryError.busy }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -314,6 +316,15 @@ final class AtemCredentialService {
         follow(after, confirmedAt: confirmedAt) { quiet in
             if quiet { try await custodian.listChanged(before: before, after: after, routineOnly: true) }
             else { try await custodian.listChanged(signedAt: entries.count - 1, in: after) }
+        }
+    }
+
+    /// `RemoteCredentialCustodian.signAgain` for the list change that holds the account lock, under its owner's answer.
+    func signAgain(before manager: String, leaves log: MembershipLog, under owner: OwnerConfirmation) async throws {
+        guard let (context, custodian) = try? client(), context.account == log.accountId(),
+              context.genesis == log.genesisHash() else { return }
+        try await AtemCredentialSigner.$entry.withValue(owner) {
+            try await custodian.signAgain(before: manager, leaves: log)
         }
     }
 

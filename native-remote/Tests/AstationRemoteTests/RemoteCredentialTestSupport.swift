@@ -77,6 +77,11 @@ enum CredVectors {
         try append(["action": "remove", "device_id": id], to: log, now: now)
     }
 
+    /// A member's roles set by mgr-1.
+    static func setRoles(_ id: String, _ roles: [String], in log: MembershipLog, now: HostClock) throws {
+        try append(["action": "set_roles", "device_id": id, "roles": roles], to: log, now: now)
+    }
+
     /// A project saved by mgr-1.
     static func setProject(_ project: ProjectInfo, to log: MembershipLog, now: HostClock) throws {
         let action = try RemoteMessagingProjectChange.set(project).action(in: log, signedAt: now.wallMs)

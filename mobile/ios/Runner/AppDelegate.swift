@@ -606,6 +606,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             && UIApplication.shared.isProtectedDataAvailable
         }, quietly: true, observe: events)
       },
+      connectForUnlock: { [weak self] host, events in
+        let applicant = try Self.custodyApplicant(self)
+        guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let generation = homeGeneration
+        return try await applicant.openForUnlock(host: host, signer: custodySigner(applicant), current: { [weak self] in
+          self?.homeGeneration == generation && UIApplication.shared.applicationState == .active
+            && UIApplication.shared.isProtectedDataAvailable
+        }, observe: events)
+      },
       accountKeys: { [weak self] scope in try Self.custodyApplicant(self).custodyAccountKeys(scope) },
       keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
       keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
@@ -621,7 +630,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         })
       },
       hostName: { [weak self] host in
-        guard let agents = self?.agents, agents.host.atem_device_id == host else { return nil }
+        guard let agents = self?.agents, agents.host.atem_device_id == host else { return HostNameCache().name(for: host) }
         return agents.welcome?.displayName
       },
       bridge: { [weak self] log in try Self.custodyApplicant(self).custodyBridge(in: log) },
@@ -741,7 +750,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           try await OwnerCheck.$running.withValue(OwnerCheck(reason: reason)) {
             try await custody.unlockHost(host, session: args["session"] as? String, reason: reason)
           }
-        case "denyHostUnlock": try custody.denyHostUnlock(host, args["request"] as? String ?? "")
+        case "denyHostUnlock": try await custody.denyHostUnlock(host, args["request"] as? String ?? "")
         default:
           try await custody.setAutomaticUnlock(host, args["on"] as? Bool == true) { [weak self] in
             guard let self, let reason = args["reason"] as? String else { return false }
@@ -838,7 +847,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }, confirm: { [weak self] in
       guard let self else { return false }
       let generation = homeGeneration
-      let answer = await askOwner(OwnerCheck.running?.reason ?? "Check your hosts' unlock requests.", current: { [weak self] in
+      let answer = await askOwner(OwnerCheck.running?.reason ?? "Connect to your Atem hosts.", current: { [weak self] in
         self?.homeGeneration == generation
       })
       custodyOwnerUnavailable = answer == .unavailable
