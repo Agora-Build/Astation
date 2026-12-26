@@ -104,7 +104,9 @@ internal data class MobileAccountConnection(val id: String,
     /** What agents do with it. */
     val does: String = "",
     /** The items ticked for Atem to see. One the connection gains later isn't among them, so it stays hidden. */
-    val only: Set<String> = emptySet(), val items: List<Item>) {
+    val only: Set<String> = emptySet(), val items: List<Item>,
+    /** Nobody is signed in to it now: its items are the ones that are saved, and nothing of it can change. */
+    val needsSignIn: Boolean = false) {
 
     data class Item(val id: String, val name: String,
         /** Atem's reference to it, which the store gives when it reads. A save works it out again. */
@@ -132,7 +134,8 @@ internal data class MobileAccountConnection(val id: String,
     }
 
     fun json(): Map<String, Any?> = mapOf("id" to id, "source" to source, "service" to service, "does" to does,
-        "only" to only.sorted(), "items" to items.map { it.json() })
+        "only" to only.sorted(), "items" to items.map { it.json() }) +
+        if (needsSignIn) mapOf("needsSignIn" to true) else emptyMap()
 
     companion object {
         private val serviceName = Regex("[A-Za-z0-9]([A-Za-z0-9 ._\\-]{0,30}[A-Za-z0-9])?")
@@ -389,8 +392,17 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
      * What the list of names holds of a connection, for a page to carry into its next change, with the revision it was
      * read at. [connection] is the service's as it is now: its items by id and name. The list has only what is ticked.
      */
-    suspend fun read(connection: MobileAccountConnection): Pair<MobileAccountConnection, String?> {
+    suspend fun read(connection: MobileAccountConnection): Pair<MobileAccountConnection, String?> = read(connection, readable())
+
+    /** The same while nobody is signed in to [connection]: its items are what the list of names holds of its service. */
+    suspend fun saved(connection: MobileAccountConnection): Pair<MobileAccountConnection, String?> {
         val overview = readable()
+        val items = overview.names.entries.filter { sameService(it.reference.substringBefore(':', ""), connection.service) }
+            .map { MobileAccountConnection.Item(it.reference, it.reference.substringAfter(':')) }
+        return read(connection.copy(items = items, needsSignIn = true), overview)
+    }
+
+    private fun read(connection: MobileAccountConnection, overview: MobileCredentialOverview): Pair<MobileAccountConnection, String?> {
         val nameable = nameable(connection)
         val ticked = mutableSetOf<String>()
         val items = connection.items.map { item ->
@@ -714,14 +726,14 @@ internal class MobileConnectionsPage(private val store: MobileCredentialStore, p
     }
 
     /**
-     * `accountConnections`: `{connections, revision}`. Agora Console's connection with what is saved for it, and no
-     * connection while Agora Console isn't connected. The saved certificates are brought up to date on the way with
-     * nobody asked; when that fails, the page still reads.
+     * `accountConnections`: `{connections, revision}`. Agora Console's connection with what is saved for it. While Agora
+     * Console isn't connected that is all there is of it, and with nothing saved there is no connection. The saved
+     * certificates are brought up to date on the way with nobody asked; when that fails, the page still reads.
      */
     suspend fun read(): Map<String, Any?> {
         val projects = projects()
         val agora = MobileAccountConnection.agora(projects.orEmpty())
-        var read = store.read(agora)
+        var read = if (projects == null) store.saved(agora) else store.read(agora)
         if (projects != null) {
             val updated = try {
                 store.update(listOf(agora)) { key(it, projects) }
@@ -729,7 +741,7 @@ internal class MobileConnectionsPage(private val store: MobileCredentialStore, p
             if (updated > 0) read = store.read(agora)
         }
         // The page's revision is a string, so the empty one says there is none yet.
-        return mapOf("connections" to if (projects == null) emptyList() else listOf(read.first.json()),
+        return mapOf("connections" to if (projects == null && read.first.items.isEmpty()) emptyList() else listOf(read.first.json()),
             "revision" to read.second.orEmpty())
     }
 

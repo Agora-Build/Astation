@@ -69,12 +69,19 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   /// A save went through since the last sheet opened.
   bool _saved = false;
 
+  /// The app has been away since the page last read.
+  bool _left = false;
+
   WorkspaceController get controller => widget.controller;
 
   /// Still the manager and account the page opened on.
   bool get _current => mounted && managesAccount(controller, widget.reviewed);
 
-  bool get _idle => _current && !_busy && _problem == null;
+  bool get _idle =>
+      _current &&
+      !_busy &&
+      _problem == null &&
+      _loaded?.connections.any((row) => row.needsSignIn) != true;
 
   /// Every paired host's name by its ID.
   Map<String, String> get _hosts {
@@ -85,7 +92,25 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   @override
   void initState() {
     super.initState();
+    controller.addListener(_follow);
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_follow);
+    super.dispose();
+  }
+
+  /// You sign in to a service in the browser, so the page reads again when
+  /// the app is back.
+  void _follow() {
+    if (!controller.foreground) {
+      _left = true;
+    } else if (_left && _current) {
+      _left = false;
+      unawaited(_load());
+    }
   }
 
   /// Reads the list. [authorize] first asks the owner on Agora.Build to let
@@ -289,7 +314,25 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       const Text(ConnectionRules.empty, style: mutedText),
     ],
     for (final connection in loaded.connections) ...[
-      SectionLabel(connection.service),
+      SectionLabel(
+        connection.service,
+        trailing: connection.needsSignIn
+            ? const Text(
+                ConnectionRules.needsSignIn,
+                style: TextStyle(color: AppColors.amber, fontSize: 12),
+              )
+            : null,
+      ),
+      if (connection.needsSignIn) ...[
+        Text(ConnectionRules.signedOut(connection.source), style: mutedText),
+        const SizedBox(height: 10),
+        FilledButton(
+          key: ValueKey('sign-in-${connection.id}'),
+          onPressed: _openPortal,
+          child: Text('Sign in to ${connection.source}'),
+        ),
+        const SizedBox(height: 14),
+      ],
       if (connection.shown.isNotEmpty)
         AccountCard(
           rows: [
@@ -367,6 +410,8 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     return [
       if (connection.does.isNotEmpty)
         Text('${connection.does}.', style: mutedText),
+      if (connection.needsSignIn)
+        Text(ConnectionRules.signedOut(connection.source), style: mutedText),
       const SizedBox(height: 14),
       AccountCard(
         rows: [

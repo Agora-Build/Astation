@@ -1278,26 +1278,33 @@ class MobileConnectionsPageTest {
         assertEquals(agoraContent(devApp, "ffeeddccbbaa99887766554433221100"), account.hostRead(global, devRef))
     }
 
-    @Test fun thereIsNoConnectionWhileAgoraConsoleIsNotConnected() = run {
+    @Test fun whileNobodyIsSignedInToAgoraConsoleItsConnectionIsWhatIsSaved() = run {
         tickBoth("")
         calls.clear()
-        val none = mapOf("connections" to emptyList<Any>(), "revision" to "1")
+        val saved = mapOf("connections" to listOf(agora(listOf(devRef, playgroundRef),
+            item(devRef, "Astation dev", devRef, "places" to listOf(everyHost)),
+            item(playgroundRef, "Playground", playgroundRef, "places" to listOf(everyHost))) + ("needsSignIn" to true)), "revision" to "1")
         for (state in listOf("""{"ready":true,"connect":true,"connected":false,"name":null}""",
             """{"ready":false,"connect":false,"connected":true,"name":"Agora Lab"}""",
             """{"ready":true,"connect":true,"connected":true,"name":"Agora Lab","reconnect":true}""")) {
             replies[connections] = 200 to """{"agora":$state}"""
-            assertEquals(state, none, page.read())
+            assertEquals(state, saved, page.read())
         }
         assertEquals("its projects aren't asked for", listOf("connections", "connections", "connections"), calls)
 
         // Agora Console must be connected again: either call says so.
         replies[connections] = 401 to """{"reconnect":true}"""
-        assertEquals(none, page.read())
+        assertEquals(saved, page.read())
         replies[connections] = 200 to """{"agora":{"ready":true,"connect":true,"connected":true,"name":"Agora Lab"}}"""
         replies[projects] = 401 to """{"reconnect":true}"""
-        assertEquals(none, page.read())
+        assertEquals(saved, page.read())
         assertEquals("nothing is written", 1, account.commits)
         assertEquals(agoraContent(devApp, "00112233445566778899aabbccddeeff"), account.hostRead(global, devRef))
+    }
+
+    @Test fun thereIsNoConnectionWithNobodySignedInAndNothingSaved() = run {
+        replies[connections] = 200 to """{"agora":{"ready":true,"connect":true,"connected":false}}"""
+        assertEquals(mapOf("connections" to emptyList<Any>(), "revision" to ""), page.read())
     }
 
     @Test fun anyOtherPortalFailureFailsTheRead() {
