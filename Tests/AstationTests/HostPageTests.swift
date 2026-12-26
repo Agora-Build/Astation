@@ -19,7 +19,7 @@ final class HostPageTests: XCTestCase {
     func testAnAvailableHostOffersConnectAndAnOfflineOneNoButton() throws {
         let available = try XCTUnwrap(notice(.available, opened: false, station: true))
         XCTAssertEqual(available.title, "Online, and not open on this Mac")
-        XCTAssertEqual(available.text, "Connect to see its agents and terminals.")
+        XCTAssertEqual(available.text, "Connect to see its agents.")
         XCTAssertEqual(available.action?.rawValue, "Connect")
 
         let offline = try XCTUnwrap(notice(.offline, opened: false, station: true, stationNotice: "An old refusal."))
@@ -77,5 +77,14 @@ final class HostPageTests: XCTestCase {
         for part in ["lost, sold", "leaves every project", "credentials, memory and vaults are deleted", "account key is replaced", "locks at once", "pair it again"] {
             XCTAssertTrue(HostRevoke.text.contains(part), part)
         }
+    }
+
+    func testTheRevokeQuestionNamesTheAgoraProjectsTheHostCouldUse() {
+        let change = "If someone you don’t trust may have used this host while it was unlocked, also change the certificate in Agora Console."
+        XCTAssertEqual(HostRevoke.text(connections: ["Agora:Astation dev", "Agora:Playground"]),
+            HostRevoke.text + "\n\nIt could use Agora: Astation dev and Agora: Playground. " + change)
+        XCTAssertEqual(HostRevoke.text(connections: []), HostRevoke.text, "it held no certificate")
+        XCTAssertEqual(HostRevoke.text(connections: nil),
+            HostRevoke.text + "\n\nAstation couldn’t check which Agora projects it could use. " + change)
     }
 }

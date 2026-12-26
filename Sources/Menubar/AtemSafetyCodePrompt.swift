@@ -35,30 +35,16 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         safetyCode.alignment = .center
         safetyCode.isSelectable = true
         safetyCode.setAccessibilityLabel("Atem safety code")
-        var details = [("Device", AtemVerificationUI.displayText(request.deviceName))]
-        var sections = [NSView]()
+        var sections = [AtemAuthenticationLayout.code(safetyCode),
+            AtemAuthenticationLayout.host(AtemVerificationUI.displayText(request.deviceName))]
         let hint = "Any of your Astation devices can start agents on a paired host."
         // Items added to the menu keep a project whose name another item has.
         for title in ["Not now"] + request.projects.map(\.name) {
             projectPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
         }
-        let projects = request.projects.isEmpty ? []
-            : [AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint)]
-        if let membership = request.membership {
-            details.append(("Messaging key", membership.review.keyID))
-            sections.append(AtemAuthenticationLayout.details(details))
-            sections += projects
-            let bodies = [membership.review.addHost.bodyJson,
-                membership.includesEncryptionKey ? membership.review.encryptionKey.bodyJson : nil].compactMap { $0 }
-            let label = membership.includesEncryptionKey ? "Device and proposed messaging key entries" : "Device entry (messaging key pending)"
-            sections.append(AtemAuthenticationLayout.reviewedEntries(bodies, label: label))
-        } else {
-            sections.append(AtemAuthenticationLayout.details(details))
-            sections += projects
-        }
-        sections += [AtemAuthenticationLayout.code(safetyCode),
-            AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton)]
-        if projects.isEmpty { sections.append(AtemAuthenticationLayout.note(hint)) }
+        sections.append(request.projects.isEmpty ? AtemAuthenticationLayout.note(hint)
+            : AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint))
+        sections.append(AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton))
         alert.accessoryView = AtemAuthenticationLayout.content(sections)
     }
 

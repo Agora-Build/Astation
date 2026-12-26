@@ -64,7 +64,7 @@ final class IntegrationApprovalViewController: NSViewController {
         projects.placeholderString = "All projects, or comma-separated project IDs"
         sessions.setAccessibilityLabel("Session restrictions")
         projects.setAccessibilityLabel("Project restrictions")
-        markPermission.toolTip = "Allow this integration to send annotated screenshots to agents on the selected hosts. Atem must have an approved route for these tasks."
+        markPermission.toolTip = "Allow this integration to send annotated screenshots to agents on the selected hosts."
         reviewText.isSelectable = true
         reviewText.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         picker.setAccessibilityLabel("Integration request")
@@ -460,7 +460,7 @@ final class IntegrationApprovalViewController: NSViewController {
                 approvalProgress = .needsSignature
                 approval = candidate; try showReview(candidate)
                 status.stringValue = renewing ? "Review the new expiration and approve the renewal on this Mac."
-                    : "Review this access carefully. Approval does not enable hosted execution yet."
+                    : "Review this access, then approve it on this Mac."
                 render()
             } catch { fail(error, epoch: epoch) }
         }

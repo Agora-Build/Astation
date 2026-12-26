@@ -252,8 +252,8 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
     Account…**.
   - **Messaging.** **Enable Messaging…** opens one sheet that lists the ticked hosts, then asks for
     one Touch ID. Once messaging is on, the section says so and offers **Turn Off…**.
-  - **Git repositories.** Suggestions come from the hosts' repo reports; **Add Repository…** takes
-    any remote.
+  - **Git repositories.** Suggestions come from the workspaces your hosts list and the repos they have used;
+    **Add Repository…** takes any remote.
   - **Activity.** Recent messages and tasks between the project's hosts, each with a status bar
     and **Cancel**.
   - **Credentials, Memory, Vault.** Each tab lists everything this project's agents can use, grouped by

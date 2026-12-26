@@ -1841,7 +1841,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do { _ = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys); XCTFail("pending") }
         catch {
             XCTAssertEqual(error as? HostRemovalError, .pending("host-a"))
-            XCTAssertTrue(error.localizedDescription.contains("Finish Removing host-a..."))
+            XCTAssertTrue(error.localizedDescription.contains("click its Finish Removing button"))
         }
         XCTAssertEqual(try checkpoint(h.store)["publication"] as? Data, draft, "pairing doesn't replace the draft")
         do { _ = try await coordinator.removableDevices(current: { true }); XCTFail("pending") }

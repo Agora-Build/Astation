@@ -141,17 +141,24 @@ extension RemoteRowsStore {
 
 extension ConnectionSaving {
     /// Agora Console's connection, kept in Atem's credentials: a row of a project's key in every place it is ticked
-    /// for, and its entry and defaults in the list of names. `projects` are Agora Console's now, `key` fetches one's
-    /// App ID and certificate, and `read` gets what the list holds after every save and refresh.
-    static func agora(_ custodian: RemoteCredentialCustodian, projects: @escaping () async -> [AgoraProject],
+    /// for, and its entry and defaults in the list of names. `projects` are Agora Console's now, nil once its sign-in
+    /// ended. `key` fetches one's App ID and certificate, and `read` gets what the list holds after every save and refresh.
+    static func agora(_ custodian: RemoteCredentialCustodian, projects: @escaping () async -> [AgoraProject]?,
         key fetch: @escaping (_ id: String) async throws -> AgoraProject,
         read: @escaping (AccountConnection) async -> Void) -> ConnectionSaving {
         let store = RemoteCredentialStore(custodian)
         let refresh: () async throws -> Void = {
-            let saved = try await store.read(RemoteAccountConnection(.agora(projects: await projects(), account: nil, saved: nil)))
+            guard let projects = await projects() else {
+                var kept = AccountConnection(try await store.kept(RemoteAccountConnection(.agora(projects: [], account: nil, saved: nil))),
+                    revision: nil)
+                kept.needsSignIn = true
+                return await read(kept)
+            }
+            let saved = try await store.read(RemoteAccountConnection(.agora(projects: projects, account: nil, saved: nil)))
             await read(AccountConnection(saved.connection, revision: saved.revision))
         }
         return ConnectionSaving(save: { connections, names, _ in
+            guard !connections.contains(where: \.needsSignIn) else { throw PortalAPIError.connectAgora }
             // The page's connections come from one read, so they carry its one revision.
             let revisions = Set(connections.map(\.revision))
             guard revisions.count == 1, let revision = revisions.first else { throw StaleRevision() }

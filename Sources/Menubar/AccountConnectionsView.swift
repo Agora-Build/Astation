@@ -25,13 +25,24 @@ struct AccountConnectionsPage: View {
         AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), projects: projects,
             hosts: hubManager.pairedHosts, saving: saving, unread: unread, requests: requests, openPortal: openPortal,
             showCredentials: showCredentials)
+            // The owner may be back from signing in to Agora Console on Agora.Build.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if hubManager.agoraSignInEnded { hubManager.refreshProjects() }
+            }
     }
 }
 
 extension AstationHubManager {
+    /// Agora Console isn't connected on Agora.Build, or must be connected again, so it gives no projects.
+    var agoraSignInEnded: Bool { agoraConnection.map { $0.ready && !$0.connected } ?? false }
+
+    /// What was saved is read again once these change: Agora Console's projects, nil once its sign-in ended.
+    var agoraProjectIDs: [String]? { agoraSignInEnded ? nil : projects.map(\.id) }
+
     /// The account's connections, each carrying what was saved for it. Agora Console is the only service today,
-    /// once its account is linked.
+    /// once its account is linked. Once that sign-in ends, it is here only with what was saved.
     @MainActor func accountConnections(saved: AccountConnection?) -> [AccountConnection] {
+        if agoraSignInEnded { return [saved?.signedOut?.with(hostDefaults: hostDefaults)].compactMap { $0 } }
         guard agoraConnection?.connected == true || !projects.isEmpty else { return [] }
         return [.agora(projects: projects, account: agoraConnection?.name, saved: saved).with(hostDefaults: hostDefaults)]
     }
@@ -116,7 +127,7 @@ struct AccountConnectionsView: View {
             }
             Text(ConnectionPage.lead).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Choose What Atem Sees…") { sheet = .pick }.disabled(busy || connections.isEmpty)
+                Button("Choose What Atem Sees…") { sheet = .pick }.disabled(busy || connections.allSatisfy(\.needsSignIn))
                 Spacer()
                 Button("Add Connection…") { openPortal?() }.buttonStyle(.borderedProminent).disabled(openPortal == nil)
             }
@@ -135,9 +146,10 @@ struct AccountConnectionsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(connection.service).font(.headline)
                 Spacer()
-                Text(connection.signedIn).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Button("Manage…") { openPortal?() }.controlSize(.small).disabled(openPortal == nil)
+                Text(connection.signedIn).font(.caption).foregroundStyle(connection.needsSignIn ? .orange : .secondary).lineLimit(1)
+                Button(connection.needsSignIn ? "Sign In…" : "Manage…") { openPortal?() }.controlSize(.small).disabled(openPortal == nil)
             }
+            if connection.needsSignIn { Text(ConnectionPage.signInEnded).font(.caption).foregroundStyle(.secondary) }
             let shown = connection.shown
             if !shown.isEmpty {
                 GroupBox {
@@ -184,18 +196,20 @@ struct AccountConnectionsView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Change Access…") { sheet = .access(connection, item) }.controlSize(.small).disabled(busy)
-            Menu {
-                Button("Make Default…") { sheet = .makeDefault(connection, item) }
-                Button("Edit Description…") { sheet = .describe(connection, item) }
-            } label: {
-                Image(systemName: "ellipsis")
+            if !connection.needsSignIn {
+                Button("Change Access…") { sheet = .access(connection, item) }.controlSize(.small).disabled(busy)
+                Menu {
+                    Button("Make Default…") { sheet = .makeDefault(connection, item) }
+                    Button("Edit Description…") { sheet = .describe(connection, item) }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(busy)
+                .accessibilityLabel("More for \(connection.fullName(item))")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(busy)
-            .accessibilityLabel("More for \(connection.fullName(item))")
         }
     }
 

@@ -89,7 +89,8 @@ struct AgentRequestStore {
 /// The open requests, for the two pages that show them and the sidebar's counts.
 @MainActor
 final class AgentRequests: ObservableObject {
-    enum Page {
+    /// By its Settings pane.
+    enum Page: String {
         case connections, credentials
     }
 
@@ -116,11 +117,16 @@ final class AgentRequests: ObservableObject {
         self.now = now
     }
 
-    /// Connections has the requests for a connection, and Credentials the rest. One past its end isn't offered.
-    func on(_ page: Page) -> [AgentRequest] {
+    /// Every request that waits for the owner. One past its end isn't offered.
+    var waiting: [AgentRequest] {
         let now = now()
-        return open.filter { ($0.kind == .connection) == (page == .connections) && $0.isOpen(at: now) }
+        return open.filter { $0.isOpen(at: now) }
     }
+
+    /// Connections answers the requests for a connection, and Credentials the rest.
+    static func page(_ request: AgentRequest) -> Page { request.kind == .connection ? .connections : .credentials }
+
+    func on(_ page: Page) -> [AgentRequest] { waiting.filter { Self.page($0) == page } }
 
     /// What the sidebar puts on the page's item.
     func count(on page: Page) -> Int { on(page).count }

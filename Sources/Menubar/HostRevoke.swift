@@ -15,6 +15,16 @@ enum HostRevoke: Equatable {
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
         + "It leaves every project, its own credentials, memory and vaults are deleted, and your account key is replaced. "
         + "If it’s online, it locks at once. To use it again, pair it again."
+    static let changeCertificate = "If someone you don’t trust may have used this host while it was unlocked, "
+        + "also change the certificate in Agora Console."
+
+    /// `connections` are the references whose keys the host holds, `Agora:Astation dev`; nil when they can't be read.
+    static func text(connections: [String]?) -> String {
+        guard let connections else { return "\(text)\n\nAstation couldn’t check which Agora projects it could use. \(changeCertificate)" }
+        guard !connections.isEmpty else { return text }
+        let names = connections.map { $0.split(separator: ":", maxSplits: 1).joined(separator: ": ") }
+        return "\(text)\n\nIt could use \(ProjectPage.names(names)). \(changeCertificate)"
+    }
 
     /// The host is off the list, and the credentials change that calls for failed.
     static func credentialsNotUpdated(_ name: String) -> String {

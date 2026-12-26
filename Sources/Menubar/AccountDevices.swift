@@ -96,6 +96,11 @@ struct AccountDeviceRow: Equatable, Identifiable {
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
     }
+
+    /// The owner's other listed devices that Station says are offline, by name: they follow a change when they're back.
+    static func offline(_ rows: [AccountDeviceRow]) -> [String] {
+        rows.filter { !$0.thisMac && $0.role != nil && !$0.online && !$0.presence.isEmpty }.map(\.name)
+    }
 }
 
 /// Devices and Security's tabs, in order.

@@ -130,6 +130,23 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(none.count(on: .credentials), 0)
     }
 
+    func testTheMenuBarsApprovalsCountEveryRequestAndOpenThePageThatAnswersIt() async {
+        let requests = await read(Hosts([token, router, docker]))
+        let notifications = ApprovalNotifications(defaults: UserDefaults(suiteName: "requests-\(UUID().uuidString)")!, platform: nil,
+            register: { _ in }, unregister: { _ in }, open: { _ in })
+        XCTAssertEqual(notifications.pendingCount, 0)
+        var changes = 0
+        let watch = notifications.objectWillChange.sink { changes += 1 }
+        defer { watch.cancel() }
+        notifications.agentRequests = requests
+        XCTAssertEqual(notifications.pendingCount, 3)
+        XCTAssertEqual(requests.waiting.map(\.id), ["q1", "q2", "q3"])
+        XCTAssertEqual(requests.waiting.map(AgentRequests.page), [.credentials, .connections, .credentials])
+        await requests.answer(token, .denied, reason: nil)
+        XCTAssertEqual(notifications.pendingCount, 2)
+        XCTAssertGreaterThan(changes, 0, "the window shows the list as it is now")
+    }
+
     func testAListThatCantBeReadStaysAsItWas() async {
         let hosts = Hosts([token, router])
         let requests = await read(hosts)

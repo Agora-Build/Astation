@@ -427,6 +427,15 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(logged, [])
     }
 
+    func testTheDirectoryNamesTheReposHostsHaveUsed() async throws {
+        var repos = try await store().repos()
+        XCTAssertEqual(repos, [])
+        try station.directory([repo], key: key)
+        try station.directory(["github.com/agora-build/dialf"], key: old)
+        repos = try await store().repos()
+        XCTAssertEqual(repos, [repo, "github.com/agora-build/dialf"])
+    }
+
     func testRowsThatCantBeShownAreLeftOutAndLoggedById() async throws {
         let stranger = AccountKey(kid: "89ab0123", k: Data(repeating: 0x77, count: 32))
         let unnamed = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: "github.com/agora-build/other")

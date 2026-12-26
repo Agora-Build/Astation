@@ -14,30 +14,12 @@ enum AtemAuthenticationLayout {
         return stack
     }
 
-    static func details(_ rows: [(String, String)]) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        for (name, value) in rows {
-            let label = NSTextField(labelWithString: name)
-            label.font = .systemFont(ofSize: 12)
-            label.textColor = .secondaryLabelColor
-            label.widthAnchor.constraint(equalToConstant: 90).isActive = true
-            let field = NSTextField(wrappingLabelWithString: value)
-            field.font = name == "Device" || name == "Host" ? .systemFont(ofSize: 13, weight: .semibold)
-                : name == "Boot ID" ? .monospacedSystemFont(ofSize: 11, weight: .regular)
-                : .systemFont(ofSize: 12)
-            field.isSelectable = true
-            field.preferredMaxLayoutWidth = width - 32 - 90 - 12
-            field.widthAnchor.constraint(equalToConstant: field.preferredMaxLayoutWidth).isActive = true
-            let row = NSStackView(views: [label, field])
-            row.orientation = .horizontal
-            row.alignment = .firstBaseline
-            row.spacing = 12
-            stack.addArrangedSubview(row)
-        }
-        return card(stack)
+    static func host(_ name: String) -> NSView {
+        let field = NSTextField(wrappingLabelWithString: name)
+        field.font = .systemFont(ofSize: 13, weight: .semibold)
+        field.isSelectable = true
+        field.preferredMaxLayoutWidth = width - 32
+        return card(field)
     }
 
     static func code(_ field: NSTextField) -> NSView {
@@ -50,25 +32,6 @@ enum AtemAuthenticationLayout {
         stack.spacing = 10
         field.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
         return card(stack, accented: true)
-    }
-
-    static func reviewedEntries(_ entries: [String], label: String) -> NSView {
-        let title = NSTextField(labelWithString: label)
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        let scroll = NSTextView.scrollableTextView()
-        let text = scroll.documentView as! NSTextView
-        text.isEditable = false
-        text.isRichText = false
-        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        text.string = entries.joined(separator: "\n\n")
-        text.setAccessibilityLabel(label)
-        scroll.hasVerticalScroller = true
-        scroll.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 82).isActive = true
-        let stack = NSStackView(views: [title, scroll])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        return card(stack)
     }
 
     static func touchID(_ authentication: LAAuthenticationView, status: NSTextField,

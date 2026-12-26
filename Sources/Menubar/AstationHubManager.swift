@@ -70,7 +70,7 @@ class AstationHubManager: ObservableObject {
         didSet {
             verifierReportTask?.cancel()
             deviceRound?.cancel()
-            MainActor.assumeIsolated { activity.clear() }
+            MainActor.assumeIsolated { activity.clear(); seenRepos = RemoteSeenRepos(); reposAsked = [:] }
         }
     }
     var integrationAccountGeneration: UUID { accountGeneration }
@@ -980,6 +980,21 @@ class AstationHubManager: ObservableObject {
             thisMac: coordinator.managerID)
     }
 
+    /// The connections whose keys a host holds, by reference. nil when they can't be read now.
+    @MainActor func connections(heldBy host: String) async -> [String]? {
+        await accountProjects.refresh()
+        guard accountProjects.revision != nil, let custodian = try? atemCredentials.custodian() else { return nil }
+        let own = accountProjects.projects.filter { $0.hosts.contains(host) }
+        return try? await RemoteCredentialStore(custodian).connections(in: RemoteConnectionPlace.read(by: host,
+            projects: own.map(\.id), repos: Array(Set(own.flatMap(\.repos)))))
+    }
+
+    /// The account's named values, for what New Agent says of its key. nil when they can't be read now.
+    @MainActor func namedCredentials() async -> [RemoteScopedItem]? {
+        guard let custodian = try? atemCredentials.custodian() else { return nil }
+        return try? await RemoteCredentialStore(custodian).items(.credential, when: { _ in "" })
+    }
+
     /// Deny and Revoke, whose denial already went out, and the Agents window's Revoke Host from Account…:
     /// `remove_host` needs its own owner confirmation. Only once the list no longer holds the host does its
     /// pin go here, long after the answer left.
@@ -1297,7 +1312,7 @@ class AstationHubManager: ObservableObject {
                     }, cancel: {
                         publishing?.cancel()
                         Task { @MainActor in coordinator.cancelUnsignedHost(request: approval.review.addHost) }
-                    }, membership: approval, projects: projects)))
+                    }, projects: projects)))
                 } catch { completion(.failure(error)) }
             }
         },
@@ -1376,6 +1391,8 @@ class AstationHubManager: ObservableObject {
         }, closed: { [weak self] host, link, reason in self?.stationLinkClosed(host: host, link: link, reason: reason) })
     /// Hosts on the committed signed device list, which the Agents window offers through Station.
     @Published private(set) var listedHostIDs: [String] = []
+    /// How each listed host proves that it's the same computer, from the entry it was paired with.
+    @Published private(set) var hostProofs: [String: String] = [:]
     /// The Astation that signed each listed host's newest add_host.
     @Published private(set) var hostPairingSigners: [String: String] = [:]
     @Published private(set) var stationSessionHosts: Set<String> = []
@@ -2430,12 +2447,45 @@ class AstationHubManager: ObservableObject {
                   current.account == context.account, current.device == context.device else { return false }
             return self.r9Connections[clientID]?.sendHostWork(json) ?? false
         })
-        work.onChange = { [weak self] in self?.hostWorkRevision &+= 1 }
+        work.onChange = { [weak self] in
+            self?.hostWorkRevision &+= 1
+            self?.readRepos(clientID: clientID)
+        }
         work.onStarted = { [weak self] _ in self?.requestAgentList(from: clientID) }
         hostWorkClients[clientID] = work
         hostWorkAccounts[clientID] = owner
         updateHostWork(clientID: clientID)
         return work
+    }
+
+    /// The repos seen on the hosts, for the Projects page's suggestions.
+    @Published private(set) var seenRepos = RemoteSeenRepos()
+    /// The attachment each open host was asked on since the Projects page opened.
+    @MainActor private var reposAsked: [String: String] = [:]
+
+    /// The Projects page opened: the hosts with an open session say which repos they have, and the account's directory
+    /// names the ones the rest have used.
+    @MainActor private func readSeenRepos() {
+        reposAsked = [:]
+        for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
+        let epoch = accountGeneration
+        Task { @MainActor [weak self] in
+            guard let self, let named = try? await RemoteRowsStore(hub: self).repos(), epoch == self.accountGeneration else { return }
+            self.seenRepos.named = named
+        }
+    }
+
+    /// A host lists its workspaces once its launch profiles are read.
+    @MainActor private func readRepos(clientID: String) {
+        guard hostLists.contains("settings"), let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
+              let attachment = work.workspaceAttachment, reposAsked[clientID] != attachment, !work.loadingProfiles, !work.profiles.isEmpty
+        else { return }
+        reposAsked[clientID] = attachment
+        let epoch = accountGeneration
+        Task { @MainActor [weak self] in
+            guard let listing = await work.listWorkspaces(), let self, epoch == self.accountGeneration else { return }
+            self.seenRepos.read(listing, from: host)
+        }
     }
 
     /// How a project's Activity list reads and decides: over each host's ready r9 channel on this account.
@@ -2903,7 +2953,7 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func refreshListedHosts() {
-        var hosts: [String] = [], genesis: String?, signers: [String: String] = [:]
+        var hosts: [String] = [], genesis: String?, signers: [String: String] = [:], proofs: [String: String] = [:]
         if let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, coordinator.relayURL == stationRelayUrl,
            let log = try? coordinator.custodyMembership(), log.accountId() == coordinator.accountID, log.frozen() == nil,
            let member = log.member(deviceId: coordinator.managerID), member.kind == "native", member.status == .active,
@@ -2911,10 +2961,12 @@ class AstationHubManager: ObservableObject {
             hosts = (try? RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)) ?? []
             genesis = log.genesisHash()
             signers = HostPairing.signers(entries: log.entries()).filter { hosts.contains($0.key) }
+            for host in hosts { proofs[host] = log.host(hostId: host)?.machine?.proof }
         }
         listedGenesis = genesis
         if hosts != listedHostIDs { listedHostIDs = hosts }
         if signers != hostPairingSigners { hostPairingSigners = signers }
+        if proofs != hostProofs { hostProofs = proofs }
         updateStationPresence()
     }
 
@@ -2928,8 +2980,10 @@ class AstationHubManager: ObservableObject {
     @MainActor func hostListVisible(_ visible: Bool, in list: String = "agents") {
         // Phones can rename themselves on Station, so reread the device names each time the list opens.
         if visible, hostLists.isEmpty { requestRelayAccountState() }
+        let opened = visible && !hostLists.contains(list)
         if visible { hostLists.insert(list) } else { hostLists.remove(list) }
         updateStationPresence()
+        if opened, list == "settings" { readSeenRepos() }
     }
 
     /// One presence per owner, Station and list, so an answer never outlives the sign-in or list it was asked for.

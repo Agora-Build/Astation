@@ -762,6 +762,50 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(read.connection, saved)
     }
 
+    func testWhatIsSavedIsStillReadOnceTheSignInEnded() async throws {
+        let ended = RemoteAccountConnection(id: "agora", source: "Agora Console", service: "Agora", items: [])
+        var kept = try await store.kept(ended)
+        XCTAssertEqual(kept, ended, "nothing is saved yet")
+
+        try await add("NPM_TOKEN", "npm-1")
+        try await refresh()
+        try await save {
+            $0.only = [dev.id, playground.id]
+            $0.update(dev.id) {
+                $0.places = [inProject, onHost]
+                $0.description = "Test calls for Astation"
+                $0.isDefault = true
+            }
+        }
+        let commits = account.commits
+        kept = try await store.kept(ended)
+        XCTAssertEqual(kept.items, [
+            Item(id: "Agora:Astation dev", name: "Astation dev", ref: "Agora:Astation dev", description: "Test calls for Astation",
+                places: [inProject, onHost], isDefault: true),
+            Item(id: "Agora:Playground", name: "Playground", ref: "Agora:Playground"),
+        ], "a named value is no part of it")
+        XCTAssertEqual(kept.shown, kept.items)
+        XCTAssertEqual(account.commits, commits)
+    }
+
+    func testTheConnectionsAHostHoldsAreTheOnesInTheScopesItReads() async throws {
+        try await refresh()
+        try await save {
+            $0.only = [dev.id, playground.id]
+            $0.update(dev.id) { $0.places = [inProject, place(repo)] }
+        }
+        try await store.approve("Agora:Playground", in: onHost, session: "ses-abcdefghijkl", connections: { [agora] }, key: { agoraKey($0) })
+        try await add("NPM_TOKEN", "npm-1")
+
+        let all = RemoteConnectionPlace.read(by: "dev-1", projects: [CredVectors.projectID], repos: [CredVectors.repo.id!])
+        var held = try await store.connections(in: all)
+        XCTAssertEqual(held, ["Agora:Astation dev", "Agora:Playground"], "each once, and one session's too")
+        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-1", projects: [], repos: []))
+        XCTAssertEqual(held, ["Agora:Playground"], "its project's aren't its own")
+        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-2", projects: [], repos: []))
+        XCTAssertEqual(held, [])
+    }
+
     func testOnlyAnItemAtemCanReferToReadsAsTicked() async throws {
         try await save {
             $0.only = Set($0.items.map(\.id))

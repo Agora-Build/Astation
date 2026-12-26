@@ -36,6 +36,13 @@ enum AgentAuthText {
         }
     }
 
+    /// The key an agent started with Atem Credentials uses and whose it is: "Uses ANTHROPIC_API_KEY from truck-genie."
+    /// nil: nothing the agent can read has one.
+    static func keyLine(_ key: (name: String, place: String)?, provider: String) -> String {
+        key.map { "Uses \($0.name) from \($0.place). The agent never sees the key." }
+            ?? refusal("no_key", mode: "credentials", provider: provider)
+    }
+
     private static let modelFamilies: Set<String> = ["opus", "sonnet", "haiku", "fable"]
 
     /// A model as people read it: `claude-opus-5-5` is "Opus 5.5", the alias `opus` "Opus (latest)",
@@ -66,8 +73,8 @@ enum AgentAuthText {
         case "no_key" where keyName(provider) == "OpenAI":
             return "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
-        case "cred_locked": return "Atem Credentials is locked on this host. Unlock it there, then launch again."
-        case "cred_no_grant": return "This host can't read the account's \(keyName(provider)) key yet. Grant it access in Credentials, then launch again."
+        case "cred_locked": return "Credentials are locked on this host. Unlock the host, then launch again."
+        case "cred_no_grant": return "This host doesn't have the account's \(keyName(provider)) key yet. Open Credentials to see if a change still has to finish, then launch again."
         case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
         case "settings_key" where keyName(provider) == "OpenAI":

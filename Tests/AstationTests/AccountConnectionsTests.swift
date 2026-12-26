@@ -53,6 +53,9 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(unnamed.shown, [])
         XCTAssertEqual(unnamed.hiddenLine, "Hidden from Atem: Astation dev, Playground, Production, Billing")
         XCTAssertEqual(unnamed.signedIn, "Signed in to Agora Console")
+        unnamed.needsSignIn = true
+        XCTAssertEqual(unnamed.signedIn, "Agora Console · Needs sign-in")
+        XCTAssertNil(unnamed.signedOut, "nothing was saved for it")
     }
 
     func testAgoraBringsEveryProjectAndKeepsWhatWasSaved() {

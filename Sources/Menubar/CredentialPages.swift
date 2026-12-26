@@ -11,15 +11,15 @@ final class CredentialPages: ObservableObject {
     @Published private(set) var unread: String?
     private let custodian: @MainActor () throws -> RemoteCredentialCustodian
     private let rows: @MainActor () throws -> any RemoteScopedStore
-    private let projects: @MainActor () -> [AgoraProject]
+    private let projects: @MainActor () -> [AgoraProject]?
     private let key: @MainActor (String) async throws -> AgoraProject
     private let appeared: @MainActor () async -> Void
 
     /// `custodian` and `rows` are for the account and Station signed in to now, asked again at every read and save.
-    /// `projects` are Agora Console's now, and `key` fetches one with its certificate. `appeared` runs before a
-    /// page that appears reads.
+    /// `projects` are Agora Console's now, nil once its sign-in ended, and `key` fetches one with its certificate.
+    /// `appeared` runs before a page that appears reads.
     init(custodian: @escaping @MainActor () throws -> RemoteCredentialCustodian,
-        rows: @escaping @MainActor () throws -> any RemoteScopedStore, projects: @escaping @MainActor () -> [AgoraProject],
+        rows: @escaping @MainActor () throws -> any RemoteScopedStore, projects: @escaping @MainActor () -> [AgoraProject]?,
         key: @escaping @MainActor (String) async throws -> AgoraProject, appeared: @escaping @MainActor () async -> Void = {}) {
         self.custodian = custodian
         self.rows = rows
@@ -29,7 +29,7 @@ final class CredentialPages: ObservableObject {
     }
 
     convenience init(hub: AstationHubManager) {
-        self.init(custodian: { try hub.atemCredentials.custodian() }, rows: { try RemoteRowsStore(hub: hub) }, projects: { hub.projects },
+        self.init(custodian: { try hub.atemCredentials.custodian() }, rows: { try RemoteRowsStore(hub: hub) }, projects: { hub.agoraSignInEnded ? nil : hub.projects },
             key: { try await hub.projectWithCertificate(id: $0) }, appeared: { await hub.atemCredentials.offerCertificates() })
     }
 
@@ -78,7 +78,7 @@ struct ProjectsPane: View {
             connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
             showAgents: showAgents, showConnections: showConnections)
             // As this Mac last committed the list, then again once the credentials have read it from the Station.
-            .task { await projects.refresh(); await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await projects.refresh(); await pages.refresh(); await projects.refresh() }
     }
 }
 
@@ -95,7 +95,7 @@ struct CredentialsPane: View {
             connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
             requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
             // The credentials read the list from the Station; the projects are read as this Mac then committed it.
-            .task { await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
     }
 }
 
@@ -109,7 +109,7 @@ struct ConnectionsPane: View {
     var body: some View {
         AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
             saving: pages.connections, requests: hubManager.agentRequests, showCredentials: showCredentials)
-            .task { await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
             .task { await hubManager.agentRequests.read() }
     }
 }

@@ -1598,7 +1598,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// Shown only while a Deny and Revoke removal waits; it blocks other list changes until retried or cancelled.
     @MainActor private func renderHostRemoval() {
         let pending = try? hubManager.recoveryCoordinator().pendingHostRemoval()
-        finishHostRemovalButton?.title = pending.map { "Finish Removing \($0.hostID)..." } ?? ""
+        finishHostRemovalButton?.title = pending.map { "Finish Removing \(hubManager.lockHost($0.hostID).name)…" } ?? ""
         finishHostRemovalButton?.isHidden = pending == nil
     }
 
@@ -1791,6 +1791,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         showWindow()
         tabView?.selectTabViewItem(withIdentifier: "security")
         selectSecurityTab(tab)
+    }
+
+    /// Connections or Credentials, with agents' requests on top.
+    func showRequests(_ page: AgentRequests.Page) {
+        showWindow()
+        tabView?.selectTabViewItem(withIdentifier: page.rawValue)
     }
 
     @MainActor func showIntegration(_ integrationID: String) {

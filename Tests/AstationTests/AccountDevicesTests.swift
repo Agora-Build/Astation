@@ -12,6 +12,15 @@ final class AccountDevicesTests: XCTestCase {
             lastSeen: { "\($0) ago" })
     }
 
+    func testASaveNamesTheOtherListedDevicesThatAreOffline() {
+        let rows = rows(registered: [registered("mac", "Old name", online: false), registered("phone", "Wraith", online: false),
+            registered("tablet", "iPad"), registered("old", "Old Phone", online: false)],
+            members: [.init(id: "mac", roles: ["view", "control", "manage"]), .init(id: "phone", roles: ["view", "control", "manage"]),
+                      .init(id: "tablet", roles: ["view"]), .init(id: "reader", roles: ["view"])])
+        XCTAssertEqual(AccountDeviceRow.offline(rows), ["Wraith"],
+            "not this Mac, one that is online, one off the list, or one Station says nothing of")
+    }
+
     func testTheTwoListsShowAsOneWithRoleAndLastSeen() {
         let rows = rows(registered: [registered("phone", "Wraith"), registered("mac", "Old name"), registered("tablet", "iPad", online: false)],
             members: [.init(id: "tablet", roles: ["view", "control"]), .init(id: "mac", roles: ["view", "control", "manage"]),
