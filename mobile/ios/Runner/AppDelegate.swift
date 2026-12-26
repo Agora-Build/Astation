@@ -350,6 +350,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
+     "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? NSNull(),
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { subject -> [String: Any] in
