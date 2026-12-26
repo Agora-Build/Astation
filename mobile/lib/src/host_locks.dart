@@ -325,7 +325,7 @@ class LockedHostCards extends StatelessWidget {
   );
 }
 
-/// "Unlock Truck?": who asks and why, then Approve, or Deny.
+/// "Unlock Truck?": who asks, then Approve, or Deny.
 class _UnlockSheet extends StatefulWidget {
   const _UnlockSheet({
     required this.locks,

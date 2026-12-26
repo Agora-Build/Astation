@@ -860,7 +860,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         await page.read("host-a")
         XCTAssertEqual(page.bar(truck)?.text, "It restarted and what changed couldn’t be checked, so Astation didn’t unlock it by itself.",
             "nothing unlocks by itself over the link")
-        XCTAssertEqual(page.review(truck)?.lines.map(\.value), ["Atem on this host, after a restart", "To open its keys again", "Astation couldn’t check"])
+        XCTAssertEqual(page.review(truck)?.lines.map(\.value), ["Atem on this host, after a restart", "Astation couldn’t check"])
         await page.deny(truck)
         XCTAssertEqual(try linkData(try XCTUnwrap(linkSent.first?.0))["code"] as? String, "owner_denied")
         XCTAssertNil(page.review(truck))

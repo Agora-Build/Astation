@@ -162,27 +162,18 @@ class HostUnlockRequest {
   /// The host, by itself after it started. [change] is why Astation didn't
   /// answer by itself.
   const HostUnlockRequest.auto(this.id, HostLockChange this.change)
-    : session = null,
-      why = null;
+    : session = null;
 
   /// `atem cred unlock` in a terminal, or Unlock host on another device.
-  const HostUnlockRequest.person(this.id, {this.why})
-    : change = null,
-      session = null;
+  const HostUnlockRequest.person(this.id) : change = null, session = null;
 
   /// A session that needs a credential.
-  const HostUnlockRequest.session(
-    this.id,
-    HostLockSession this.session, {
-    this.why,
-  }) : change = null;
+  const HostUnlockRequest.session(this.id, HostLockSession this.session)
+    : change = null;
 
   final String id;
   final HostLockChange? change;
   final HostLockSession? session;
-
-  /// The asker's reason, when it gave one.
-  final String? why;
 
   /// The sheet's "Asked by".
   String get askedBy {
@@ -200,8 +191,8 @@ class HostUnlockRequest {
   /// `by` says who asks: `auto` with its `change`, `person`, or `session`
   /// with its `session`.
   factory HostUnlockRequest.fromJson(Map<String, Object?> json) {
-    final id = json['id'], by = json['by'], why = json['why'];
-    if (id is! String || id.isEmpty || why is! String?) throw _invalid;
+    final id = json['id'], by = json['by'];
+    if (id is! String || id.isEmpty) throw _invalid;
     switch (by) {
       case 'auto':
         final change = HostLockChange.values.where(
@@ -210,12 +201,11 @@ class HostUnlockRequest {
         if (change.isEmpty) throw _invalid;
         return HostUnlockRequest.auto(id, change.first);
       case 'person':
-        return HostUnlockRequest.person(id, why: why);
+        return HostUnlockRequest.person(id);
       case 'session':
         return HostUnlockRequest.session(
           id,
           HostLockSession.fromJson(_map(json['session'])),
-          why: why,
         );
       default:
         throw _invalid;
@@ -416,7 +406,7 @@ typedef UnlockLine = ({String label, String value});
 /// alone.
 typedef UnlockChoice = ({bool untilLocked, String title, String detail});
 
-/// "Unlock Truck?": who asks, why, since when it is locked and what changed.
+/// "Unlock Truck?": who asks, since when it is locked and what changed.
 class HostUnlockReview {
   HostUnlockReview(
     HostUnlockRequest request, {
@@ -425,11 +415,9 @@ class HostUnlockReview {
     required String Function(DateTime) when,
   }) : title = 'Unlock $host?',
        session = request.session,
-       // A request with no reason has no Why, and Locked needs the host's
-       // report.
+       // Locked needs the host's report.
        lines = [
          (label: 'Asked by', value: request.askedBy),
-         if (request.why case final why?) (label: 'Why', value: '“$why”'),
          if (HostLockPage.since(state, when) case final since?)
            (label: 'Locked', value: since),
          (label: 'What changed', value: request.change?.text ?? 'Nothing'),

@@ -74,11 +74,7 @@ final _restarted = HostLock(
 /// Locked by hand, and an agent needs a credential.
 final _agentAsks = HostLock(
   state: _state(HostLockMode.locked, HostLockCause.manager),
-  request: const HostUnlockRequest.session(
-    'u2',
-    _claude,
-    why: 'Run the audio test with FISH_AUDIO_API_KEY',
-  ),
+  request: const HostUnlockRequest.session('u2', _claude),
 );
 
 HostUnlockReview _review(HostLock lock, String host) =>
@@ -278,7 +274,6 @@ void main() {
           'id': 'u5',
           'by': 'session',
           'session': {'id': 'ses-2', 'name': 'Codex in Atem'},
-          'why': 'Push the image',
         },
       });
       expect(lock.state!.state, HostLockMode.session);
@@ -288,7 +283,6 @@ void main() {
       expect(lock.automatic, isFalse);
       expect(lock.request!.id, 'u5');
       expect(lock.request!.session, _codex);
-      expect(lock.request!.why, 'Push the image');
 
       // What doesn't apply is absent.
       expect(lock.copied, isFalse);
@@ -311,7 +305,6 @@ void main() {
       });
       expect(typed.change, isNull);
       expect(typed.session, isNull);
-      expect(typed.why, isNull);
 
       const state = {'state': 'locked', 'since': 0, 'cause': 'manager'};
       for (final bad in <Map<String, Object?>>[
@@ -348,9 +341,6 @@ void main() {
         },
         {
           'request': {'id': 'u', 'by': 'session'},
-        },
-        {
-          'request': {'id': 'u', 'by': 'person', 'why': 3},
         },
       ]) {
         expect(
@@ -645,7 +635,6 @@ void main() {
       expect(sheet.title, 'Unlock Truck?');
       expect(_lines(sheet), [
         'Asked by: Claude Code in Astation, project truck-genie',
-        'Why: “Run the audio test with FISH_AUDIO_API_KEY”',
         'Locked: By you at 9:40 PM',
         'What changed: Nothing',
       ]);
@@ -783,7 +772,6 @@ void main() {
       _in(_key('unlock-line-Asked by'), 'Atem on this host, after a restart'),
       findsOneWidget,
     );
-    expect(_key('unlock-line-Why'), findsNothing);
     expect(
       _in(_key('unlock-line-Locked'), 'When it restarted at 9:12 PM'),
       findsOneWidget,
@@ -834,13 +822,6 @@ void main() {
       _in(
         _key('unlock-line-Asked by'),
         'Claude Code in Astation, project truck-genie',
-      ),
-      findsOneWidget,
-    );
-    expect(
-      _in(
-        _key('unlock-line-Why'),
-        '“Run the audio test with FISH_AUDIO_API_KEY”',
       ),
       findsOneWidget,
     );

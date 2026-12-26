@@ -200,7 +200,6 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 |---|---|
 | **Host** | Genie |
 | **Asked by** | Claude Code in Astation, project truck-genie. Or a person at the terminal, or Atem after a restart |
-| **Why** | "Run the audio test with FISH_AUDIO_API_KEY" |
 | **Locked** | By you at 21:50 |
 | **What changed** | Nothing. Or, for example, a different network |
 

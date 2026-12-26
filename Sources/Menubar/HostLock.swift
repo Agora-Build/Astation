@@ -336,17 +336,15 @@ struct HostUnlockReview: Equatable {
     var offersRevoke: Bool { session == nil }
 
     init(_ request: HostUnlockRequest, state: HostLockState?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) {
-        var why: String?, changed = "Nothing", session: HostLockSession?
+        var changed = "Nothing", session: HostLockSession?
         switch request.by {
-        case .auto(let change):
-            why = "To open its keys again"
-            changed = change.text
+        case .auto(let change): changed = change.text
         case .person: break
         case .session(let asking): session = asking
         }
         title = "Unlock \(host.name)?"
-        // Only the host's own request has a Why, and Locked needs the host's report.
-        let rows: [(String, String?)] = [("Asked by", request.askedBy), ("Why", why),
+        // Locked needs the host's report.
+        let rows: [(String, String?)] = [("Asked by", request.askedBy),
             ("Locked", HostLockPage.since(state, times: times)), ("What changed", changed)]
         lines = rows.compactMap { label, value in value.map { Line(label: label, value: $0) } }
         self.session = session

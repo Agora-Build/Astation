@@ -240,8 +240,8 @@ final class HostLockTests: XCTestCase {
     func testARestartedHostsRequestSaysWhatChanged() throws {
         let sheet = try review(restarted, host: mini)
         XCTAssertEqual(sheet.title, "Unlock Mac mini?")
-        XCTAssertEqual(lines(sheet), ["Asked by: Atem on this host, after a restart", "Why: To open its keys again",
-            "Locked: When it restarted at 21:12", "What changed: A different network"])
+        XCTAssertEqual(lines(sheet), ["Asked by: Atem on this host, after a restart", "Locked: When it restarted at 21:12",
+            "What changed: A different network"])
         XCTAssertEqual(sheet.choices, [], "the whole host or nothing")
         XCTAssertNil(sheet.session(untilLocked: false))
         XCTAssertEqual(sheet.text, "Agents there can use their credentials again, until you lock it. If you didn’t expect this, deny it.")
