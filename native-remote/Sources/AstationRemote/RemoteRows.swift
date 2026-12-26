@@ -264,7 +264,7 @@ private struct NewVault: Decodable {
 }
 
 /// What is done with a row that nobody can seal again under a new account key: its repo isn't in the directory of repo
-/// names, a text of it doesn't open, or the Station has another skill version in its place.
+/// names, or a text of it doesn't open.
 private enum UnreadableRow {
     /// Deletes it, once the owner chose that.
     case fact(FactOp), skill(SkillPurge), vault(String)
@@ -739,23 +739,19 @@ public struct RemoteRowsStore: RemoteScopedStore {
     private func rewrite<Row>(_ rows: [Row], at path: String, most: Int, bytes: Int,
         seal: (Row) throws -> (unreadable: UnreadableRow, sealed: ResealedRowData?)) async throws -> Sealed {
         var left: [UnreadableRow] = [], changed = false
-        var ops: [(unreadable: UnreadableRow, body: String)] = []
+        var ops: [String] = []
         for row in rows {
             let (unreadable, sealed) = try seal(row)
             switch sealed {
-            case .rewrite(let body)?: ops.append((unreadable, body))
+            case .rewrite(let body)?: ops.append(body)
             case .unchanged?: break
             case .unnamedRepo?, nil: left.append(unreadable)
             }
         }
-        for group in Self.groups(ops, most: most, bytes: bytes, size: { $0.body.utf8.count }) {
-            let body = Data(#"{"ops":[\#(group.map(\.body).joined(separator: ","))]}"#.utf8)
-            for (op, result) in zip(group, try await batch(body, of: group.count, to: path)) where !result.ok {
-                switch result.error {
-                case nil: changed = true
-                case "version_conflict": left.append(op.unreadable)
-                default: try check(result)
-                }
+        for group in Self.groups(ops, most: most, bytes: bytes, size: \.utf8.count) {
+            let body = Data(#"{"ops":[\#(group.joined(separator: ","))]}"#.utf8)
+            for result in try await batch(body, of: group.count, to: path) where !result.ok {
+                if result.error == nil { changed = true } else { try check(result) }
             }
         }
         return (left, changed)

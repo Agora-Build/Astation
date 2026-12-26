@@ -175,9 +175,6 @@ final class RowsStation: @unchecked Sendable {
                 if op["op"] as? String == "purge" {
                     skills[old].merge(["files": Row(), "content_hash": "", "deleted": true, "seq": next()]) { $1 }
                 } else {
-                    if !Self.same(op, stored), index(of: op, number) != nil {
-                        return ["ok": false, "error": "version_conflict", "current_version": number]
-                    }
                     skills[old].merge(["repo": op["repo"]!, "files": op["files"]!, "content_hash": op["content_hash"]!, "seq": next()]) { $1 }
                 }
             }
@@ -866,11 +863,7 @@ final class RemoteRowsTests: XCTestCase {
         try station.fact("Kept", in: rowScopeGlobal(), key: old)
         let gone = try station.fact("Gone", in: unnamed, key: old)
         station.facts[3].merge(["deleted": true, "content": "", "content_hash": ""]) { $1 }
-        // The new key has a first version of this one already.
-        try station.directory([repo], key: key)
-        let oldRepo = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: repo)
-        try station.skill("lint", version: 1, in: oldRepo, files: ["SKILL.md": "old"], key: old)
-        try station.skill("lint", version: 1, in: rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo), files: ["SKILL.md": "new"], key: key)
+        try station.skill("lint", version: 1, in: unnamed, files: ["SKILL.md": "old"], key: old)
         let vault = try station.vault("Notes", in: rowScopeGlobal(), entries: ["one", "two"], key: old)
         station.entries[vault]![1] = station.entries[vault]![0].dropLast(4) + "AAAA"
 
@@ -888,7 +881,7 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(try station.opened([key]).map(\.text), ["Kept"])
         XCTAssertEqual(station.ops.filter { $0["op"] as? String == "delete" }.map { $0["id"] as? String }, [lost, swapped])
         XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(station.ops.first { $0["op"] as? String == "purge" })),
-            ["op": "purge", "scope": "repo", "host": "", "project": "", "repo": oldRepo.repo, "name": "lint", "versions": [1]])
+            ["op": "purge", "scope": "repo", "host": "", "project": "", "repo": unnamed.repo, "name": "lint", "versions": [1]])
         XCTAssertTrue(station.calls.contains("DELETE /api/vault/\(vault)"))
         XCTAssertNil(station.entries[vault])
         // No hash is left under the older key, and those of one repo stay one.
