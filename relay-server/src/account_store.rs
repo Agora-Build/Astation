@@ -782,7 +782,7 @@ impl InMemoryAccountStore {
                     .map_err(|error| AccountError::Db(error.to_string()))?);
                 // No device list in memory: every kid with fields counts as listed.
                 let every: Vec<String> = counts.obsolete_kids.keys().cloned().collect();
-                match finish(next, counts, &every, false) {
+                match finish(next, counts, &every) {
                     Ok(next) => next,
                     Err(refused) => return Ok(Err(refused)),
                 }
@@ -1651,8 +1651,7 @@ impl AccountStore for PgAccountStore {
 /// the caller's transaction (the device list's). It takes the same account
 /// lock as every content write first, so finishing a migration and an upload
 /// are atomic. `listed`: the kids of the list's newest `k_backup`. `None`: the
-/// replica is already there. `leave_obsolete`: an `on` finishes even with
-/// fields left under other listed kids (the owner's choice).
+/// replica is already there.
 pub(crate) async fn apply_key_state(
     conn: &mut sqlx::PgConnection,
     data_account: &str,
@@ -1660,7 +1659,6 @@ pub(crate) async fn apply_key_state(
     kid: &str,
     listed: &[String],
     now: i64,
-    leave_obsolete: bool,
 ) -> Result<Result<Option<EncryptionState>, Refused>, AccountError> {
     lock_data_account(conn, data_account).await?;
     let locked: Option<PgEncryptionState> = sqlx::query_as(
@@ -1687,7 +1685,7 @@ pub(crate) async fn apply_key_state(
                     .await
                     .map_err(|error| AccountError::Db(error.to_string()))?,
             );
-            match finish(next, counts, listed, leave_obsolete) {
+            match finish(next, counts, listed) {
                 Ok(next) => next,
                 Err(refused) => return Ok(Err(refused)),
             }
@@ -1724,7 +1722,7 @@ impl PgAccountStore {
     ) -> Result<Result<EncryptionState, Refused>, AccountError> {
         let listed: Vec<String> = listed.iter().map(|kid| kid.to_string()).collect();
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let moved = apply_key_state(&mut tx, data_account, mode, kid, &listed, now, false).await?;
+        let moved = apply_key_state(&mut tx, data_account, mode, kid, &listed, now).await?;
         tx.commit().await.map_err(db_err)?;
         match moved {
             Ok(None) => self.encryption_state(data_account).await.map(Ok),
