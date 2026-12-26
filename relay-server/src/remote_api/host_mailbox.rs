@@ -97,6 +97,20 @@ impl Mailboxes<'_> {
             .bind(host).bind(generation as i64).fetch_optional(db).await
     }
 
+    /// Whether the mailbox is the link's host's own, or was at an earlier generation: a host that paired again still
+    /// owes that one's dones.
+    async fn held(
+        &self,
+        db: &mut PgConnection,
+        link: &HostBinding,
+        mailbox: &str,
+    ) -> Result<bool, Error> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM station_host_mailboxes WHERE mailbox_id=$1
+            AND origin=$2 AND genesis_hash=$3 AND recovery_generation=$4 AND host_id=$5 AND host_trust_gen<=$6)")
+            .bind(mailbox).bind(&self.station.origin).bind(self.genesis).bind(self.station.generation)
+            .bind(&link.host).bind(link.host_trust_gen as i64).fetch_one(db).await
+    }
+
     async fn create(
         &self,
         db: &mut PgConnection,
@@ -438,7 +452,7 @@ impl RecoveryStore {
                     Mailboxes::page(&mut tx, sync, own.unwrap().1).await?
                 }
                 Some(MailboxToStation::Done(done))
-                    if own.as_ref().is_some_and(|(id, _)| id == &done.mailbox_id) =>
+                    if boxes.held(&mut tx, link, &done.mailbox_id).await? =>
                 {
                     sqlx::query(
                         "DELETE FROM station_host_mail WHERE mailbox_id=$1 AND position=$2",
