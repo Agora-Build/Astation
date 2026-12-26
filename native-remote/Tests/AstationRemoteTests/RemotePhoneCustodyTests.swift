@@ -532,7 +532,9 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(state["state"] as? String, "session")
         XCTAssertEqual(state["since"] as? UInt64, 1_793_264_007_000)
         XCTAssertEqual(state["cause"] as? String, "grant")
+        XCTAssertEqual(state["by"] as? String, "dev-mac")
         XCTAssertEqual(state["sessions"] as? [[String: String]], [["id": "ses-1", "name": "An agent"]])
+        XCTAssertNil(page["copied"])
 
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
         try await settle { custody.requests.count == 1 }
@@ -541,6 +543,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         page = try await custody.hostLock("host-a")
         state = try XCTUnwrap(page["state"] as? [String: Any])
         XCTAssertEqual(state["cause"] as? String, "session_end")
+        XCTAssertNil(state["by"], "no manager did it")
         XCTAssertEqual(page["request"] as? [String: String], ["id": first, "by": "auto", "change": "unchecked"],
             "a Station that can't be read hides nothing that waits")
 
@@ -869,8 +872,12 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertTrue(custody.notices.isEmpty)
         custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
         try await settle { custody.requests.count == 1 }
-        let page = try await custody.hostLock("host-a")
+        var page = try await custody.hostLock("host-a")
         XCTAssertEqual((page["request"] as? [String: String])?["change"], "copy")
+        XCTAssertEqual(page["copied"] as? Bool, true)
+        await custody.secondCopies([], genesis: vectors.genesis)
+        page = try await custody.hostLock("host-a")
+        XCTAssertNil(page["copied"])
 
         head = 8
         station.locks.locks = [:]

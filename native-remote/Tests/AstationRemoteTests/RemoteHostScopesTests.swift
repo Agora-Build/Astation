@@ -55,4 +55,21 @@ final class RemoteHostScopesTests: XCTestCase {
         func proof(_ kind: String) -> String { MachineInfo(kind: kind, key: nil, value: nil).proof }
         XCTAssertEqual(["secure_enclave", "tpm2", "fingerprint"].map(proof), ["Secure Enclave", "TPM", "Fingerprint (weaker)"])
     }
+
+    func testThePairingIsTheNewestAddHostsSigner() throws {
+        func entry(_ body: [String: Any]) throws -> String {
+            let json = try JSONSerialization.data(withJSONObject: ["body": body, "sig": String(repeating: "A", count: 86)])
+            return String(decoding: json, as: UTF8.self)
+        }
+        func addHost(_ host: String, by signer: String) throws -> String {
+            try entry(["type": "atem-membership-entry", "v": 1, "account_id": "account-a", "seq": 2,
+                "prev_hash": String(repeating: "0", count: 64), "action": "add_host", "signer": signer, "signed_at": 1,
+                "host": ["host_id": host, "host_trust_gen": 1, "host_key": ["alg": "ed25519", "pub": "AA"]]])
+        }
+        let entries = try [addHost("truck", by: "mac"), addHost("genie", by: "mac"), addHost("genie", by: "phone"),
+            entry(["type": "atem-membership-entry", "v": 1, "action": "remove_host", "signer": "mac",
+                "host_id": "truck"]), "not json"]
+        XCTAssertEqual(HostPairing.signers(entries: entries), ["truck": "mac", "genie": "phone"],
+            "a host re-paired on another device counts as paired there")
+    }
 }

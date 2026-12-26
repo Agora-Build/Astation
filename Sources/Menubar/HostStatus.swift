@@ -1,5 +1,4 @@
 import AstationRemote
-import AtemClient
 import Foundation
 
 extension RemoteHostStatus {
@@ -25,8 +24,7 @@ extension RemoteHostStatus {
     }
 }
 
-/// Who paired a listed host: the Astation that signed its newest add_host.
-enum HostPairing {
+extension HostPairing {
     /// "Paired on <name>": Station's name for that Astation, this Mac's own name for this Mac, else another device.
     /// This Mac is marked as such.
     static func label(signer: String?, thisMac: String, devices: [RelayAccountDevice],
@@ -35,20 +33,6 @@ enum HostPairing {
             ?? (signer == thisMac ? HostDisplayName.read(macName()) : nil)
         guard let name else { return "Paired on " + (signer == thisMac ? "this Mac" : "another device") }
         return "Paired on " + HostDisplayName.isolated(name) + (signer == thisMac ? " (this Mac)" : "")
-    }
-
-    /// Each host's newest add_host signer, read from the device list's entries.
-    static func signers(entries: [String]) -> [String: String] {
-        var signers: [String: String] = [:]
-        for entry in entries {
-            guard let info = try? signedObjectInfo(json: entry),
-                  let body = try? JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any],
-                  body["action"] as? String == "add_host",
-                  let host = (body["host"] as? [String: Any])?["host_id"] as? String,
-                  let signer = body["signer"] as? String else { continue }
-            signers[host] = signer
-        }
-        return signers
     }
 }
 

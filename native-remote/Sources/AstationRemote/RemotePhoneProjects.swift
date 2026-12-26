@@ -10,9 +10,9 @@ public enum RemotePhoneProjectPage {
 
     /// `accountProjects`: `{projects: [...], keys, repos, revision}`. `keys` are the hosts whose messaging key is
     /// on the list and `revision` is the list's head. `repos` opens the document a project names. The page's own
-    /// `repos`, what the hosts report for its picker, is empty: this phone holds no repo keys of their sessions.
-    static func read(_ log: MembershipLog, repos: (_ project: String, _ reposHash: String) async throws -> [String])
-        async throws -> [String: Any] {
+    /// `repos`, for its picker, are the ones `seen` gives: the account's repo directory's.
+    static func read(_ log: MembershipLog, seen: () async -> [String],
+        repos: (_ project: String, _ reposHash: String) async throws -> [String]) async throws -> [String: Any] {
         var projects: [[String: Any]] = []
         for project in log.projects().sorted(by: { ($0.name, $0.id) < ($1.name, $1.id) }) {
             var listed: [String] = []
@@ -22,7 +22,7 @@ public enum RemotePhoneProjectPage {
         }
         let keys = try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)
             .filter { RemoteMessagingProjectChange.eligible($0, in: log) }.sorted()
-        return ["projects": projects, "keys": keys, "repos": [String](), "revision": log.head().hash]
+        return ["projects": projects, "keys": keys, "repos": await seen(), "revision": log.head().hash]
     }
 
     /// `setAccountProject`'s `project`, as the page sends it: the entry's project without its `repos_hash`, and

@@ -53,7 +53,7 @@ final class RemotePhoneProjectsTests: XCTestCase {
         try list.set(list.project("Site", hosts: ["host"], messaging: false, reposHash: hashA))
         try list.set(list.project("Lab", id: otherID, hosts: [], messaging: false))
         var opened: [String] = []
-        let page = try await RemotePhoneProjectPage.read(list.log) { project, hash in
+        let page = try await RemotePhoneProjectPage.read(list.log, seen: { ["github.com/agora-build/vox"] }) { project, hash in
             opened.append(project + " " + hash)
             return ["github.com/agora-build/astation", "github.com/agora-build/atem"]
         }
@@ -62,10 +62,10 @@ final class RemotePhoneProjectsTests: XCTestCase {
             ["id": otherID, "name": "Lab", "address": "lab", "hosts": [String](), "messaging": false, "repos": [String]()],
             ["id": projectID, "name": "Site", "address": "site", "hosts": ["host"], "messaging": false,
              "repos": ["github.com/agora-build/astation", "github.com/agora-build/atem"]],
-        ], "keys": ["host"], "repos": [String](), "revision": list.log.head().hash] as NSDictionary)
+        ], "keys": ["host"], "repos": ["github.com/agora-build/vox"], "revision": list.log.head().hash] as NSDictionary)
 
         do {
-            _ = try await RemotePhoneProjectPage.read(list.log) { _, _ in throw RemoteProjectReposError.refused(404) }
+            _ = try await RemotePhoneProjectPage.read(list.log, seen: { [] }) { _, _ in throw RemoteProjectReposError.refused(404) }
             XCTFail("a document that can't be opened fails the read")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
     }
@@ -384,6 +384,22 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
             accessToken: { "test-account-token" })
     }
 
+    /// The phone's memory and vaults, as `memory` keeps them.
+    private func rows(_ f: RotatingPhoneFixture, _ memory: RowsStation) -> (MembershipLog) throws -> RemoteRowsStore {
+        let host = "project-calls-rows.station.invalid", identity = f.identity
+        RecoveryHTTPStub.install(host: host, handler: memory.take)
+        addTeardownBlock { RecoveryHTTPStub.remove(host: host) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        return { log in
+            let http = try RemoteRowsHTTP(relayURL: "https://" + host, configuration: config, device: f.phoneID,
+                genesis: log.genesisHash(), time: { f.list.now.wallMs }, sign: { input in
+                    try DispatchQueue.main.sync { try MainActor.assumeIsolated { try identity.signRowsRequest(input) } }
+                }, accessToken: { "test-account-token" })
+            return RemoteRowsStore(http, keys: [f.key], kid: keyCurrentKid(log: log), name: { _ in nil }, log: { XCTFail($0) })
+        }
+    }
+
     private func page(_ project: ProjectInfo, repos: [String]) -> [String: Any] {
         ["id": project.id, "name": project.name, "address": project.address, "hosts": project.hosts,
          "messaging": project.messaging, "repos": repos]
@@ -410,13 +426,25 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
 
         let phone = f.phone()
         _ = try await phone.activateManager(current: { true }) { _ in true }
-        let read = try await phone.accountProjects(station: station(state), current: { true })
-        XCTAssertEqual(read as NSDictionary, ["projects": [page(project, repos: repos)], "keys": ["host-b"],
-            "repos": [String](), "revision": f.list.log.head().hash] as NSDictionary)
+        let memory = RowsStation(device: f.phoneID, genesis: f.list.kit.genesisHash, key: f.identity.publicIdentity.authKey)
+        let rows = rows(f, memory)
+        func expect(_ seen: [String]) async throws {
+            let read = try await phone.accountProjects(station: station(state), rows: rows, current: { true })
+            XCTAssertEqual(read as NSDictionary, ["projects": [page(project, repos: repos)], "keys": ["host-b"],
+                "repos": seen, "revision": f.list.log.head().hash] as NSDictionary)
+        }
+        try await expect([])
+        try memory.directory(["github.com/agora-build/vox", "github.com/agora-build/atem"], key: f.key)
+        try memory.directory(["github.com/agora-build/vox"], key: f.key)
+        try await expect(["github.com/agora-build/atem", "github.com/agora-build/vox"])
+        XCTAssertEqual(memory.refused, 0)
+        memory.answer = { _, _ in (503, [:]) }
+        // The picker's repos can't be read: the page is whole without them.
+        try await expect([])
 
         // The Station lost the copy: the page fails, never showing the project without its repos.
         do {
-            _ = try await phone.accountProjects(station: station(ReposStation()), current: { true })
+            _ = try await phone.accountProjects(station: station(ReposStation()), rows: rows, current: { true })
             XCTFail("the document is missing")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
     }
@@ -607,20 +635,11 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         let scope = try rowScopeProject(projectId: projectID)
         try memory.fact("Deploy on Friday", in: scope, key: f.key)
         try memory.vault("Plans", in: scope, key: f.key)
-        RecoveryHTTPStub.install(host: reposHost, handler: memory.take)
-        addTeardownBlock { [reposHost] in RecoveryHTTPStub.remove(host: reposHost) }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryHTTPStub.self]
-        let identity = f.identity
+        let rows = rows(f, memory)
         var answers: [Bool] = [], asked = 0
         func remove(_ revision: String, moveToGlobal: Bool = true) async throws {
-            try await phone.removeAccountProject(projectID, revision: revision, moveToGlobal: moveToGlobal, rows: { log in
-                let http = try RemoteRowsHTTP(relayURL: "https://" + self.reposHost, configuration: config, device: f.phoneID,
-                    genesis: log.genesisHash(), time: { f.list.now.wallMs }, sign: { input in
-                        try DispatchQueue.main.sync { try MainActor.assumeIsolated { try identity.signRowsRequest(input) } }
-                    }, accessToken: { "test-account-token" })
-                return RemoteRowsStore(http, keys: [f.key], kid: keyCurrentKid(log: log), name: { _ in nil }, log: { XCTFail($0) })
-            }, current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }), confirm: {
+            try await phone.removeAccountProject(projectID, revision: revision, moveToGlobal: moveToGlobal, rows: rows,
+                current: { true }, credentials: RemotePhoneCredentialFollow(current: { true }), confirm: {
                 asked += 1
                 XCTAssertTrue(memory.calls.isEmpty, "nothing moves before the answer")
                 return answers.removeFirst()
