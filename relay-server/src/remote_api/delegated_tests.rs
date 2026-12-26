@@ -34,7 +34,11 @@ mod recovery_signatures;
 const ORIGIN: &str = "https://station-dev.agora.build";
 
 pub(crate) fn fixture() -> Fixture {
-    let mut f = Fixture::new(now().wall_ms);
+    fixture_for("account-test")
+}
+
+fn fixture_for(account: &str) -> Fixture {
+    let mut f = Fixture::for_account(account, now().wall_ms);
     let key = KeyId::new("service");
     f.keys.insert_ed25519(key.clone(), &[9; 32]);
     let action = service_add(
@@ -226,11 +230,11 @@ fn ack(f: &Fixture, feed: &Stored, cursor: u64, results: Value) -> ControlAck {
     ack
 }
 
-pub(crate) async fn pending_report(store: &RecoveryStore) -> Fixture {
-    let f = fixture();
-    f.publish(store).await;
+pub(crate) async fn pending_report(store: &RecoveryStore, login: &str) -> Fixture {
+    let f = fixture_for(&format!("account-{login}"));
+    f.publish_for(store, login).await;
     let (status, reply) = store
-        .delegated_operation(&f.log.genesis_hash().to_hex(), "alice", Command::Ensure)
+        .delegated_operation(&f.log.genesis_hash().to_hex(), login, Command::Ensure)
         .await;
     assert_eq!(status, StatusCode::OK);
     let mut local = root(&f);
@@ -248,7 +252,7 @@ pub(crate) async fn pending_report(store: &RecoveryStore) -> Fixture {
     let (status, _) = store
         .delegated_operation(
             &f.log.genesis_hash().to_hex(),
-            "alice",
+            login,
             Command::Publish {
                 record,
                 revoked_at: f.created,
@@ -990,7 +994,7 @@ async fn postgres_report_scan_is_bounded_and_selects_only_this_stations_feeds() 
         .unwrap();
     let mut expected = Vec::new();
     for index in 0..35 {
-        let f = fixture();
+        let f = fixture_for(&format!("account-{index}"));
         let owner = format!("owner-{index}");
         for entry in f.log.entries() {
             assert_eq!(
@@ -1016,13 +1020,13 @@ async fn postgres_report_scan_is_bounded_and_selects_only_this_stations_feeds() 
     }
     let without_feed = fixture();
     without_feed.publish(&store).await;
-    let other_root = fixture();
-    other_root.publish(&other_station).await;
+    let other_root = fixture_for("account-other");
+    other_root.publish_for(&other_station, "bob").await;
     assert_eq!(
         other_station
             .delegated_operation(
                 &other_root.log.genesis_hash().to_hex(),
-                "alice",
+                "bob",
                 Command::Ensure
             )
             .await

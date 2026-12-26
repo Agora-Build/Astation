@@ -363,7 +363,6 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var relayAccountDevices: [RelayAccountDevice] = [] {
         didSet { refreshDirectMigrationContexts() }
     }
-    @Published private(set) var relayMergeRequests: [RelayMergeRequest] = []
     /// Devices asking to be managers, as the request watcher last read them.
     @Published var managerRequests: [ManagerRequestNotice] = []
     @Published private(set) var relayAccountStatusMessage: String?
@@ -1830,7 +1829,7 @@ class AstationHubManager: ObservableObject {
         pauseIdentityRelay(retainForRouting: true)
         configuredStationOrigin = stationRelayUrl
         if let auth = try? stationAuthorization(origin: stationRelayUrl) { accountAuth = auth }
-        relayAccountDevices = []; relayMergeRequests = []; relayAccountStatusMessage = nil
+        relayAccountDevices = []; relayAccountStatusMessage = nil
         relayEncryptionState = nil; relayEncryptionStatusMessage = nil
         relayIdentityKeyRepairRecord = RelayIdentityKeyRepairRecord.load(
             astationId: AstationIdentity.shared.id, relayURL: stationRelayUrl, defaults: relayIdentityRepairDefaults)
@@ -2452,6 +2451,11 @@ class AstationHubManager: ObservableObject {
     @MainActor var activityHosts: Set<String> {
         Set(r9Connections.values.filter { $0.isCurrent && $0.context.account == e2eDataAccount && $0.items != nil }
             .map(\.context.device))
+    }
+    /// Connects to one of a project's hosts, for its Activity tab.
+    @MainActor func connectForActivity(_ host: String, owner: OwnerConfirmation) async throws {
+        guard !activityHosts.contains(host) else { return }
+        try await connect(host, reason: "read this project’s activity", owner: owner)
     }
     /// Each `activity_changed`, with the host it came from.
     let activityChanges = PassthroughSubject<(entry: ActivityEntry, host: String), Never>()
@@ -3644,18 +3648,13 @@ class AstationHubManager: ObservableObject {
             if forType == "relayPushRegister" || forType == "relayPushUnregister" { return }
             if ok {
                 Log.debug("[RelayIdentity] Relay acknowledged \(forType)")
-                if forType.hasPrefix("relayMerge") ||
-                    forType == "relayLeaveGroup" ||
-                    forType == "relayRemoveAstation" ||
-                    forType == "relayRegisterAccount" {
+                if forType == "relayRemoveAstation" || forType == "relayRegisterAccount" {
                     relayAccountStatusMessage = "Account change accepted by the relay."
                     NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
                 }
             } else {
                 Log.warn("[RelayIdentity] Relay refused \(forType): \(message ?? "no message")")
-                if forType.hasPrefix("relayMerge") ||
-                    forType == "relayLeaveGroup" ||
-                    forType == "relayRemoveAstation" ||
+                if forType == "relayRemoveAstation" ||
                     forType == "relayRegisterAccount" ||
                     forType == "relayAccountList" {
                     relayAccountStatusMessage = message ?? "The relay refused the account change."
@@ -3665,16 +3664,13 @@ class AstationHubManager: ObservableObject {
                     NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
                 }
             }
-        case .accountState(let devices, let requests):
+        case .accountState(let devices):
             relayAccountDevices = devices
-            relayMergeRequests = requests
             relayAccountStatusMessage = nil
             NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
             requestRelayEncryptionState()
-        case .mergeApproval(let approval):
-            showMergeApproval(approval)
-        case .accountChanged(let reason, _):
-            relayAccountStatusMessage = Self.accountChangeMessage(reason)
+        case .accountChanged:
+            relayAccountStatusMessage = "The account changed on another Astation."
             NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
             requestRelayAccountState()
             requestRelayEncryptionState()
@@ -4059,26 +4055,6 @@ class AstationHubManager: ObservableObject {
         )
     }
 
-    func requestRelayMerge(targetAstationId: String, freshAccessToken: String? = nil) {
-        guard let text = RelayIdentityProtocol.mergeRequestMessage(
-            targetAstationId: targetAstationId,
-            freshAccessToken: freshAccessToken
-        ) else { return }
-        relayAccountStatusMessage = "Requesting merge…"
-        NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
-        sendRelayIdentityControl(text, label: "relayMergeRequest")
-    }
-
-    func cancelRelayMerge(requestId: String) {
-        guard let text = RelayIdentityProtocol.mergeCancelMessage(requestId: requestId) else { return }
-        sendRelayIdentityControl(text, label: "relayMergeCancel")
-    }
-
-    func leaveRelayAccountGroup() {
-        guard let text = RelayIdentityProtocol.leaveGroupMessage() else { return }
-        sendRelayIdentityControl(text, label: "relayLeaveGroup")
-    }
-
     func removeRelayAstation(astationId: String) {
         guard let text = RelayIdentityProtocol.removeAstationMessage(astationId: astationId) else { return }
         sendRelayIdentityControl(text, label: "relayRemoveAstation")
@@ -4187,32 +4163,6 @@ class AstationHubManager: ObservableObject {
         stationRegistrationGeneration = UUID()
         stationRegistration = nil; stationRegistrationPending = nil
         finishStationRegistration(.failure(AccountLoginError.changed))
-    }
-
-    private func showMergeApproval(_ approval: RelayMergeApproval) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let alert = NSAlert()
-        alert.messageText = "Merge Astation data?"
-        alert.informativeText = "\(approval.requesterLabel) wants to merge its memories, skills and vaults with this Mac. Both Astations will then use one shared data account."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Approve Merge")
-        alert.addButton(withTitle: "Cancel Request")
-        let approved = alert.runModal() == .alertFirstButtonReturn
-        let text = approved
-            ? RelayIdentityProtocol.mergeApprovalMessage(requestId: approval.requestId)
-            : RelayIdentityProtocol.mergeCancelMessage(requestId: approval.requestId)
-        if let text {
-            sendRelayIdentityControl(text, label: approved ? "relayMergeApprove" : "relayMergeCancel")
-        }
-    }
-
-    private static func accountChangeMessage(_ reason: String) -> String {
-        switch reason {
-        case "merge_completed": return "Astation data accounts were merged."
-        case "merge_cancelled": return "The pending merge was cancelled."
-        case "delayed_merge_pending": return "A delayed merge is pending for 24 hours."
-        default: return "The account changed on another Astation."
-        }
     }
 
     /// Bind a granted pairing session on the relay (any grant path: relay, LAN, loopback).

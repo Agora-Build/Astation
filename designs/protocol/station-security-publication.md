@@ -10,7 +10,9 @@ membership or integration consent.
 
 An authenticated `404 recovery_record_not_found` means the requested security
 record is absent or inaccessible to this account. It must not be reported as a
-temporary server outage or trigger an automatic trust reset. Other 404 responses,
+temporary server outage or trigger an automatic trust reset. The Station refuses to
+store it again when that list has ended (`409 device_list_ended`) or the account has
+another one (`409 account_has_device_list`). Other 404 responses,
 authentication/permission failures and outages do not authorize publication.
 
 In Integrations, an existing native setup with that response offers **Connect

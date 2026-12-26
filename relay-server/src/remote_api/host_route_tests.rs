@@ -689,8 +689,9 @@ async fn postgres_durable_binding_survives_directory_restart_and_revocation() {
         .await
         .unwrap();
     assert_eq!(stored["routes"]["host-a"]["host"], "host-a");
-    replacement_and_removal_fence_delayed_effects(RecoveryStore::postgres(db.reconnect(4).await))
-        .await;
+    db.cleanup().await;
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    replacement_and_removal_fence_delayed_effects(RecoveryStore::postgres(db.pool.clone())).await;
     db.cleanup().await;
 }
 

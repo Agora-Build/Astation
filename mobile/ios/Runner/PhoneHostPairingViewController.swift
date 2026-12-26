@@ -136,11 +136,7 @@ final class PhoneHostPairingViewController: UIViewController {
     let id = generation
     guard valid(id) else { return }
     if verificationSent {
-      if navigationController?.viewControllers.dropLast().last is PhoneTaskReplyViewController {
-        navigationController?.popViewController(animated: true)
-      } else {
-        navigationController?.presentingViewController?.dismiss(animated: true)
-      }
+      navigationController?.presentingViewController?.dismiss(animated: true)
       return
     }
     if let pairing, let safety = pairing.safety {

@@ -427,7 +427,7 @@ Settings > Devices and Security has four tabs:
 - **Devices** lists the Macs, phones and tablets on your account, each with its
   role and when it was last seen. **Add Phone or Tablet…** adds one. A device's
   ⋯ menu holds what you can do to it: **Make Manager…**, **Change Access…**,
-  **Merge…**, **Remove Device…** and, on this Mac's row, **Rename This Mac…**.
+  **Remove Device…** and, on this Mac's row, **Rename This Mac…**.
   **Change Access…** sets a device to View only or Can control agents, and asks
   for Touch ID. Choosing either for a manager takes its manager access away,
   and the account key changes by itself. A device that asks to be a manager

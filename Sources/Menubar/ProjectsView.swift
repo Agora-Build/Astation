@@ -41,8 +41,8 @@ struct ProjectsPage: View {
             agents: Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first }),
             locks: Dictionary(hosts.compactMap { host in locks.badge(host).map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
             unread: unread, saving: saving, connections: connections, items: items,
-            activity: ActivitySource(reading: hubManager.activityReading, reached: hubManager.activityHosts,
-                changes: hubManager.activityChanges.eraseToAnyPublisher()),
+            activity: ActivitySource(reading: hubManager.activityReading, connect: hubManager.connectForActivity,
+                reached: hubManager.activityHosts, changes: hubManager.activityChanges.eraseToAnyPublisher()),
             showAgents: showAgents, showConnections: showConnections, changeLock: changeLock,
             revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))

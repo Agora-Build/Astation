@@ -97,58 +97,6 @@ public struct RemoteLaunchRecord: Codable, Equatable, Identifiable, Sendable {
     fileprivate var awaitingResult: Bool { refusal == nil && (status == nil || status?.state == .starting) }
 }
 
-public struct RemoteWorkProgress: Codable, Equatable, Identifiable, Sendable {
-    public let task_id: String
-    public let receipt_id: String
-    public let state: String
-    public let detail: String
-    public let result: RemoteWorkResult?
-    public var id: String { task_id }
-}
-
-public struct RemoteWorkResult: Codable, Equatable, Sendable {
-    public let kind: String
-    public let id: String
-    public let version: UInt64
-    public let digest: String
-    public let text: String
-}
-
-public struct RemoteTaskReply: Decodable, Equatable, Sendable {
-    public enum State: String, Decodable, Sendable { case publishing, submitted, refused }
-    public let result_id: String
-    public let state: State
-    public let text: String
-    public let context: [RemoteWorkResult]
-    public let dropped: Bool
-}
-
-public struct RemoteReplyLookup: Equatable, Sendable {
-    public enum State: Equatable, Sendable {
-        case reading, answered(RemoteTaskReply?), failed(String)
-    }
-    public let taskID: String
-    public let state: State
-}
-
-public struct RemoteMessageProgress: Decodable, Equatable, Identifiable, Sendable {
-    public struct Recipient: Decodable, Equatable, Identifiable, Sendable {
-        public struct Delivery: Decodable, Equatable, Sendable {
-            public let state: String
-            public let code: String?
-            public let work: RemoteWorkProgress?
-        }
-        public let recipient_id: String
-        public let delivery: Delivery
-        public var id: String { recipient_id }
-    }
-    public let message_id: String
-    public let digest: String
-    public let sender: String
-    public let recipients: [Recipient]
-    public var id: String { message_id }
-}
-
 /// UI adapter for the shared SDK's host-work Family events. Uncertain launches are queried by ID.
 @MainActor
 public final class RemoteHostWork {
@@ -157,19 +105,14 @@ public final class RemoteHostWork {
     public private(set) var agentOptions: [RemoteAgentOptions] = []
     public private(set) var agentOptionsFailed = false
     public private(set) var launches: [RemoteLaunchRecord]
-    public private(set) var work: [RemoteWorkProgress] = []
-    public private(set) var messages: [RemoteMessageProgress] = []
     public private(set) var status = "Connect a verified Atem to launch an agent."
     public var loadingProfiles: Bool { readingProfiles || readingOptions }
     public private(set) var available = false
     public private(set) var storageFailed = false
     public private(set) var needsReconnect = false
-    public private(set) var trackingStatus: String?
-    public private(set) var replyLookup: RemoteReplyLookup?
     public private(set) var signInStatus: String?
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
-    public var onTaskRefused: ((String, String) -> Void)?
 
     private struct Pending {
         let op: String
@@ -185,13 +128,9 @@ public final class RemoteHostWork {
     private var host: RemoteWorkHost?
     private var attachment: String?
     private var features: Set<String> = []
-    private var hasControl = false
     private var pending: [String: Pending] = [:]
     private var waitingForWorkspace: (id: String, fields: [String: Any], due: UInt64, retriesLeft: Int)?
     private var lastQuery: UInt64 = 0
-    private var trackedTasks: [RemoteWorkHost: Set<String>] = [:]
-    private var selectedTask: String?
-    private var trackedMessages: [RemoteWorkHost: Set<String>] = [:]
     private let save: ([RemoteLaunchRecord]) throws -> Void
     private let send: (String) -> Bool
     private let clock: () -> UInt64
@@ -219,16 +158,13 @@ public final class RemoteHostWork {
 
     public func connected(host: RemoteWorkHost?, attachment: String?, features: Set<String>, control: Bool) {
         guard self.host != host || self.attachment != attachment || self.features != features
-                || hasControl != control
                 || available != (host != nil && attachment != nil && control && features.contains("host.launch")) else { return }
         self.host = host; self.attachment = attachment; self.features = features
-        hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
         let retiredReads = pending.values.compactMap(\.onRead)
         waitingForWorkspace = nil
-        pending = [:]; profiles = []; work = []; messages = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
+        pending = [:]; profiles = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
         agentOptions = []; agentOptionsFailed = false; readingOptions = false; unreportable = []; signInStatus = nil
-        trackingStatus = nil; replyLookup = nil; selectedTask = nil
         if storageFailed { status = "Launch recovery data is unreadable. New launches are disabled." }
         else if available { status = "Choose a launch profile approved on this host." }
         else if host != nil { status = "Remote launch is unavailable. Enable hosting and approve a profile on Atem." }
@@ -236,7 +172,7 @@ public final class RemoteHostWork {
         for complete in retiredReads { complete(.failure(.disconnected)) }
         onChange?()
         if available { refreshProfiles() }
-        if host != nil { refresh() }
+        refresh()
     }
 
     public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed().map(presentedLaunch) }
@@ -247,12 +183,6 @@ public final class RemoteHostWork {
         waiting.refusal = nil
         return waiting
     }
-    public var canTrackMessages: Bool { canQueryReceipts && features.contains("host.messages") }
-    public var canTrackTasks: Bool { canQueryReceipts && features.contains("host.work") }
-    public var canSubmitDelegatedTask: Bool {
-        canTrackTasks && hasControl && features.contains("host.delegated")
-    }
-    public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
     public var workspaceAttachment: String? {
         available && !needsReconnect && !storageFailed && features.contains("host.workspaces") ? attachment : nil
     }
@@ -265,7 +195,6 @@ public final class RemoteHostWork {
             completion(.failure(.unavailable)); return
         }
     }
-    private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
     public var supportsAgentOptions: Bool { features.contains("host.agent_options") }
 
@@ -394,34 +323,12 @@ public final class RemoteHostWork {
     }
 
     public func refresh() {
-        guard let host, attachment != nil, !storageFailed, !needsReconnect else { return }
-        if available {
-            for record in currentLaunches {
-                guard pending.count < 32 else { break }
-                queryIfPending(record)
-                guard pending.count < 32 else { break }
-                queryReportIfNeeded(record)
-            }
-        }
-        var taskIDs = trackedTasks[host] ?? []
-        if let selectedTask { taskIDs.insert(selectedTask) }
-        for id in taskIDs where features.contains("host.work") {
+        guard available, !storageFailed, !needsReconnect else { return }
+        for record in currentLaunches {
             guard pending.count < 32 else { break }
-            if let progress = work.first(where: { $0.task_id == id }),
-               ["completed", "failed", "cancelled", "expired"].contains(progress.state) { continue }
-            if !pending.values.contains(where: { $0.identity == id }) {
-                _ = request("work_query", identity: id, fields: ["task_id": id])
-            }
-        }
-        for id in trackedMessages[host] ?? [] where features.contains("host.messages") {
+            queryIfPending(record)
             guard pending.count < 32 else { break }
-            if let receipt = messages.first(where: { $0.message_id == id }), receipt.recipients.allSatisfy({ recipient in
-                guard let work = recipient.delivery.work else { return ["stored", "refused"].contains(recipient.delivery.state) }
-                return ["completed", "failed", "cancelled", "expired"].contains(work.state)
-            }) { continue }
-            if !pending.values.contains(where: { $0.identity == id }) {
-                _ = request("message_query", identity: id, fields: ["message_id": id])
-            }
+            queryReportIfNeeded(record)
         }
         lastQuery = clock()
     }
@@ -434,21 +341,12 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: id)
             if exchange.op == "host_profiles" { readingProfiles = false }
             if exchange.op == "host_agent_options" { readingOptions = false; agentOptionsFailed = true }
-            if exchange.op == "reply_query", let taskID = exchange.identity {
-                replyLookup = .init(taskID: taskID, state: .failed("Reconnect to read the reply again."))
-            }
         }
         if !expired.isEmpty {
             needsReconnect = true
             waitingForWorkspace = nil
             for exchange in expired.values { exchange.onRead?(.failure(.timedOut)) }
             status = "Response delayed. Reconnect to check the original request. No launch is replayed."
-            if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
-                trackingStatus = "Receipt response delayed. Reconnect to check again."
-            }
-            if expired.values.contains(where: { $0.op == "work_enqueue" }) {
-                trackingStatus = "Task delivery is unconfirmed. Reconnect to check the original task ID."
-            }
             onChange?()
         }
         if let retry = waitingForWorkspace, time >= retry.due {
@@ -498,15 +396,6 @@ public final class RemoteHostWork {
                 complete(.failure(.refused(code)))
                 return true
             }
-            if exchange.op == "work_enqueue", let task = exchange.identity { onTaskRefused?(task, code) }
-            if exchange.op == "reply_query", let taskID = exchange.identity {
-                replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
-                onChange?(); return true
-            }
-            if ["message_query", "work_query", "work_enqueue"].contains(exchange.op) {
-                if exchange.op != "message_query", selectedTask == exchange.identity { selectedTask = nil }
-                trackingStatus = exchange.op == "work_enqueue" ? "Atem refused this task (\(code))." : "Atem refused the receipt lookup: \(code)."
-            }
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
                 var next = launches
                 next[index].refusal = Self.launchRefusal(code, detail: data["detail"] as? String)
@@ -540,16 +429,6 @@ public final class RemoteHostWork {
                 return true
             }
             switch result["kind"] as? String {
-            case "reply" where exchange.op == "reply_query":
-                guard let taskID = exchange.identity, let value = result["reply"] else { return false }
-                if value is NSNull {
-                    replyLookup = .init(taskID: taskID, state: .answered(nil))
-                } else {
-                    guard let body = value as? [String: Any] else { return false }
-                    let reply = try Self.decode(RemoteTaskReply.self, body)
-                    guard reply.result_id == hostWorkResultId(taskId: taskID) else { return false }
-                    replyLookup = .init(taskID: taskID, state: .answered(reply))
-                }
             case "agent_options" where exchange.op == "host_agent_options":
                 let options = try Self.decode([RemoteAgentOptions].self, result["options"] as Any)
                 readingOptions = false
@@ -591,100 +470,10 @@ public final class RemoteHostWork {
                     : "Agent launch failed. Review the approved profile on the host."
                 if launch.state == .started && previous?.state != .started { onStarted?(launch) }
                 if previous == nil { queryReportIfNeeded(next[index]) }
-            case "work" where ["work_query", "work_enqueue"].contains(exchange.op):
-                let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
-                guard progress.task_id == exchange.identity else { return false }
-                if let index = work.firstIndex(where: { $0.task_id == progress.task_id }) { work[index] = progress }
-                else { work.append(progress) }
-                trackingStatus = nil
-            case "message" where exchange.op == "message_query":
-                let message = try Self.decode(RemoteMessageProgress.self, result["message"] as Any)
-                guard message.message_id == exchange.identity else { return false }
-                if let index = messages.firstIndex(where: { $0.message_id == message.message_id }) { messages[index] = message }
-                else { messages.append(message) }
-                trackingStatus = nil
             default: return false
             }
             pending.removeValue(forKey: re); onChange?(); return true
         } catch { return false }
-    }
-
-    public func readReply(taskID: String) {
-        guard canReadReply, replyLookup?.state != .reading else { return }
-        replyLookup = .init(taskID: taskID, state: .reading)
-        if !request("reply_query", identity: taskID, fields: ["task_id": taskID]) {
-            replyLookup = .init(taskID: taskID, state: .failed("Could not request the reply. Check the task ID and connection."))
-        }
-        onChange?()
-    }
-
-    /// Save the original task identity before its first possible socket write. Recovery only queries that identity.
-    @discardableResult
-    public func enqueue(session: SessionInfo, prompt: String,
-        deadline: UInt64 = 3_600_000,
-        remember: (RemoteWorkHost, String) throws -> Void) -> String? {
-        guard session.state == "running" else { return nil }
-        return enqueue(session: session.sessionId, process: session.processGen, prompt: prompt, deadline: deadline,
-            remember: remember)
-    }
-
-    /// Sends a task to one running session; [remember] saves its ID before
-    /// the first possible socket write.
-    @discardableResult
-    public func enqueue(session: String, process: String, prompt: String,
-        deadline: UInt64 = 3_600_000,
-        remember: (RemoteWorkHost, String) throws -> Void) -> String? {
-        // Atem takes a deadline from 1 s to 24 h.
-        guard canSubmitDelegatedTask, let host, (1_000...86_400_000).contains(deadline) else { return nil }
-        let taskID = makeID()
-        let target: [String: Any] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
-            "host_trust_gen": host.host_trust_gen, "session_id": session, "process_gen": process]
-        let task: [String: Any] = ["task_id": taskID, "workflow_id": makeID(), "target": target,
-            "expires_at": clock() + deadline, "prompt": prompt, "context": []]
-        var saved = false
-        var failure = "Check the task and the connection."
-        let sent = request("work_enqueue", identity: taskID, fields: ["task": task]) {
-            do { try remember(host, taskID); saved = true; return true }
-            catch { failure = "Could not save the original task ID. " + error.localizedDescription; return false }
-        }
-        if sent {
-            selectedTask = taskID
-            trackingStatus = "Waiting for the task receipt."
-        } else if saved { trackingStatus = "Delivery is unconfirmed. Reconnect to check the saved task ID." }
-        else { trackingStatus = failure }
-        onChange?()
-        return saved ? taskID : nil
-    }
-
-    public func track(taskID: String) {
-        guard let host, canTrackTasks else { return }
-        guard Self.uuid(taskID), trackedTasks[host]?.contains(taskID) == true || (trackedTasks[host]?.count ?? 0) < 16 else {
-            trackingStatus = "Enter a valid task UUID. Up to 16 tasks can be tracked per host."; onChange?(); return
-        }
-        trackingStatus = "Tracking task receipt."
-        trackedTasks[host, default: []].insert(taskID)
-        refresh()
-        onChange?()
-    }
-
-    /// Follow the receipt currently displayed on the phone, including one restored from history.
-    public func selectTaskReceipt(_ taskID: String?) {
-        guard selectedTask != taskID else { return }
-        selectedTask = nil
-        guard let taskID, canTrackTasks, Self.uuid(taskID) else { return }
-        selectedTask = taskID
-        refresh()
-    }
-
-    public func track(messageID: String) {
-        guard let host, canTrackMessages else { return }
-        guard Self.uuid(messageID), trackedMessages[host]?.contains(messageID) == true || (trackedMessages[host]?.count ?? 0) < 16 else {
-            trackingStatus = "Enter a valid message UUID. Up to 16 messages can be tracked per host."; onChange?(); return
-        }
-        trackingStatus = "Tracking message receipt."
-        trackedMessages[host, default: []].insert(messageID)
-        refresh()
-        onChange?()
     }
 
     private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:], workspaceRetriesLeft: Int = 45,
@@ -699,8 +488,7 @@ public final class RemoteHostWork {
               let json = String(data: bytes, encoding: .utf8) else { return false }
         let checkResult = onRead != nil || ["host_launch", "host_launch_query",
             "host_agent_options", "host_launch_report", "host_launch_sign_in"].contains(op)
-        if (checkResult || ["reply_query", "work_enqueue"].contains(op)),
-           !hostWorkRequestValid(messageJson: json) { return false }
+        if checkResult, !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
             checkedRequest: checkResult ? json : nil, onRead: onRead, workspaceRetriesLeft: workspaceRetriesLeft)

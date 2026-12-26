@@ -725,12 +725,12 @@ final class AccountOIDCTests: XCTestCase {
 
     func testAuthorizationUsesDiscoveryPKCEResourceAndConsent() async throws {
         let f = try AccountFixture(); try await f.prepare()
-        let url = try await f.client.authorizationURL(attempt: f.attempt, redirectURI: "http://127.0.0.1:49152/callback", fresh: true)
+        let url = try await f.client.authorizationURL(attempt: f.attempt, redirectURI: "http://127.0.0.1:49152/callback")
         let fields = Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value!) })
         XCTAssertEqual(url.host, "auth.example"); XCTAssertEqual(url.path, "/authorize")
         XCTAssertEqual(fields["code_challenge_method"], "S256"); XCTAssertEqual(fields["code_challenge"], f.attempt.challenge)
         XCTAssertEqual(fields["state"], f.attempt.state); XCTAssertEqual(fields["nonce"], f.attempt.nonce)
-        XCTAssertEqual(fields["resource"], f.config.resource); XCTAssertEqual(fields["prompt"], "consent"); XCTAssertEqual(fields["max_age"], "0")
+        XCTAssertEqual(fields["resource"], f.config.resource); XCTAssertEqual(fields["prompt"], "consent")
         XCTAssertTrue(f.config.permitsRelay("wss://station.example/ws"))
         XCTAssertFalse(f.config.permitsRelay("https://other.example")); XCTAssertFalse(f.config.permitsRelay("https://station.example:444"))
         XCTAssertFalse(f.config.permitsRelay("https://user@station.example"))

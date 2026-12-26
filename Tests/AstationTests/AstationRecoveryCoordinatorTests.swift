@@ -138,7 +138,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var envelopes: [UInt64: String] = [:]
     var backupReads = 0
     var loseAppendReply = false
-    var refuseNextAppend = false
+    var refuseNextAppend: RemoteRecoveryTransportError?
     var followNextAppend: String?
     var loseAppendNumbers: Set<Int> = []
     var loseUploadReply = false
@@ -344,8 +344,9 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     func cancelEnrollment(_ invitation: RemoteDeviceEnrollmentInvitation) async throws { deviceMailboxes.removeValue(forKey: invitation.id) }
 
     func dropNextAppendReply() { loseAppendReply = true }
-    /// The request never reaches the list, and no answer comes back.
-    func failNextAppend() { refuseNextAppend = true }
+    /// The request never reaches the list: no answer comes back, or this refusal does.
+    func failNextAppend(_ error: RemoteRecoveryTransportError = .unavailable) { refuseNextAppend = error }
+    func forgetLog() { log = nil }
     /// Another device's entry lands right after the next stored append.
     func followNextAppend(with entry: String) { followNextAppend = entry }
     func dropAppendReply(number: Int) { loseAppendNumbers.insert(number) }
@@ -377,7 +378,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     }
     func append(genesisHash: String, request: AppendRequest) async throws -> RemoteRecoveryAppendReply {
         appends.append(request)
-        if refuseNextAppend { refuseNextAppend = false; throw RemoteRecoveryTransportError.unavailable }
+        if let refusal = refuseNextAppend { refuseNextAppend = nil; throw refusal }
         if let nextAppendLog { log = nextAppendLog; self.nextAppendLog = nil }
         else if !laterAppendLogs.isEmpty { log = laterAppendLogs.removeFirst() }
         if ignoreAppends { return .stored }
@@ -2967,7 +2968,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     private func service(_ coordinator: AstationRecoveryCoordinator, sessions: [String]? = nil,
                          projects: [String]? = nil, operations: [String] = ["prompt", "view"],
-                         stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test") async throws -> RemoteServiceApproval {
+                         stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test",
+                         station: String = "https://configured.example") async throws -> RemoteServiceApproval {
         let log = try await coordinator.serviceMembership()
         let time = AstationRecoveryCoordinator.clock()
         var scope: [String: Any] = ["hosts": ["host-a"], "ops": operations]
@@ -2978,7 +2980,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 ?? ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)],
             "scope": scope, "expires_at": time.wallMs + 600_000]]
         return try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: "i-01234567890123456789012345",
-            issuer: "https://auth.example", ownerAccount: "ab01234567890123456789012345", stationOrigin: "https://configured.example",
+            issuer: "https://auth.example", ownerAccount: "ab01234567890123456789012345", stationOrigin: station,
             bodyJSON: log.draftEntry(signer: "manager-a", signedAt: time.wallMs, actionJson: recoveryTestJSON(action)),
             log: log, managerID: "manager-a", now: time)
     }
@@ -3046,7 +3048,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let unasked = h.ownerRequests.count
         approve.performClick(nil)
         for _ in 0..<200 where !load.isEnabled { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(shows("Agent launch and messaging are not enabled on this Station yet."))
+        XCTAssertEqual(try coordinator.pendingServiceApproval(), hosted, "the hosts didn't pass, so nothing is signed")
         XCTAssertEqual(h.ownerRequests.count, unasked)
         XCTAssertTrue(load.isEnabled)
         try coordinator.cancelUnsignedService(hosted)
@@ -3187,15 +3189,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         enum Scenario: CaseIterable {
             case healthy, noHostCheck, otherStation, unlistedHost, silentHost, silentStation, olderDuringPrompt, declined, olderAtKey, scopeAtKey
         }
-        let origin = "https://configured.example"
         for (index, scenario) in Scenario.allCases.enumerated() {
             let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
-            let coordinator = try h.coordinator(enrollmentTestStation: scenario == .otherStation ? nil : origin)
+            let coordinator = try h.coordinator()
             _ = try await coordinator.setup()
             // host-b is outside the integration's scope and reads the account's list all the same.
             _ = try await pairedHosts(["host-a", "host-b"], keyed: [], h, coordinator)
             let operations = [["launch", "view"], ["message", "view"], ["message", "notify", "prompt", "view"]][index % 3]
-            let approval = try await service(coordinator, operations: operations)
+            let approval = try await service(coordinator, operations: operations,
+                station: scenario == .otherStation ? "https://other.example" : coordinator.relayURL)
             try await coordinator.prepareService(approval)
             await server.setScopes(operations.map { "agent." + $0 })
             if scenario == .silentStation { await h.relay.setVerifierConnection(nil) }
@@ -3275,7 +3277,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testServiceConfirmationExpiresWhileTheHostsAreCheckedAtTheKey() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        let coordinator = try h.coordinator(enrollmentTestStation: "https://configured.example")
+        let coordinator = try h.coordinator()
         _ = try await coordinator.setup()
         let approval = try await service(coordinator, operations: ["launch", "view"])
         try await coordinator.prepareService(approval)
@@ -3296,7 +3298,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     func testAlreadySignedServiceOperationsRecoverWithoutAnotherCheckOrOwnerConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
-        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(enrollmentTestStation: "https://configured.example")
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
         _ = try await coordinator!.setup()
         let approval = try await service(coordinator!, operations: ["launch", "view"])
         await transport.setScopes(["agent.launch", "agent.view"])
@@ -4655,6 +4657,79 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(requests[0], requests[1])
         XCTAssertEqual(h.ownerRequests.filter { $0.purpose == .genesis }.count, 1)
         XCTAssertEqual(h.keys.installs, 1)
+    }
+
+    func testARefusedNewListIsDroppedAndSettingUpAgainMakesANewOne() async throws {
+        for refusal in [RemoteRecoveryTransportError.accountHasDeviceList, .deviceListEnded] {
+            let h = RecoveryCoordinatorHarness()
+            let coordinator = try h.coordinator()
+            await h.relay.failNextAppend(refusal)
+            do { _ = try await coordinator.setup(); XCTFail("the Station refused the list") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, refusal) }
+            XCTAssertNil(try checkpoint(h.store)["bootstrap"])
+            XCTAssertTrue(h.savedKits.isEmpty, "no Recovery Kit is shown before the Station has the list")
+            XCTAssertTrue(h.keys.keys.isEmpty)
+
+            let kit = try await coordinator.setup()
+            let requests = await h.relay.appends
+            XCTAssertNotEqual(requests[0].entryHash, requests[1].entryHash)
+            XCTAssertEqual(kit.genesisHash, requests[1].entryHash)
+            XCTAssertEqual(h.savedKits, [kit.text()])
+            XCTAssertEqual(h.ownerRequests.map(\.purpose), [.genesis, .genesis, .keyBackup])
+        }
+    }
+
+    func testAMacWhoseNewListWasRefusedRestoresAndTheOtherManagersStay() async throws {
+        for refusal in [RemoteRecoveryTransportError.accountHasDeviceList, .deviceListEnded] {
+            let h = RecoveryCoordinatorHarness()
+            let kit = try await h.coordinator().setup()
+            let hostKey = await h.relay.hostPublicKey()
+            try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 3,
+                "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(hostKey)]]], harness: h)
+            await h.relay.setHostOnline(true)
+            let store = RecoveryMemoryCheckpoint(), keys = RecoveryMemoryKeys()
+            let second = try AstationRecoveryCoordinator(accountID: "account-a", managerID: "second-mac",
+                identity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()),
+                relayURL: "https://configured.example", store: store, transport: h.relay, dataKeys: keys,
+                allowNewDataKey: { true }, confirmOwner: { _ in true }, confirmReplacement: { _ in true },
+                saveKit: { _ in XCTFail("a refused list has no Recovery Kit"); return false }, deviceCheck: memoryDeviceCheck)
+            await h.relay.failNextAppend(refusal)
+            do { _ = try await second.setup(); XCTFail("the Station refused the list") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, refusal) }
+
+            let status = try await second.restoreAccount(kit: kit)
+            XCTAssertTrue(status.contains("Recovery requested"))
+            XCTAssertEqual(keys.keys, h.keys.keys)
+            let stored = await h.relay.log
+            let log = try XCTUnwrap(stored)
+            XCTAssertEqual(log.genesisHash(), kit.genesisHash)
+            XCTAssertEqual(log.member(deviceId: "manager-a")?.status, .active)
+            XCTAssertEqual(log.member(deviceId: "second-mac")?.status, .pending)
+        }
+    }
+
+    func testAnyOtherAnswerKeepsTheFirstEntryAndSendsItAgain() async throws {
+        let other = RecoveryCoordinatorHarness()
+        _ = try await other.coordinator().setup()
+        let stored = await other.relay.log
+        let otherLog = try XCTUnwrap(stored)
+
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        await h.relay.replaceAtNextAppend(otherLog)
+        do { _ = try await coordinator.setup(); XCTFail("the Station answered with another list") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertNotNil(try checkpoint(h.store)["bootstrap"])
+        await h.relay.forgetLog()
+        for error in [RemoteRecoveryTransportError.unavailable, .invalidResponse] {
+            await h.relay.failNextAppend(error)
+            do { _ = try await coordinator.setup(); XCTFail("the entry wasn't stored") } catch {}
+            XCTAssertNotNil(try checkpoint(h.store)["bootstrap"])
+        }
+        _ = try await coordinator.setup()
+        let requests = await h.relay.appends
+        XCTAssertEqual(requests.prefix(4).map(\.entryJson), Array(repeating: requests[0].entryJson, count: 4))
+        XCTAssertEqual(h.ownerRequests.filter { $0.purpose == .genesis }.count, 1)
     }
 
     func testLostBackupUploadReplyRestartsWithoutResealingOrSigningASibling() async throws {
