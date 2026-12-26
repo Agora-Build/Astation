@@ -154,7 +154,7 @@ public struct RemoteCredentialOverview: Sendable {
     public let fetchLogUnavailable: Bool
     /// Waiting for keys from another manager: the Station's credentials verify, this device doesn't hold
     /// their keys yet, and another current manager can hand them over. `status` is then `takeoverRequired`,
-    /// though no takeover is called for.
+    /// though they aren't started over.
     public let waitingForKeys: Bool
 
     public init(status: Status, directoryCounter: UInt64?, names: CredNamesList, scopes: [Scope], hosts: [Host],
@@ -437,9 +437,14 @@ public actor RemoteCredentialCustodian {
         let body = try draft.body(signed, grants: grantWires)
         // Bytes the Station can never take are never kept to resend.
         guard body.count <= RemoteCredentialWire.maxCommit else { throw RemoteCredentialStationError.tooLarge }
-        let pending = try draft.pending(body: body, grants: grants.map(\.issued), followed: followed)
         var next = loaded.keystore
         next.usedKids = draft.usedKids
+        return try await commit(try draft.pending(body: body, grants: grants.map(\.issued), followed: followed), in: next)
+    }
+
+    /// Keeps `pending` in `keystore` and sends it. False, with nothing changed, when another manager's commit came first.
+    private func commit(_ pending: RemoteCredentialPendingCommit, in keystore: RemoteCredentialKeystore) async throws -> Bool {
+        var next = keystore
         next.pending = pending
         try save(next)
         switch try await send(pending, of: &next) {
@@ -447,7 +452,7 @@ public actor RemoteCredentialCustodian {
         case .refused(let error): throw error
         case .conflict(let state, let detail):
             // Nothing moved, so building again would sign other bytes at the same counters: the caller's to decide.
-            guard state.directory?.hash != draft.base else {
+            guard state.directory?.hash != pending.base else {
                 throw RemoteCredentialError.refused("The Station refused this change\(detail.isEmpty ? "" : " (\(detail))"). "
                     + "Its credentials are as they were; nothing was saved.")
             }
@@ -620,6 +625,61 @@ public actor RemoteCredentialCustodian {
         return false
     }
 
+    /// Starts the credentials over, for ones that no manager can open or sign again: a directory with no scope and a
+    /// new index key, above every counter read here by the core's margin. Once it is on the Station the hosts get that
+    /// key; until they have it, it is owed like an entry not followed (`finish`). The next save makes its scope.
+    /// `RemoteCredentialStoreError.stale` when they can be opened after all, or another manager's commit came first.
+    public func startOver() async throws {
+        await enter()
+        defer { leave() }
+        let loaded = try await load()
+        if let waiting = loaded.base.waiting { throw waiting }
+        guard let read = try await lost(loaded) else { throw RemoteCredentialStoreError.stale }
+        var keystore = loaded.keystore
+        let index = try newKey(avoiding: Set(keystore.usedKids))
+        let counter = try Self.core { try credTakeoverCounter(highestRead: max(read, keystore.directory?.counter ?? 0)) }
+        let statement = try Self.core {
+            try credStatementEncode(statement: .directory(directory: CredDirectory(account: account, signer: signer,
+                counter: counter, indexKid: index.kid, entries: [])))
+        }
+        let request = try Self.core {
+            try CredStatementRequest(log: loaded.log, kind: .directory, statement: statement, signer: signer, keyId: keyID)
+        }
+        guard let signature = try await signing.sign([request.signRequest()], summary: RemoteCredentialSummary(
+            title: "Delete the saved credentials and start over with new keys.", details: [])).first else {
+            throw RemoteCredentialError.cancelled
+        }
+        let directory = RemoteCredentialSigned(statement: statement, signature: try Self.core { try request.finish(signature: signature) })
+        let base = loaded.state.directory?.hash
+        let body = try RemoteCredentialWire.encode(["v": 1, "base": base ?? NSNull(), "directory": directory.wire,
+            "manifests": [Any](), "rows": [Any](), "grants": [Any]()])
+        // Nothing is left of what they missed before: only the hosts' grants are owed.
+        let followed = loaded.log.entries().count
+        keystore.behind = min(keystore.behind ?? followed, followed)
+        keystore.usedKids.append(index.kid)
+        let pending = RemoteCredentialPendingCommit(base: base, body: body,
+            directory: RemoteCredentialFloorRecord(counter: counter, hash: directory.hash), manifests: [:], index: index,
+            scopes: [:], grants: [], followed: followed)
+        guard try await commit(pending, in: keystore) else { throw RemoteCredentialStoreError.stale }
+        _ = try await follow(to: nil)
+    }
+
+    /// The counter of a directory that only `startOver` replaces: its keys are gone, or it or a row under it was signed
+    /// by a manager that is. Nil for any other.
+    private func lost(_ loaded: Loaded) async throws -> UInt64? {
+        switch loaded.base {
+        case .empty, .waiting: return nil
+        case .foreign(let counter, _): return counter
+        case .mine(let mine):
+            do {
+                for (scopeHmac, manifest) in mine.manifests {
+                    _ = try await storedRows(loaded, mine, scopeHmac: scopeHmac, names: manifest.manifest.entries.map(\.nameHmac))
+                }
+                return nil
+            } catch RemoteCredentialError.takeoverRequired { return mine.directory.counter }
+        }
+    }
+
     /// Whether the credentials haven't followed an entry signed on this device.
     public func unfinished() async throws -> Bool {
         await enter()
@@ -766,7 +826,7 @@ public actor RemoteCredentialCustodian {
         case mine(Mine)
         /// A verified directory whose keys another current manager can hand to this device.
         case waiting(readCounter: UInt64, signer: String?)
-        /// A directory whose keys only a takeover replaces.
+        /// Credentials that only `startOver` replaces: their keys, or the manager that signed them, are gone.
         case foreign(readCounter: UInt64, signer: String?)
 
         var directoryCounter: UInt64? {
@@ -850,7 +910,8 @@ public actor RemoteCredentialCustodian {
                 // A lost or removed manager's directory: unverifiable now, and none of its keys are here.
                 guard case .directory(let parsed)? = try? credStatementParse(kind: .directory, statement: signed.statement),
                       parsed.account == account else { throw RemoteCredentialError.invalidStation(detail) }
-                if let mine = keystore.directory, parsed.counter <= mine.counter {
+                // The one read here before its manager went is the same directory still.
+                if let mine = keystore.directory, parsed.counter <= mine.counter, signed.hash != mine.hash {
                     throw RemoteCredentialError.stale("directory \(parsed.counter) isn't above this device's \(mine.counter)")
                 }
                 return (.foreign(readCounter: parsed.counter, signer: parsed.signer), nil)
@@ -877,7 +938,10 @@ public actor RemoteCredentialCustodian {
             do {
                 pinned = try credCheckManifest(log: log, floor: checked.floor, directory: signed.cred,
                     scopeHmac: pin.scopeHmac, manifest: manifest.cred)
-            } catch AtemError.Credential(_, let detail) { throw RemoteCredentialError.invalidStation(detail) }
+            } catch AtemError.Credential(let code, let detail) {
+                if Self.signerGone(code) { return (.foreign(readCounter: directory.counter, signer: directory.signer), nil) }
+                throw RemoteCredentialError.invalidStation(detail)
+            }
             guard case .pinned(let verified) = pinned else {
                 throw RemoteCredentialError.invalidStation("a manifest isn't its directory's pin")
             }
@@ -891,6 +955,9 @@ public actor RemoteCredentialCustodian {
         keystore.scopes = keystore.scopes.filter { manifests[$0.key] != nil }
         return (.mine(Mine(signed: signed, directory: directory, floor: checked.floor, manifests: manifests)), nil)
     }
+
+    /// The core's refusal of a statement whose signer was removed, or lost `manage`.
+    private static func signerGone(_ code: String) -> Bool { ["signer_unknown", "signer_not_manager"].contains(code) }
 
     /// A current native manager with a P-256 device-list key: the kind that signs credentials.
     private static func isManager(_ member: MemberInfo) -> Bool {
@@ -947,7 +1014,10 @@ public actor RemoteCredentialCustodian {
                         scopeHmac: scopeHmac, manifest: manifest.signed.cred, nameHmac: name, row: wire.row.cred,
                         valueC1: value, nameC1: wire.name)
                     rows.append(StoredRow(row: row, signed: wire.row, value: value, name: wire.name))
-                } catch AtemError.Credential(_, let detail) { throw RemoteCredentialError.invalidStation(detail) }
+                } catch AtemError.Credential(let code, let detail) {
+                    throw Self.signerGone(code) ? RemoteCredentialError.takeoverRequired(signer: mine.directory.signer)
+                        : .invalidStation(detail)
+                }
             }
         }
         return rows

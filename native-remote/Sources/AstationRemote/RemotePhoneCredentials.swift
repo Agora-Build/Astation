@@ -92,6 +92,8 @@ public enum RemotePhoneCredentialPage {
     public static func failure(_ error: Error) -> (code: String, message: String) {
         switch error {
         case AccountLoginError.changed: return ("context_changed", "Open the page again.")
+        // The pages offer Start Over.
+        case RemoteCredentialError.takeoverRequired: return ("credentials_lost", error.localizedDescription)
         case RemoteCredentialStoreError.stale: return ("stale", "This changed on another device. Check it and try again.")
         // The owner declined the device check.
         case is CancellationError: return ("account_error", RemoteCredentialError.cancelled.localizedDescription)

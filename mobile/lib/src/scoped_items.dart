@@ -541,12 +541,16 @@ class _ScopedItemsState extends State<ScopedItems> {
     final items = _items;
     final problem = [
       if (_problem != null && _lost)
-        StartOver(
-          controller: widget.controller,
-          reviewed: widget.reviewed,
-          title: widget.title,
-          onDone: _load,
-        )
+        // It deletes the credentials of every scope, so a project's tab only
+        // says why there are none.
+        widget.project == null
+            ? StartOver(
+                controller: widget.controller,
+                reviewed: widget.reviewed,
+                title: widget.title,
+                onDone: _load,
+              )
+            : const Text(StartOver.text, style: mutedText)
       else if (_problem case final problem?) ...[
         Text(problem, style: mutedText),
         Align(

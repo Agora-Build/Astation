@@ -783,6 +783,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             XCTAssertEqual(RemotePhoneCustody.requestFailure(error).message, "The answer wasn’t sent. Try again.")
             XCTAssertEqual(RemotePhoneCustody.requestFailure(error, replying: true).message, "The reply wasn’t sent. Try again.")
         }
+        XCTAssertEqual(RemotePhoneCustody.requestFailure(RemoteCredentialError.takeoverRequired(signer: nil)).code, "credentials_lost")
         XCTAssertEqual(RemotePhoneCustody.requestFailure(AccountLoginError.changed).code, "context_changed")
         XCTAssertEqual(RemotePhoneCustody.requestFailure(CancellationError()).message, RemoteCredentialError.cancelled.localizedDescription)
     }

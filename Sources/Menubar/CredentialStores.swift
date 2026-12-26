@@ -106,6 +106,11 @@ extension ScopedItemStore {
         store.finish = {
             try await AtemCredentialSigner.$entry.withValue(OwnerConfirmation()) { _ = try await credentials.finish() }
         }
+        // The same for the commit and the hosts' new keys.
+        store.startOver = {
+            do { try await AtemCredentialSigner.$entry.withValue(OwnerConfirmation()) { try await credentials.startOver() } }
+            catch RemoteCredentialStoreError.stale { throw StaleRevision() }
+        }
         return store
     }
 

@@ -96,6 +96,9 @@ struct ScopedItemStore {
     /// updates them, once the owner confirms it.
     var unfinished: () async throws -> Bool = { false }
     var finish: () async throws -> Void = {}
+    /// Deletes the account's credentials, once the owner confirms it, when no device can open them any more
+    /// (`RemoteCredentialError.takeoverRequired`), and gives the hosts new keys.
+    var startOver: () async throws -> Void = {}
 }
 
 /// What a sheet gives: a change to save, with a credential's Touch ID reason, or why not.
@@ -114,6 +117,13 @@ enum ScopedList {
     static let named = "Named by you"
     static let noAccess = "No access yet"
     static let everyHost = "Every paired host"
+
+    /// Whether a list that couldn't be read offers Start Over…: no device can open the credentials any more. It deletes
+    /// those of every scope, so a project's tab only says why there are none.
+    static func startsOver(_ error: Error, in project: AccountProject? = nil) -> Bool {
+        guard case RemoteCredentialError.takeoverRequired = error else { return false }
+        return project == nil
+    }
 
     /// The scope filter: All, then each scope as Atem writes it, in the list's order.
     static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("project", "Project"),

@@ -1736,7 +1736,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if case .failure(let error) = answer { failed(error) } else { reply(nil) }
         }
       }
-    case "scopedItems", "saveScopedItem", "finishCredentials":
+    case "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver":
       guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
@@ -1757,8 +1757,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             try await RemotePhoneCredentialPage.save(args["change"], in: store)
             return nil
           }
-          if call.method == "finishCredentials" {
-            try await device.finishCredentials(current: current)
+          if call.method == "finishCredentials" || call.method == "startCredentialsOver" {
+            if call.method == "finishCredentials" { try await device.finishCredentials(current: current) }
+            else { try await device.startCredentialsOver(current: current) }
             guard current() else { throw AccountLoginError.changed }
             reply(nil)
             return

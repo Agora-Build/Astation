@@ -10,6 +10,7 @@ private final class MemoryKeystore: RemoteCredentialKeystoreStorage, @unchecked 
     private var data: Data?
     func read() throws -> Data? { lock.withLock { data } }
     func write(_ data: Data) throws { lock.withLock { self.data = data } }
+    func lose() { lock.withLock { data = nil } }
 
     /// The credentials missed the list's entry at `place`, as the client keeps it.
     func miss(_ place: Int) throws {
@@ -89,12 +90,7 @@ private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable 
                 rows[parsed.scopeHmac, default: [:]][parsed.nameHmac] = RemoteCredentialRowWire(row: row,
                     value: wire["value"] as? String, name: try XCTUnwrap(wire["name"] as? String))
             }
-            let issued = try XCTUnwrap(object["grants"] as? [[String: Any]]).map { wire -> Grant in
-                let signed = try RemoteCredentialSigned.parse(wire["signed"])
-                return Grant(grant: try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature),
-                    signed: signed, encapped: try XCTUnwrap(RemoteCredentialWire.base64(wire["encapped_key"])),
-                    ciphertext: try XCTUnwrap(RemoteCredentialWire.base64(wire["ciphertext"])))
-            }
+            let issued = try XCTUnwrap(object["grants"] as? [[String: Any]]).map(grant)
             // A scope that the directory no longer pins is gone with its rows.
             let pinned = Set(next.entries.map(\.scopeHmac))
             self.manifests = manifests.filter { pinned.contains($0.key) }
@@ -106,7 +102,19 @@ private final class MemoryStation: RemoteCredentialStation, @unchecked Sendable 
         }
     }
 
-    func grants(genesis: String, body: Data) async throws { throw RemoteCredentialStationError.unavailable }
+    func grants(genesis: String, body: Data) async throws {
+        try lock.withLock {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            grants += try XCTUnwrap(object["grants"] as? [[String: Any]]).map(grant)
+        }
+    }
+
+    private func grant(_ wire: [String: Any]) throws -> Grant {
+        let signed = try RemoteCredentialSigned.parse(wire["signed"])
+        return Grant(grant: try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature),
+            signed: signed, encapped: try XCTUnwrap(RemoteCredentialWire.base64(wire["encapped_key"])),
+            ciphertext: try XCTUnwrap(RemoteCredentialWire.base64(wire["ciphertext"])))
+    }
 
     func devices(genesis: String) async throws -> [String: RemoteCredentialCertificate] { certificates }
 
@@ -526,15 +534,32 @@ final class ScopedCredentialStoreTests: XCTestCase {
         XCTAssertEqual(try account.station.hostRead(host, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"))
     }
 
-    func testCredentialsAnotherSetupWroteCantBeRead() async throws {
-        let account = try Account()
-        try await ScopedItemStore.credentials(account.custodian).save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
+    func testCredentialsAnotherSetupWroteCantBeReadAndAreStartedOver() async throws {
+        let account = try Account(), first = ScopedItemStore.credentials(account.custodian)
+        do { try await first.startOver(); XCTFail("they can be opened") } catch is StaleRevision {}
+        try await first.save(.add(item("NPM_TOKEN", global), value: "npm-1"), "")
         // The same manager with none of the keys.
         let other = ScopedItemStore.credentials(account.client())
         do {
             _ = try await other.read(.credential)
             XCTFail("read as empty")
-        } catch RemoteCredentialError.takeoverRequired {}
+        } catch let error as RemoteCredentialError {
+            XCTAssertEqual(error.localizedDescription,
+                "The devices that could open this account’s saved credentials are gone. Start over, then enter them again.")
+        }
+
+        try await other.startOver()
+        XCTAssertEqual(account.prompts.dropFirst(),
+            ["sign this change to Atem credentials: Delete the saved credentials and start over with new keys."],
+            "one Touch ID covers the hosts' new keys")
+        var read = try await other.read(.credential)
+        XCTAssertEqual(read, [])
+        let unfinished = try await other.unfinished()
+        XCTAssertFalse(unfinished)
+        try await other.save(.add(item("NPM_TOKEN", global), value: "npm-2"), "")
+        read = try await other.read(.credential)
+        XCTAssertEqual(read.map(\.name), ["NPM_TOKEN"])
+        XCTAssertEqual(try account.station.hostRead(global, "NPM_TOKEN"), namedValue("npm-2"))
     }
 }
 
@@ -1094,6 +1119,36 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(named, [])
         XCTAssertEqual(second.station.commits, 0)
         XCTAssertEqual(first.station.commits, 2)
+    }
+
+    func testConnectionsSaysThatNoDeviceCanOpenWhatIsSavedAndStartsOver() async throws {
+        let account = try Account()
+        self.account = account
+        let pages = pages()
+        try await tick(pages)
+        account.keystore.lose()
+
+        await pages.refresh()
+        XCTAssertTrue(pages.lost)
+        XCTAssertNil(pages.saved)
+        XCTAssertEqual(pages.unread, RemoteCredentialError.takeoverRequired(signer: nil).localizedDescription)
+
+        account.approve = false
+        do { try await pages.startOver(); XCTFail("started over without the owner") } catch is CancellationError {}
+        XCTAssertTrue(pages.lost)
+        XCTAssertEqual(account.station.commits, 1)
+
+        account.approve = true
+        try await pages.items.startOver()
+        XCTAssertFalse(pages.lost)
+        XCTAssertNil(pages.unread)
+        XCTAssertEqual(pages.saved?.shown, [])
+        try await tick(pages)
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
+
+        // It can be opened: nothing is deleted.
+        do { try await pages.startOver(); XCTFail("started over") } catch is StaleRevision {}
+        XCTAssertEqual(pages.saved?.shown.map(\.name), ["Astation dev"])
     }
 
     func testAHostsCertificateThatTheStationLacksIsUploaded() async throws {

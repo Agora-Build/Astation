@@ -399,6 +399,14 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(ScopePick.valueShown, "This value has several lines, so it is shown while you edit it.")
     }
 
+    func testOnlyTheAccountsListOffersToStartOver() {
+        let lost = RemoteCredentialError.takeoverRequired(signer: "mgr-1")
+        XCTAssertTrue(ScopedList.startsOver(lost))
+        XCTAssertFalse(ScopedList.startsOver(lost, in: app), "it deletes the credentials of every scope")
+        XCTAssertFalse(ScopedList.startsOver(RemoteCredentialError.waitingForKeys(signer: "mgr-1")), "another manager can hand them over")
+        XCTAssertFalse(ScopedList.startsOver(AtemCredentialServiceError.signedOut))
+    }
+
     @MainActor func testTheValueFieldHidesOneLineAndShowsSeveral() throws {
         _ = NSApplication.shared
         let model = ValueModel(), hosting = NSHostingView(rootView: ValueHost(model: model))

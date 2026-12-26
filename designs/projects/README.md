@@ -265,7 +265,8 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
     get it. A credential that a closer scope overrides is marked. Only credentials need Touch ID.
 - **Settings › Credentials** stays as the list of every credential in every scope. Its **Host access**
   checkboxes go away. When every device that could open the saved ones is gone, Credentials and Connections
-  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys.
+  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys. A project's Credentials
+  tab only says that they are gone.
 - **Add Project** opens a sheet with a name, a list of hosts to tick, a list of repos to tick, and
   an "Enable messaging between these hosts" checkbox. **Create with Touch ID** finishes it.
 - **Security loses its Host Sending Access section** (decided by the owner, 2026-12-23), with **Manage Host

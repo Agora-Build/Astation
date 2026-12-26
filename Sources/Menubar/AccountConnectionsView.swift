@@ -11,6 +11,8 @@ struct AccountConnectionsPage: View {
     var unread: String?
     let projects: [AccountProject]
     let saving: ConnectionSaving
+    /// Starts the credentials over, once no device can open them any more; nil while one can.
+    var startOver: (() async throws -> Void)?
     var requests: AgentRequests?
     var showCredentials: () -> Void = {}
 
@@ -23,8 +25,8 @@ struct AccountConnectionsPage: View {
 
     var body: some View {
         AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), projects: projects,
-            hosts: hubManager.pairedHosts, saving: saving, unread: unread, requests: requests, openPortal: openPortal,
-            showCredentials: showCredentials)
+            hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, requests: requests,
+            openPortal: openPortal, showCredentials: showCredentials)
             // The owner may be back from signing in to Agora Console on Agora.Build.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if hubManager.agoraSignInEnded { hubManager.refreshProjects() }
@@ -68,6 +70,8 @@ struct AccountConnectionsView: View {
     let saving: ConnectionSaving
     /// Why what was saved can't be read now, shown under the header.
     var unread: String?
+    /// Takes the list's place, under `unread`, once no device can open what was saved any more.
+    var startOver: (() async throws -> Void)?
     /// Agents' requests for a connection, above the list.
     var requests: AgentRequests?
     /// Opens Agora.Build, where you sign in to a service and out of it. nil while this Mac can't.
@@ -98,10 +102,17 @@ struct AccountConnectionsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                if let unread { Text(unread).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if let unread {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(unread).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let startOver { StartOverButton(busy: busy) { start(startOver) } }
+                    }
+                }
                 if let requests { AgentRequestRows(requests: requests, page: .connections, projects: projects, hosts: hosts) }
-                if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
-                ForEach(connections, content: service)
+                if startOver == nil {
+                    if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
+                    ForEach(connections, content: service)
+                }
                 Text(footer).font(.caption).foregroundStyle(.secondary)
                     .environment(\.openURL, OpenURLAction { _ in
                         showCredentials()
@@ -127,7 +138,8 @@ struct AccountConnectionsView: View {
             }
             Text(ConnectionPage.lead).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Choose What Atem Sees…") { sheet = .pick }.disabled(busy || connections.allSatisfy(\.needsSignIn))
+                Button("Choose What Atem Sees…") { sheet = .pick }
+                    .disabled(busy || startOver != nil || connections.allSatisfy(\.needsSignIn))
                 Spacer()
                 Button("Add Connection…") { openPortal?() }.buttonStyle(.borderedProminent).disabled(openPortal == nil)
             }
@@ -241,6 +253,15 @@ struct AccountConnectionsView: View {
             ConnectionDescriptionSheet(title: ConnectionDescription.title(item, of: connection), description: item.description) { text in
                 save(ConnectionDescription.reason(item, of: connection), in: connection.id) { $0.update(item.id) { $0.description = text } }
             }
+        }
+    }
+
+    private func start(_ startOver: @escaping () async throws -> Void) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await startOver() } catch is CancellationError {} catch is StaleRevision { failure = StaleRevision.text }
+            catch { failure = error.localizedDescription }
         }
     }
 
