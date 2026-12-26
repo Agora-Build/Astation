@@ -62,23 +62,24 @@ class _KeyGateway extends ManagerGateway {
     revision++;
   }
 
-  final left = <(String, String)>[];
+  final deleted = <(String, String, int)>[];
 
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async {
-    left.add((context, kid));
+  Future<void> deleteUnreadableRows(
+    String context,
+    String kid,
+    int count,
+  ) async {
+    deleted.add((context, kid, count));
     final key = keyStatus!;
     keyStatus = KeyStatus(
       key.state,
       kid: key.kid,
       hostsOn: key.hostsOn,
       hosts: key.hosts,
-      rowsLeft: key.rowsLeft,
-      leavingRows: true,
     );
     // Native's book changed: the next read is a new revision.
     revision++;
-    return true;
   }
 }
 
@@ -97,7 +98,7 @@ final _showButton = find.descendant(
   matching: find.widgetWithText(TextButton, 'Show'),
 );
 final _staleNote = find.byKey(const ValueKey('recovery-key-stale'));
-final _leaveTile = find.byKey(const ValueKey('leave-key-rows'));
+final _deleteTile = find.byKey(const ValueKey('delete-unreadable-rows'));
 final _changeTile = find.byKey(const ValueKey('change-account-key'));
 final _changeButton = find.descendant(
   of: _changeTile,
@@ -297,7 +298,7 @@ void main() {
     expect(hint, findsOneWidget);
   });
 
-  testWidgets('Leave rows behind shows only for rows left, on a manager', (
+  testWidgets('Delete unreadable items shows only for some, on a manager', (
     tester,
   ) async {
     final gateway = _KeyGateway();
@@ -305,74 +306,54 @@ void main() {
     await openSecurity(tester, SecurityTab.encryption);
     for (final status in statuses) {
       await _show(tester, gateway, status: status);
-      expect(_leaveTile, findsNothing, reason: status.text);
+      expect(_deleteTile, findsNothing, reason: status.text);
     }
     await _show(tester, gateway, status: _rowsLeft);
-    expect(_leaveTile, findsOneWidget);
+    expect(_deleteTile, findsOneWidget);
     expect(
       find.text(
-        "Changing to key $_rotated. 0 of 1 host uses it so far. 37 rows can't move to the new key: no host knows their project.",
+        "Changing to key $_rotated. 0 of 1 host uses it so far. 37 unreadable items can't move to the new key.",
       ),
       findsOneWidget,
     );
-    await _show(
-      tester,
-      gateway,
-      status: const KeyStatus(
-        KeyStatusState.rotating,
-        kid: _rotated,
-        hostsOn: 0,
-        hosts: 1,
-        rowsLeft: 37,
-        leavingRows: true,
-      ),
-    );
-    expect(_leaveTile, findsNothing);
     gateway.managesList = false;
     await _show(tester, gateway, status: _rowsLeft);
-    expect(_leaveTile, findsNothing);
+    expect(_deleteTile, findsNothing);
   });
 
-  testWidgets('Cancel leaves the rows; Leave behind passes the kid', (
+  testWidgets('Cancel keeps the items; Delete passes the kid and the count', (
     tester,
   ) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
     await openSecurity(tester, SecurityTab.encryption);
     await _show(tester, gateway, status: _rowsLeft);
-    await tester.ensureVisible(_leaveTile);
-    await tester.tap(_leaveTile);
+    await tester.ensureVisible(_deleteTile);
+    await tester.tap(_deleteTile);
     await tester.pumpAndSettle();
-    expect(find.text('Leave 37 rows behind?'), findsOneWidget);
-    expect(
-      find.text(
-        "No host knows the project these rows belong to, so they can't move to the new key. They stay on Station, but no device or host can read them again. The key switch then finishes.",
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Delete 37 unreadable items?'), findsOneWidget);
+    expect(find.textContaining("This phone can't show which"), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    expect(find.text('Leave 37 rows behind?'), findsNothing);
-    expect(gateway.left, isEmpty);
-    expect(_leaveTile, findsOneWidget);
+    expect(find.text('Delete 37 unreadable items?'), findsNothing);
+    expect(gateway.deleted, isEmpty);
+    expect(_deleteTile, findsOneWidget);
 
-    await tester.tap(_leaveTile);
+    await tester.tap(_deleteTile);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Leave behind'));
+    await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
-    expect(gateway.left, [('preview-0', _rotated)]);
+    expect(gateway.deleted, [('preview-0', _rotated, 37)]);
     expect(gateway.shown, isEmpty);
-    // The status reads again: the rows are being left behind.
-    expect(_leaveTile, findsNothing);
+    // The status reads again: none is left.
+    expect(_deleteTile, findsNothing);
     expect(
-      find.text(
-        'Changing to key $_rotated. 0 of 1 host uses it so far. The rows no host could move are being left behind.',
-      ),
+      find.text('Changing to key $_rotated. 0 of 1 host uses it so far.'),
       findsOneWidget,
     );
   });
 
-  testWidgets('one row reads as one', (tester) async {
+  testWidgets('one item reads as one', (tester) async {
     final gateway = _KeyGateway();
     await launch(tester, gateway, null);
     await openSecurity(tester, SecurityTab.encryption);
@@ -387,13 +368,13 @@ void main() {
         rowsLeft: 1,
       ),
     );
-    await tester.ensureVisible(_leaveTile);
-    await tester.tap(_leaveTile);
+    await tester.ensureVisible(_deleteTile);
+    await tester.tap(_deleteTile);
     await tester.pumpAndSettle();
-    expect(find.text('Leave 1 row behind?'), findsOneWidget);
+    expect(find.text('Delete 1 unreadable item?'), findsOneWidget);
   });
 
-  group('leaveKeyRowsBehind', () {
+  group('deleteUnreadableRows', () {
     late _KeyGateway gateway;
     late WorkspaceController controller;
     setUp(() async {
@@ -406,28 +387,38 @@ void main() {
       await gateway.dispose();
     });
 
-    test('refuses when the key or its rows changed since review', () async {
+    test('refuses when the key or the count changed since review', () async {
       final reviewed = controller.snapshot!;
-      gateway
-        ..keyStatus = const KeyStatus(KeyStatusState.on, kid: _rotated)
-        ..emit();
-      await pumpEventQueue();
-      await controller.leaveKeyRowsBehind(reviewed);
-      gateway
-        ..keyStatus = _rowsLeft
-        ..managesList = false
-        ..emit();
-      await pumpEventQueue();
-      await controller.leaveKeyRowsBehind(reviewed);
-      expect(gateway.left, isEmpty);
+      for (final (status, manages) in [
+        (const KeyStatus(KeyStatusState.on, kid: _rotated), true),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: _rotated,
+            hostsOn: 0,
+            hosts: 1,
+            rowsLeft: 38,
+          ),
+          true,
+        ),
+        (_rowsLeft, false),
+      ]) {
+        gateway
+          ..keyStatus = status
+          ..managesList = manages
+          ..emit();
+        await pumpEventQueue();
+        await controller.deleteUnreadableRows(reviewed);
+      }
+      expect(gateway.deleted, isEmpty);
 
       gateway
         ..managesList = true
         ..emit();
       await pumpEventQueue();
-      await controller.leaveKeyRowsBehind(reviewed);
-      expect(gateway.left, [('preview-0', _rotated)]);
-      expect(controller.snapshot!.keyStatus!.leavingRows, isTrue);
+      await controller.deleteUnreadableRows(reviewed);
+      expect(gateway.deleted, [('preview-0', _rotated, 37)]);
+      expect(controller.snapshot!.keyStatus!.rowsLeft, 0);
     });
   });
 

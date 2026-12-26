@@ -1228,10 +1228,11 @@ class PreviewGateway implements AstationGateway {
   Future<void> changeAccountKey(String context, String account) async =>
       custodyCalls.add('changeKey');
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async {
-    custodyCalls.add('leaveRows $kid');
-    return true;
-  }
+  Future<void> deleteUnreadableRows(
+    String context,
+    String kid,
+    int count,
+  ) async => custodyCalls.add('deleteRows $kid $count');
 
   @override
   Future<String> sendTask(

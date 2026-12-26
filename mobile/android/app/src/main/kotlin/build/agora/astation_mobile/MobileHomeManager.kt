@@ -1485,6 +1485,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             } finally { held.forEach { it.k.fill(0) } }
         }
 
+    /** [MobileKeyController.Environment.resealRows], at the refreshed list. */
+    suspend fun resealRows(kids: List<String>, delete: Int, current: () -> Boolean): Int =
+        withRows(current, { null }) { it.reseal(kids, delete) }
+
     /**
      * This phone's credential keys at [log]'s head, for a handoff it seals ([MobileCredentialKeysReader]). Nothing is
      * signed. The handoff round that asks checks its own context.

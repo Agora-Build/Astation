@@ -48,14 +48,16 @@ class MobileCredentialFollowTest {
 
     @Test fun aFailureIsMissedAndNeverThrown() = runBlocking {
         follow.attempt {}
-        assertFalse(follow.missed)
+        assertNull(follow.missed)
         assertThrows(CancellationException::class.java) { runBlocking { follow.attempt { throw CancellationException() } } }
-        assertFalse("the work ended; nothing is said", follow.missed)
+        assertNull("the work ended; nothing is said", follow.missed)
         follow.attempt { throw MobileProjectReposFailure("unavailable") }
-        assertTrue(follow.missed)
+        assertEquals(MobileCredentialFollow.UNCHANGED, follow.missed)
+        follow.attempt { throw MobileCredentialFailure(MobileCredentialFailure.KEYS_TOO_LARGE) }
+        assertEquals(MobileCredentialFollow.KEYS_TOO_LARGE, follow.missed)
         // The next one follows from where that one stopped.
         follow.attempt {}
-        assertFalse(follow.missed)
+        assertNull(follow.missed)
     }
 
     @Test fun onlyEntriesThatChangeAKeysHoldersAreFollowed() {

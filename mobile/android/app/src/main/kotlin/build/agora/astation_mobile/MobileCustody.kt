@@ -119,6 +119,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         suspend fun <T> withKeySigner(scope: Scope, block: (MobileKeySigner) -> T): T = throw MobileDeviceIdentityFailure("context_changed")
         /** [MobileKeyController.Environment.resealProjects]. */
         suspend fun resealProjects(scope: Scope, kid: String) { throw MobileDeviceIdentityFailure("context_changed") }
+        /** [MobileKeyController.Environment.resealRows]. */
+        suspend fun resealRows(scope: Scope, kids: List<String>, delete: Int): Int = throw MobileDeviceIdentityFailure("context_changed")
         fun keyStation(scope: Scope): MobileKeyStation =
             station(scope) as? MobileKeyStation ?: throw MobileDeviceIdentityFailure("context_changed")
         /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
@@ -853,6 +855,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             (env.keyBook(scope) ?: throw MobileDeviceIdentityFailure("context_changed")).write(book.json().toByteArray(Charsets.UTF_8))
         override suspend fun <T> withSigner(scope: Scope, block: (MobileKeySigner) -> T) = env.withKeySigner(scope, block)
         override suspend fun resealProjects(scope: Scope, kid: String) = env.resealProjects(scope, kid)
+        override suspend fun resealRows(scope: Scope, kids: List<String>, delete: Int) = env.resealRows(scope, kids, delete)
         override fun station(scope: Scope) = env.keyStation(scope)
         override suspend fun hintKeys(scope: Scope): AppKeyProvider = env.keys(scope)
         override suspend fun <T> withHintKeys(keys: AppKeyProvider, block: () -> T) = env.withKeys(keys as MobileCustodyKeys, block)

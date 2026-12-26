@@ -14,8 +14,8 @@ import uniffi.atem_client_ffi.ProjectInfo
 internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChanged: () -> Unit, val activated: () -> Unit,
     /** A host's name by its id. */
     val name: (String) -> String?, private val ask: suspend (String) -> Boolean) {
-    /** The page that made the change says so ([UNCHANGED]). */
-    var missed = false
+    /** What the page that made the change says of it. */
+    var missed: String? = null
         private set
     private var confirmed: HostClock? = null
 
@@ -30,11 +30,19 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
 
     /** Makes [change]; a failure leaves it [missed]. One that goes through made up for an earlier one too. */
     suspend fun attempt(change: suspend () -> Unit) {
-        missed = try { change(); false } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { true }
+        missed = try {
+            change()
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if ((error as? MobileCredentialFailure)?.reason == MobileCredentialFailure.KEYS_TOO_LARGE) KEYS_TOO_LARGE else UNCHANGED
+        }
     }
 
     companion object {
         const val UNCHANGED = "The credentials weren’t changed. Open Credentials to finish."
+        const val KEYS_TOO_LARGE = "This account holds too much to replace its credential keys. Delete some credentials, then choose Update in Credentials."
 
         /** The entries that change which hosts hold which keys. */
         private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")

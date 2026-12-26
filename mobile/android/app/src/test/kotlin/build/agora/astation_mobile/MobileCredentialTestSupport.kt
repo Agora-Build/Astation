@@ -52,8 +52,9 @@ import uniffi.atem_client_ffi.SigningPurpose
  * Stands in for the shared core, which a JVM test can't call. A statement is a numbered token it remembers the
  * fields of, a sealed text one it remembers the key and content of, and a signature the statement's digest twice. Its
  * commit builder follows the core's shape only as far as the custodian depends on it: versions and counters rise, a
- * touched scope gets a manifest at the directory's counter, a row to delete or take sessions from must be listed, and
- * a commit is routine when it only puts a connection's new secret over its committed row or removes sessions.
+ * touched scope gets a manifest at the directory's counter, a row to delete or take sessions from must be listed, a
+ * commit is routine when it only puts a connection's new secret over its committed row or removes sessions, and a new
+ * index key asks for every scope with every row, and writes them under new names.
  */
 internal class CredentialStandIn(private val account: String = "acct-1") : MobileCredentialCore() {
     var frozen = false
@@ -71,6 +72,9 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
 
     /** What a custodian's `listView` answers for the list it was given. */
     fun view(): CredListView = entries[(reading ?: entries.size) - 1].view
+
+    /** A commit whose new index key has more rows than this is refused `too_large`. */
+    var mostRows = Int.MAX_VALUE
 
     private class Sealed(val key: String, val content: CredContent)
     private val statements = HashMap<String, CredStatement>()
@@ -285,9 +289,11 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
     private inner class Commit(input: CredCommitInput, changes: List<CredChange>, private val keyId: String) : CredCommitInterface {
         private val rows = mutableListOf<CredCommitRow>()
         private val manifests = mutableListOf<ByteArray>()
-        private val directory: ByteArray
         private val keys = mutableListOf<CredKeyToGrant>()
         private var routine = true
+        private val gone = mutableListOf<String>()
+        private val directory: ByteArray =
+            changes.firstNotNullOfOrNull { (it as? CredChange.NewIndexKey)?.key }?.let { rename(input, changes, it) } ?: write(input, changes)
 
         private inner class Scope(val scope: CredScope, var key: CredKey, manifest: CredManifest?, stored: List<CredStoredRow>) {
             val entries = manifest?.entries.orEmpty().associateByTo(LinkedHashMap()) { it.nameHmac }
@@ -295,7 +301,44 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
             var touched = manifest == null
         }
 
-        init {
+        /** The next directory, for a new index key: every scope and row again under its new name. */
+        private fun rename(input: CredCommitInput, changes: List<CredChange>, next: CredKey): ByteArray {
+            routine = false
+            if (changes.any { it !is CredChange.NewIndexKey && it !is CredChange.NewKey && it !is CredChange.DeleteScope })
+                refuse("malformed", "beside a new index key a commit only deletes scopes and gives scopes new keys")
+            val held = directoryOf((input.directory ?: refuse("mismatch")).statement)
+            if (input.floor != CredFloor(held.counter, statementHash(input.directory!!.statement))) refuse("mismatch")
+            val given = input.scopes.associateBy { scopeHmac(input.index.key, it.scope) }
+            if (given.keys != held.entries.map { it.scopeHmac }.toSet()) refuse("mismatch", "a new index key renames every scope")
+            val deleted = changes.mapNotNull { (it as? CredChange.DeleteScope)?.scope }
+            val renewed = changes.mapNotNull { change -> (change as? CredChange.NewKey)?.let { it.scope to it.key } }.toMap()
+            if (!input.scopes.map { it.scope }.containsAll(deleted + renewed.keys)) refuse("mismatch")
+            val counter = held.counter + 1uL
+            gone += given.keys
+            keys += CredKeyToGrant(CredGrantType.INDEX, null, null, next.kid, counter)
+            val pins = mutableListOf<CredDirectoryPin>()
+            for (state in input.scopes.filter { it.scope !in deleted }) {
+                val scopeHmac = scopeHmac(next.key, state.scope)
+                val key = renewed[state.scope] ?: state.key
+                val stored = state.rows.associateBy { rowOf(it.row.statement).nameHmac }
+                val entries = manifestOf(state.manifest.statement).entries.map { entry ->
+                    val row = stored[entry.nameHmac] ?: refuse("mismatch", "a new index key renames every row")
+                    val name = nameHmac(next.key, scopeHmac, row.nameC1)
+                    val value = seal(key, open(state.key.key, state.key.kid, row.valueC1))
+                    val sealed = CredRow(account, input.signer, scopeHmac, key.kid, name, entry.version, digest(value), digest(row.nameC1))
+                    rows += CredCommitRow(state.scope, scopeHmac, name, value, row.nameC1, statement(CredStatement.Row(sealed)))
+                    CredManifestEntry(name, entry.version, sealed.ctHash)
+                }
+                val manifest = statement(CredStatement.Manifest(CredManifest(account, input.signer, scopeHmac, key.kid, counter, entries)))
+                manifests += manifest
+                pins += CredDirectoryPin(scopeHmac, counter, statementHash(manifest), key.kid)
+                keys += CredKeyToGrant(CredGrantType.SCOPE, state.scope, scopeHmac, key.kid, counter)
+            }
+            if (rows.size > mostRows) refuse("too_large")
+            return statement(CredStatement.Directory(CredDirectory(account, input.signer, counter, next.kid, pins.sortedBy { it.scopeHmac })))
+        }
+
+        private fun write(input: CredCommitInput, changes: List<CredChange>): ByteArray {
             val held = input.directory?.let { directoryOf(it.statement) }
             if (held == null && input.floor.counter != 0uL) refuse("counter_refused")
             if (held != null && input.floor != CredFloor(held.counter, statementHash(input.directory!!.statement)))
@@ -361,7 +404,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         keys += CredKeyToGrant(CredGrantType.SCOPE, change.scope, scopeHmac, change.key.kid, counter)
                         routine = false
                     }
-                    is CredChange.NewIndexKey -> refuse("malformed", "the stand-in rotates no index key")
+                    is CredChange.NewIndexKey -> error("rename")
                     is CredChange.Names -> {
                         val (scopeHmac, into) = given(CredScope(CredScopeKind.GLOBAL, null))
                         val old = into.entries[nameHmac(input.index.key, scopeHmac, NAMES)]
@@ -391,13 +434,13 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                 manifests += manifest
                 pins[scopeHmac] = CredDirectoryPin(scopeHmac, counter, statementHash(manifest), scope.key.kid)
             }
-            directory = statement(CredStatement.Directory(CredDirectory(account, input.signer, counter, input.index.kid,
+            return statement(CredStatement.Directory(CredDirectory(account, input.signer, counter, input.index.kid,
                 pins.values.sortedBy { it.scopeHmac })))
         }
 
         override fun confirmation() = if (routine) CredConfirmation.ROUTINE else CredConfirmation.FRESH
         override fun deletedRows() = emptyList<CredDeletedRow>()
-        override fun deletedScopes() = emptyList<String>()
+        override fun deletedScopes() = gone
         override fun directory() = directory
         override fun size() = 0u
         override fun grants() = keys
@@ -495,6 +538,8 @@ internal class CredentialMemoryStation(private val core: CredentialStandIn) : Mo
     val fetchLog = mutableListOf<MobileCredentialFetch>()
     val faults = ArrayDeque<Fault>()
     val commitBodies = mutableListOf<ByteArray>()
+    /** How often grants were sent by themselves, outside a commit. */
+    var grantUploads = 0
     /** Runs as a commit arrives, before it is weighed (another write landing first, say). */
     var beforeCommit: (() -> Unit)? = null
     /** Runs as a host's certificate arrives. */
@@ -612,6 +657,7 @@ internal class CredentialMemoryStation(private val core: CredentialStandIn) : Mo
     }
 
     override suspend fun grants(genesis: String, body: ByteArray) {
+        grantUploads += 1
         val held = directoryStatement ?: throw invalid("invalid")
         upsert(checkGrants(JSONObject(String(body)).getJSONArray("grants"), held.counter))
     }

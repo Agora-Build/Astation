@@ -696,13 +696,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "changeAccountKey" -> changeAccountKey(call, result)
             // The owner confirmed in the app; no biometric prompt.
-            "leaveKeyRowsBehind" -> {
+            "deleteUnreadableRows" -> {
                 val kid = call.argument<String>("kid")
+                val count = call.argument<Int>("count")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || !managesList || kid == null ||
-                    kid.toByteArray().size > 64) {
+                    kid.toByteArray().size > 64 || count == null || count < 1) {
                     result.error("context_changed", "Open Account again and retry.", null); return
                 }
-                accountScope.launch { result.success(custody.keyController.leaveRowsBehind(kid)) }
+                accountScope.launch {
+                    if (custody.keyController.deleteUnreadableRows(kid, count)) result.success(null)
+                    else result.error("rows_left", "Some items weren't deleted. Check how many are left, then try again.", null)
+                }
             }
             "readIntegrationRevocation" -> accountScope.launch {
                 try {
@@ -1055,6 +1059,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             withManager(scope, active) { manager, _ -> manager.resealProjects(kid) { current(scope, active) } }
         }
 
+        override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
+            val active = requireNotNull(account)
+            return withManager(scope, active) { manager, _ -> manager.resealRows(kids, delete) { current(scope, active) } }
+        }
+
         override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)
 
         override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =
@@ -1146,7 +1155,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     throw MobileDeviceIdentityFailure("interrupted")
                 }
                 if (removed && current()) {
-                    if (credentials.missed) notice = "The host was removed. ${MobileCredentialFollow.UNCHANGED}"
+                    credentials.missed?.let { notice = "The host was removed. $it" }
                     if (agentWorkspace?.host == host) disconnectAgents()
                     hostDirectory = hostDirectory - host
                     homeHosts = homeHosts - host
@@ -2056,7 +2065,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         deviceListHead = null
                     }
                 }
-                if (credentials.missed) result.error("credentials_unchanged", "The device list was changed. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error("credentials_unchanged", "The device list was changed. $missed", null)
                 else result.success(null)
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
@@ -2265,7 +2275,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. $missed", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
@@ -2487,7 +2498,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
-                                if (credentials.missed) " ${MobileCredentialFollow.UNCHANGED}" else ""
+                                credentials.missed?.let { " $it" }.orEmpty()
                         }
                     }
                 }

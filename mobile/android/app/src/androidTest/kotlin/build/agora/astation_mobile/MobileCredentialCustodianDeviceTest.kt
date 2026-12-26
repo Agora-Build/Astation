@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.crypto.tink.subtle.Ed25519Sign
 import com.google.crypto.tink.subtle.X25519
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -122,15 +123,27 @@ class MobileCredentialCustodianDeviceTest {
         }
         val auth = (pair.public as ECPublicKey).w.let { byteArrayOf(4) + fixed(it.affineX) + fixed(it.affineY) }
         val enc = X25519.publicFromPrivate(X25519.generatePrivateKey())
-        val action = JSONObject().put("action", "add").put("member", JSONObject().put("device_id", device).put("kind", "native")
+        append(JSONObject().put("action", "add").put("member", JSONObject().put("device_id", device).put("kind", "native")
             .put("roles", JSONArray(listOf("control", "manage", "view")))
             .put("auth_key", JSONObject().put("alg", "p256").put("pub", MobileManagerCoding.text(auth)))
-            .put("enc_key", JSONObject().put("alg", "x25519").put("pub", MobileManagerCoding.text(enc))))
+            .put("enc_key", JSONObject().put("alg", "x25519").put("pub", MobileManagerCoding.text(enc)))))
+        return pair.private
+    }
+
+    /** One more entry of the device list, signed by mgr-1. How many come before it. */
+    private fun append(action: JSONObject): Int {
         val body = log.draftEntry("mgr-1", now.wallMs, action.toString())
         fun entry(signature: ByteArray) = """{"body":$body,"sig":"${MobileManagerCoding.text(signature)}"}"""
         val input = signedObjectInfo(entry(ByteArray(64))).signingInput
         assertEquals(1uL, log.extend(listOf(entry(signRaw(input))), now).appended)
-        return pair.private
+        return log.entries().size - 1
+    }
+
+    /** One more current host, added by mgr-1: its device secret. */
+    private fun addHost(host: String): ByteArray {
+        append(JSONObject().put("action", "add_host").put("host", JSONObject().put("host_id", host).put("host_trust_gen", 1)
+            .put("host_key", JSONObject().put("alg", "ed25519").put("pub", MobileManagerCoding.text(Ed25519Sign.KeyPair.newKeyPair().publicKey)))))
+        return X25519.generatePrivateKey()
     }
 
     /** A vector's scope, `{"scope": kind, "id": id}`. */
@@ -152,7 +165,7 @@ class MobileCredentialCustodianDeviceTest {
     private fun certificate(device: String = "dev-1", devicePub: ByteArray = this.devicePub, channel: ByteArray? = null,
         trustGen: ULong? = null, nonceS: ByteArray = ByteArray(32) { 0x5e }, signer: ByteArray = secret("mgr-1"),
         account: String = this.account): MobileCredentialCertificate {
-        val host = checkNotNull(log.host("dev-1"))
+        val host = checkNotNull(log.host(device) ?: log.host("dev-1"))
         val key = channel ?: host.hostKey.raw
         val nonceA = ByteArray(32) { 0xa1.toByte() }
         val signing = ByteArray(32) { 0x71 }
@@ -173,9 +186,12 @@ class MobileCredentialCustodianDeviceTest {
         val summaries = mutableListOf<MobileCredentialSummary>()
         var signed = 0
         var routine = 0
+        /** The owner declines. */
+        var cancel = false
 
         override suspend fun sign(requests: List<SignRequest>, summary: MobileCredentialSummary): List<ByteArray> {
             summaries += summary
+            if (cancel) throw MobileCredentialFailure(MobileCredentialFailure.CANCELLED)
             return requests.map { ask ->
                 check(ask.purpose == SigningPurpose.CREDENTIALS && ask.freshConfirmation && ask.keyId == keyId && ask.bodyJson == null)
                 signed += 1
@@ -231,6 +247,8 @@ class MobileCredentialCustodianDeviceTest {
         val certificates = mutableMapOf<String, MobileCredentialCertificate>()
         val fetchLog = mutableListOf<MobileCredentialFetch>()
         val commitBodies = mutableListOf<ByteArray>()
+        /** How often grants were sent by themselves, outside a commit. */
+        var grantUploads = 0
         /** The next commit's answer is lost: after it is applied, or (false) before. */
         var loseApplied: Boolean? = null
         /** Runs as a commit arrives, before it is weighed (another write landing first, say). */
@@ -364,6 +382,7 @@ class MobileCredentialCustodianDeviceTest {
         }
 
         override suspend fun grants(genesis: String, body: ByteArray) {
+            grantUploads += 1
             val held = directoryStatement ?: throw invalid("invalid")
             upsert(objects(JSONObject(String(body)).getJSONArray("grants")).map { checkGrant(it, held.counter) })
         }
@@ -381,23 +400,23 @@ class MobileCredentialCustodianDeviceTest {
 
         override suspend fun fetches(genesis: String, after: ULong?) = MobileCredentialFetchPage(fetchLog.filter { it.seq > (after ?: 0uL) }, null)
 
-        /** A named value as dev-1 reads it. */
-        fun hostValue(name: String, scope: CredScope = global): String =
-            (hostRead(scope, name) as? CredContent.Value)?.value ?: throw HostReadFailure("not_a_value")
+        /** A named value as [device] reads it. */
+        fun hostValue(name: String, scope: CredScope = global, device: String = "dev-1", secret: ByteArray = deviceSecret): String =
+            (hostRead(scope, name, device, secret) as? CredContent.Value)?.value ?: throw HostReadFailure("not_a_value")
 
         /**
-         * What `atem cred get` does on dev-1: the shared core's read check over the Station's answers, the grants
-         * opened with the device secret, then the content.
+         * What `atem cred get` does on a host (dev-1 by default): the shared core's read check over the Station's
+         * answers, the grants opened with the device secret, then the content.
          */
-        fun hostRead(scope: CredScope, reference: String): CredContent {
+        fun hostRead(scope: CredScope, reference: String, host: String = "dev-1", secret: ByteArray = deviceSecret): CredContent {
             val directory = this.directory ?: throw HostReadFailure("no_directory")
             val held = directoryOf(directory)
             val current = grants.filter { grant ->
-                grant.grant.deviceId == "dev-1" && if (grant.grant.grantType == CredGrantType.INDEX) grant.grant.kid == held.indexKid
+                grant.grant.deviceId == host && if (grant.grant.grantType == CredGrantType.INDEX) grant.grant.kid == held.indexKid
                     else held.entries.any { it.scopeHmac == grant.grant.scopeHmac && it.kid == grant.grant.kid }
             }
-            val device = CredDevice("dev-1", devicePub)
-            fun open(grant: Grant): ByteArray = MobileHpke.open(deviceSecret, grant.encapped, grant.ciphertext,
+            val device = CredDevice(host, X25519.publicFromPrivate(secret))
+            fun open(grant: Grant): ByteArray = MobileHpke.open(secret, grant.encapped, grant.ciphertext,
                 credGrantInfo(grant.grant.account, grant.grant.grantType, device, grant.grant.kid, grant.grant.scopeHmac), ByteArray(0))
             val index = open(current.firstOrNull { it.grant.grantType == CredGrantType.INDEX } ?: throw HostReadFailure("no_index_grant"))
             val scopeHmac = credScopeHmac(index, scope)
@@ -414,7 +433,7 @@ class MobileCredentialCustodianDeviceTest {
                 ?: throw HostReadFailure("no_scope_grant")
             val content = credOpenValue(open(scopeGrant), CredTextBinding(checked.account, scopeHmac, checked.kid, nameHmac, checked.version),
                 reference, scope, value)
-            fetchLog += MobileCredentialFetch((fetchLog.size + 1).toULong(), "dev-1", scopeHmac, nameHmac, checked.version,
+            fetchLog += MobileCredentialFetch((fetchLog.size + 1).toULong(), host, scopeHmac, nameHmac, checked.version,
                 1_800_000_000_000uL, 1_800_000_000_000uL + fetchLog.size.toULong(), 1uL)
             return content
         }
@@ -496,13 +515,12 @@ class MobileCredentialCustodianDeviceTest {
         val signer = Signer()
         val feed = KeyFeed()
         val custodian = custodian(station, signer = signer, view = { projectView }, random = feed::next)
-        fun sorted(rows: List<List<String>>) = rows.sortedBy { it.joinToString("/") }
         var written = 0
         var lastList = CredNamesList(emptyList(), emptyList())
         for (vector in objects(commits.getJSONArray("cases"))) {
             val name = vector.getString("name")
-            // The client always gives the committed row, and the last case is on another state.
-            if (name in setOf("without_the_committed_row", "a_sessions_row_put_for_every_session")) continue
+            // The client always gives the committed row, and the last three cases are on other states.
+            if (name in setOf("without_the_committed_row", "a_sessions_row_put_for_every_session") + newIndexKeys) continue
             val listed = objects(vector.getJSONArray("changes"))
             if (vector.isNull("directory")) feed.push(commits.getJSONObject("index"))
             val added = listed.filter { it.getString("change") == "add_scope" }.associateByTo(HashMap<CredScope, JSONObject>()) { scope(it.get("scope")) }
@@ -544,28 +562,7 @@ class MobileCredentialCustodianDeviceTest {
                 assertEquals(name, asked + 1, signer.summaries.size)
                 assertEquals(name, routine, signer.routine)
             }
-            val body = JSONObject(String(station.commitBodies.last()))
-            assertEquals(name, sorted(objects(expect.getJSONArray("rows")).map {
-                listOf(it.getString("scope_hmac"), it.getString("name_hmac"), it.getLong("version").toString())
-            }), sorted(objects(body.getJSONArray("rows")).map { wire ->
-                val row = station.rowOf(MobileCredentialSigned.parse(wire.get("row")))
-                listOf(row.scopeHmac, row.nameHmac, row.version.toString())
-            }))
-            val wanted = (credStatementParse(CredStatementKind.DIRECTORY,
-                CustodyVectors.hex(expect.getJSONObject("directory").getString("statement"))) as CredStatement.Directory).directory
-            val directory = checkNotNull(station.directoryStatement)
-            assertEquals(name, wanted.counter, directory.counter)
-            assertEquals(name, wanted.indexKid, directory.indexKid)
-            assertEquals(name, wanted.entries.map { listOf(it.scopeHmac, it.kid, it.manifestCounter.toString()) },
-                directory.entries.map { listOf(it.scopeHmac, it.kid, it.manifestCounter.toString()) })
-            assertEquals(name, sorted(objects(expect.getJSONArray("grants")).map {
-                listOf(if (it.isNull("scope_hmac")) "index" else it.getString("scope_hmac"), it.getString("kid"), it.getLong("dir_counter").toString())
-            }), sorted(objects(body.getJSONArray("grants")).map { wire ->
-                val signed = MobileCredentialSigned.parse(wire.get("signed"))
-                val grant = verifyCredGrantAnyDevice(log, signed.statement, signed.signature)
-                assertEquals(name, "dev-1", grant.deviceId)
-                listOf(grant.scopeHmac ?: "index", grant.kid, grant.dirCounter.toString())
-            }))
+            assertCommit(name, expect, station)
 
             // dev-1 opens what the commit put, by the core's read checks.
             for (change in listed) {
@@ -578,6 +575,172 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals(lastList, overview.names)
         assertEquals(listOf(global, MobileCredentialScope.host("dev-1")), overview.scopes.map { it.scope })
         assertEquals(listOf(listOf(openRouter), emptyList()), references(overview))
+    }
+
+    /** The Station's newest commit is the vector's: its rows, its directory, and its keys, each granted to dev-1. */
+    private fun assertCommit(name: String, expect: JSONObject, station: Station) {
+        fun sorted(rows: List<List<String>>) = rows.sortedBy { it.joinToString("/") }
+        val body = JSONObject(String(station.commitBodies.last()))
+        assertEquals(name, sorted(objects(expect.getJSONArray("rows")).map {
+            listOf(it.getString("scope_hmac"), it.getString("name_hmac"), it.getLong("version").toString())
+        }), sorted(objects(body.getJSONArray("rows")).map { wire ->
+            val row = station.rowOf(MobileCredentialSigned.parse(wire.get("row")))
+            listOf(row.scopeHmac, row.nameHmac, row.version.toString())
+        }))
+        val wanted = (credStatementParse(CredStatementKind.DIRECTORY,
+            CustodyVectors.hex(expect.getJSONObject("directory").getString("statement"))) as CredStatement.Directory).directory
+        val directory = checkNotNull(station.directoryStatement)
+        assertEquals(name, wanted.counter, directory.counter)
+        assertEquals(name, wanted.indexKid, directory.indexKid)
+        assertEquals(name, wanted.entries.map { listOf(it.scopeHmac, it.kid, it.manifestCounter.toString()) },
+            directory.entries.map { listOf(it.scopeHmac, it.kid, it.manifestCounter.toString()) })
+        assertEquals(name, sorted(objects(expect.getJSONArray("grants")).map {
+            listOf(if (it.isNull("scope_hmac")) "index" else it.getString("scope_hmac"), it.getString("kid"), it.getLong("dir_counter").toString())
+        }), sorted(objects(body.getJSONArray("grants")).map { wire ->
+            val signed = MobileCredentialSigned.parse(wire.get("signed"))
+            val grant = verifyCredGrantAnyDevice(log, signed.statement, signed.signature)
+            assertEquals(name, "dev-1", grant.deviceId)
+            listOf(grant.scopeHmac ?: "index", grant.kid, grant.dirCounter.toString())
+        }))
+    }
+
+    // New keys for a removed host
+
+    private val newIndexKeys = setOf("a_new_index_key", "a_host_was_removed")
+
+    private fun signed(value: JSONObject) =
+        MobileCredentialSigned(CustodyVectors.hex(value.getString("statement")), CustodyVectors.hex(value.getString("signature")))
+
+    @Test fun theClientWritesTheVectorsNewIndexKeys() = run {
+        val commits = vectors.getJSONObject("commits")
+        fun key(value: JSONObject) = MobileCredentialKey(value.getString("kid"), CustodyVectors.hex(value.getString("key")))
+        val cases = objects(commits.getJSONArray("cases")).filter { it.getString("name") in newIndexKeys }
+        assertEquals(newIndexKeys.size, cases.size)
+        for (vector in cases) {
+            val name = vector.getString("name")
+            // The case's own state: what the Station holds, and this manager's keys of it.
+            val index = key(commits.getJSONObject("index"))
+            val given = objects(vector.getJSONArray("scopes")).associateBy { credScopeHmac(index.key, scope(it.get("scope"))) }
+            val station = certified()
+            station.held = station.Held(signed(vector.getJSONObject("directory")), given.mapValues { signed(it.value.getJSONObject("manifest")) },
+                given.mapValues { (_, state) ->
+                    objects(state.getJSONArray("rows")).associate { row ->
+                        station.rowOf(signed(row)).nameHmac to MobileCredentialRowWire(signed(row), row.getString("value_c1"), row.getString("name_c1"))
+                    }
+                })
+            val storage = Storage()
+            storage.write(MobileCredentialKeystore(account, genesis, "mgr-1", index = index,
+                scopes = given.mapValues { MobileCredentialScopeRecord(scope(it.value.get("scope")), key(it.value)) }).encode())
+            val feed = KeyFeed()
+            val custodian = custodian(station, storage, view = { projectView }, random = feed::next)
+            custodian.apply(objects(vector.getJSONArray("changes")).map { change ->
+                if (change.has("key")) feed.push(change)
+                when (change.getString("change")) {
+                    "new_index_key" -> MobileCredentialChange.NewIndexKey
+                    "new_key" -> MobileCredentialChange.NewKey(scope(change.get("scope")))
+                    "delete_scope" -> MobileCredentialChange.DeleteScope(scope(change.get("scope")))
+                    else -> throw AssertionError("$name: $change")
+                }
+            })
+            assertCommit(name, vector.getJSONObject("expect"), station)
+            // Written again under the new names, and still this manager's to read and to write.
+            val overview = custodian.overview()
+            assertEquals(name, MobileCredentialOverview.Status.Ready, overview.status)
+            assertEquals(name, 0, overview.grantsDue)
+            for (scope in overview.scopes) for (row in scope.rows)
+                assertEquals(name, custodian.content(scope.scope, row.reference), station.hostRead(scope.scope, row.reference))
+        }
+    }
+
+    @Test fun aRemovedHostsKeysAreReplacedInOneCommitAlsoAfterAStop() = run {
+        val otherId = "9d2a41e7-5c38-4f06-8b1d-70c4e6a95f12"
+        val project = MobileCredentialScope.project(projectId)
+        val other = MobileCredentialScope.project(otherId)
+        val gone = MobileCredentialScope.host("dev-1")
+        val stays = MobileCredentialScope.host("dev-2")
+        val secrets = listOf("dev-2", "dev-3").associateWith(::addHost)
+        // dev-1 and dev-2 share a project with the repo; dev-2 and dev-3 share the other one.
+        val view = { list: MembershipLog ->
+            val hosts = MobileCredentialHostCheck.hosts(list)
+            CredListView(hosts, listOf(CredLiveProject(projectId, hosts - "dev-3", listOf(dialf)), CredLiveProject(otherId, hosts - "dev-1", emptyList())))
+        }
+        val station = certified()
+        val storage = Storage()
+        val signer = Signer()
+        val custodian = custodian(station, storage, signer, view)
+        for ((device, secret) in secrets) custodian.uploadCertificate(device, certificate(device, X25519.publicFromPrivate(secret)))
+        val values = mapOf("TOKEN" to global, "PROJECT_KEY" to project, "REPO_TOKEN" to repo, "OTHER_KEY" to other, "STAYS" to stays)
+        custodian.save("TOKEN", "first")
+        for ((name, scope) in values + ("GONE" to gone)) custodian.save(name, name, scope)
+        assertEquals("GONE", station.hostValue("GONE", gone))
+        assertEquals("PROJECT_KEY", station.hostValue("PROJECT_KEY", project))
+        val before = custodian.overview()
+        val index = checkNotNull(station.directoryStatement).indexKid
+        val commits = station.commitBodies.size
+        val uploads = station.grantUploads
+
+        // The app stops between the list's commit and the keys'.
+        val place = append(JSONObject().put("action", "remove_host").put("host_id", "dev-1"))
+        station.beforeCommit = { signer.cancel = true }
+        assertEquals(MobileCredentialFailure.CANCELLED, assertThrows(MobileCredentialFailure::class.java) { run { custodian.follow(place) } }.reason)
+        assertEquals(commits + 1, station.commitBodies.size)
+        assertEquals(index, station.directoryStatement?.indexKid)
+        assertEquals(place, storage.keystore().behind)
+        assertEquals(values.keys.toList(), custodian.names().entries.map { it.reference })
+
+        station.beforeCommit = null
+        signer.cancel = false
+        custodian.finish()
+        assertEquals("the keys are one commit", commits + 2, station.commitBodies.size)
+        assertNull(storage.keystore().behind)
+        val rotation = JSONObject(String(station.commitBodies.last()))
+        val granted = objects(rotation.getJSONArray("grants")).map { wire ->
+            val signed = MobileCredentialSigned.parse(wire.get("signed"))
+            verifyCredGrantAnyDevice(log, signed.statement, signed.signature).deviceId
+        }
+        assertEquals("the index key, global, both projects' keys, the repo's and its own", 6, granted.count { it == "dev-2" })
+        assertEquals("the index key, global and the other project's", 3, granted.count { it == "dev-3" })
+        assertEquals(9, granted.size)
+        assertEquals("nothing was left to grant after it", uploads, station.grantUploads)
+
+        assertNotEquals(index, station.directoryStatement?.indexKid)
+        val after = custodian.overview()
+        assertEquals(values.values.toSet(), after.scopes.map { it.scope }.toSet())
+        for (scope in after.scopes) {
+            val old = before.scopes.first { it.scope == scope.scope }
+            assertNotEquals(old.scopeHmac, scope.scopeHmac)
+            assertEquals("a row keeps its version", old.rows.map { it.version }, scope.rows.map { it.version })
+            assertEquals("only what dev-1 held gets a new key", scope.scope == other || scope.scope == stays, old.kid == scope.kid)
+        }
+        for ((name, scope) in values) assertEquals(name, station.hostValue(name, scope, "dev-2", secrets.getValue("dev-2")))
+        for ((name, scope) in listOf("TOKEN" to global, "OTHER_KEY" to other))
+            assertEquals(name, station.hostValue(name, scope, "dev-3", secrets.getValue("dev-3")))
+        assertEquals("no_index_grant", assertThrows(HostReadFailure::class.java) { station.hostValue("TOKEN") }.code)
+
+        // The next write is under the new names.
+        custodian.save("TOKEN", "next")
+        assertEquals("next", station.hostValue("TOKEN", device = "dev-3", secret = secrets.getValue("dev-3")))
+    }
+
+    @Test fun anAccountTooLargeForNewKeysStaysOwed() = run {
+        val station = certified()
+        val storage = Storage()
+        val custodian = custodian(station, storage)
+        // 240 values of 64,000 bytes: more than the 15 MiB of one commit.
+        val big = "v".repeat(64_000)
+        for (part in 0 until 3) {
+            val names = (0 until 80).map { "BIG_${part}_$it" }
+            val list = custodian.names()
+            custodian.apply(names.map { MobileCredentialChange.Put(global, it, value(big)) } +
+                MobileCredentialChange.Names(list.copy(entries = list.entries + names.map { CredListEntry(it, null, "", listOf(global)) })))
+        }
+        val directory = station.directory
+        val place = append(JSONObject().put("action", "remove_host").put("host_id", "dev-1"))
+        assertEquals(MobileCredentialFailure.KEYS_TOO_LARGE,
+            assertThrows(MobileCredentialFailure::class.java) { run { custodian.follow(place) } }.reason)
+        assertSame(directory, station.directory)
+        assertNull(storage.keystore().pending)
+        assertEquals(place, storage.keystore().behind)
     }
 
     // Grants

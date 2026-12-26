@@ -59,6 +59,18 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
         moveSkills(from, global)
     }
 
+    /**
+     * Every row still under an older account key sealed again under [key], before its `on` ([MobileRowReseal]). [kids] are
+     * [key]'s, then those of the older keys no `on` has retired: no other one of [held] is used, since a removed device may
+     * hold it too. Answers how many rows can't be sealed; [delete] is [MobileRowReseal.run]'s.
+     */
+    suspend fun reseal(kids: List<String>, delete: Int): Int {
+        require(kids.first() == key.kid)
+        val keys = held.filter { it.kid in kids }
+        return MobileRowReseal(http, core, keys, key.kid, repos(vaults(), keys).values.distinct())
+            .run(complete = keys.size == kids.size, delete)
+    }
+
     // Facts
 
     private suspend fun facts(): List<MobileFactRow> = http.facts().filter { it.valid }
@@ -172,12 +184,12 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
     /** The Station sees a repo only as a hash. The global vaults with the reserved summary name them, and aren't shown. */
     private fun isDirectory(vault: Vault) = vault.row.scope == core.global() && vault.summary == core.directorySummary()
 
-    /** Each repo key the directories hold, by its hash under every held key. */
-    private suspend fun repos(vaults: List<Vault>): Map<String, String> {
+    /** Each repo key the directories hold, by its hash under every one of [keys]. */
+    private suspend fun repos(vaults: List<Vault>, keys: List<AccountKey> = held): Map<String, String> {
         val names = mutableMapOf<String, String>()
         for (vault in vaults.filter(::isDirectory)) {
             val entries = http.entries(vault.row.id)
-            for (key in held) names += core.readRepos(key, vault.row.id, entries)
+            for (key in keys) names += core.readRepos(key, vault.row.id, entries)
         }
         return names
     }
