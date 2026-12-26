@@ -606,7 +606,7 @@ private final class RecoveryCoordinatorHarness {
                 hostTrustGen: try XCTUnwrap(log.host(hostId: host)).hostTrustGen, attachmentGen: "attachment",
                 controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 100_000, serverTime: 0,
                 head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifier,
-                displayName: nil, json: ""), in: log)
+                displayName: nil, cred: nil, json: ""), in: log)
         }
     }
 

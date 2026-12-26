@@ -172,7 +172,7 @@ final class RemotePushHintsTests: XCTestCase {
         let (admitted, settled) = (hints[0], hints[1])
         let expected = TaskHintRef(accountId: log.accountId(), genesisHash: log.genesisHash(), hostId: "host-a",
             hostTrustGen: 1, hintId: hintID)
-        let content = HintContent.taskStatus(taskId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", state: "completed", detail: "done")
+        let content = HintContent.taskStatus(taskId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: .completed, reason: nil)
         for order in [[admitted, settled], [settled, admitted]] {
             let hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner",
                 persist: { _ in })

@@ -361,6 +361,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
                         keys += CredKeyToGrant(CredGrantType.SCOPE, change.scope, scopeHmac, change.key.kid, counter)
                         routine = false
                     }
+                    is CredChange.NewIndexKey -> refuse("malformed", "the stand-in rotates no index key")
                     is CredChange.Names -> {
                         val (scopeHmac, into) = given(CredScope(CredScopeKind.GLOBAL, null))
                         val old = into.entries[nameHmac(input.index.key, scopeHmac, NAMES)]
@@ -398,6 +399,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         override fun deletedRows() = emptyList<CredDeletedRow>()
         override fun deletedScopes() = emptyList<String>()
         override fun directory() = directory
+        override fun size() = 0u
         override fun grants() = keys
         override fun manifests() = manifests
         override fun rows() = rows

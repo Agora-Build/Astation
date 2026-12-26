@@ -78,7 +78,6 @@ public final class RemotePushHints {
             return RemotePushNotice(target: .approval(try hint.approval()), state: .resolved(reason: reason))
         case .taskStatus:
             return RemotePushNotice(target: .task(try hint.task()), state: .taskStatus(try? open?(hint)))
-        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
     }
 
@@ -89,7 +88,6 @@ public final class RemotePushHints {
         switch hint.state() {
         case .taskStatus: return .task(try hint.task())
         case .open, .resolved: return .approval(try hint.approval())
-        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
     }
 
@@ -105,8 +103,6 @@ public final class RemotePushHints {
                 throw RemoteChannelError.invalidInput
             }
         case .resolved: break
-        // The core still reads this kind, but Atem v0.20.0 has no unknown outcomes.
-        case .outcomeUnknown: throw RemoteChannelError.invalidInput
         }
         return hint
     }

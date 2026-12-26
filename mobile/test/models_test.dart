@@ -1055,7 +1055,7 @@ void main() {
           reason: case_['name'] as String,
         );
       }
-      expect(tasks, 7);
+      expect(tasks, 8);
     });
 
     test('drops only the bar Atem added before a tag-like line', () {

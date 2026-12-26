@@ -277,7 +277,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             features: features, accountId: vectors.account, atemDeviceId: "host-a", hostTrustGen: 1, attachmentGen: "attachment-a",
             controllerSession: "controller-a", runtimeGen: "runtime-a", authorizationMsLeft: 60_000, serverTime: 0,
             head: LogHead(seq: 7, hash: "head"), pendingRecovery: [], channelId: "channel-a", scopeJson: nil, verifier: nil,
-            displayName: "Studio", json: cred.flatMap { try? CustodyVectors.json(["cred": $0]) } ?? "{}")
+            displayName: "Studio", cred: nil, json: cred.flatMap { try? CustodyVectors.json(["cred": $0]) } ?? "{}")
     }
 
     private func session(_ op: String, _ fields: [String: Any]) throws -> RemoteAgentChannel.Event {

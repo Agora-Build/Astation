@@ -485,7 +485,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
                 attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
                 authorizationMsLeft: 1_000, serverTime: 1_792_400_000_000, head: f.log.head(),
                 pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifierInventory(), displayName: nil,
-                json: #"{"type":"session","data":{"v":1,"op":"welcome","cred":\#(cred)}}"#)))
+                cred: nil, json: #"{"type":"session","data":{"v":1,"op":"welcome","cred":\#(cred)}}"#)))
             XCTAssertEqual(channel.hostCred?.state, state)
             XCTAssertEqual(changes, state == nil ? 0 : 1)
             XCTAssertFalse(channel.isClosed)
