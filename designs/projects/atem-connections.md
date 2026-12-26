@@ -165,6 +165,9 @@ separately. An offline host shows only Offline.
 
 If one isn't true, for example the network or the machine changed, it stays Locked and Astation shows you an unlock request.
 
+For this, Astation connects to the host without asking you. That connection can only read an unlock request and answer it, and it closes once the
+unlock ends or you have to be asked. Your own Approve or Deny goes over a connection that you confirm.
+
 **How a host proves it's the same computer** (decided by the owner with Atem, 2026-12-24). The host registers its proof when it's paired, and
 sends it with each unlock request:
 

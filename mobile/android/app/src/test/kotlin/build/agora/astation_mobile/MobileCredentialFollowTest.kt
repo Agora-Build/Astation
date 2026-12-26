@@ -2,6 +2,8 @@ package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.CredListView
@@ -61,8 +63,21 @@ class MobileCredentialFollowTest {
     }
 
     @Test fun onlyEntriesThatChangeAKeysHoldersAreFollowed() {
-        assertTrue(listOf("add_host", "remove_host", "project_set", "project_remove").all(MobileCredentialFollow::follows))
-        assertFalse(listOf("remove", "set_roles", "host_enc_key", "k_backup", "add", null).any(MobileCredentialFollow::follows))
+        fun follows(action: String?, vararg roles: String, managed: Boolean = true) = MobileCredentialFollow.follows(
+            JSONObject().put("action", action).put("device_id", "phone-2").put("roles", JSONArray(roles.toList()))) {
+            assertEquals("phone-2", it)
+            managed
+        }
+        assertTrue(listOf("add_host", "remove_host", "project_set", "project_remove").all { follows(it, managed = false) })
+        assertFalse(listOf("host_enc_key", "k_backup", "add", null).any { follows(it) })
+        // A manager holds every key: its removal, or a role change that takes `manage`.
+        assertTrue(follows("remove"))
+        assertTrue(follows("set_roles", "view", "control"))
+        assertFalse("it still manages", follows("set_roles", "view", "control", "manage"))
+        // A device that doesn't manage, or a service, holds none.
+        assertFalse(follows("remove", managed = false))
+        assertFalse(follows("set_roles", "view", managed = false))
+        assertFalse(MobileCredentialFollow.follows(JSONObject().put("action", "set_roles")) { true })
     }
 
     @Test fun aProjectComesWithTheReposOfItsDocument() = runBlocking<Unit> {

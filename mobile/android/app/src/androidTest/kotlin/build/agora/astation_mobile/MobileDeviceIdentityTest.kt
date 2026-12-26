@@ -150,6 +150,29 @@ class MobileDeviceIdentityTest {
         assertThrows(Exception::class.java) { restored.sharedSecret(ByteArray(32)) }
     }
 
+    @Test fun aRefusedFirstEntryLeavesThePhoneAsItWasBeforeSetup() = runBlocking {
+        val station = "https://station.example"
+        val identity = open()
+        val device = identity.deviceId
+        suspend fun setUp() = identity.firstManagerGenesis(station, "protocol-account",
+            { HostClock(1_792_400_000_000uL, 100uL, "android-setup-tests") }, { true }) { true }.getString("entry")
+        val refused = setUp()
+        assertEquals("a lost reply sends the same one", refused, setUp())
+        assertThrows(Exception::class.java) { identity.discardFirstManager(station, "another entry") }
+        assertNotNull(identity.homeCheckpoint(station))
+
+        identity.discardFirstManager(station, refused)
+        // What an invitation and the Recovery Kit start from.
+        assertNull(identity.homeCheckpoint(station))
+        val next = setUp()
+        assertNotEquals("a new list", signedObjectInfo(refused).entryHash, signedObjectInfo(next).entryHash)
+        assertEquals("the same device", device, identity.deviceId)
+
+        identity.homeCheckpoint(station, requireNotNull(identity.homeCheckpoint(station)).put("committed", true))
+        assertThrows("the Station holds this one", Exception::class.java) { identity.discardFirstManager(station, next) }
+        assertNotNull(identity.homeCheckpoint(station))
+    }
+
     @Test fun rowsRequestsAreSignedRoutinelyAndNothingElseIs() {
         val identity = open()
         val genesis = "12".repeat(32)

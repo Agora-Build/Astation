@@ -7,8 +7,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +80,9 @@ class MobileCustodyTest {
     private val channels = mutableMapOf<String, Channel>()
     private val observers = mutableMapOf<String, (MobileCustody.ChannelEvent) -> Unit>()
     private var connects = 0
+    /** What the owner was asked to open a channel for, and how many were opened with nobody asked, for an unlock. */
+    private val asked = mutableListOf<String>()
+    private var unasked = 0
     private var connectError: Exception? = null
     /** The owner's five-minute confirmation is live: a channel opens asking nothing. */
     private var confirmed = false
@@ -107,6 +113,8 @@ class MobileCustodyTest {
     private val asking = "ses-abcdefgh2345"
 
     private class Channel : MobileUnlockChannel {
+        /** Every op sent, in order. */
+        val sent = mutableListOf<String>()
         val gets = mutableListOf<String>()
         val answers = mutableListOf<Pair<String, UnlockAnswerBody>>()
         /** The ids of the `unlock_begin`s, the `cred_requests` and the `cred_answer`s sent. */
@@ -116,13 +124,15 @@ class MobileCustodyTest {
         val locks = mutableListOf<CredSigned>()
         var closed = false
         override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain): String? =
-            if (closed) null else { gets += unlockId; "op-${gets.size}" }
-        override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean = !closed && answers.add(unlockId to body)
-        override fun sendUnlockBegin() = id()?.also { begins += it }
-        override fun sendCredRequests() = id()?.also { lists += it }
-        override fun sendCredAnswer(requestId: String, answer: CredAnswer) = id()?.also { decisions += Triple(it, requestId, answer) }
-        override fun sendHostLock(lock: CredSigned) = !closed && locks.add(lock)
-        private fun id() = if (closed) null else UUID.randomUUID().toString()
+            id("unlock_get")?.let { gets += unlockId; "op-${gets.size}" }
+        override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean =
+            id("unlock_answer") != null && answers.add(unlockId to body)
+        override fun sendUnlockBegin() = id("unlock_begin")?.also { begins += it }
+        override fun sendCredRequests() = id("cred_requests")?.also { lists += it }
+        override fun sendCredAnswer(requestId: String, answer: CredAnswer) =
+            id("cred_answer")?.also { decisions += Triple(it, requestId, answer) }
+        override fun sendHostLock(lock: CredSigned) = id("host_lock") != null && locks.add(lock)
+        private fun id(op: String) = if (closed) null else UUID.randomUUID().toString().also { sent += op }
         override fun close() { closed = true }
     }
 
@@ -235,14 +245,22 @@ class MobileCustodyTest {
             override suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T) =
                 identityLock.withLock { (keys as MobileCustodyKeyProvider).attach(block) }
             override fun sendLink(link: String, unlockId: String, body: UnlockAnswerBody) = linkSent.add(Triple(link, unlockId, body))
-            override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+            private fun open(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
                 connects += 1
                 connectError?.let { throw it }
                 return Channel().also { channels[host] = it; observers[host] = events }
             }
+            override suspend fun connect(host: String, reason: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+                asked += reason
+                return open(host, events)
+            }
+            override suspend fun connectForUnlock(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+                unasked += 1
+                return open(host, events)
+            }
             override suspend fun connectQuietly(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
                 if (!confirmed) throw MobileCustody.NeedsOwner()
-                return connect(host, events)
+                return open(host, events)
             }
             override fun hostName(host: String) = names[host]
             override fun session(host: String, id: String) =
@@ -298,8 +316,8 @@ class MobileCustodyTest {
     }
 
     /** Who asks for an unlock, as the host says beside the request. */
-    private fun ask(by: String, session: String? = null, why: String? = null, machine: JSONObject? = null) =
-        JSONObject().put("by", by).put("session_id", session).put("why", why).put("machine", machine)
+    private fun ask(by: String, session: String? = null, machine: JSONObject? = null) =
+        JSONObject().put("by", by).put("session_id", session).put("machine", machine)
 
     private fun hints() = vectors.list("unlock_hints").map { CustodyVectors.json(it.get("object")) }
 
@@ -321,7 +339,17 @@ class MobileCustodyTest {
     /** host-a says something on this phone's own channel. */
     private fun hosts(event: MobileCustody.ChannelEvent) = observers.getValue("host-a")(event)
 
-    /** This phone's own channel to host-a, opened for a hint, with the host's request on it. */
+    /** The channel to host-a that the owner's [use] opens, once the host lists [features] on it. */
+    private suspend fun CoroutineScope.owned(features: List<String> = listOf("host.unlock"), use: suspend () -> Unit): Pair<Channel, Job> {
+        val before = asked.size
+        val using = launch { use() }
+        settle { asked.size > before }
+        settle { channels["host-a"] != null }
+        hosts(ready(features))
+        return channels.getValue("host-a") to using
+    }
+
+    /** This phone's own channel to host-a, opened for a hint with nobody asked, with the host's request on it. */
     private suspend fun MobileCustody.fetched(ask: JSONObject): Channel {
         station.hints = listOf(hints()[1])
         poll()
@@ -822,7 +850,7 @@ class MobileCustodyTest {
             val channel = custody.fetched(ask("auto", machine = proof))
             settle { custody.requests.size == 1 }
             assertEquals(mapOf("id" to first, "by" to "auto", "change" to change), custody.hostLock("host-a")["request"])
-            assertTrue(channel.answers.isEmpty() && authentications.isEmpty())
+            assertTrue(channel.closed && channel.sent == listOf("unlock_get") && authentications.isEmpty())
             return custody to channel
         }
         station.network = "changed"
@@ -839,31 +867,105 @@ class MobileCustodyTest {
         settle { station.lock != null }
         assertEquals("the second copy locked the host", Triple(1, true, true), held())
         station.secondCopy = false
-        val (custody, channel) = asks("unchecked")
-        custody.unlock()
+        val (custody, read) = asks("unchecked")
+        assertTrue("nobody was asked to open a channel so far", asked.isEmpty())
+        channels.clear()
+        val (channel, unlocking) = owned(listOf("host.unlock", "host.creds")) { custody.unlock() }
+        hosts(pending("for-epoch-2", ask("auto", machine = machine())))
+        unlocking.join()
         settle { channel.answers.isNotEmpty() }
         assertTrue("a person's approval is what unlocks it", channel.answers.single().second is UnlockAnswerBody.Grant)
-        assertEquals(1, authentications.size)
+        assertEquals(listOf("Unlock Studio") to listOf("Unlock Studio"), authentications to asked)
+        assertEquals("the host hears that the lock is cleared before the grant",
+            listOf("unlock_get", "cred_requests", "host_lock", "unlock_answer"), channel.sent)
+        assertEquals(listOf("unlock_get"), read.sent)
     }
 
-    @Test fun aRequestOnTheHomeLinkIsAnsweredByItselfOnlyOverAChannelThatAsksNothing() = runBlocking<Unit> {
+    @Test fun theChannelForAnUnlockCarriesNothingElseAndIsLentToNobody() = runBlocking<Unit> {
+        pairedWithItsMachine()
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        val unlock = channels.getValue("host-a")
+        val said = observers.getValue("host-a")
+        val everything = listOf("host.unlock", "host.creds", "host.keys")
+        said(ready(everything, CredState(LockState.Locked, 1uL, CredCause.MANAGER, "dev-phone", 1uL, emptyList())))
+        assertNull("what the host says of its lock isn't read there", custody.hostLock("host-a")["state"])
+        assertEquals(1 to 0, unasked to asked.size)
+
+        // What the owner does opens another, which they are asked for.
+        channels.clear()
+        connectError = MobileCustody.Declined()
+        assertThrows(MobileCustody.Declined::class.java) { runBlocking { custody.withHost("host-a", "Read this") { } } }
+        assertEquals(listOf("Read this"), asked)
+        connectError = null
+        val used = mutableListOf<MobileUnlockChannel>()
+        val (own, using) = owned(everything) { custody.withHost("host-a", "Read this") { used += it } }
+        using.join()
+        assertSame(own, used.single())
+        assertNotSame(own, unlock)
+
+        // And the unlock goes on where it was read.
+        said(pending("for-epoch-2", ask("auto", machine = machine())))
+        settle { unlock.answers.isNotEmpty() }
+        assertEquals(listOf("unlock_get", "unlock_answer"), unlock.sent)
+        said(session("unlock_result", mapOf("re" to "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id" to first, "outcome" to "accepted")))
+        assertTrue("closed once the unlock ended", unlock.closed)
+        assertTrue(authentications.isEmpty())
+    }
+
+    @Test fun anUnlockThatEndsWhileTheOwnersChannelOpensSignsNothing() = runBlocking<Unit> {
+        lock(locked = true)
+        val custody = subject()
+        custody.fetched(ask("person"))
+        settle { custody.requests.size == 1 }
+        val unlocking = async { refusal { custody.unlock() } }
+        settle { asked.size == 1 }
+        advance(MobileUnlockCustodian.WINDOW_MS)
+        hosts(ready(listOf("host.unlock", "host.creds")))
+        assertEquals("This request has ended.", unlocking.await())
+        assertEquals("the lock stays", Triple(1, true, true), held())
+        assertEquals(0, identity.grants)
+    }
+
+    @Test fun denyingAnUnlockThatWasReadWithNobodyAskedTakesTheOwnersConfirmation() = runBlocking<Unit> {
+        val custody = subject()
+        val read = custody.fetched(ask("person"))
+        settle { custody.requests.size == 1 }
+        assertTrue("a person is asked now", read.closed)
+        connectError = MobileCustody.Declined()
+        assertEquals("The lock wasn’t changed. Try again.", refusal { custody.denyHostUnlock("host-a", first) })
+        assertEquals("it still waits", listOf(first), custody.requests.map { it.unlockId })
+        custody.poll()
+        repeat(50) { yield() }
+        assertEquals("and isn't read again", 1, unasked)
+
+        connectError = null
+        channels.clear()
+        val (channel, denying) = owned { custody.denyHostUnlock("host-a", first) }
+        denying.join()
+        assertTrue(custody.requests.isEmpty())
+        hosts(pending("for-epoch-2", ask("person")))
+        assertEquals(UnlockDeniedCode.OWNER_DENIED, denial(channel.answers.single().second)?.code)
+        hosts(session("unlock_result", mapOf("re" to "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id" to first, "outcome" to "accepted")))
+        assertTrue(channel.closed)
+        custody.poll()
+        repeat(50) { yield() }
+        assertEquals("nothing opens a channel for a denied unlock", 1 to 2, unasked to asked.size)
+    }
+
+    @Test fun aRequestOnTheHomeLinkIsAnsweredByItselfOverAChannelThatAsksNothing() = runBlocking<Unit> {
         pairedWithItsMachine()
         val custody = subject()
         custody.linkUp("host-a", "link-1")
         custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
         settle { custody.requests.size == 1 }
-        station.hints = listOf(hints()[1])
-        custody.poll()
-        repeat(50) { yield() }
-        assertEquals("a channel would ask the owner", 0, connects)
-        assertTrue(linkSent.isEmpty() && custody.requests.size == 1)
-
-        confirmed = true
         val channel = custody.fetched(ask("auto", machine = machine()))
         settle { channel.answers.isNotEmpty() }
         assertTrue(channel.answers.single().second is UnlockAnswerBody.Grant)
         assertEquals("both paths hear the one answer", listOf("link-1" to first), linkSent.map { it.first to it.second })
-        assertTrue(custody.requests.isEmpty() && authentications.isEmpty())
+        assertTrue(custody.requests.isEmpty() && authentications.isEmpty() && asked.isEmpty())
         assertEquals(1, identity.grants)
     }
 
@@ -871,26 +973,31 @@ class MobileCustodyTest {
 
     @Test fun aSessionsRequestIsApprovedForItAlone() = runBlocking<Unit> {
         val custody = subject()
-        val channel = custody.fetched(ask("session", asking, "Run the audio test"))
+        val read = custody.fetched(ask("session", asking))
         settle { custody.requests.size == 1 }
-        assertEquals(mapOf("id" to first, "by" to "session", "why" to "Run the audio test",
+        assertEquals(mapOf("id" to first, "by" to "session",
             "session" to mapOf("id" to asking, "name" to "Claude Code in Astation")), custody.hostLock("host-a")["request"])
         assertEquals("This request has ended.", refusal { custody.unlock("ses-another") })
         assertTrue("nothing to ask the owner about", authentications.isEmpty())
-        custody.unlock(asking)
+        channels.clear()
+        val (channel, unlocking) = owned { custody.unlock(asking) }
+        hosts(pending("for-epoch-2", ask("session", asking)))
+        unlocking.join()
         settle { channel.answers.isNotEmpty() }
+        assertTrue(read.closed && read.answers.isEmpty())
         assertEquals(first, channel.answers.single().first)
         assertTrue(channel.answers.single().second is UnlockAnswerBody.Grant && channel.begins.isEmpty())
     }
 
     @Test fun untilLockedBeginsAnUnlockForTheWholeHostAndTheHostEndsTheSessions() = runBlocking<Unit> {
         val custody = subject()
-        val channel = custody.fetched(ask("session", asking))
+        custody.fetched(ask("session", asking))
         settle { custody.requests.size == 1 }
-        val unlocking = async { custody.unlock() }
+        channels.clear()
+        val (channel, unlocking) = owned { custody.unlock() }
         settle { channel.begins.size == 1 }
         hosts(pending("for-epoch-2", ask("person"), second, channel.begins.single()))
-        unlocking.await()
+        unlocking.join()
         settle { channel.answers.isNotEmpty() }
         assertEquals(second, channel.answers.single().first)
         assertTrue(channel.answers.single().second is UnlockAnswerBody.Grant)
@@ -1041,18 +1148,22 @@ class MobileCustodyTest {
         observers.getValue("host-a")(pending("for-epoch-2"))
         settle { custody.requests.size == 1 }
         assertEquals(listOf("host-a"), station.reads)
-        custody.unlock()
-        settle { channel.answers.isNotEmpty() }
-        assertEquals(first, channel.answers.last().first)
-        assertTrue(channel.answers.last().second is UnlockAnswerBody.Grant)
-        assertTrue(linkSent.isEmpty())
+        assertTrue("a person is asked now", channel.closed)
+        channels.clear()
+        val (own, unlocking) = owned { custody.unlock() }
+        observers.getValue("host-a")(pending("for-epoch-2"))
+        unlocking.join()
+        settle { own.answers.isNotEmpty() }
+        assertEquals(first, own.answers.last().first)
+        assertTrue(own.answers.last().second is UnlockAnswerBody.Grant)
+        assertTrue(linkSent.isEmpty() && channel.answers.isEmpty())
 
         observers.getValue("host-a")(session("unlock_result", mapOf("re" to "aaaaaaaa-0000-4000-8000-0000000000d3",
             "unlock_id" to first, "outcome" to "accepted")))
-        assertTrue("the channel closes once nothing waits on it", channel.closed)
+        assertTrue("the channel closes once nothing waits on it", own.closed)
         station.hints = listOf(hints[2])
         custody.poll()
-        assertEquals(1, connects)
+        assertEquals(2, connects)
     }
 
     @Test fun aPendingRequestThatDoesntMatchItsHintIsIgnored() = runBlocking<Unit> {
@@ -1083,17 +1194,8 @@ class MobileCustodyTest {
         assertTrue(channels.getValue("host-a").gets.isEmpty())
     }
 
-    @Test fun decliningToOpenTheChannelLeavesTheUnlockToOthersAndAFailureWaitsItsTurn() = runBlocking<Unit> {
-        val declined = subject()
-        connectError = MobileCustody.Declined()
+    @Test fun aChannelThatDoesntOpenWaitsItsTurn() = runBlocking<Unit> {
         station.hints = listOf(hints()[1])
-        declined.poll()
-        settle { connects == 1 }
-        declined.poll()
-        repeat(50) { yield() }
-        assertEquals("the owner said no", 1, connects)
-
-        connects = 0
         connectError = IOException("unavailable")
         val failing = subject()
         failing.poll()
@@ -1118,20 +1220,29 @@ class MobileCustodyTest {
         custody.stopPolling()
         assertTrue(channels.getValue("host-a").closed)
         assertTrue(custody.requests.isEmpty())
+        custody.poll()
+        settle { connects == 2 }
+
+        custody.stopPolling()
+        assertTrue("one that is still to be read", channels.getValue("host-a").closed)
     }
 
     @Test fun aClosedChannelClosesItsPromptsAndTheNextPollOpensAnother() = runBlocking<Unit> {
         val custody = subject()
+        val done = CompletableDeferred<Unit>()
+        val (channel, using) = owned { custody.withHost("host-a", "Read this") { done.await() } }
         station.hints = listOf(hints()[1])
         custody.poll()
-        settle { channels["host-a"] != null }
-        observers.getValue("host-a")(ready())
-        observers.getValue("host-a")(pending("for-epoch-2"))
+        assertEquals("the channel that is open reads it", listOf(first), channel.gets)
+        hosts(pending("for-epoch-2"))
         settle { custody.requests.size == 1 }
-        observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        assertFalse(channel.closed)
+        hosts(MobileCustody.ChannelEvent.Closed)
         assertTrue(custody.requests.isEmpty())
         custody.poll()
-        settle { connects == 2 }
+        settle { unasked == 1 }
+        done.complete(Unit)
+        using.join()
     }
 
     @Test fun aChannelThatClosesBeforeTheHostAnswersWaitsItsTurn() = runBlocking<Unit> {
@@ -1162,8 +1273,8 @@ class MobileCustodyTest {
         // Once the host answered, a close is only a lost path.
         observers.getValue("host-a")(ready())
         observers.getValue("host-a")(pending("for-epoch-2"))
-        settle { custody.requests.size == 1 }
         observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        repeat(50) { yield() }
         assertTrue(custody.requests.isEmpty())
         custody.poll()
         settle { connects == 4 }
@@ -1407,9 +1518,9 @@ class MobileCustodyTest {
         assertEquals("u", unreadable.unlockId)
         assertEquals("only canonical base64 reads", 0, read("AA", ask("auto"))?.statement?.size)
         assertEquals(1, read("AA==", ask("auto"))?.statement?.size)
-        val asked = requireNotNull(read("AA==", ask("session", asking, "Run the audio test"))).ask
-        assertEquals(UnlockAsk(UnlockAskedBy.Session(asking), "Run the audio test", null), asked)
-        for (ask in listOf(null, ask("another"), ask("session"), ask("person", asking), ask("auto").put("why", 1)))
+        val asked = requireNotNull(read("AA==", ask("session", asking))).ask
+        assertEquals(UnlockAsk(UnlockAskedBy.Session(asking), null, null), asked)
+        for (ask in listOf(null, ask("another"), ask("session"), ask("person", asking)))
             assertEquals("$ask", 0, read("AA==", ask)?.statement?.size)
         val denied = UnlockDenied(UnlockDeniedCode.STORAGE_KID_NOT_CURRENT, "another kid", true, UnlockHeldKid("4e5f6a7b", 1uL))
         val frame = MobileCustodyLink.answer(UnlockAnswerBody.Denied(denied), first)

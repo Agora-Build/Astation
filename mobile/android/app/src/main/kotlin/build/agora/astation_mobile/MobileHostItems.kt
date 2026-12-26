@@ -11,12 +11,14 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.ActivityEntry
 import uniffi.atem_client_ffi.ActivityPage
 import uniffi.atem_client_ffi.ActivityTo
+import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ItemInfo
 import uniffi.atem_client_ffi.ItemKind
 import uniffi.atem_client_ffi.ItemResult
 import uniffi.atem_client_ffi.ItemResultMessage
 import uniffi.atem_client_ffi.ItemStatus
 import uniffi.atem_client_ffi.Outgoing
+import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.activityChangedRead
 import uniffi.atem_client_ffi.itemResultRead
 import uniffi.atem_client_ffi.itemStatusInfo
@@ -41,6 +43,8 @@ internal class MobileHostItems(
     private val statusName: (ItemStatus) -> String = { itemStatusInfo(it).name },
     private val now: () -> Long = System::currentTimeMillis,
     private val makeId: () -> String = { UUID.randomUUID().toString() },
+    /** Kept across the host's channels, as [tasks]. */
+    private val agentNeeds: MobileAgentNeeds = MobileAgentNeeds(now),
 ) {
     sealed interface Request {
         /** `activity_list {project_id?, after}` */
@@ -67,7 +71,6 @@ internal class MobileHostItems(
     private var cursor = 0L
     /** Tasks to ask the host about. */
     private val asked = linkedSetOf<String>()
-    private val agentNeeds = MobileAgentNeeds(now)
     /** Replies the host hasn't answered, by need and words: the same words go again as the very same message. */
     private val unanswered = mutableMapOf<Pair<String, String>, JSONObject>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -117,6 +120,9 @@ internal class MobileHostItems(
 
     /** What the agents need from a person, oldest first. */
     val needs: List<MobileAgentNeeds.Need> get() = agentNeeds.open()
+
+    /** The host's running sessions: what any other one needed is over. */
+    fun sessions(running: Set<String>) = noting { agentNeeds.keep(running) }
 
     /** Sends `words` from [sender] to the session `target` names, as the reply to its [need]. */
     suspend fun reply(need: String, sender: String, target: JSONObject, words: String) {
@@ -254,6 +260,23 @@ internal class MobileHostItems(
     }
 
     companion object {
+        /** [request] for the host that [client] is connected to. */
+        fun seal(client: ClientConnection, info: WelcomeInfo, request: Request, time: ULong): Outgoing = when (request) {
+            is Request.Activity -> client.sendActivityList(request.project, request.after.toULong(), time)
+            is Request.Resume -> client.sendWorkResume(request.task, request.request, time)
+            is Request.Done -> client.sendWorkDone(request.task, request.request, time)
+            is Request.Cancel -> client.sendWorkCancel(request.item, time)
+            is Request.Query -> client.sendWorkQuery(request.task, time)
+            // The core has no typed `work_enqueue`: it goes as a host-work message.
+            is Request.Enqueue -> UUID.randomUUID().toString().let { id ->
+                Outgoing(id, client.sendJson(info.hostWorkRequest("work_enqueue", id, fields = JSONObject().put("task", request.task)), time))
+            }
+            is Request.Read -> client.sendMessageQuery(request.message, time)
+            is Request.Publish -> UUID.randomUUID().toString().let { id ->
+                Outgoing(id, client.sendJson(info.messagePublish(id, request.message), time))
+            }
+        }
+
         /** Atem's limit on a task's text, in bytes. */
         const val LONGEST_TASK = 17 * 1024
         /** Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one. */

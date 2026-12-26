@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 import uniffi.atem_client_ffi.CredListView
 import uniffi.atem_client_ffi.CredLiveProject
 import uniffi.atem_client_ffi.HostClock
@@ -47,7 +48,10 @@ internal class MobileCredentialFollow(val inFront: () -> Boolean, val keysChange
         /** The entries that change which hosts hold which keys. */
         private val actions = setOf("add_host", "remove_host", "project_set", "project_remove")
 
-        fun follows(action: Any?) = action in actions
+        /** Whether the credentials follow the entry [body]: these, and one that takes `manage` from a member, who held
+         * every key. */
+        fun follows(body: JSONObject, managedBefore: (device: String) -> Boolean) =
+            body.opt("action") in actions || MobileKeyRotation.takesManage(body, managedBefore)
 
         /** Who holds which key: [hosts], and [projects] with the repos [readRepos] opens. An unread document is never "no repos". */
         suspend fun view(hosts: List<String>, projects: List<ProjectInfo>, readRepos: suspend (String, String) -> List<String>?) =

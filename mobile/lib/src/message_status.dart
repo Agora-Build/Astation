@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'account_project.dart';
+import 'models.dart' show HostStatus;
 
 /// A task asks for a result, a message doesn't. The names are the wire's.
 enum MessageKind {
@@ -197,11 +198,16 @@ class ActivityEntry {
       kind == listed.kind &&
       (n != listed.n ? n > listed.n : status.index > listed.status.index);
 
-  /// The host a decision is sent to: of the item's two hosts the one this
-  /// phone is connected to, and the target when it is both. The sending host
-  /// passes it on.
-  String? sendTo(bool Function(String host) connected) =>
-      [?host, ?fromHost].where(connected).firstOrNull;
+  /// The host a decision is sent to: of the item's two hosts one this phone
+  /// is connected to, else one that isn't offline, and the target when it is
+  /// both. The sending host passes it on.
+  String? sendTo(HostStatus? Function(String host) status) {
+    final hosts = [?host, ?fromHost];
+    return hosts
+            .where((host) => status(host) == HostStatus.connected)
+            .firstOrNull ??
+        hosts.where((host) => status(host) != HostStatus.offline).firstOrNull;
+  }
 
   /// An entry as the gateway hands it over. `createdAt` is in milliseconds.
   factory ActivityEntry.fromJson(Map<String, Object?> json) {
@@ -264,6 +270,9 @@ class ActivityList {
   /// `stale_target`: `after` is beyond the host's last `seq`, so the read
   /// starts again from 0.
   static const staleTarget = 'stale_target';
+
+  /// The owner declined the device's check that connects to another host.
+  static const declined = 'owner_declined';
 
   final _entries = <ActivityEntry>[];
 

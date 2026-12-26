@@ -262,7 +262,7 @@ internal object MobileCustodyLink {
             else -> return null
         }
         if (session != null && by !is UnlockAskedBy.Session) return null
-        return UnlockAsk(by, data.opt("why")?.let { it as? String ?: return null }, null)
+        return UnlockAsk(by, null, null)
     }
 
     fun code(code: UnlockDeniedCode) = when (code) {

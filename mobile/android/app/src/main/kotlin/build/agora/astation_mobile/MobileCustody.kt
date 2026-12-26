@@ -26,13 +26,13 @@ import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.KeyGrantWire
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.LockState
-import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.ProviderException
 import uniffi.atem_client_ffi.PublicKeyData
+import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.UnlockAnswerBody
@@ -40,13 +40,16 @@ import uniffi.atem_client_ffi.UnlockAskedBy
 import uniffi.atem_client_ffi.UnlockOutcome
 import uniffi.atem_client_ffi.UnlockPlain
 import uniffi.atem_client_ffi.UnlockStaleKey
+import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.custodyStanding
+import uniffi.atem_client_ffi.itemTargetSession
 import uniffi.atem_client_ffi.keysAllowed
 import uniffi.atem_client_ffi.signUnlockGrant
 import uniffi.atem_client_ffi.unlockAllowed
 import uniffi.atem_client_ffi.unlockPendingMatches
 import uniffi.atem_client_ffi.unlockPendingRead
 import uniffi.atem_client_ffi.unlockResultRead
+import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
 
@@ -57,7 +60,34 @@ internal interface MobileUnlockChannel : MobileCredChannel {
     /** `unlock_begin`: an unlock for the whole host, or the one it has open. The operation's id, or null. */
     fun sendUnlockBegin(): String? = null
     fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean
+    /** The host's activity list and the decisions on its items. */
+    val items: MobileHostItems get() = throw HostWorkRefused("disconnected")
+    /** A message to [session], which said what it needs. */
+    suspend fun reply(need: String, session: String, text: String) { throw HostWorkRefused("disconnected") }
     fun close()
+}
+
+/**
+ * The channel a waiting unlock opens by itself, with nobody asked. This class is what limits it: `unlock_get`,
+ * `unlock_answer` and the replies to them pass, and nothing else does. The other operations stay unsent, as
+ * [MobileUnlockChannel] and [MobileCredChannel] have them by default, and it is no [MobileKeyChannel]. It closes once
+ * the unlock has ended or a person is asked.
+ */
+internal class MobileUnlockOnlyChannel(private val channel: MobileUnlockChannel) : MobileUnlockChannel {
+    override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain) = channel.sendUnlockGet(unlockId, hinted)
+    override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody) = channel.sendUnlockAnswer(unlockId, body)
+    override fun close() = channel.close()
+
+    companion object {
+        /** What of the host's words is heard on it. */
+        fun heard(event: MobileCustody.ChannelEvent): MobileCustody.ChannelEvent? = when (event) {
+            is MobileCustody.ChannelEvent.Ready ->
+                MobileCustody.ChannelEvent.Ready(event.name, event.features.filter { it == "host.unlock" })
+            is MobileCustody.ChannelEvent.Update -> event.takeIf { it.op == "unlock_pending" || it.op == "unlock_result" }
+            is MobileCustody.ChannelEvent.Cred -> null
+            is MobileCustody.ChannelEvent.Refused, MobileCustody.ChannelEvent.Closed -> event
+        }
+    }
 }
 
 /** A host's session, as the pages name it. [project] is its project's id. */
@@ -88,7 +118,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         fun write(state: ByteArray)
     }
 
-    /** The owner declined the confirmation that opens a channel: this phone leaves those unlocks to the others. */
+    /** The owner declined the confirmation that opens a channel. */
     class Declined : Exception("The owner declined.")
 
     /** A quiet channel needs the owner's confirmation, which isn't live: the host waits for a channel that is. */
@@ -106,8 +136,12 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T): T
         /** Sends an answer on the home link it arrived on; false once that link is gone. */
         fun sendLink(link: String, unlockId: String, body: UnlockAnswerBody): Boolean
-        /** Opens this phone's own channel to [host] (a routine owner confirmation signs it); [Declined] if the owner says no. */
-        suspend fun connect(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel
+        /** Opens this phone's own channel to [host] for something the owner does, which [reason] names: they confirm it
+         * unless their confirmation is live; [Declined] if they say no. */
+        suspend fun connect(host: String, reason: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel
+        /** Opens one that only answers waiting unlocks ([MobileUnlockOnlyChannel]): it asks nothing, and neither needs nor
+         * makes the owner's confirmation. Only while the app is in front. */
+        suspend fun connectForUnlock(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel
         fun hostName(host: String): String?
         /** The owner's screen lock for one unlock. */
         suspend fun authenticate(reason: String): Boolean
@@ -138,7 +172,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         suspend fun resealRows(scope: Scope, kids: List<String>, delete: Int): Int = throw MobileDeviceIdentityFailure("context_changed")
         fun keyStation(scope: Scope): MobileKeyStation =
             station(scope) as? MobileKeyStation ?: throw MobileDeviceIdentityFailure("context_changed")
-        /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
+        /** Opens a channel to [host] like [connect], only while the owner's confirmation is live; else [NeedsOwner]. */
         suspend fun connectQuietly(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel = throw NeedsOwner()
         /**
          * At most every minute while this phone is a key custodian: a rotation that is due or pending runs by rule. True
@@ -174,7 +208,17 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
 
     private class Waiting(val hinted: UnlockPlain, val expires: Long)
 
-    private class Channel {
+    /** Why a channel is opened, and so whether the owner is asked. */
+    private enum class Opening {
+        /** Something the owner does: their confirmation, asked for unless it is live. */
+        OWNER,
+        /** A host's need of this phone's keys: only under a live confirmation. */
+        QUIET,
+        /** A waiting unlock: nobody is asked, and the channel carries nothing else. */
+        UNLOCK,
+    }
+
+    private class Channel(val unlockOnly: Boolean) {
         var channel: MobileUnlockChannel? = null
         var ready = false
         /** Completes with [channel] once the host's welcome is read, or with why it isn't. */
@@ -213,6 +257,10 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         /** Home links with an unlock on them, by link key. */
         val links = mutableMapOf<String, String>()
         val channels = mutableMapOf<String, Channel>()
+        /** The channels that waiting unlocks opened with nobody asked. They are kept apart from [channels], which is where
+         * everything else looks for one. */
+        val unlockOnly = mutableMapOf<String, Channel>()
+        fun beside(entry: Channel) = if (entry.unlockOnly) unlockOnly else channels
         /** When a host's channel may be tried again after it failed to open. */
         val channelRetry = mutableMapOf<String, Pair<Int, Long>>()
         /** Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires. */
@@ -326,12 +374,14 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         polling?.cancel()
         polling = null
         val session = session ?: return
-        for ((host, entry) in session.channels.toList()) {
+        for ((host, entry) in session.channels.toList() + session.unlockOnly.toList()) {
             close(entry, session)
-            session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
-            keyController.channelClosed(host)
+            session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host, entry.unlockOnly))
+            if (!entry.unlockOnly) keyController.channelClosed(host)
         }
         session.channels.clear()
+        session.unlockOnly.clear()
+        session.flow.stopped()
     }
 
     /** One poll; returns the delay before the next. Failures double it up to a minute. */
@@ -376,7 +426,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         keyController.poll(hints)
         if (this.session !== session) return
         for (host in keyController.needed) reachKeys(host, session)
-        for (host in session.channels.keys.toList()) closeIdleChannel(host, session)
+        for (host in session.channels.keys + session.unlockOnly.keys) closeIdleChannel(host, session)
         val now = env.wall()
         if (now >= rotationAt) {
             rotationAt = now + ROTATION_MS
@@ -396,8 +446,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         this.session = null
         keyController.reset()
         session?.flow?.closeAll()
-        session?.channels?.values?.forEach { close(it, session) }
+        session?.run { channels.values + unlockOnly.values }?.forEach { close(it, session) }
         session?.channels?.clear()
+        session?.unlockOnly?.clear()
         val dropped = !keepOffers && (removalList.isNotEmpty() || noticeList.isNotEmpty())
         if (!keepOffers) offered = null
         if (session == null && queue.isEmpty() && !dropped) return
@@ -451,7 +502,18 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             try { return session.requests.answer(host, requestId, answer, channel) }
             catch (refused: HostWorkRefused) { if (refused.reason != MobileCredRequests.UNSENT) throw refused }
         }
-        return withChannel(host, session) { _, opened -> session.requests.answer(host, requestId, answer, opened) }
+        return withChannel(host, session, "Answer an agent's request") { _, opened ->
+            session.requests.answer(host, requestId, answer, opened)
+        }
+    }
+
+    /**
+     * Runs [use] on this phone's own channel to [host], for something the owner does. They are asked once, by [reason],
+     * unless their confirmation is live; [Declined] if they say no.
+     */
+    suspend fun <T> withHost(host: String, reason: String, use: suspend (MobileUnlockChannel) -> T): T {
+        val session = current() ?: throw MobileDeviceIdentityFailure("context_changed")
+        return withChannel(host, session, reason) { _, channel -> use(channel) }
     }
 
     /** An agent's need came or went: it is listed beside the requests. */
@@ -498,7 +560,6 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** Who asks for an unlock, as Dart's `HostUnlockRequest.fromJson` reads it. */
     private suspend fun requestRow(host: String, prompt: MobileUnlockCustodian.Prompt, session: Session): Map<String, Any> {
         val row = mutableMapOf<String, Any>("id" to prompt.unlockId)
-        prompt.ask.why?.let { row["why"] = display(it, 256) }
         when (val by = prompt.ask.by) {
             UnlockAskedBy.Auto -> {
                 row["by"] = "auto"
@@ -551,17 +612,19 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         try {
             if (!env.authenticate(reason)) throw MobileDeviceIdentityFailure("confirmation_required")
             // Null: it was the host's own after a start, and was answered by itself.
-            val shown = entry ?: begin(host, session) ?: return
+            val shown = entry ?: begin(host, session, reason) ?: return
             entry = shown
             shown.deciding = true
             val prompt = shown.prompt
             if (prompt.staleKey?.let { env.releaseOldKey(label(host), it) } == false)
                 throw MobileDeviceIdentityFailure("confirmation_required")
             // Ended while the owner was asked: nothing is signed.
-            if (shown in queue) session.locks.unlock(host) {
-                if (shown !in queue) return@unlock
-                released = true
-                finish(shown, MobileUnlockCustodian.Decision.Approve(prompt.confirmations))
+            if (shown in queue) answering(shown, session, reason) {
+                if (shown in queue) session.locks.unlock(host) {
+                    if (shown !in queue) return@unlock
+                    released = true
+                    finish(shown, MobileUnlockCustodian.Decision.Approve(prompt.confirmations))
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { if (entry == null || entry in queue) throw error }
@@ -570,7 +633,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     }
 
     /** `unlock_begin`, then the checks every unlock gets. Null when they answered it with nobody to ask. */
-    private suspend fun begin(host: String, session: Session): Entry? = withChannel(host, session) { entry, channel ->
+    private suspend fun begin(host: String, session: Session, reason: String): Entry? = withChannel(host, session, reason) { entry, channel ->
         val id = channel.sendUnlockBegin() ?: throw IOException("The unlock wasn't sent.")
         val begun = CompletableDeferred<Entry?>()
         entry.begun[id] = begun
@@ -582,9 +645,23 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         }
     }
 
-    fun denyHostUnlock(host: String, unlockId: String) {
+    /**
+     * Runs [answer], a person's answer to an unlock. One that was read on a [MobileUnlockOnlyChannel] has no path left:
+     * the answer takes a channel the owner confirms by [reason], unless their confirmation is live. That channel fetches
+     * the unlock again, which sends the answer ([MobileUnlockCustodian.request]).
+     */
+    private suspend fun answering(entry: Entry, session: Session, reason: String, answer: suspend () -> Unit) {
+        if (session.flow.answerable(entry.prompt.unlockId)) answer()
+        else withChannel(entry.prompt.hostId, session, reason) { _, _ -> answer() }
+    }
+
+    suspend fun denyHostUnlock(host: String, unlockId: String) {
+        val session = current() ?: throw MobileDeviceIdentityFailure("context_changed")
         val entry = queue.firstOrNull { it.prompt.hostId == host && it.prompt.unlockId == unlockId } ?: throw MobileHostLocks.ended()
-        finish(entry, MobileUnlockCustodian.Decision.Deny)
+        answering(entry, session, "Deny this unlock") {
+            if (entry !in queue) throw MobileHostLocks.ended()
+            finish(entry, MobileUnlockCustodian.Decision.Deny)
+        }
     }
 
     private suspend fun locks() = (current() ?: throw MobileDeviceIdentityFailure("context_changed")).locks
@@ -632,6 +709,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
 
     /** [host] opened its storage with this phone's grant: reported once, whichever way the phone hears it. */
     private fun accepted(host: String, session: Session) {
+        if (session.locks.cred(host)?.state == LockState.Locked) {
+            // A channel for unlocks alone brings no `cred`: until the host reports its state, nothing says it.
+            session.locks.heard(host, null)
+            lockChanged()
+        }
         if ((session.granted.remove(host) ?: return) > env.elapsed()) work.launch { session.locks.report(host) }
     }
 
@@ -788,7 +870,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private fun label(host: String): String = if (host.isEmpty()) "A Host" else MobileHostName.label(hostName(host), host)
 
     private fun hostName(host: String): String? =
-        MobileHostName.read(session?.channels?.get(host)?.name) ?: MobileHostName.read(env.hostName(host))
+        MobileHostName.read(session?.run { channels[host] ?: unlockOnly[host] }?.name) ?: MobileHostName.read(env.hostName(host))
 
     // Channels
 
@@ -797,7 +879,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         session.waiting[host]?.entries?.removeAll { it.value.expires <= now }
         if (session.waiting[host]?.isEmpty() == true) session.waiting.remove(host)
         val waiting = session.waiting[host] ?: return closeIdleChannel(host, session)
-        session.channels[host]?.let { entry ->
+        (session.channels[host] ?: session.unlockOnly[host])?.let { entry ->
             val channel = entry.channel
             if (!entry.ready || !entry.unlocks || channel == null || entry.retryAt > now) return
             for ((unlockId, value) in waiting) {
@@ -807,38 +889,32 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             return
         }
         session.channelRetry[host]?.let { if (it.second > now) return }
-        // A host that asks by itself is answered by itself over this phone's own channel only. Where its request is on the
-        // home link already, one is opened for that while the owner's five-minute confirmation is live, never asking.
-        // Whether Astation may connect by itself only for this, with no confirmation live, is still the owner's to say:
-        // it would go here, as a channel that asks nothing.
-        if (waiting.keys.any(session.flow::wantsChannel)) {
-            open(host, session, quiet = true)
-            return
-        }
-        // A linked host sends its request on the link; a known unlock needs no fetch.
-        if (linked.containsKey(host) || waiting.keys.all(session.flow::knows)) return
-        open(host, session)
+        // A host that asks by itself is answered by itself over this phone's own channel only. Any other request of a
+        // linked host is on its link already, and one this phone knows needs no fetch.
+        if (waiting.keys.any(session.flow::wantsChannel) || (host !in linked && !waiting.keys.all(session.flow::knows)))
+            open(host, session, Opening.UNLOCK)
     }
 
     /** A host that needs this phone's keys gets a channel only if that needs no owner prompt. */
     private fun reachKeys(host: String, session: Session) {
         if (session.channels[host] != null) return
         session.channelRetry[host]?.let { if (it.second > env.wall()) return }
-        open(host, session, quiet = true)
+        open(host, session, Opening.QUIET)
     }
 
     /**
      * Runs [use] on this phone's channel to [host] for something the owner does now: the one that is open, or a new one,
-     * which asks for their confirmation unless that is live.
+     * which asks for their confirmation by [reason] unless that is live.
      */
-    private suspend fun <T> withChannel(host: String, session: Session, use: suspend (Channel, MobileUnlockChannel) -> T): T {
-        var entry = session.channels[host] ?: open(host, session)
+    private suspend fun <T> withChannel(host: String, session: Session, reason: String,
+        use: suspend (Channel, MobileUnlockChannel) -> T): T {
+        var entry = session.channels[host] ?: open(host, session, Opening.OWNER, reason)
         entry.uses += 1
         try {
             val channel = try { entry.up.await() } catch (_: NeedsOwner) {
                 // It was being opened for something that may not ask.
                 entry.uses -= 1
-                entry = session.channels[host] ?: open(host, session)
+                entry = session.channels[host] ?: open(host, session, Opening.OWNER, reason)
                 entry.uses += 1
                 entry.up.await()
             }
@@ -849,29 +925,30 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         }
     }
 
-    private fun open(host: String, session: Session, quiet: Boolean = false): Channel {
-        val entry = Channel()
-        session.channels[host] = entry
+    private fun open(host: String, session: Session, opening: Opening, reason: String = ""): Channel {
+        val entry = Channel(unlockOnly = opening == Opening.UNLOCK)
+        val channels = session.beside(entry)
+        channels[host] = entry
         entry.job = work.launch {
             try {
                 val events: (ChannelEvent) -> Unit = { event -> channelEvent(host, entry, event, session) }
-                val channel = if (quiet) env.connectQuietly(host, events) else env.connect(host, events)
-                if (this@MobileCustody.session !== session || session.channels[host] !== entry) { channel.close(); return@launch }
+                val channel = when (opening) {
+                    Opening.OWNER -> env.connect(host, reason, events)
+                    Opening.QUIET -> env.connectQuietly(host, events)
+                    Opening.UNLOCK -> MobileUnlockOnlyChannel(env.connectForUnlock(host) { MobileUnlockOnlyChannel.heard(it)?.let(events) })
+                }
+                if (this@MobileCustody.session !== session || channels[host] !== entry) { channel.close(); return@launch }
                 entry.channel = channel
-                if (entry.ready) channelReady(host, session)
+                if (entry.ready) channelReady(host, entry, session)
             } catch (cancelled: CancellationException) {
-                if (session.channels[host] === entry) session.channels.remove(host)
+                if (channels[host] === entry) channels.remove(host)
                 throw cancelled
             } catch (error: Exception) {
                 entry.up.completeExceptionally(error)
-                if (session.channels[host] !== entry) return@launch
-                session.channels.remove(host)
-                if (error is Declined) {
-                    session.waiting.remove(host)
-                    return@launch
-                }
-                if (error is NeedsOwner) return@launch
-                backOff(host, session)
+                if (channels[host] !== entry) return@launch
+                channels.remove(host)
+                // Only a channel the app opens by itself waits its turn.
+                if (opening != Opening.OWNER && error !is NeedsOwner) backOff(host, session)
             } finally {
                 if (entry.channel == null) entry.up.completeExceptionally(IOException("The channel closed."))
             }
@@ -880,22 +957,23 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     }
 
     private fun channelEvent(host: String, entry: Channel, event: ChannelEvent, session: Session) {
-        if (this.session !== session || session.channels[host] !== entry) return
+        val channels = session.beside(entry)
+        if (this.session !== session || channels[host] !== entry) return
         when (event) {
             is ChannelEvent.Ready -> {
                 entry.name = event.name
                 entry.creds = "host.creds" in event.features
-                credReported(host, event.cred, session)
+                if (!entry.unlockOnly) credReported(host, event.cred, session)
                 entry.unlocks = unlockAllowed(event.features)
                 entry.keys = keysAllowed(event.features)
                 if (!entry.unlocks) session.waiting.remove(host)
                 if (!entry.unlocks && !entry.keys && !entry.creds) {
                     close(entry, session)
-                    session.channels.remove(host)
+                    channels.remove(host)
                     return
                 }
                 entry.ready = true
-                if (entry.channel != null) channelReady(host, session)
+                if (entry.channel != null) channelReady(host, entry, session)
             }
             is ChannelEvent.Update -> when (event.op) {
                 "unlock_pending" -> {
@@ -913,7 +991,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                     entry.refusals = 0
                     session.channelRetry.remove(host)
                     session.flow.request(pending.unlockId, pending.request, pending.signature,
-                        MobileUnlockCustodian.Path.Channel(host), pending.ask)
+                        MobileUnlockCustodian.Path.Channel(host, entry.unlockOnly), pending.ask)
                 }
                 "unlock_result" -> {
                     val result = try { unlockResultRead(event.json) } catch (_: Exception) { return }
@@ -941,9 +1019,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                 entry.retryAt = env.wall() + pollDelay(entry.refusals)
             }
             ChannelEvent.Closed -> {
-                session.channels.remove(host)
-                session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
-                keyController.channelClosed(host)
+                channels.remove(host)
+                session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host, entry.unlockOnly))
+                if (!entry.unlockOnly) keyController.channelClosed(host)
                 ended(entry, session)
                 // Closed (or refused by the Station) before the host answered: the next try waits its turn.
                 if (!entry.answered && session.waiting[host]?.isEmpty() == false) backOff(host, session)
@@ -955,12 +1033,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
      * A ready channel fetches every hinted unlock again (a resend after the answer gets the same answer), and starts a
      * key exchange when the host lists `host.keys`.
      */
-    private fun channelReady(host: String, session: Session) {
-        val entry = session.channels[host] ?: return
+    private fun channelReady(host: String, entry: Channel, session: Session) {
         val channel = entry.channel ?: return
         val now = env.wall()
         if (entry.unlocks) for ((unlockId, value) in session.waiting[host].orEmpty()) {
-            if (value.expires > now) channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
+            if (value.expires > now && (!entry.unlockOnly || session.flow.byItself(unlockId))) channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
         }
         if (entry.keys) keyController.channelReady(host)
         if (entry.creds) session.requests.ask(host)
@@ -975,8 +1052,14 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     }
 
     /** Closes [host]'s channel once nothing waits on it: an unlock, a list of requests, something the owner does, or a key
-     * exchange; and the host no longer needs this phone's keys. */
+     * exchange; and the host no longer needs this phone's keys. The one opened with nobody asked closes as soon as no
+     * unlock is left that is still to be read or is answered by itself: a person's answer goes over another
+     * ([answering]). */
     private fun closeIdleChannel(host: String, session: Session) {
+        session.unlockOnly[host]?.takeIf { it.channel != null && session.waiting[host].orEmpty().keys.none(session.flow::byItself) }?.let {
+            session.unlockOnly.remove(host)
+            close(it, session)
+        }
         val entry = session.channels[host] ?: return
         if (entry.channel == null || entry.uses > 0 || session.waiting[host]?.isEmpty() == false || session.requests.asking(host) ||
             keyController.busy(host) || host in keyController.needed) return
@@ -1118,7 +1201,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             finally { session.keys.approval.withdraw() }
         }
         override fun present(prompt: MobileUnlockCustodian.Prompt, decide: (MobileUnlockCustodian.Decision) -> Unit): () -> Unit =
-            if (this@MobileCustody.session !== session) ({}) else this@MobileCustody.present(prompt, decide)
+            if (this@MobileCustody.session !== session) ({})
+            else this@MobileCustody.present(prompt, decide).also { closeIdleChannel(prompt.hostId, session) }
         override fun send(path: MobileUnlockCustodian.Path, unlockId: String, body: UnlockAnswerBody) {
             if (this@MobileCustody.session !== session) return
             if (body is UnlockAnswerBody.Grant) session.flow.host(unlockId)?.let {
@@ -1130,7 +1214,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             }
             when (path) {
                 is MobileUnlockCustodian.Path.Link -> env.sendLink(path.id, unlockId, body)
-                is MobileUnlockCustodian.Path.Channel -> session.channels[path.host]?.channel?.sendUnlockAnswer(unlockId, body)
+                is MobileUnlockCustodian.Path.Channel ->
+                    (if (path.unlockOnly) session.unlockOnly else session.channels)[path.host]?.channel?.sendUnlockAnswer(unlockId, body)
             }
         }
         override fun revoke(host: String, generation: ULong) = removeHost(host, generation, session.scope)
@@ -1299,10 +1384,12 @@ internal class MobileCustodyKeyProvider(override val keyId: String, private val 
         catch (error: Exception) { throw ProviderException.Failed(error.message ?: "The key store failed.") }
 }
 
-/** This phone's own channel to a host, used only for unlocks, `key_get` and `key_put`, and `host.creds`. */
+/** This phone's own channel to a host, used only for unlocks, `key_get` and `key_put`, `host.creds`, and its [items]. */
 internal class MobileCustodyChannel(private val relay: MobileMemberRelay, private val client: ClientConnection,
-    private val head: LogHead, private val elapsed: () -> Long = SystemClock::elapsedRealtime) : MobileUnlockChannel, MobileKeyChannel {
+    private val info: WelcomeInfo, private val device: String, override val items: MobileHostItems,
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime) : MobileUnlockChannel, MobileKeyChannel {
     private var closed = false
+    private var sessions: CompletableDeferred<List<SessionInfo>>? = null
 
     override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain) =
         send { client.sendUnlockGet(unlockId, hinted, elapsed().toULong()) }
@@ -1324,6 +1411,17 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
     override fun sendKeyPut(state: KeySignedState?, grants: List<KeyGrantWire>) =
         send { client.sendKeyPut(state, grants, elapsed().toULong()) }
 
+    override suspend fun reply(need: String, session: String, text: String) {
+        // A message names the session's process, which the host's list gives.
+        val listed = sessions?.takeIf { it.isActive } ?: CompletableDeferred<List<SessionInfo>>().also { sessions = it }
+        send { client.list(elapsed().toULong()) } ?: throw HostWorkRefused("disconnected")
+        val running = withTimeout(LIST_MS) { listed.await() }.filter { it.state == "running" }
+        items.sessions(running.map { it.sessionId }.toSet())
+        val row = running.firstOrNull { it.sessionId == session } ?: throw AgentRequestRefused("The agent’s session has ended.")
+        items.reply(need, "member:$device", JSONObject(itemTargetSession(info.accountId, info.atemDeviceId, info.hostTrustGen,
+            row.sessionId, row.processGen)), text)
+    }
+
     private fun send(operation: () -> Outgoing): String? {
         if (closed || relay.ended) return null
         return try { operation().let { relay.frame(it.frame); it.id } } catch (_: Exception) { null }
@@ -1334,16 +1432,23 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
         try {
             while (!closed) {
                 val frame = withTimeoutOrNull((authorizedUntil - elapsed()).coerceAtLeast(1)) { relay.receive() } ?: return
-                for (event in client.onFrame(frame, elapsed().toULong())) when (event) {
+                val heard = client.onFrame(frame, elapsed().toULong())
+                if (heard.any { it is ClientEvent.Session && it.op == "sessions" } &&
+                    heard.any { it is ClientEvent.Registry && it.outcome == "applied" }) sessions?.complete(client.sessions())
+                for (event in heard) when (event) {
                     is ClientEvent.Outgoing -> relay.frame(event.frame)
                     is ClientEvent.Fenced -> return
-                    is ClientEvent.MembershipHead -> if (event.head != head) return
+                    is ClientEvent.MembershipHead -> if (event.head != info.head) return
                     is ClientEvent.Family -> {
                         val op = event.op
-                        if (event.family == "session" && op != null) events(MobileCustody.ChannelEvent.Update(op, event.json))
+                        if (event.family == "session" && op != null && !(op == "host_work_result" && items.receive(event.json)))
+                            events(MobileCustody.ChannelEvent.Update(op, event.json))
                     }
                     is ClientEvent.CredChanged -> events(MobileCustody.ChannelEvent.Cred(event.cred))
-                    is ClientEvent.Error -> event.re?.let { events(MobileCustody.ChannelEvent.Refused(it, event.code)) }
+                    is ClientEvent.Error -> {
+                        items.refused(event.re, event.code)
+                        event.re?.let { events(MobileCustody.ChannelEvent.Refused(it, event.code)) }
+                    }
                     else -> {}
                 }
             }
@@ -1359,7 +1464,14 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
     override fun close() {
         if (closed) return
         closed = true
+        items.disconnect()
+        sessions?.completeExceptionally(HostWorkRefused("disconnected"))
         try { client.disconnect() } catch (_: Exception) {}
         relay.close()
+    }
+
+    companion object {
+        /** For the host's list of its sessions. */
+        const val LIST_MS = 15_000L
     }
 }

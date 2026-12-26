@@ -126,14 +126,16 @@ internal open class MobileCredentialCore {
             require(list.head().seq == count.toULong())
             use(list)
         }
+    private fun body(log: MembershipLog, place: Int) = JSONObject(signedObjectInfo(log.entries()[place]).bodyJcs)
     /** Which of the list's entries from [from] to [until] [signer] signed that change who holds a key: how many come before each. */
-    open fun changes(log: MembershipLog, signer: String, from: Int, until: Int?): List<Int> {
-        val entries = log.entries()
-        return (from until (until ?: entries.size)).filter { place ->
-            val body = JSONObject(signedObjectInfo(entries[place]).bodyJcs)
-            body.opt("signer") == signer && MobileCredentialFollow.follows(body.opt("action"))
+    open fun changes(log: MembershipLog, signer: String, from: Int, until: Int?, now: HostClock): List<Int> =
+        (from until (until ?: log.entries().size)).filter { place ->
+            val body = body(log, place)
+            body.opt("signer") == signer && MobileCredentialFollow.follows(body) { MobileKeyRotation.managedBefore(log, place, it, now) }
         }
-    }
+    /** Whether the entry after the list's first [place] ones takes `manage` from a member. */
+    open fun takesManage(log: MembershipLog, place: Int, now: HostClock): Boolean =
+        MobileKeyRotation.takesManage(body(log, place)) { MobileKeyRotation.managedBefore(log, place, it, now) }
     open fun frozen(log: MembershipLog): Boolean = log.frozen() != null
     open fun member(log: MembershipLog, device: String): MemberInfo? = log.member(device)
     open fun members(log: MembershipLog): List<MemberInfo> = log.members()
@@ -576,7 +578,8 @@ internal class MobileCredentialCustodian(
      * What this phone's entries call for from where the credentials stopped following to the list's first [until] ones
      * (null: all). The core is asked about each entry alone: over a range, a host removed and paired again would be in
      * both lists and keep its keys. Another device's entries are its own to follow. A scope that lost a holder gets a new
-     * key, a removed project's or host's scope is deleted, and a removed host's leaving replaces the index key, in one
+     * key, a removed project's or host's scope is deleted, and a removed host's leaving replaces the index key. A manager
+     * held them all: one that leaves, or is a manager no more, calls for every key. All of it is one
      * commit that carries the new keys' grants; then every grant still due is sent, once the Station has the certificates
      * they are sealed to. A change by another manager meanwhile starts it over. Nothing is called for while the account has
      * no credentials; ones whose keys this phone doesn't hold can't follow, so it throws.
@@ -591,16 +594,19 @@ internal class MobileCredentialCustodian(
             val scopes = loaded.keystore.scopes.values.mapNotNull { it.scope }
             val views = HashMap<Int, CredListView>()
             suspend fun view(count: Int) = views.getOrPut(count) { core.listAt(loaded.log, count, clock()) { listView(it) } }
-            val places = core.changes(loaded.log, signer, behind, until)
-            val calls = places.map { place ->
+            val places = core.changes(loaded.log, signer, behind, until, clock())
+            // Such an entry changes nothing of which hosts hold which keys.
+            val (managers, others) = places.partition { core.takesManage(loaded.log, it, clock()) }
+            val calls = others.map { place ->
                 val (before, after) = view(place) to view(place + 1)
                 ask { changeCallsFor(before, after, scopes) }
             }
             val deleted = calls.flatMap { it.deleted }.distinct()
-            val rotates = calls.any { it.indexKey }
+            val rotates = managers.isNotEmpty() || calls.any { it.indexKey }
+            val newKeys = if (managers.isNotEmpty()) scopes else calls.flatMap { it.newKeys }.distinct()
             val changes = mutableListOf<MobileCredentialChange>()
             if (rotates) changes += MobileCredentialChange.NewIndexKey
-            (calls.flatMap { it.newKeys }.distinct() - deleted.toSet()).mapTo(changes) { MobileCredentialChange.NewKey(it) }
+            (newKeys - deleted.toSet()).mapTo(changes) { MobileCredentialChange.NewKey(it) }
             val deletions = deleted.map { MobileCredentialChange.DeleteScope(it) }
             changes += deletions
             try {

@@ -44,7 +44,7 @@ Each account keeps its own device list and saved chats. Cancelling in Auth’s
 chooser before switching keeps the current account. If Auth has already signed
 out the previous account, sign in again to continue.
 
-In a dev build, enrolled managers can open **Account → Integrations** to review
+Enrolled managers can open **Account → Integrations** to review
 the integrations they own on the selected Station. Expand a row to see the
 requested permissions, expiry and integration ID. A Station-only sign-in shows
 **Continue to Agora.Build** to request Portal access for that account and the
@@ -97,16 +97,17 @@ If a Station was removed while its hosts were offline, **Account → Integration
 shows the integration name and the removed Station under **Awaiting host
 confirmation**. Refresh Integrations to check whether Portal still lists it.
 
-For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
-HTTPS Station origin when launching the iPhone dev app or building the Android
-debug app. For a grant that lets an integration start agents or send messages,
-the phone connects to the hosts you chose and checks that every host and every
-other device on the account, and the Station, can read the change. It then asks
-you to confirm, or names the device that hasn't answered. Ordinary view and prompt
-grants use the standard device confirmation. Approval of a delegated grant on
-physical phones still needs verification.
+To approve an SDK holder's key, set `ASTATION_ENROLLMENT_TEST_STATION` to the
+exact HTTPS Station origin when launching the iPhone dev app or building the
+Android debug app. Every other grant can be approved on every build. For a grant
+that lets an integration start agents or send messages, the phone connects to the
+hosts you chose and checks that every host and every other device on the account,
+and the Station, can read the change. It then asks you to confirm, or names the
+device that hasn't answered. Ordinary view and prompt grants use the standard
+device confirmation. Approval of a delegated grant on physical phones still needs
+verification.
 
-**Dev builds** expose first-manager setup on Android and iOS. On a physical
+Every build can set the phone up as the account's first manager. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
 The Profile build compiles Dart ahead of time for a standalone launch.
@@ -235,12 +236,14 @@ hosts. It checks the Station for unlock requests every 5 seconds, backing off
 to once a minute while the Station fails; there is no push yet, so a phone in
 the background doesn't answer. A host linked to the phone sends its request on
 that link. For any other host, the phone opens its own channel to fetch the
-request after one confirmation that covers its unlock channels for five
-minutes; declining leaves the unlock to the other custodians. A host that waits
+request, with nobody asked. That channel carries only the request and its
+answer, and closes once the unlock ends or a person has to approve it. A host that
+restarted is unlocked by itself when nothing changed. A host that waits for you
 has a card under **Locked hosts** at the top of **Chats**. **Review** shows what
 changed; approving asks for Face ID, the passcode or the Android device
 credential for that exact grant, and a copy older than 7 days then needs
-**Release Old Key**. **Deny** keeps the host locked. Leaving the app closes open
+**Release Old Key**. **Deny** keeps the host locked, and may ask for the same
+confirmation to reach the host. Leaving the app closes open
 requests unanswered. A host's removal that didn't finish shows there too, with
 **Retry** and **Cancel Removal**.
 
@@ -350,9 +353,9 @@ the app started, or when the chat has them.
 
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
-and, on a phone that manages the account, in its project's **Activity**: connect
-to the task's host in **Agents**, then open the project under **Account →
-Projects**.
+and, on a phone that manages the account, in its project's **Activity**, under
+**Account → Projects**. Activity connects to the project's hosts, and asks for
+one confirmation.
 
 The iPhone's device-enrollment screen also has **Open tasks**: choose the
 verified host, and tap **Send a task** to select a running agent. Enter a

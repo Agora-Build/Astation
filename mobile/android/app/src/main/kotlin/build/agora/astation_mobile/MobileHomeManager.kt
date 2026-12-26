@@ -77,7 +77,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else MembershipLog.verify(account, genesis, listOf(entry), now())
         return log.use {
             if (!state.getBoolean("committed")) {
-                val reply = auth.managerEntries(owner, genesis, 0u, entry)
+                // Its Recovery Kit is shown only once the Station holds the entry, so a refused one's was never seen.
+                val reply = MobileEnrollmentTransportFailure.firstEntry({ auth.managerEntries(owner, genesis, 0u, entry) }) {
+                    identity.discardFirstManager(station, entry)
+                }
                 check()
                 require(canonicalJson(reply.getJSONObject("entry").toString()) == entry)
                 identity.homeCheckpoint(station, state.put("committed", true))
@@ -656,7 +659,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else {
                 val service = review as? MobileIntegrationApproval
                 if (service == null) auth.requireHostMessagingEnrollment(owner, current)
-                else if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+                else require(service.station == station)
                 // A host with no remembered answer that confirms is reached once. An integration's hosts show its features on a live channel.
                 val silent = check.reaching(state, required)
                 val reach = hosts(log).filterKeys { it in silent || service?.hosts?.contains(it) == true }
@@ -680,7 +683,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
      * for on the Credentials page.
      */
     private fun oweCredentials(log: MembershipLog, entry: AppendRequest) {
-        if (MobileCredentialFollow.follows(fields(entry).opt("action"))) oweCredentials(log, entry.expected.seq.toInt())
+        if (follows(log, entry)) oweCredentials(log, entry.expected.seq.toInt())
+    }
+
+    private fun follows(log: MembershipLog, entry: AppendRequest) = MobileCredentialFollow.follows(fields(entry)) {
+        MobileKeyRotation.managedBefore(log, entry.expected.seq.toInt(), it, now())
     }
 
     private fun oweCredentials(log: MembershipLog, place: Int) {
@@ -691,8 +698,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     /** One change follows the last of [landed] that calls for it: it takes in what came before. */
     private suspend fun follow(landed: List<AppendRequest>, credentials: MobileCredentialFollow, current: () -> Boolean) {
-        landed.filter { MobileCredentialFollow.follows(fields(it).opt("action")) }.maxOfOrNull { it.expected.seq.toInt() }
-            ?.let { place -> credentials.attempt { follow(place, credentials, current) } }
+        if (landed.isEmpty()) return
+        credentials.attempt {
+            withList(current, managerRequired = false, refresh = false) { _, log -> landed.filter { follows(log, it) } }
+                .maxOfOrNull { it.expected.seq.toInt() }?.let { place -> follow(place, credentials, current) }
+        }
     }
 
     /**
@@ -1453,7 +1463,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 offer = false
                 // A change of the owner's whose answer was lost may be on the list by now: the credentials owe it.
                 MobileDecisionJournal.saved(state, log, identity.deviceId)
-                    ?.takeIf { it.expected != log.head() && MobileCredentialFollow.follows(fields(it).opt("action")) }
+                    ?.takeIf { it.expected != log.head() && follows(log, it) }
                     ?.let { reconcileDecision(state, log, it) }
                 identity.hostCertificates(log.genesisHash()).offer(custodian)
             }

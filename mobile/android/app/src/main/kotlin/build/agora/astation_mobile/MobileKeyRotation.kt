@@ -35,30 +35,35 @@ internal object MobileKeyRotation {
         if (backup < 0) return false
         for (index in backup + 1 until bodies.size) {
             val body = bodies[index]
-            when (body.opt("action")) {
-                "remove", "remove_host" -> return true
-                "set_roles" -> {
-                    val device = body.opt("device_id") as? String ?: continue
-                    val roles = body.opt("roles") as? JSONArray ?: continue
-                    val names = (0 until roles.length()).map { roles.opt(it) }
-                    if (names.any { it !is String } || "manage" in names) continue
-                    if (managedBefore(index, device)) return true
-                }
-            }
+            if (body.opt("action") in setOf("remove", "remove_host") || takesManage(body) { managedBefore(index, it) }) return true
         }
         return false
     }
 
-    fun due(log: MembershipLog, now: HostClock): Boolean {
-        val entries = log.entries()
-        return due(bodies(entries)) { index, device ->
-            try {
-                MembershipLog.verify(log.accountId(), log.genesisHash(), entries.take(index), now).use { before ->
-                    before.member(device)?.roles?.contains("manage") == true
-                }
-            } catch (_: Exception) { false }
+    /** Whether the entry [body] takes `manage` from a member: its removal, or a role change. */
+    fun takesManage(body: JSONObject, managedBefore: (device: String) -> Boolean): Boolean {
+        val device = body.opt("device_id") as? String ?: return false
+        when (body.opt("action")) {
+            "remove" -> {}
+            "set_roles" -> {
+                val roles = body.opt("roles") as? JSONArray ?: return false
+                val names = (0 until roles.length()).map { roles.opt(it) }
+                if (names.any { it !is String } || "manage" in names) return false
+            }
+            else -> return false
         }
+        return managedBefore(device)
     }
+
+    fun due(log: MembershipLog, now: HostClock): Boolean =
+        due(bodies(log.entries())) { index, device -> managedBefore(log, index, device, now) }
+
+    /** Whether [device] held `manage` just before [log]'s entry [index]. */
+    fun managedBefore(log: MembershipLog, index: Int, device: String, now: HostClock): Boolean = try {
+        MembershipLog.verify(log.accountId(), log.genesisHash(), log.entries().take(index), now).use { before ->
+            before.member(device)?.roles?.contains("manage") == true
+        }
+    } catch (_: Exception) { false }
 
     private fun bodies(entries: List<String>) = entries.map { entry ->
         try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }

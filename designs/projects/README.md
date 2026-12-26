@@ -166,6 +166,7 @@ memory and vaults. Credentials are managed only in Astation.
   could read, so they can be changed at the provider. Atem removes the project's memory and vaults from that
   host. What's in the host's own scope stays with it.
 - **Revoking a host** also deletes what's in its own scope.
+- **Removing a manager,** or taking Manage away from a device, gives every credential a new key.
 - **Deleting a project** deletes its credentials. Astation asks whether its memory and vaults move to
   Global or are deleted too.
 
@@ -497,6 +498,7 @@ Sender Atem                   Station                      Target Atem          
 - The sender reads the newest status with `atem message status <id>`. Nobody needs a host terminal.
 - **Astation's Activity list asks the hosts.** Each host lists its own items, sent and received, with
   the newest status, reason and times, and no content. It pushes changes while a manager is connected.
+  Astation connects to the project's hosts when the tab opens, and asks you once.
   Either host of a pair has the whole picture of an item, so one of them online is enough. Station
   keeps no copy.
 - Queueing rules:

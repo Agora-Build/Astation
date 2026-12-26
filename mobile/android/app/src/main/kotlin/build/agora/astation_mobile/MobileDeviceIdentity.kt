@@ -407,6 +407,18 @@ internal class MobileDeviceIdentity private constructor(
     fun discardJoinRequest(station: String, request: String) {
         val state = requireNotNull(homeCheckpoint(station))
         require(state.has("join_invitation") && state.get("join_request") == request)
+        removeHomeCheckpoint(station)
+    }
+
+    /** The setup that made [entry], a first entry the Station refused for good. This device's keys stay. */
+    @Synchronized
+    fun discardFirstManager(station: String, entry: String) {
+        val state = requireNotNull(homeCheckpoint(station))
+        require(!state.getBoolean("committed") && !state.getBoolean("kit_saved") && state.get("entry") == entry)
+        removeHomeCheckpoint(station)
+    }
+
+    private fun removeHomeCheckpoint(station: String) {
         val storage = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val slot = homeSlot(station)
         if (!storage.edit().remove(slot).commit() || storage.contains(slot)) {

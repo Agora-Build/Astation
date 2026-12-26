@@ -402,7 +402,9 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
     final removed = await _openSheet(
       ConfirmSheet(
         title: 'Remove $name?',
-        text: 'Use this when it’s lost, sold or no longer yours. You don’t need the device. It can no longer reach your agents or approve changes, and hosts refuse it as soon as they see the updated list. Your account key changes by itself.',
+        text:
+            'Use this when it’s lost, sold or no longer yours. You don’t need the device. It can no longer reach your agents or approve changes, and hosts refuse it as soon as they see the updated list. Your account key changes by itself.'
+            '${device.roles.contains('manage') ? '\n\nHosts paired on it get no updates until you pair them again.' : ''}',
         button: 'Remove with $deviceCheck',
         destructive: true,
         onSave: () => _change(
