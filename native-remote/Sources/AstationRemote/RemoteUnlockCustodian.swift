@@ -22,6 +22,21 @@ public final class RemoteUnlockCustodian {
         case denyAndRevoke
     }
 
+    /// Why the host's own request after its start wasn't granted by itself: the condition of an automatic unlock that
+    /// failed, by the pages' names.
+    public enum Change: String, Sendable {
+        /// Its link comes from another network than at its last unlock.
+        case network
+        /// Another link claims to be this host.
+        case copy
+        /// Its machine proof is missing or doesn't verify.
+        case machine
+        /// The key copy is older than 7 days, so a stale-key confirmation is due.
+        case oldKey
+        /// A condition that couldn't be checked.
+        case unchecked
+    }
+
     public struct Prompt: Equatable, Sendable {
         public let unlockID: String
         public let hostID: String
@@ -34,9 +49,14 @@ public final class RemoteUnlockCustodian {
         /// The second, distinct confirmation's facts when the copy is older than W.
         public let staleKey: UnlockStaleKey?
         public let confirmations: [UnlockConfirmation]
+        /// Who asks. The host doesn't sign it.
+        public let ask: UnlockAsk
+        /// Only with the host's own request.
+        public let change: Change?
 
         public init(unlockID: String, hostID: String, bootID: String, requestTime: UInt64, copyCreatedAt: UInt64,
-                    lastRelease: UInt64?, staleKey: UnlockStaleKey?, confirmations: [UnlockConfirmation]) {
+                    lastRelease: UInt64?, staleKey: UnlockStaleKey?, confirmations: [UnlockConfirmation], ask: UnlockAsk,
+                    change: Change? = nil) {
             self.unlockID = unlockID
             self.hostID = hostID
             self.bootID = bootID
@@ -45,6 +65,25 @@ public final class RemoteUnlockCustodian {
             self.lastRelease = lastRelease
             self.staleKey = staleKey
             self.confirmations = confirmations
+            self.ask = ask
+            self.change = change
+        }
+    }
+
+    /// Unlock Host didn't unlock the host.
+    public enum Failure: Error, Equatable, LocalizedError {
+        /// The host's code.
+        case refused(String)
+        /// This custodian's checks refused the host's request.
+        case denied(String)
+        case ended
+
+        public var errorDescription: String? {
+            switch self {
+            case .refused(let code): return "Atem refused the unlock (\(code))."
+            case .denied(let reason): return reason
+            case .ended: return "The unlock ended. Try again."
+            }
         }
     }
 
@@ -114,8 +153,23 @@ public final class RemoteUnlockCustodian {
         let id: String
         let statement: Data
         let signature: Data
+        var ask: UnlockAsk
         var paths: Set<Path>
-        var phase = Phase.checking
+        /// It came as the answer of a request this app sent on its own channel to the host.
+        var isOwn: Bool
+        /// The owner opened it here, so nothing asks them to review it.
+        let begun: Bool
+        var phase = Phase.checking {
+            didSet {
+                if case .checking = phase { return }
+                for waiter in waiting { waiter.resume() }
+                waiting = []
+            }
+        }
+        /// Those waiting for its check.
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        var prompt: Prompt?
+        var failure: Error?
         var held: RemoteCustodyHeld?
         var grant: UnlockGrantRequest?
         var host: String?
@@ -129,8 +183,10 @@ public final class RemoteUnlockCustodian {
             }
         }
 
-        init(id: String, statement: Data, signature: Data, path: Path) {
-            self.id = id; self.statement = statement; self.signature = signature; paths = [path]
+        init(id: String, statement: Data, signature: Data, ask: UnlockAsk, path: Path, begun: Bool) {
+            self.id = id; self.statement = statement; self.signature = signature; self.ask = ask; paths = [path]
+            if case .channel = path { isOwn = true } else { isOwn = false }
+            self.begun = begun
         }
     }
 
@@ -143,10 +199,14 @@ public final class RemoteUnlockCustodian {
     /// Unlocks kept in all; finished ones make room for new requests.
     public static let maximumKept = 256
     public static let failuresBeforeNotice = 3
+    /// How long Unlock Host waits for the host's answer.
+    static let patience: TimeInterval = 15
 
     private let custodian: RemoteCustodian
     private let env: Environment
     private var unlocks: [String: Unlock] = [:]
+    /// The `unlock_begin`s the host hasn't answered, by their `id`. Nil answers one for a host that is unlocked.
+    private var begun: [String: CheckedContinuation<String?, Error>] = [:]
     private var listFetchedAt: [String: Date] = [:]
 
     public init(custodian: RemoteCustodian, environment: Environment) {
@@ -161,13 +221,78 @@ public final class RemoteUnlockCustodian {
         return false
     }
 
+    /// Whether `re` is an `unlock_begin` of this app that its host has yet to answer.
+    public func isBeginning(_ re: String) -> Bool { begun[re] != nil }
+
+    /// An `unlock_pending` on this app's own channel to `host`.
+    public func pending(_ pending: UnlockPendingInfo, host: String) {
+        let beginning = begun.removeValue(forKey: pending.re)
+        if beginning != nil, let old = unlocks[pending.unlockId], case .closed = old.phase { unlocks[pending.unlockId] = nil }
+        request(unlockID: pending.unlockId, statement: pending.request, signature: pending.signature, ask: pending.ask,
+            via: .channel(host), begun: beginning != nil)
+        beginning?.resume(returning: pending.unlockId)
+    }
+
+    /// The host refused the request `re`. False when it isn't an `unlock_begin` of this app.
+    public func refused(_ re: String, code: String) -> Bool {
+        guard let beginning = begun.removeValue(forKey: re) else { return false }
+        if code == "stale_target" { beginning.resume(returning: nil) } else { beginning.resume(throwing: Failure.refused(code)) }
+        return true
+    }
+
+    /// Unlock Host, and Until Locked on a session's request: the host's unlock for the whole host, which the owner
+    /// approves with `confirm`. `begin` sends `unlock_begin` on this app's own channel and returns its `id`. Returns at
+    /// once for a host that is unlocked.
+    public func unlock(_ host: String, begin: @MainActor () throws -> String,
+        confirm: @MainActor (Prompt) async throws -> [UnlockConfirmation]) async throws {
+        let id = try begin()
+        let answer = try await withCheckedThrowingContinuation { answer in
+            begun[id] = answer
+            env.after(Self.patience) { [weak self] in
+                self?.begun.removeValue(forKey: id)?.resume(throwing: RemoteChannelError.deadlineExceeded)
+            }
+        }
+        guard let unlockID = answer else { return }
+        guard let unlock = unlocks[unlockID], unlock.host == host else { throw Failure.ended }
+        if case .checking = unlock.phase { await withCheckedContinuation { unlock.waiting.append($0) } }
+        switch unlock.phase {
+        case .answered(.grant), .approving: return
+        case .answered(.denied(let denied)): throw Failure.denied(denied.reason)
+        case .prompting:
+            guard let prompt = unlock.prompt else { throw Failure.ended }
+            do { try await approve(unlockID) { try await confirm(prompt) } } catch {
+                // The owner asks for it again with Unlock Host.
+                if unlock.begun { close(unlock) }
+                throw error
+            }
+        case .checking, .retrying, .closed:
+            let failure = unlock.failure
+            if unlock.begun { close(unlock) }
+            throw failure ?? Failure.ended
+        }
+    }
+
     /// A host's request, on either path. A second path for the same unlock joins the first prompt;
     /// a resend after the answer gets the same answer.
-    public func request(unlockID: String, statement: Data, signature: Data, via path: Path) {
+    public func request(unlockID: String, statement: Data, signature: Data, ask: UnlockAsk, via path: Path) {
+        request(unlockID: unlockID, statement: statement, signature: signature, ask: ask, via: path, begun: false)
+    }
+
+    private func request(unlockID: String, statement: Data, signature: Data, ask: UnlockAsk, via path: Path, begun: Bool) {
         guard Self.uuid(unlockID) else { return }
         if let unlock = unlocks[unlockID] {
             guard unlock.statement == statement, unlock.signature == signature else { return }
             unlock.paths.insert(path)
+            if case .channel = path, !unlock.isOwn {
+                unlock.isOwn = true
+                unlock.ask = ask
+                // What came over the Astation link always asks the owner. Over this app's own channel it may need nobody.
+                if ask.by == .auto, case .prompting(let cancel) = unlock.phase {
+                    cancel()
+                    unlock.phase = .checking
+                    Task { @MainActor [weak self] in await self?.check(unlock) }
+                }
+            }
             switch unlock.phase {
             case .answered(let body): env.send(path, unlockID, body)
             case .retrying: recheck(unlock)
@@ -183,7 +308,7 @@ public final class RemoteUnlockCustodian {
             }
             guard unlocks.count < Self.maximumKept else { return }
         }
-        let unlock = Unlock(id: unlockID, statement: statement, signature: signature, path: path)
+        let unlock = Unlock(id: unlockID, statement: statement, signature: signature, ask: ask, path: path, begun: begun)
         unlock.host = (try? unlockRequestParse(statement: statement))?.deviceId
         unlocks[unlockID] = unlock
         env.after(Self.window) { [weak self, weak unlock] in
@@ -202,6 +327,10 @@ public final class RemoteUnlockCustodian {
     /// The account, list or device changed: every open prompt closes unanswered.
     public func closeAll() {
         for unlock in unlocks.values { close(unlock) }
+        for (id, beginning) in begun {
+            begun[id] = nil
+            beginning.resume(throwing: Failure.ended)
+        }
     }
 
     public func knows(_ unlockID: String) -> Bool { unlocks[unlockID] != nil }
@@ -234,27 +363,43 @@ public final class RemoteUnlockCustodian {
         do {
             var log = try env.log()
             var held: RemoteCustodyHeld?
+            var station: (evidence: AutoUnlockEvidence, link: RemoteHostLink)?
+            let isOwn = unlock.isOwn
             if let host = unlock.host, log.frozen() == nil, custodyStanding(log: log, deviceId: custodian.device) == .custodian {
                 (held, log) = try await read(host: host, log: log)
+                if isOwn, unlock.ask.by == .auto { station = try? await env.locks?.automatic(host) }
                 // The flags the owner approves over. One that can't be read now is read again before the grant.
-                _ = try? await env.locks?.read(host)
+                else { _ = try? await env.locks?.read(host) }
             }
             guard isChecking(unlock) else { return }
+            // It came on this app's own channel meanwhile.
+            if isOwn != unlock.isOwn, unlock.ask.by == .auto { return await check(unlock) }
             switch try custodian.check(statement: unlock.statement, signature: unlock.signature, held: held, log: log) {
             case .deny(let denied): answer(unlock, .denied(denied: denied))
             case .prompt(let checked):
                 guard let held else { return close(unlock) }
+                var automatic: CheckedUnlockRequest?, change: Change?
+                if unlock.ask.by == .auto { (automatic, change) = self.automatic(unlock, held: held, log: log, station: station) }
                 do {
-                    unlock.grant = try UnlockGrantRequest(log: log, checked: checked, storageKey: held.storageKey,
+                    unlock.grant = try UnlockGrantRequest(log: log, checked: automatic ?? checked, storageKey: held.storageKey,
                         nowMs: try custodian.now(), keyId: env.keyID)
                 } catch AtemError.Custody(_, _, let denied?) { return answer(unlock, .denied(denied: denied)) }
                 unlock.held = held
+                if automatic != nil {
+                    do { try grant(unlock, []) } catch { failed(unlock, error) }
+                    return
+                }
                 let request = checked.request()
+                let staleKey: UnlockStaleKey? = { if case .staleKeyPrompt(let stale) = checked.verdict() { return stale }; return nil }()
+                // Over the Astation link the rest isn't checked, but this much is known.
+                if change == .unchecked, staleKey != nil { change = .oldKey }
+                else if change == .unchecked, env.locks?.isCopied(request.deviceId) == true { change = .copy }
                 let prompt = Prompt(unlockID: unlock.id, hostID: request.deviceId, bootID: request.bootId,
                     requestTime: request.time, copyCreatedAt: checked.held().rotation.createdAt,
-                    lastRelease: custodian.lastRelease(host: request.deviceId),
-                    staleKey: { if case .staleKeyPrompt(let stale) = checked.verdict() { return stale }; return nil }(),
-                    confirmations: checked.confirmations())
+                    lastRelease: custodian.lastRelease(host: request.deviceId), staleKey: staleKey,
+                    confirmations: checked.confirmations(), ask: unlock.ask, change: change)
+                unlock.prompt = prompt
+                guard !unlock.begun else { unlock.phase = .prompting(cancel: {}); return }
                 let cancel = env.present(prompt) { [weak self, weak unlock] decision in
                     guard let self, let unlock else { return }
                     self.decide(unlock, decision)
@@ -264,7 +409,8 @@ public final class RemoteUnlockCustodian {
         } catch let error as AtemError {
             // The core refused without an answer: checking again decides the same.
             guard isChecking(unlock) else { return }
-            env.notify(.failed(host: unlock.host ?? "", reason: error.localizedDescription))
+            unlock.failure = error
+            if !unlock.begun { env.notify(.failed(host: unlock.host ?? "", reason: error.localizedDescription)) }
             close(unlock)
         } catch {
             guard isChecking(unlock) else { return }
@@ -272,9 +418,28 @@ public final class RemoteUnlockCustodian {
         }
     }
 
+    /// Whether the host's own request is granted with nobody asked (credentials.md "Automatic unlock"), else why not.
+    private func automatic(_ unlock: Unlock, held: RemoteCustodyHeld, log: MembershipLog,
+        station: (evidence: AutoUnlockEvidence, link: RemoteHostLink)?) -> (CheckedUnlockRequest?, Change?) {
+        guard let (evidence, link) = station, let verdict = try? custodian.checkAutomatic(statement: unlock.statement,
+            signature: unlock.signature, ask: unlock.ask, held: held, log: log, evidence: evidence) else { return (nil, .unchecked) }
+        switch verdict {
+        case .release(let checked): return (checked, nil)
+        case .askPerson(let condition, _):
+            switch condition {
+            case 3 where link.copies: return (nil, .copy)
+            case 3 where link.connected && link.network == .changed: return (nil, .network)
+            case 4: return (nil, .machine)
+            case 5: return (nil, .oldKey)
+            default: return (nil, .unchecked)
+            }
+        }
+    }
+
     /// A check that failed on the Station, the list or the key store runs again: at once on the host's
     /// next request, else after a backoff, until the window closes the unlock. A lasting failure is shown once.
     private func retry(_ unlock: Unlock, after error: Error) {
+        unlock.failure = error
         unlock.phase = .retrying
         unlock.failures += 1
         if unlock.failures == Self.failuresBeforeNotice {
@@ -498,7 +663,8 @@ public final class RemoteUnlockHints {
 }
 
 /// The owner's approval of one exact unlock grant (its statement and `body_json`), given in the prompt
-/// and spent by the first signature within 30 s. A request without `body_json` is never signed.
+/// and spent by the first signature within 30 s. A request without `body_json` is never signed. The routine grant of an
+/// automatic unlock, which the core builds only once every condition holds, needs none.
 public final class RemoteUnlockGrantApproval: @unchecked Sendable {
     private let lock = NSLock()
     private let clock: () -> UInt64
@@ -507,8 +673,11 @@ public final class RemoteUnlockGrantApproval: @unchecked Sendable {
     public init(clock: @escaping () -> UInt64 = { RemoteSystemClock.now().monoMs }) { self.clock = clock }
 
     public static func check(_ request: SignRequest) throws {
-        guard request.purpose == .unlockGrant, request.freshConfirmation, request.label == "atem-unlock-grant-v2",
-              let body = request.bodyJson, !body.isEmpty, !request.input.isEmpty else { throw RemoteChannelError.invalidInput }
+        guard request.purpose == .unlockGrant, request.freshConfirmation, isGrant(request) else { throw RemoteChannelError.invalidInput }
+    }
+
+    private static func isGrant(_ request: SignRequest) -> Bool {
+        request.label == "atem-unlock-grant-v2" && request.bodyJson?.isEmpty == false && !request.input.isEmpty
     }
 
     public func approve(_ request: SignRequest) throws {
@@ -518,6 +687,7 @@ public final class RemoteUnlockGrantApproval: @unchecked Sendable {
     }
 
     public func consume(_ request: SignRequest) throws {
+        if request.purpose == .unlockGrantRoutine, !request.freshConfirmation, Self.isGrant(request) { return }
         try Self.check(request)
         lock.lock(); defer { lock.unlock() }
         defer { approved = nil }

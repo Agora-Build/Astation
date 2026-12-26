@@ -82,8 +82,8 @@ struct ProjectsPane: View {
     }
 }
 
-/// Settings › Credentials on the hub's hosts, the account's projects and its credentials. Agents' requests and
-/// sessions wait for Atem.
+/// Settings › Credentials on the hub's hosts, the account's projects and its credentials, with what agents ask for and
+/// what they have for one session.
 struct CredentialsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
@@ -92,7 +92,8 @@ struct CredentialsPane: View {
 
     var body: some View {
         AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
-            connections: hubManager.accountConnections(saved: pages.saved), store: pages.items, showConnections: showConnections)
+            connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
+            requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
             // The credentials read the list from the Station; the projects are read as this Mac then committed it.
             .task { await pages.refresh(); await projects.refresh() }
     }
@@ -107,7 +108,8 @@ struct ConnectionsPane: View {
 
     var body: some View {
         AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
-            saving: pages.connections, showCredentials: showCredentials)
+            saving: pages.connections, requests: hubManager.agentRequests, showCredentials: showCredentials)
             .task { await pages.refresh(); await projects.refresh() }
+            .task { await hubManager.agentRequests.read() }
     }
 }

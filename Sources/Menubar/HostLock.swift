@@ -52,12 +52,10 @@ struct HostUnlockRequest: Equatable, Identifiable {
         case person
         /// A session that needs a credential.
         case session(HostLockSession)
-        /// The host, while Atem doesn't say who asks. Only what Astation knows by itself has changed.
-        case host(Change?)
     }
 
     /// The condition of an automatic unlock that failed.
-    enum Change: Equatable {
+    enum Change: String {
         /// The host's link comes from another network than at its last unlock.
         case network
         /// Another link claims to be this host.
@@ -105,15 +103,14 @@ struct HostUnlockRequest: Equatable, Identifiable {
         case .auto: return "Atem on this host, after a restart"
         case .person: return "Someone in a terminal on this host"
         case .session(let session): return session.name + (session.project.map { ", project \($0)" } ?? "")
-        case .host: return "Atem on this host"
         }
     }
 
     /// What the bar says of it.
     var asks: String {
         switch by {
-        case .auto(let change), .host(let change?): return change.sentence
-        case .person, .session, .host: return askedBy + " asks."
+        case .auto(let change): return change.sentence
+        case .person, .session: return askedBy + " asks."
         }
     }
 }
@@ -323,14 +320,13 @@ struct HostUnlockReview: Equatable {
     var offersRevoke: Bool { session == nil }
 
     init(_ request: HostUnlockRequest, state: HostLockState?, host: ProjectHost, times: HostLockTimes = HostLockTimes()) {
-        var why = request.why.map { "“\($0)”" }, changed: String? = "Nothing", session: HostLockSession?
+        var why = request.why.map { "“\($0)”" }, changed = "Nothing", session: HostLockSession?
         switch request.by {
         case .auto(let change):
             why = "To open its keys again"
             changed = change.text
         case .person: break
         case .session(let asking): session = asking
-        case .host(let change): changed = change?.text
         }
         title = "Unlock \(host.name)?"
         // A request with no reason has no Why, and Locked needs the host's report.

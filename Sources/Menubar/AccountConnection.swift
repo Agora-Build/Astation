@@ -1,4 +1,5 @@
 import AstationRemote
+import AtemClient
 import Foundation
 
 /// One of Atem's four scopes. What a connection brings can be used in several; a credential, a fact or a vault is in one.
@@ -145,11 +146,11 @@ struct AccountConnection: Equatable, Identifiable {
     }
 
     /// The connection with the defaults its hosts report. Atem compares references ignoring ASCII case.
-    func with(hostDefaults: [(host: String, set: RemoteHostCred.Default)]) -> AccountConnection {
+    func with(hostDefaults: [(host: String, set: AtemClient.HostDefault)]) -> AccountConnection {
         var connection = self
         for index in items.indices {
             guard let ref = ref(items[index]) else { continue }
-            connection.items[index].hostDefaults = hostDefaults.filter { $0.set.ref.lowercased() == ref.lowercased() }
+            connection.items[index].hostDefaults = hostDefaults.filter { $0.set.reference.lowercased() == ref.lowercased() }
                 .map { HostDefault(host: $0.host, project: $0.set.project) }
         }
         return connection

@@ -25,14 +25,11 @@ final class SessionAccessTests: XCTestCase {
             repos: ["github.com/agora-build/astation"])]
     }
 
-    /// A 24-hour clock in UTC.
-    private let clock = Date.FormatStyle(locale: Locale(identifier: "en_US@hours=h23"), calendar: utc, timeZone: utc.timeZone)
-
     private var token: SessionAccess {
-        SessionAccess(id: "s1", name: "NPM_TOKEN", host: "Genie-3c4d", agent: "Claude Code", project: "p1", since: at(21, 40))
+        SessionAccess(id: "s1", name: "NPM_TOKEN", host: "Genie-3c4d", agent: "Claude Code", project: "p1")
     }
     private var router: SessionAccess {
-        SessionAccess(id: "s2", name: "OpenRouter", host: "Truck-1a2b", agent: "Codex", project: "p1", since: at(21, 52))
+        SessionAccess(id: "s2", name: "OpenRouter", host: "Truck-1a2b", agent: "Codex", project: "p1")
     }
 
     private func request(_ id: String, _ ref: String) -> AgentRequest {
@@ -40,7 +37,7 @@ final class SessionAccessTests: XCTestCase {
             agent: "Claude Code", project: "p1", createdAt: at(21, 30))
     }
 
-    private func detail(_ access: SessionAccess) -> String { access.detail(projects: projects, hosts: hosts, style: clock) }
+    private func detail(_ access: SessionAccess) -> String { access.detail(projects: projects, hosts: hosts) }
 
     private struct Unreachable: LocalizedError {
         var errorDescription: String? { "Genie can’t be reached." }
@@ -71,13 +68,13 @@ final class SessionAccessTests: XCTestCase {
             })
         }
 
-        /// An approval for this session gives the asking agent its row, at 21:40.
+        /// An approval for this session gives the asking agent its row.
         var requests: AgentRequestStore {
             AgentRequestStore(read: { [] }, answer: { request, answer, _ in
                 let outcome = try self.answer.get()
                 if answer == .session, outcome == .recorded {
                     self.list.append(SessionAccess(id: request.id, name: request.ref, host: request.host, agent: request.agent,
-                        project: request.project, since: at(21, 40)))
+                        project: request.project))
                 }
                 return outcome
             }, reply: { _, _ in })
@@ -112,25 +109,25 @@ final class SessionAccessTests: XCTestCase {
 
     // MARK: - The rows
 
-    func testARowSaysWhatWhoWhereAndSinceWhen() {
+    func testARowSaysWhatWhoAndWhere() {
         XCTAssertEqual(SessionAccess.title, "For one session")
         XCTAssertEqual(SessionAccess.note, "Ends when the agent stops")
         XCTAssertEqual(token.who(hosts: hosts), "Claude Code on Genie")
-        XCTAssertEqual(detail(token), "Claude Code on Genie · truck-genie · since 21:40")
-        XCTAssertEqual(detail(router), "Codex on Truck · truck-genie · since 21:52", "a connection's reads the same")
+        XCTAssertEqual(detail(token), "Claude Code on Genie · truck-genie")
+        XCTAssertEqual(detail(router), "Codex on Truck · truck-genie", "a connection's reads the same")
 
         var other = token
         other.project = nil
-        XCTAssertEqual(detail(other), "Claude Code on Genie · since 21:40")
+        XCTAssertEqual(detail(other), "Claude Code on Genie")
         other.project = "p9"
-        XCTAssertEqual(detail(other), "Claude Code on Genie · since 21:40", "a project this Mac doesn't have")
-        XCTAssertEqual(detail(SessionAccess(id: "s3", name: "NPM_TOKEN", host: "Gone-7a8b", agent: "Claude Code", since: at(10, 5))),
-            "Claude Code on Gone-7a8b · since 10:05")
+        XCTAssertEqual(detail(other), "Claude Code on Genie", "a project this Mac doesn't have")
+        XCTAssertEqual(detail(SessionAccess(id: "s3", name: "NPM_TOKEN", host: "Gone-7a8b", agent: "Claude Code")),
+            "Claude Code on Gone-7a8b")
     }
 
     func testTheListHasWhatAgentsHaveForTheirSession() async {
         let sessions = await read(Hosts([token, router]))
-        XCTAssertEqual(sessions.list.map(\.id), ["s1", "s2"], "oldest first")
+        XCTAssertEqual(sessions.list.map(\.id), ["s1", "s2"], "as the credentials have them")
         let none = await read(Hosts([]))
         XCTAssertTrue(none.list.isEmpty, "with none, the section isn't shown")
     }
@@ -229,7 +226,7 @@ final class SessionAccessTests: XCTestCase {
         let requests = AgentRequests(store: hosts.requests, sessions: sessions)
         await requests.answer(request("q1", "NPM_TOKEN"), .session, reason: "let Claude Code on Genie use NPM_TOKEN until it stops")
         XCTAssertEqual(sessions.list.map(\.id), ["s2", "q1"])
-        XCTAssertEqual(sessions.list.last.map(detail), "Claude Code on Genie · truck-genie · since 21:40")
+        XCTAssertEqual(sessions.list.last.map(detail), "Claude Code on Genie · truck-genie")
         XCTAssertEqual(sessions.list.last?.name, "NPM_TOKEN")
     }
 

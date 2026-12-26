@@ -226,6 +226,22 @@ public struct RemoteAgoraKey: Sendable {
     }
 }
 
+/// What one session's agent has from an approval for this session: an id in the `sessions` of a row in its host's scope.
+public struct RemoteSessionAccess: Hashable, Sendable {
+    public let reference: String
+    public let host: String
+    public let session: String
+
+    public init(reference: String, host: String, session: String) {
+        self.reference = reference
+        self.host = host
+        self.session = session
+    }
+
+    /// What a page names it by.
+    public var id: String { [host, session, key(reference)].joined(separator: " ") }
+}
+
 public enum RemoteCredentialStoreError: Error, Equatable {
     /// What a save is based on changed since: the account's credentials after its `revision`, or a fact or a vault that
     /// is gone.
@@ -248,6 +264,24 @@ private func scope(_ place: RemoteConnectionPlace?) throws -> CredScope {
 private func content(_ agora: RemoteAgoraKey, sessions: [String] = []) -> CredContent {
     .connection(publicFields: [CredField(name: "app_id", value: agora.appID)],
         secretFields: agora.certificate.isEmpty ? [] : [CredField(name: "certificate", value: agora.certificate)], sessions: sessions)
+}
+
+private extension CredContent {
+    /// The sessions a row is for; none for everyone who reads its scope.
+    var sessions: [String] {
+        switch self {
+        case .value(_, let sessions), .connection(_, _, let sessions): return sessions
+        default: return []
+        }
+    }
+
+    func with(sessions: [String]) -> CredContent {
+        switch self {
+        case .value(let value, _): return .value(value: value, sessions: sessions)
+        case .connection(let shown, let secret, _): return .connection(publicFields: shown, secretFields: secret, sessions: sessions)
+        default: return self
+        }
+    }
 }
 
 private extension RemoteCredentialCustodian {
@@ -416,6 +450,104 @@ public struct RemoteCredentialStore: RemoteScopedStore, Sendable {
         }
         return rows + [.names(list)]
     }
+
+    // MARK: - An agent's request
+
+    /// Gives an agent what it asked for, as one commit: a row in `place`, with its entry in the list of names. For one
+    /// `session` the row is in that host's scope and names it, and the list stays as it is. `reference` may be an App ID,
+    /// which `connections` finds the connection of. A credential that has a row already is copied from it, and a named
+    /// value that differs between scopes is refused; only a connection with no row asks `fetch` for its key. What was
+    /// given before isn't written again, so an approval whose answer didn't reach the host can be tried again.
+    public func approve(_ reference: String, in place: RemoteConnectionPlace, session: String?,
+        connections: () async throws -> [RemoteAccountConnection],
+        key fetch: (_ id: String) async throws -> RemoteAgoraKey) async throws {
+        try await finish()
+        let overview = try await custodian.readable(), scope = try scope(place)
+        var list = overview.names
+        func entry(_ reference: String) -> Int? { list.entries.firstIndex { key($0.reference) == key(reference) } }
+        var index = entry(reference)
+        if index == nil, Self.isAppID(reference), let found = try await connections().lazy.compactMap({ connection in
+            connection.items.first { $0.id == reference }.flatMap(connection.ref)
+        }).first { index = entry(found) }
+        guard let index else { throw RemoteCredentialError.notFound }
+        let asked = list.entries[index]
+        let entries = list.entries.filter { key($0.reference) == key(asked.reference) }
+        guard !entries.contains(where: { $0.scopes.contains(scope) }) else { return }
+        // The host's row that the list doesn't name is the one for some sessions there.
+        var held: CredContent?
+        if overview.scopes.first(where: { $0.scope == scope })?.rows.contains(where: { key($0.reference) == key(asked.reference) }) == true {
+            held = try await custodian.content(scope: scope, reference: asked.reference)
+        }
+        if let session, held?.sessions.contains(session) == true { return }
+        let source: CredContent
+        let kept = entries.flatMap { entry in entry.scopes.map { (scope: $0, reference: entry.reference) } }
+        if let first = kept.first {
+            source = try await custodian.content(scope: first.scope, reference: first.reference)
+            // A named value can differ by scope, and the request doesn't say which one its agent needs.
+            for other in isConnection(asked.reference) ? [] : kept.dropFirst() {
+                guard try await custodian.content(scope: other.scope, reference: other.reference) == source else {
+                    throw RemoteCredentialError.refused("\(asked.reference) has different values in different scopes. "
+                        + "In Credentials, copy the one the agent needs.")
+                }
+            }
+        } else if let held {
+            source = held
+        } else if let id = try await connections().lazy.compactMap({ connection in
+            connection.items.first { item in connection.ref(item).map(key) == key(asked.reference) }?.id
+        }).first {
+            source = content(try await fetch(id))
+        } else {
+            throw RemoteCredentialError.notFound
+        }
+        if case .value(let value, _) = source, let refusal = Self.refusal(name: asked.reference, value: value, holds: { other in
+            list.entries.contains { key($0.reference) == key(other) && $0.scopes.contains(scope) }
+        }) { throw refusal }
+        let sessions = session.map { (held?.sessions ?? []) + [$0] } ?? []
+        var rows: [RemoteCredentialChange] = [.put(scope: scope, reference: asked.reference, content: source.with(sessions: sessions))]
+        if session == nil {
+            if isConnection(asked.reference) {
+                list.entries[index].scopes.append(scope)
+            } else {
+                var copy = asked
+                copy.scopes = [scope]
+                list.entries.append(copy)
+            }
+            rows.append(.names(list))
+        }
+        try await custodian.commit(rows, readAt: overview.directoryCounter ?? 0)
+    }
+
+    /// What agents have for one session: the `sessions` of every host row that the list of names doesn't give the host.
+    public func sessions() async throws -> [RemoteSessionAccess] { try await sessions(custodian.readable()) }
+
+    private func sessions(_ overview: RemoteCredentialOverview) async throws -> [RemoteSessionAccess] {
+        var list: [RemoteSessionAccess] = []
+        for held in overview.scopes where held.scope.kind == .host {
+            guard let host = held.scope.id else { continue }
+            for row in held.rows where !overview.names.entries.contains(where: {
+                key($0.reference) == key(row.reference) && $0.scopes.contains(held.scope)
+            }) {
+                list += try await custodian.content(scope: held.scope, reference: row.reference).sessions
+                    .map { RemoteSessionAccess(reference: row.reference, host: host, session: $0) }
+            }
+        }
+        return list
+    }
+
+    /// Takes these sessions' access away with nobody asked: the core finds that commit routine. One that is gone
+    /// already is no failure.
+    public func end(_ gone: [RemoteSessionAccess]) async throws {
+        let overview = try await custodian.readable()
+        let held = try await sessions(overview).filter(gone.contains)
+        let rows = Dictionary(grouping: held, by: { [$0.host, $0.reference] }).map { row, list in
+            RemoteCredentialChange.removeSessions(scope: .host(row[0]), reference: row[1], sessions: list.map(\.session))
+        }
+        guard !rows.isEmpty else { return }
+        try await custodian.apply(rows, readAt: overview.directoryCounter ?? 0, routineOnly: true)
+    }
+
+    /// Whether an agent's request names an App ID, as a locked host's does when it can't tell which connection has it.
+    public static func isAppID(_ reference: String) -> Bool { reference.wholeMatch(of: #/[0-9a-f]{32}/#) != nil }
 
     // MARK: - Connections
 

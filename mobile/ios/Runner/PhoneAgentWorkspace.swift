@@ -85,8 +85,12 @@ final class PhoneAgentWorkspace {
   private(set) var notice: String? = "Connecting to host..."
   /// The attempt failed or its session ended with an error. Not when the owner didn't confirm, or this app closed it.
   private(set) var failed = false
-  /// The host's welcome, then each `cred_changed`: its own word on its lock.
-  var credReported: ((String) -> Void)?
+  /// The host's own word on its lock: from its welcome, then each `cred_changed`.
+  var credReported: ((CredState?) -> Void)?
+  /// The channel is ready, and then each change of the host's messages and tasks, and of its agents.
+  var channelReady: (() -> Void)?
+  var activityChanged: ((ActivityEntry) -> Void)?
+  var agentsChanged: (() -> Void)?
   private var closed = false
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
@@ -215,9 +219,21 @@ final class PhoneAgentWorkspace {
 
   /// `host_lock`. A host this channel can't give it to reads its lock from the Station.
   func sendHostLock(_ lock: RemoteCredentialSigned) {
-    guard isCurrent, welcome?.features.contains("host.creds") == true, let relay,
-          let message = try? RemoteHostLocks.message(id: UUID().uuidString.lowercased(), lock: lock) else { return }
-    _ = try? relay.perform(.message(message))
+    guard isCurrent, welcome?.features.contains("host.creds") == true, let relay else { return }
+    _ = try? relay.perform(.hostLock(lock))
+  }
+
+  /// Agents' requests, on a host whose welcome lists `host.creds`.
+  var requestItems: RemoteHostItems? {
+    isCurrent && relay != nil && welcome?.features.contains("host.creds") == true ? items : nil
+  }
+
+  /// The host's running agents by session, once it has listed them.
+  var runningAgents: [String: RemoteAgentRequests.Agent]? {
+    guard online, let sessionClient else { return nil }
+    return sessionClient.registry.filter { $0.value.state == "running" }.mapValues {
+      RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id)
+    }
   }
 
   func matches(_ log: MembershipLog) -> Bool {
@@ -246,6 +262,7 @@ final class PhoneAgentWorkspace {
       items.onChanged = { [weak self] entry in
         guard let self else { return }
         tasks.take(entry)
+        activityChanged?(entry)
         changed()
       }
       items.onReadAll = { [weak self] in self?.tasks.readAll() }
@@ -254,7 +271,7 @@ final class PhoneAgentWorkspace {
       do { try startSessionClientIfReady() }
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
-      credReported?(info.json)
+      credReported?(info.cred)
     case .update(let update) where items?.receive(update) == true: break
     case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
@@ -265,7 +282,7 @@ final class PhoneAgentWorkspace {
       guard let sessionClient, let route else { return }
       do { sessionClient.receiveChat(try AgentChatPacket.read(Data(json.utf8)), from: route) }
       catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
-    case .update(.family("session", "cred_changed", let json)): credReported?(json)
+    case .update(.credChanged(let cred)): credReported?(cred)
     case .update(.family(let family, let op, let json)) where family == "session" && op == "host_work_result":
       _ = hostWork?.receive(json)
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break
@@ -320,6 +337,7 @@ final class PhoneAgentWorkspace {
           finishWaiting(key)
         }
       }
+      agentsChanged?()
       changed()
     }
     client.start()
@@ -328,6 +346,7 @@ final class PhoneAgentWorkspace {
     refreshProfiles()
     // A hint may have come while no channel was open.
     if readsTasks { items?.readAll() } else { tasks.unfinished.forEach(queryTask) }
+    channelReady?()
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }

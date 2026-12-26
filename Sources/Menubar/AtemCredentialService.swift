@@ -102,7 +102,8 @@ final class AtemHostCeremonyStore {
 /// Signs each write's statements: after one Touch ID or login-password confirmation that names the
 /// change, or with none for a commit the shared core calls routine.
 final class AtemCredentialSigner: RemoteCredentialSigning, @unchecked Sendable {
-    /// Set while the credentials follow a device-list entry: the answer it was signed under covers them too.
+    /// Set while the credentials follow a device-list entry, and while a request is answered over a channel opened for it:
+    /// the one answer covers all of it.
     @TaskLocal static var entry: OwnerConfirmation?
 
     private let identity: AtemE2EIdentity

@@ -2,7 +2,8 @@ import AtemClient
 import Foundation
 
 /// A host channel's messages and tasks (Atem's messages-and-tasks contract): pages of its activity list (section
-/// 12), the changes it sends after one, a new task, and a person's decisions on an item (sections 9 and 10).
+/// 12), the changes it sends after one, a new task, a message, and a person's decisions on an item (sections 9 and
+/// 10). An agent's requests for access and their answers go the same way (its credentials contract).
 ///
 /// All but the new task are the shared core's typed requests. The connection hands over only a result that answers
 /// its request and closes the channel on any other, so a result is matched here by its `re`.
@@ -20,23 +21,24 @@ public final class RemoteHostItems {
         case page(project: String?, Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
         case accepted(Answer<Void>)
+        case requests(Answer<[CredRequest]>)
+        case answered(request: String, Answer<CredAnswerOutcome>)
 
         func fail(_ error: RemoteHostReadError) {
             switch self {
             case .page(_, let answer): answer(.failure(error))
             case .item(_, let answer): answer(.failure(error))
             case .accepted(let answer): answer(.failure(error))
+            case .requests(let answer): answer(.failure(error))
+            case .answered(_, let answer): answer(.failure(error))
             }
-        }
-
-        var readsAll: Bool {
-            if case .page(project: nil, _) = self { return true }
-            return false
         }
     }
 
     /// Atem's limit on a task's text, in bytes.
     static let longestTask = 17 * 1024
+    /// And on a message's.
+    static let longestMessage = 16 * 1024
     /// Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one.
     private static let longestDeadline: UInt64 = 86_340_000
     private static let patience: UInt64 = 15_000
@@ -48,6 +50,7 @@ public final class RemoteHostItems {
     /// channel, which is often why there was no answer.
     private static var unanswered: [[String]: NewTask] = [:]
     private var pending: [String: (sent: UInt64, reader: Reader)] = [:]
+    private var isReadingAll = false
     /// The `seq` the list of every project was read up to.
     private var cursor: UInt64 = 0
     /// The channel's latest answered list was that one's last page, so the host sends every change since. After a
@@ -75,9 +78,12 @@ public final class RemoteHostItems {
     /// Reads on in the list of every project, from where this channel last read it.
     public func readAll() {
         // A read on its way goes on to the end.
-        guard !pending.values.contains(where: \.reader.readsAll) else { return }
+        guard !isReadingAll else { return }
+        isReadingAll = true
         list(project: nil, after: cursor) { [weak self] answer in
-            guard let self, case .success(let page) = answer else { return }
+            guard let self else { return }
+            isReadingAll = false
+            guard case .success(let page) = answer else { return }
             for entry in page.entries { onChanged?(entry) }
             if page.more { readAll() } else { onReadAll?() }
         }
@@ -142,6 +148,43 @@ public final class RemoteHostItems {
         send(.workQuery(task: taskID), .item(id: taskID, completion))
     }
 
+    /// `message_query {message_id}`: a message with its words.
+    public func message(id: String, completion: @escaping Answer<ItemInfo>) {
+        send(.messageQuery(id: id), .item(id: id, completion))
+    }
+
+    /// `message_publish {message}`: a person's words to one running session, sent from this `device`.
+    public func publish(_ text: String, session: String, process: String, device: String) async throws -> ItemInfo {
+        guard text.utf8.count <= Self.longestMessage else { throw RemoteHostReadError.tooLarge }
+        let id = makeID(), message = makeID(), now = clock()
+        guard let target = try? itemTargetSession(accountId: host.account_id, atemDeviceId: host.atem_device_id,
+                  hostTrustGen: host.host_trust_gen, sessionId: session, processGen: process),
+              let to = try? JSONSerialization.jsonObject(with: Data(target.utf8)) else { throw RemoteHostReadError.unavailable }
+        let data: [String: Any] = ["v": 1, "op": "message_publish", "id": id,
+            "host": ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
+                "host_trust_gen": host.host_trust_gen] as [String: Any],
+            "message": ["message_id": message, "workflow_id": makeID(), "sender": "member:" + device, "created_at": now,
+                "expires_at": now + Self.longestDeadline, "target": to, "text": text, "context": [String]()] as [String: Any]]
+        let bytes = try JSONSerialization.data(withJSONObject: ["type": "session", "data": data])
+        let wire = String(decoding: bytes, as: UTF8.self)
+        do { try itemRequestCheck(messageJson: wire) } catch { throw RemoteHostReadError.unavailable }
+        return try await answer { send(.message(wire), id: id, .item(id: message, $0)) }
+    }
+
+    /// `cred_requests {}`: the agents' requests for access this host holds, the oldest first.
+    public func credRequests() async throws -> [CredRequest] {
+        try await answer { send(.credRequests, .requests($0)) }
+    }
+
+    /// `cred_answer {request_id, answer}`.
+    public func answer(request: String, _ value: CredAnswer) async throws -> CredAnswerOutcome {
+        try await answer { send(.credAnswer(request: request, answer: value), .answered(request: request, $0)) }
+    }
+
+    private func answer<Value>(_ start: (@escaping Answer<Value>) -> Void) async throws -> Value {
+        try await withCheckedThrowingContinuation { waiting in start { waiting.resume(with: $0) } }
+    }
+
     /// An event of the channel. True when it was the answer to one of these requests, or an `activity_changed`.
     @discardableResult
     public func receive(_ event: ClientEvent) -> Bool {
@@ -172,6 +215,18 @@ public final class RemoteHostItems {
             default: reader.fail(.unavailable)
             }
             return true
+        case .family("session", "cred_requests_result", let json):
+            guard let result = try? credRequestsResultRead(messageJson: json),
+                  case .requests(let answer)? = pending[result.re]?.reader else { return false }
+            pending[result.re] = nil
+            answer(.success(result.requests))
+            return true
+        case .family("session", "cred_answer_result", let json):
+            guard let result = try? credAnswerResultRead(messageJson: json),
+                  case .answered(let request, let answer)? = pending[result.re]?.reader else { return false }
+            pending[result.re] = nil
+            answer(result.requestId == request ? .success(result.outcome) : .failure(.unavailable))
+            return true
         case .error(let code, let re?, _, _):
             guard let reader = pending.removeValue(forKey: re)?.reader else { return false }
             reader.fail(.refused(code))
@@ -179,6 +234,9 @@ public final class RemoteHostItems {
         default: return false
         }
     }
+
+    /// The host has yet to answer something.
+    public var isWaiting: Bool { !pending.isEmpty }
 
     /// The channel closed: nothing more arrives on it.
     public func disconnected() {

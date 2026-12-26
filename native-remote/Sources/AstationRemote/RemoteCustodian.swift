@@ -342,6 +342,14 @@ public final class RemoteCustodian: CustodianClock, @unchecked Sendable {
         }
     }
 
+    /// The host's own request after its start, over this app's own channel: released with nobody asked only when all
+    /// five conditions of credentials.md "Automatic unlock" hold.
+    func checkAutomatic(statement: Data, signature: Data, ask: UnlockAsk, held: RemoteCustodyHeld, log: MembershipLog,
+        evidence: AutoUnlockEvidence) throws -> AutoUnlock {
+        try unlockCheckRequestAuto(log: log, custodian: device, heldJson: held.copy, statement: statement, signature: signature,
+            nowMs: try now(), ask: ask, evidence: evidence)
+    }
+
     // MARK: The release log
 
     /// Logs a release from `held` before the grant leaves. Throws when it can't be stored: send nothing.

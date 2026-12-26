@@ -4,6 +4,13 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
+/// A person's, over any path, where the test isn't about who asks.
+extension RemoteUnlockCustodian {
+    func request(unlockID: String, statement: Data, signature: Data, via path: Path) {
+        request(unlockID: unlockID, statement: statement, signature: signature, ask: UnlockAsk(by: .person, why: nil, machine: nil), via: path)
+    }
+}
+
 /// The unlock flow: one prompt per `unlock_id`, several at once, answered on every path it arrived on.
 @MainActor
 final class RemoteUnlockCustodianTests: XCTestCase {
@@ -370,20 +377,20 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         let (statement, signature) = try request("for-epoch-2")
         flow.request(unlockID: first, statement: statement, signature: signature, via: .link("conn-1"))
         try await settle { prompts.count == 1 }
-        func cred(_ by: String) throws -> RemoteHostCred {
-            try XCTUnwrap(RemoteHostCred(message: #"{"cred":{"state":"unlocked","since":1,"cause":"grant","by":"\#(by)","lock":0,"defaults":[]}}"#))
+        func cred(_ by: String) -> CredState {
+            CredState(state: .unlocked, since: 1, cause: .grant, by: by, lock: 0, defaults: [])
         }
-        locks?.reported(try cred("dev-mac"), host: "host-a")
+        locks?.reported(cred("dev-mac"), host: "host-a")
         // An app that confirms in its own prompt decides as before, and the lock is still looked at.
         prompts[0].decide(.approve([.fresh]))
         try await settle { sent.count == 1 }
         XCTAssertTrue(station.events.isEmpty, "no lock to clear")
-        locks?.reported(try cred("dev-phone"), host: "host-a")
+        locks?.reported(cred("dev-phone"), host: "host-a")
         try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertTrue(station.reports.isEmpty, "another manager's grant isn't this one's to report")
-        locks?.reported(try cred("dev-mac"), host: "host-a")
+        locks?.reported(cred("dev-mac"), host: "host-a")
         try await settle { station.reports.count == 1 }
-        locks?.reported(try cred("dev-mac"), host: "host-a")
+        locks?.reported(cred("dev-mac"), host: "host-a")
         try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(station.reports.count, 1)
     }
@@ -579,8 +586,9 @@ final class RemoteCustodyHTTPTests: XCTestCase {
             return (200, Data(#"{"connected":true,"network":"same","copies":true,"lock":\#(lockJSON)}"#.utf8))
         }
         let link = try await linked.hostLink(genesis: genesis, host: "host-a")
-        XCTAssertEqual(link, RemoteHostLink(copies: true, lock: lock))
-        for body in ["{}", "[]", #"{"lock":1}"#, #"{"lock":{"statement":"YQ=="}}"#, #"{"lock":null,"counter":1}"#,
+        XCTAssertEqual(link, RemoteHostLink(connected: true, network: .same, copies: true, lock: lock))
+        for body in [#"{"connected":true,"network":"other","copies":false,"lock":null}"#, #"{"connected":1,"network":"same","copies":false,"lock":null}"#,
+            "{}", "[]", #"{"lock":1}"#, #"{"lock":{"statement":"YQ=="}}"#, #"{"lock":null,"counter":1}"#,
             #"{"connected":true,"network":"same","copies":1,"lock":null}"#, #"{"connected":true,"copies":false,"lock":null}"#] {
             let station = try transport { _ in (200, Data(body.utf8)) }
             do { _ = try await station.hostLock(genesis: genesis, host: "host-a"); XCTFail(body) }

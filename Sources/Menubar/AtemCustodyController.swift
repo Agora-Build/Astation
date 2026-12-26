@@ -79,15 +79,18 @@ final class AtemCustodyController {
         var keys: @MainActor (Scope) throws -> AstationCustodyKeys
         var store: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
         var sendLink: @MainActor (AstationMessage, AtemVerificationRoute) -> Void
-        var sendChannel: @MainActor (_ host: String, RemoteAgentOperation) -> Bool
+        /// The operation's id, or nil with no channel to `host`.
+        var sendChannel: @MainActor (_ host: String, RemoteAgentOperation) -> String?
         var present: @MainActor (RemoteUnlockCustodian.Prompt, @escaping @MainActor (RemoteUnlockCustodian.Decision) -> Void) -> (() -> Void)
         var revoke: @MainActor (_ host: String, _ generation: UInt64) -> Void
         var notify: @MainActor (RemoteUnlockCustodian.Notice) -> Void
         /// The host's own report of its lock, while a channel to it says.
-        var cred: @MainActor (_ host: String) -> RemoteHostCred? = { _ in nil }
+        var cred: @MainActor (_ host: String) -> CredState? = { _ in nil }
         var sendLock: @MainActor (_ host: String, RemoteCredentialSigned) -> Void = { _, _ in }
         /// A host's lock statement or second copy changed.
         var lockChanged: @MainActor (_ host: String) -> Void = { _ in }
+        /// Agents' requests, over the channels this Mac has.
+        var requests = RemoteAgentRequests.Environment.none
         /// A custodian session began (sign-in, a list or account change, wake).
         var started: @MainActor () -> Void = {}
         /// A verified, opened hint about one of this Mac's own tasks.
@@ -111,6 +114,8 @@ final class AtemCustodyController {
         let hints: RemoteUnlockHints
         let tasks: RemoteTaskHints
         let messages: RemoteAstationMessages
+        let asked: RemoteCredRequestHints
+        let requests: RemoteAgentRequests
         var flow: RemoteUnlockCustodian!
         var locks: RemoteHostLocks!
         var routes: [String: AtemVerificationRoute] = [:]
@@ -118,11 +123,14 @@ final class AtemCustodyController {
         /// Hints for this Mac whose sealed part didn't open, by `unlock_id`: failures in a row.
         var unopened: [String: Int] = [:]
 
-        init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteHostLockStation) {
+        init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteHostLockStation,
+            requests: RemoteAgentRequests) {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
             tasks = RemoteTaskHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
             messages = RemoteAstationMessages(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
+            asked = RemoteCredRequestHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
+            self.requests = requests
         }
     }
 
@@ -145,7 +153,8 @@ final class AtemCustodyController {
         guard let session = current() else { return }
         let path = Self.path(route)
         session.routes[path] = route
-        session.flow.request(unlockID: request.unlockID, statement: request.request, signature: request.signature, via: .link(path))
+        session.flow.request(unlockID: request.unlockID, statement: request.request, signature: request.signature,
+            ask: request.ask, via: .link(path))
     }
 
     func linkLost(clientId: String) {
@@ -171,8 +180,7 @@ final class AtemCustodyController {
         switch op {
         case "unlock_pending":
             guard let session = current(), let pending = try? unlockPendingRead(messageJson: json) else { return true }
-            session.flow.request(unlockID: pending.unlockId, statement: pending.request, signature: pending.signature,
-                via: .channel(host))
+            session.flow.pending(pending, host: host)
             return true
         case "unlock_result":
             guard let session, let result = try? unlockResultRead(messageJson: json) else { return true }
@@ -182,6 +190,14 @@ final class AtemCustodyController {
             return false
         }
     }
+
+    /// The host refused the unlock operation `re`.
+    func channelRefused(re: String, code: String) -> Bool { session?.flow.refused(re, code: code) == true }
+
+    // MARK: Agents' requests
+
+    /// What agents wait for from the owner, while this Mac's custody runs.
+    func requests() -> RemoteAgentRequests? { current()?.requests }
 
     // MARK: Host locks
 
@@ -194,8 +210,17 @@ final class AtemCustodyController {
         try await session.flow.approve(unlockID, confirm: confirm)
     }
 
+    /// Unlock Host, and Until Locked on a session's request (`RemoteUnlockCustodian.unlock`), over the channel to `host`.
+    func unlock(_ host: String, confirm: @MainActor (RemoteUnlockCustodian.Prompt) async throws -> [UnlockConfirmation]) async throws {
+        guard let session = current() else { throw RemoteRecoveryError.confirmationRequired }
+        try await session.flow.unlock(host, begin: {
+            guard let id = env.sendChannel(host, .unlockBegin) else { throw RemoteChannelError.notReady }
+            return id
+        }, confirm: confirm)
+    }
+
     /// The host's `cred`, from its welcome or `cred_changed`.
-    func credChanged(host: String, _ cred: RemoteHostCred) { current()?.locks.reported(cred, host: host) }
+    func credChanged(host: String, _ cred: CredState) { current()?.locks.reported(cred, host: host) }
 
     /// Station's hosts with a second copy connected, at each presence answer for `genesis`.
     func secondCopies(_ hosts: Set<String>, genesis: String) {
@@ -234,6 +259,8 @@ final class AtemCustodyController {
         case .open(let unlock, let hinted, let expires)?:
             session.unopened[unlock.unlockId] = nil
             session.waiting.add(host: unlock.hostId, unlockID: unlock.unlockId, hinted: hinted, expires: expires, now: now)
+            // With no channel to it, the unlock waits for one. Whether Astation may connect by itself only to unlock a
+            // host automatically is the owner's to decide: that would go here.
             _ = env.sendChannel(unlock.hostId, .unlockGet(unlockID: unlock.unlockId, hinted: hinted))
             return true
         case .resolved(let unlock)?:
@@ -286,6 +313,7 @@ final class AtemCustodyController {
             pollFailures = 0
             guard self.session === session else { return Self.pollInterval }
             for hint in hints { receiveHint(hint) }
+            await readRequestHints(session, log: log)
             return Self.pollInterval
         } catch {
             pollFailures += 1
@@ -310,6 +338,15 @@ final class AtemCustodyController {
               let hints = try? await session.station.messageHints(genesis: session.scope.genesis, device: session.scope.device),
               self.session === session else { return }
         for json in hints { receiveMessageHint(json) }
+    }
+
+    /// The hints of agents' requests ride the same poll; a failure here leaves the unlock poll as it is.
+    private func readRequestHints(_ session: Session, log: MembershipLog) async {
+        guard let hints = try? await session.station.credRequestHints(genesis: session.scope.genesis, device: session.scope.device),
+              self.session === session else { return }
+        for json in hints {
+            if let hint = try? session.asked.receive(json, log: log, now: env.wall()) { session.requests.hinted(hint) }
+        }
     }
 
     /// Key hints ride the same poll and are answered at once, with no notification; a failure here leaves the
@@ -386,7 +423,10 @@ final class AtemCustodyController {
             let custodian = try RemoteCustodian(account: scope.account, genesis: scope.genesis, device: scope.device,
                 encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys, checkpoint: store.read(),
                 persist: store.write, wall: env.wall)
-            let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope))
+            var asking = env.requests
+            asking.now = env.wall
+            let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope),
+                requests: RemoteAgentRequests(device: scope.device, environment: asking))
             made.locks = RemoteHostLocks(custodian: custodian, environment: locksEnvironment(made))
             made.flow = RemoteUnlockCustodian(custodian: custodian, environment: flowEnvironment(made))
             session = made
@@ -394,6 +434,7 @@ final class AtemCustodyController {
                 offered = scope
                 env.started()
             }
+            for host in (try? env.log()).map(RemoteCredentialHostCheck.hosts) ?? [] { made.requests.channelReady(host) }
             return made
         } catch {
             Log.error("[Custody] The custodian state is unavailable: \(error.localizedDescription)")
@@ -415,8 +456,9 @@ final class AtemCustodyController {
             keyID: session.keys.keyID,
             sign: { [weak session] request, confirmed, log in
                 guard let session else { throw RemoteChannelError.staleLink }
-                // The decision that calls this came from the prompt's Touch ID: approve exactly this grant.
-                try session.keys.approval.approve(request.signRequest())
+                // The decision that calls this came from the prompt's Touch ID: approve exactly this grant. An
+                // automatic unlock's is routine.
+                if request.signRequest().freshConfirmation { try session.keys.approval.approve(request.signRequest()) }
                 defer { session.keys.approval.withdraw() }
                 return try signUnlockGrant(provider: session.keys, request: request, confirmed: confirmed, log: log,
                     clock: session.custodian)
@@ -464,7 +506,7 @@ final class AtemCustodyController {
             case .denied(let denied): env.sendLink(.custodyUnlockDenied(.init(denied, unlockID: unlockID)), route)
             }
         case .channel(let host):
-            if !env.sendChannel(host, .unlockAnswer(unlockID: unlockID, body: body)) {
+            if env.sendChannel(host, .unlockAnswer(unlockID: unlockID, body: body)) == nil {
                 Log.warn("[Custody] The answer to \(host)'s unlock couldn't be sent: its channel closed")
             }
         }

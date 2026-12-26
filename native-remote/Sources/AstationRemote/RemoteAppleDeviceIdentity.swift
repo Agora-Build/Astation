@@ -637,11 +637,13 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.sign(input, material: material)
     }
 
-    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. The
+    /// routine grant of an automatic unlock asks nobody.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval) throws -> Data {
         try approval.consume(request)
         try checkStorage()
-        return try crypto.sign(request.input, material: material)
+        return try request.freshConfirmation ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material)
     }
 
     func recoveryMember() throws -> String {
