@@ -2457,6 +2457,13 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    /// Makes up for the changes the credentials missed. One device check covers it, whether it takes one commit or two.
+    public func finishCredentials(current: @escaping () -> Bool) async throws {
+        try await RemotePhoneCredentialFollow.$running.withValue(RemotePhoneCredentialFollow(current: current)) {
+            try await withCredentials(current: current) { _ = try await $0.finish() }
+        }
+    }
+
     /// Waits for another use of this phone's list to end, a key rotation after a removal say.
     private func waitForListTurn(current: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(30)

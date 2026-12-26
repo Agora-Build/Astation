@@ -49,6 +49,9 @@ public struct RemoteCredentialPendingCommit: Codable, Equatable, Sendable {
     public let index: RemoteCredentialKey
     public let scopes: [String: RemoteCredentialScopeRecord]
     public let grants: [RemoteCredentialIssuedGrant]
+    /// How many entries of the device list the credentials have followed once this lands; nil for a commit that
+    /// follows none, or not all of them.
+    public var followed: Int?
 }
 
 /// The custodian's keystore for one account and genesis: its keys, its own durable
@@ -97,6 +100,8 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
 
     mutating func applyPending() {
         guard let pending else { return }
+        // Under a new index key no scope keeps its name.
+        if index?.kid != pending.index.kid { manifests = [:] }
         index = pending.index
         scopes = pending.scopes
         directory = pending.directory
@@ -105,6 +110,7 @@ public struct RemoteCredentialKeystore: Codable, Equatable, Sendable {
         // Grants at a superseded kid are gone from the Station too.
         grants = grants.filter { !replaced.contains(GrantSlot($0)) && $0.kid == ($0.scope.map { scopes[$0]?.key.kid } ?? index?.kid) }
             + pending.grants
+        if let open = behind, let followed = pending.followed { behind = max(open, followed) }
         self.pending = nil
     }
 
@@ -239,6 +245,8 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
     case noScope
     case cancelled
     case stationKeptChanging
+    /// One commit can't hold what a change to the keys writes again.
+    case tooMuchToReplace
     case refused(String)
 
     public var errorDescription: String? {
@@ -259,6 +267,7 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
         case .noScope: return "That scope no longer exists. Refresh and try again."
         case .cancelled: return "Authentication was cancelled. Nothing was changed."
         case .stationKeptChanging: return "The Station's credentials kept changing while saving. Refresh and try again."
+        case .tooMuchToReplace: return "This account holds too many credentials to replace their keys. Delete some of them, then try again."
         case .refused(let detail): return detail
         }
     }

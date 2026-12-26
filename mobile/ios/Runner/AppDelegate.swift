@@ -1635,7 +1635,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             return nil
           }
           if call.method == "finishCredentials" {
-            try await device.withCredentials(current: current) { _ = try await $0.finish() }
+            try await device.finishCredentials(current: current)
             guard current() else { throw AccountLoginError.changed }
             reply(nil)
             return
