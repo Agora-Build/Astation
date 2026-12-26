@@ -28,6 +28,11 @@ private actor TestPortal: AccountOIDCHTTP {
 
     func set(_ path: String, _ body: String, _ status: Int = 200) { replies[path] = (body, status) }
     func certificate(_ project: String, _ certificate: String?) { keys[project]?.certificate = certificate }
+    /// Agora Console has one project left, `p-dev`, under another App ID.
+    func replaceDev(_ appID: String) {
+        keys["p-dev"]?.appID = appID
+        set(Self.projects, #"{"projects":[{"projectId":"p-dev","appId":"\#(appID)","name":"Astation dev","status":"active"}]}"#)
+    }
     func certificates(status: Int) { certificateStatus = status }
     func forget() { paths = [] }
 
@@ -151,8 +156,15 @@ final class RemotePhoneConnectionsTests: XCTestCase {
         XCTAssertEqual(try station.hostRead(host, "Agora:Playground"), key(playground, nil))
     }
 
-    func testThereIsNoConnectionWhileAgoraConsoleIsNotConnected() async throws {
+    /// The app reads this when it opens and every hour, so it only ever shows what is saved.
+    func testWhatIsSavedIsShownWhileAgoraConsoleIsNotConnected() async throws {
+        await portal.set(TestPortal.connections, #"{"agora":{"ready":true,"connect":true,"connected":false,"name":null}}"#)
+        let nothing = try await page().read(in: store)
+        XCTAssertEqual(nothing as NSDictionary, ["connections": [Any](), "revision": ""], "nothing is saved yet")
+        await portal.set(TestPortal.connections, TestPortal.connected)
         try await saveDev()
+        let saved = station.directoryStatement, signed = [signer.summaries.count, signer.signed, signer.routine]
+        await portal.certificate("p-dev", "ffeeddccbbaa99887766554433221100")
         let reconnect = #"{"error":"reconnect","reconnect":true}"#
         let states: [(path: String, body: String, status: Int, calls: [String])] = [
             (TestPortal.connections, #"{"agora":{"ready":true,"connect":true,"connected":false,"name":null}}"#, 200, [TestPortal.connections]),
@@ -167,13 +179,18 @@ final class RemotePhoneConnectionsTests: XCTestCase {
             await portal.set(TestPortal.connections, TestPortal.connected)
             await portal.set(state.path, state.body, state.status)
             let read = try await page().read(in: store)
-            XCTAssertEqual(try connections(read).count, 0, state.body)
-            XCTAssertEqual(read["revision"] as? String, "1", "the store's revision")
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(read))
+            XCTAssertEqual(read as NSDictionary, ["connections": [["id": "agora", "source": "Agora Console", "service": "Agora",
+                "does": "", "needsSignIn": true, "only": ["Agora:Astation dev"], "items": [["id": "Agora:Astation dev",
+                    "name": "Astation dev", "ref": "Agora:Astation dev", "description": "Test calls", "places": [onHost],
+                    "isDefault": false, "defaultIn": [String]()] as [String: Any]]] as [String: Any]], "revision": ""], state.body)
             let paths = await portal.paths
             XCTAssertEqual(paths, state.calls, "no certificate is read")
             await portal.forget()
         }
         XCTAssertEqual(commits, 1, "what was saved stays")
+        XCTAssertEqual(station.directoryStatement, saved)
+        XCTAssertEqual([signer.summaries.count, signer.signed, signer.routine], signed, "nobody is asked, and nothing is signed")
         XCTAssertEqual(try station.hostRead(host, "Agora:Astation dev"), key(dev, "00112233445566778899aabbccddeeff"))
     }
 
@@ -202,6 +219,18 @@ final class RemotePhoneConnectionsTests: XCTestCase {
         XCTAssertEqual(commits, 2)
         asked = await portal.asked
         XCTAssertEqual(asked.count, 4)
+    }
+
+    func testAnUpdateTheOwnerWouldConfirmLeavesTheReadAsItIs() async throws {
+        try await saveDev()
+        // Another App ID under the same name is no new key from the service, so the core would ask the owner.
+        await portal.replaceDev("0123456789abcdef0123456789abcdee")
+        let read = try await page().read(in: store)
+        XCTAssertEqual(read["revision"] as? String, "1")
+        XCTAssertEqual(try connections(read).first?["only"] as? [String], ["0123456789abcdef0123456789abcdee"])
+        XCTAssertEqual(signer.summaries.count, 1, "only the save was confirmed")
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(try station.hostRead(host, "Agora:Astation dev"), key(dev, "00112233445566778899aabbccddeeff"))
     }
 
     func testASaveOnAnOldReadIsRefusedAsStale() async throws {

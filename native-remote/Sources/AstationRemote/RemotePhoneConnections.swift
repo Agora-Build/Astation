@@ -46,19 +46,25 @@ public struct RemotePhoneConnectionPage: Sendable {
             certificate: try await portal.certificate(projectId: project.projectId, appId: project.appId) ?? "")
     }
 
-    /// `accountConnections`: `{connections: [...], revision}`, each item with what is saved for it. There is no
-    /// connection while Agora Console isn't connected, as on the Mac. A certificate that changed on Agora Console
-    /// is saved for the same hosts on the way, with nobody asked.
+    /// `accountConnections`: `{connections: [...], revision}`, each item with what is saved for it. While Agora
+    /// Console isn't connected, what is saved is all there is of it, marked `needsSignIn`; with nothing saved there
+    /// is no connection. A certificate that changed on Agora Console is saved for the same hosts on the way, with
+    /// nobody asked; when that fails, the page still reads.
     public func read(in store: RemoteCredentialStore) async throws -> [String: Any] {
         let agora = agora
-        var saved = try await store.read(agora)
-        if projects != nil, let updated = try? await store.update([agora], key: key), updated > 0 {
-            saved = try await store.read(agora)
+        guard projects != nil else {
+            let kept = try await store.kept(agora)
+            guard !kept.items.isEmpty else { return ["connections": [[String: Any]](), "revision": ""] }
+            return ["connections": [try Self.json(kept).merging(["needsSignIn": true]) { $1 }], "revision": ""]
         }
-        let connections = projects == nil ? [] : [saved.connection]
+        var saved = try await store.read(agora)
+        if let updated = try? await store.update([agora], key: key), updated > 0 { saved = try await store.read(agora) }
         // The page's revision is a string, so an empty one stands for none yet.
-        return ["connections": try JSONSerialization.jsonObject(with: JSONEncoder().encode(connections)),
-            "revision": saved.revision ?? ""]
+        return ["connections": [try Self.json(saved.connection)], "revision": saved.revision ?? ""]
+    }
+
+    private static func json(_ connection: RemoteAccountConnection) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(connection)) as? [String: Any] ?? [:]
     }
 
     /// `saveAccountConnections`: the page's `connections` and `names` as one commit, based on the read at
