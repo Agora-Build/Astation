@@ -248,10 +248,13 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     /**
      * One change to a credential, as one commit. The core says whether the owner confirms it; one they don't confirm
      * throws [MobileCredentialFailure.CANCELLED]. What the credentials missed is made up for first: a new value is never
-     * sealed under a key that a removed host still holds.
+     * sealed under a key that a removed host still holds. Only a deletion goes on while they hold too much for that: it is
+     * what makes room.
      */
     suspend fun save(change: MobileScopedChange) {
-        custodian.finish()
+        try { custodian.finish() } catch (failure: MobileCredentialFailure) {
+            if (failure.reason != MobileCredentialFailure.KEYS_TOO_LARGE || change.op != MobileScopedChange.Op.DELETE) throw failure
+        }
         val overview = readable()
         custodian.apply(changes(change, overview.names), read = overview)
     }
@@ -536,6 +539,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             MobileCredentialFailure.INVALID_URL -> "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment."
             MobileCredentialFailure.NOT_FOUND -> "That credential no longer exists. Refresh and try again."
             MobileCredentialFailure.NO_SCOPE -> "That scope no longer exists. Refresh and try again."
+            MobileCredentialFailure.KEYS_TOO_LARGE -> MobileCredentialFollow.KEYS_TOO_LARGE
             MobileCredentialFailure.CANCELLED -> "Authentication was cancelled. Nothing was changed."
             MobileCredentialFailure.STATION_KEPT_CHANGING -> "The Station's credentials kept changing while saving. Refresh and try again."
             else -> failure.detail

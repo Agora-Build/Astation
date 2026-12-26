@@ -26,10 +26,13 @@ internal data class MobileCredentialFloorRecord(val counter: ULong, val hash: St
 internal class MobileCredentialIssuedGrant(val device: String, val devicePub: ByteArray, val type: String, val scope: String?,
     val kid: String, val dirCounter: ULong)
 
-/** A commit signed but not yet seen on the Station: a retry resends exactly [body]. */
+/**
+ * A commit signed but not yet seen on the Station: a retry resends exactly [body]. [followed]: how many of the device
+ * list's entries the credentials have followed once it is there, for one that makes up for all they missed.
+ */
 internal class MobileCredentialPendingCommit(val base: String?, val body: ByteArray, val directory: MobileCredentialFloorRecord,
     val manifests: Map<String, MobileCredentialFloorRecord>, val index: MobileCredentialKey,
-    val scopes: Map<String, MobileCredentialScopeRecord>, val grants: List<MobileCredentialIssuedGrant>)
+    val scopes: Map<String, MobileCredentialScopeRecord>, val grants: List<MobileCredentialIssuedGrant>, val followed: Int? = null)
 
 /**
  * The custodian's keystore for one account and genesis: its keys, its own durable floor, the kids it used, and the
@@ -64,8 +67,11 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
             val current = if (grant.scope != null) pending.scopes[grant.scope]?.key?.kid else pending.index.kid
             slot(grant) !in replaced && grant.kid == current
         }
+        // A new index key renames every scope, so the floors under the old names end with it.
+        val floors = if (pending.index.kid == index?.kid) manifests else emptyMap()
         return copy(index = pending.index, scopes = pending.scopes, directory = pending.directory,
-            manifests = manifests + pending.manifests, grants = kept + pending.grants, pending = null)
+            manifests = floors + pending.manifests, grants = kept + pending.grants, pending = null,
+            behind = behind?.let { maxOf(it, pending.followed ?: 0) })
     }
 
     fun record(issued: List<MobileCredentialIssuedGrant>): MobileCredentialKeystore {
@@ -111,7 +117,7 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
         pending?.let {
             out.put("pending", JSONObject().put("base", it.base).put("body", MobileCredentialWire.text(it.body))
                 .put("directory", write(it.directory)).put("manifests", writeFloors(it.manifests)).put("index", write(it.index))
-                .put("scopes", writeScopes(it.scopes)).put("grants", writeGrants(it.grants)))
+                .put("scopes", writeScopes(it.scopes)).put("grants", writeGrants(it.grants)).putOpt("followed", it.followed))
         }
         return out.toString().toByteArray(Charsets.UTF_8)
     }
@@ -134,7 +140,7 @@ internal data class MobileCredentialKeystore(val account: String, val genesis: S
                     MobileCredentialPendingCommit(pending.opt("base") as String?, bytes(pending.get("body")),
                         readFloor(pending.getJSONObject("directory")), readFloors(pending.getJSONObject("manifests")),
                         readKey(pending.getJSONObject("index")), readScopes(pending.getJSONObject("scopes")),
-                        readGrants(pending.getJSONArray("grants")))
+                        readGrants(pending.getJSONArray("grants")), if (pending.has("followed")) pending.get("followed") as Int else null)
                 }, if (json.has("behind")) json.get("behind") as Int else null)
         } catch (_: Exception) { null }
 
@@ -318,6 +324,8 @@ internal class MobileCredentialFailure(val reason: String, val detail: String = 
         const val NOT_FOUND = "not_found"
         /** That scope no longer exists. */
         const val NO_SCOPE = "no_scope"
+        /** The account holds more than one commit can seal again, so a removed host's keys couldn't be replaced. */
+        const val KEYS_TOO_LARGE = "keys_too_large"
         /** Authentication was cancelled. Nothing was changed. */
         const val CANCELLED = "cancelled"
         /** The Station's credentials kept changing while saving. */

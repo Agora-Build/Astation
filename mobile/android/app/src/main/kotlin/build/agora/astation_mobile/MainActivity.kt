@@ -1144,7 +1144,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     throw MobileDeviceIdentityFailure("interrupted")
                 }
                 if (removed && current()) {
-                    if (credentials.missed) notice = "The host was removed. ${MobileCredentialFollow.UNCHANGED}"
+                    credentials.missed?.let { notice = "The host was removed. $it" }
                     if (agentWorkspace?.host == host) disconnectAgents()
                     hostDirectory = hostDirectory - host
                     homeHosts = homeHosts - host
@@ -2054,7 +2054,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         deviceListHead = null
                     }
                 }
-                if (credentials.missed) result.error("credentials_unchanged", "The device list was changed. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error("credentials_unchanged", "The device list was changed. $missed", null)
                 else result.success(null)
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
@@ -2263,7 +2264,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. $missed", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
@@ -2485,7 +2487,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
-                                if (credentials.missed) " ${MobileCredentialFollow.UNCHANGED}" else ""
+                                credentials.missed?.let { " $it" }.orEmpty()
                         }
                     }
                 }
