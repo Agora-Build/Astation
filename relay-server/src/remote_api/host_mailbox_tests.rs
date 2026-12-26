@@ -481,6 +481,98 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
     db.cleanup().await;
 }
 
+/// A host that pairs again starts a new mailbox, and still finishes the mail it took from the one before.
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_mailbox_done_is_taken_for_the_hosts_earlier_mailbox() {
+    let db = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 6).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    store.configure_delegated(ORIGIN, 1).await.unwrap();
+    crate::station_integrations::tests::attach_test_room_owner(&store, ORIGIN).await;
+    let (mut f, b_key) = two_hosts();
+    f.publish(&store).await;
+    checkpoint_binding(&store, &f, "bound", 1).await;
+    let a = prove(&store, &f, "host-a", &f.host_key).await;
+    let before = prove(&store, &f, "host-b", &b_key).await;
+    let exchange = |link: HostBinding, call: Option<MailboxToStation>| {
+        let store = store.clone();
+        async move { store.mailbox_exchange(&link, call.as_ref()).await.unwrap() }
+    };
+    let mailbox = |frame: Option<Value>| {
+        frame.unwrap()["mailbox"]["mailbox_id"].as_str().unwrap().to_owned()
+    };
+    for _ in 0..2 {
+        let put = envelope(&f, f.created + 120_000, &id());
+        assert_eq!(exchange(a.clone(), Some(put)).await.unwrap()["op"], "mailbox_stored");
+    }
+    let earlier = mailbox(exchange(before.clone(), None).await);
+
+    let again = KeyId::new("host-b-again");
+    f.keys.insert_ed25519(again.clone(), &[9; 32]);
+    let host = HostRecord {
+        host_id: "host-b".into(),
+        host_trust_gen: 2,
+        host_key: f.keys.public_key(&again).unwrap(),
+        machine: None,
+    };
+    let expected = f.log.head();
+    let entry = f.append("manager", "phone", Action::AddHost { host });
+    let genesis = f.log.genesis_hash().to_hex();
+    let status = store.append_test_entry(&genesis, "alice", entry, expected).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let after = prove(&store, &f, "host-b", &again).await;
+    let current = mailbox(exchange(after.clone(), None).await);
+    assert_ne!(current, earlier);
+
+    let done = |mailbox: &str, position| {
+        MailboxToStation::Done(MailboxDone {
+            request_id: id(),
+            mailbox_id: mailbox.into(),
+            position,
+        })
+    };
+    let left = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM station_host_mail WHERE mailbox_id=$1 ORDER BY position",
+        )
+        .bind(&earlier)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    // Its old mail is not read again, and no other host or replaced link finishes it.
+    let sync = MailboxToStation::Sync(MailboxSync {
+        request_id: id(),
+        mailbox_id: earlier.clone(),
+        after: 0,
+    });
+    assert_eq!(exchange(after.clone(), Some(sync)).await.unwrap()["code"], "forbidden");
+    let other = done(&earlier, 1);
+    assert_eq!(exchange(a.clone(), Some(other)).await.unwrap()["code"], "forbidden");
+    assert!(exchange(before, Some(done(&earlier, 1))).await.is_none());
+    assert_eq!(left().await, [1, 2]);
+    for _ in 0..2 {
+        let reply = exchange(after.clone(), Some(done(&earlier, 1))).await.unwrap();
+        assert_eq!(reply["op"], "mailbox_done_result");
+        assert_eq!(reply["mailbox_id"], earlier.as_str());
+        assert_eq!(left().await, [2]);
+    }
+
+    // Not a mailbox of a later generation, or one from before the Station was restored.
+    for change in ["host_trust_gen=3", "host_trust_gen=1, recovery_generation=9"] {
+        sqlx::query(&format!("UPDATE station_host_mailboxes SET {change} WHERE mailbox_id=$1"))
+        .bind(&earlier)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let reply = exchange(after.clone(), Some(done(&earlier, 2))).await.unwrap();
+        assert_eq!(reply["code"], "forbidden", "{change}");
+    }
+    assert_eq!(left().await, [2]);
+    drop(store);
+    db.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_return_its_reply() {
