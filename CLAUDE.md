@@ -123,8 +123,7 @@ Message types:
 - `custodyUnlockRequest/Grant/Denied` - credential custody
 - `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
 
-On the local and relay links a message whose type isn't in the enum is ignored. `markTaskResult` is still
-decoded, and the hub refuses it with `unsupported_version`.
+On the local and relay links a message whose type isn't in the enum is ignored.
 
 **AstationWebSocketServer** (`AstationWebSocketServer.swift`):
 - NIO-based WebSocket server with HTTP upgrade handler

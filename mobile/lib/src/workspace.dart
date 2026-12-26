@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'account_project.dart';
+import 'account_widgets.dart';
 import 'agent_auth.dart';
 import 'chat.dart';
 import 'connections.dart';
@@ -1367,6 +1369,7 @@ Future<void> showLaunchAgent(
   }
 
   if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
+  String? project;
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1380,6 +1383,18 @@ Future<void> showLaunchAgent(
   var steps = 0;
   var touching = 0;
   var checking = false;
+  // Without the projects the field stays away, and the host goes by the folder.
+  final projects = !managesAccount(controller, reviewed)
+      ? Future.value(const <AccountProject>[])
+      : controller.gateway
+            .accountProjects(reviewed.context, reviewed.account!.id)
+            .then(
+              (read) => [
+                for (final project in read.projects)
+                  if (project.hosts.contains(host.id)) project,
+              ],
+              onError: (_) => const <AccountProject>[],
+            );
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1771,6 +1786,13 @@ Future<void> showLaunchAgent(
                       onAuth: (value) => setState(() => authChoice = value),
                       onModel: (value) => setState(() => modelChoice = value),
                     ),
+                  if (profile != null)
+                    LaunchProject(
+                      projects: projects,
+                      selected: project,
+                      enabled: !submitted,
+                      onSelected: (id) => setState(() => project = id),
+                    ),
                   const SizedBox(height: 20),
                   if (profile != null) ...[
                     const SectionLabel('Workspace'),
@@ -1889,6 +1911,7 @@ Future<void> showLaunchAgent(
                                   scope,
                                   auth: auth,
                                   model: model,
+                                  project: project,
                                 );
                                 if (context.mounted && sameManager()) {
                                   setState(() => receipt = result);
@@ -1928,6 +1951,8 @@ Future<void> showLaunchAgent(
                             'busy' =>
                               'Atem was busy when it received this launch.',
                             'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
+                            'several_projects' => 'Several projects hold this folder’s repo. Choose the one to use.',
+                            'other_project' => 'This folder’s repo isn’t in that project. Choose another project or folder.',
                             'invalid_request' => 'Atem could not accept the launch request as sent.',
                             'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
                             _ => 'The host refused this launch.',

@@ -266,13 +266,13 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return true
     }
 
-    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?): Map<String, Any> {
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, project: String?): Map<String, Any> {
         val choices = requireNotNull(launchProfiles)
         require(online && !profileReconnectRequired &&
             profiles.any { it["id"] == profile && it["revision"] == revision })
         require(if (choices.agentOptions) choices.options(profile, revision)?.allows(auth, model) == true
             else auth == null && model == null)
-        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now())
+        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now(), project)
         changed()
         return receipt.presentation(owner, host, trust)
     }

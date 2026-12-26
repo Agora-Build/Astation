@@ -145,7 +145,9 @@ struct AgentListPanel: View {
         .background(Color(NSColor.windowBackgroundColor))
         .sheet(isPresented: $showingLaunch) {
             if let id = clientId {
-                AgentLaunchView(hub: hubManager, clientID: id, onAttach: { agent in
+                AgentLaunchView(hub: hubManager, clientID: id, projects: hostID.map { host in
+                    projects.projects.filter { $0.hosts.contains(host) }
+                } ?? [], onAttach: { agent in
                     showingLaunch = false
                     onOpenAgent(id, agent, .chat)
                 })

@@ -340,10 +340,9 @@ class MobileHostItemsTest {
     private val target = JSONObject().put("account_id", "acct-test-1").put("atem_device_id", "host-a").put("host_trust_gen", 1)
         .put("session_id", session).put("process_gen", "66666666-6666-4666-8666-666666666666")
 
-    /** An answer in a shape the core doesn't read. */
-    private val accepted = result(JSONObject().put("re", exchange).put("result", JSONObject().put("kind", "work")))
+    private fun accepted(id: String = task) = itemResult("an accepted request: delivered, n 1").replace(task, id)
 
-    @Test fun aTaskIsListedAsSentOnceTheHostTookIt() = runBlocking {
+    @Test fun aTaskIsListedAsItsHostAnswered() = runBlocking {
         val ids = ArrayDeque(listOf(task, "77777777-7777-4777-8777-777777777777"))
         val items = items(makeId = { ids.removeFirst() })
         val sent = async { items.send(target, "Check the build", 3_600_000) }
@@ -352,10 +351,10 @@ class MobileHostItemsTest {
             "expires_at" to created + 3_600_000, "prompt" to "Check the build", "context" to emptyList<Any>()),
             plain(sealed.single().getJSONObject("data").getJSONObject("task")))
         assertTrue("nothing before the answer", items.rows(session).isEmpty())
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         assertEquals(task, sent.await())
-        assertEquals(mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "status" to "sent",
-            "n" to 0L, "createdAt" to created, "prompt" to "Check the build", "mine" to true), items.rows(session).single())
+        assertEquals(mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "status" to "delivered",
+            "n" to 1L, "createdAt" to created, "prompt" to "Check the build", "mine" to true), items.rows(session).single())
         assertTrue(items.rows(other).isEmpty())
         assertTrue(items.receiveChange(change("a task's change")))
         assertEquals("the host's entry keeps the words", listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
@@ -366,7 +365,7 @@ class MobileHostItemsTest {
         val sent = async { items.send(target, "Check the build", 3_600_000) }
         yield()
         assertTrue(items.receiveChange(change("a task's change")))
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         sent.await()
         assertEquals(listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
     }
@@ -402,7 +401,7 @@ class MobileHostItemsTest {
         send(to = other, answer = lost)
         assertNotEquals("another session", first["task_id"], sent()["task_id"])
         at += 60_000
-        send { it.receive(accepted) }
+        send { it.receive(accepted(sent()["task_id"] as String)) }
         assertEquals("on a later channel, the very same request", first, sent())
         assertEquals(first["task_id"], channel().rows(session).single()["id"])
 
@@ -426,7 +425,7 @@ class MobileHostItemsTest {
         yield()
         assertEquals("a minute less than 24 h", created + 86_340_000,
             sealed.single().getJSONObject("data").getJSONObject("task").getLong("expires_at"))
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         assertEquals(task, sent.await())
     }
 
@@ -438,23 +437,23 @@ class MobileHostItemsTest {
         assertTrue("it never asks for the list", sealed.isEmpty())
         val sent = async { items.send(target, "Check the build", 3_600_000) }
         yield()
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         sent.await()
         yield()
+        assertEquals("the answer was the status", 1, sealed.size)
+        assertEquals(listOf(listOf(task, "delivered", 1L, "Check the build", true)), rows(items))
+
+        items.ask(message)
+        yield()
+        assertEquals("a hint about another task asks nothing", 1, sealed.size)
+        items.ask(task)
+        yield()
+        assertEquals(2, sealed.size)
         assertEquals(plain(named("requests", "a task's status").getJSONObject("message")), plain(sealed.last()))
         assertTrue(items.receive(itemResult("a task paused, its turn over")))
         yield()
         assertEquals(listOf(listOf(task, "paused", 6L, "Check the build", true)), rows(items))
         assertEquals("interrupted", items.rows(session).single()["reason"])
-
-        items.ask(message)
-        yield()
-        assertEquals("a hint about another task asks nothing", 2, sealed.size)
-        items.ask(task)
-        yield()
-        assertEquals(3 to "work_query", sealed.size to op())
-        assertTrue(items.receive(itemResult("a task paused, its turn over")))
-        yield()
 
         val decision = async { items.decide(task, "resume") }
         yield()
@@ -469,7 +468,7 @@ class MobileHostItemsTest {
         tasks.opened("dev-phone")
         val again = launch { items(tasks, lists = false).follow() }
         yield()
-        assertEquals("a new channel asks about the unfinished ones", 6 to "work_query", sealed.size to op())
+        assertEquals("a new channel asks about the unfinished ones", 5 to "work_query", sealed.size to op())
         again.cancelAndJoin()
     }
 

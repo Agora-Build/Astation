@@ -758,6 +758,7 @@ class PreviewGateway implements AstationGateway {
   String? launchFailureDetail;
   String? lastAuth;
   String? lastModel;
+  String? lastProject;
   String? lastSignInKind;
   String? lastSignInCode;
   String? lastSetModel;
@@ -1520,10 +1521,12 @@ class PreviewGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final id = 'preview-launch-${++commandCount}';
     lastAuth = auth;
     lastModel = model;
+    lastProject = project;
     final launch = (scope: scope, profile: profile, workspace: workspace);
     final mode = auth ?? profile.auth.firstOrNull;
     final used = model ?? profile.model;

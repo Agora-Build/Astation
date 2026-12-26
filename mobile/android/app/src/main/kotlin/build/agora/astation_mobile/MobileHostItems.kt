@@ -55,10 +55,8 @@ internal class MobileHostItems(
         data class Enqueue(val task: JSONObject) : Request
     }
 
-    /** A sent request. Its answer is null when it isn't read. */
-    private class Waiting(val reads: Boolean) { val answer = CompletableDeferred<ItemResult?>() }
 
-    private val pending = mutableMapOf<String, Waiting>()
+    private val pending = mutableMapOf<String, CompletableDeferred<ItemResult>>()
     /** The `seq` of the last entry read without a project. */
     private var cursor = 0L
     /** Tasks to ask the host about. */
@@ -95,15 +93,15 @@ internal class MobileHostItems(
             JSONObject().put("task_id", makeId()).put("workflow_id", makeId()).put("target", target)
                 .put("expires_at", at + minOf(deadline, LONGEST_DEADLINE)).put("prompt", words).put("context", JSONArray())
         }
-        try { exchange(Request.Enqueue(task)) }
+        val id = task.getString("task_id")
+        val item = try { item(id, Request.Enqueue(task)) }
         catch (refused: HostWorkRefused) {
             if (refused.reason != "disconnected") tasks.unanswered -= session to words
             throw refused
         }
         tasks.unanswered -= session to words
-        val id = task.getString("task_id")
         tasks.sent(id, session, words, at)
-        ask(id)
+        tasks.take(item)
         changed()
         return id
     }
@@ -154,24 +152,23 @@ internal class MobileHostItems(
     private suspend fun item(id: String, request: Request): ItemInfo =
         (exchange(request) as? ItemResult.Item)?.item?.takeIf { it.id == id } ?: throw HostWorkRefused("changed")
 
-    private suspend fun exchange(request: Request): ItemResult? {
+    private suspend fun exchange(request: Request): ItemResult {
         check(pending.size < 4)
         val sent = seal(request)
-        // An accepted task's answer isn't read: its shape changes with the core.
-        val waiting = Waiting(reads = request !is Request.Enqueue)
-        pending[sent.id] = waiting
+        val answer = CompletableDeferred<ItemResult>()
+        pending[sent.id] = answer
         try {
             frame(sent.frame)
-            return withTimeout(15_000) { waiting.answer.await() }
+            return withTimeout(15_000) { answer.await() }
         } finally { pending.remove(sent.id) }
     }
 
     /** A `host_work_result`. True when it answers one of these requests. */
     fun receive(json: String): Boolean {
         if (pending.isEmpty()) return false
-        val waiting = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
-        try { waiting.answer.complete(if (waiting.reads) read(json).result else null) }
-        catch (_: Exception) { waiting.answer.completeExceptionally(HostWorkRefused("changed")) }
+        val answer = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
+        try { answer.complete(read(json).result) }
+        catch (_: Exception) { answer.completeExceptionally(HostWorkRefused("changed")) }
         return true
     }
 
@@ -182,14 +179,14 @@ internal class MobileHostItems(
     }
 
     fun refused(re: String?, code: String) {
-        pending[re]?.answer?.completeExceptionally(HostWorkRefused(code))
+        pending[re]?.completeExceptionally(HostWorkRefused(code))
     }
 
     fun disconnect() {
         // A waiting request may resume in place and take itself out of the map.
         val waiting = pending.values.toList()
         pending.clear()
-        for (request in waiting) request.answer.completeExceptionally(HostWorkRefused("disconnected"))
+        for (answer in waiting) answer.completeExceptionally(HostWorkRefused("disconnected"))
     }
 
     /** The agent's tasks as the gateway hands them over. */

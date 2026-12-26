@@ -1622,12 +1622,15 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
+  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace,
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1656,6 +1659,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
+        project: project,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;

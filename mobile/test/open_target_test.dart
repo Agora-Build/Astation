@@ -68,6 +68,7 @@ class ManagerGateway extends PreviewGateway {
           for (final host in base.hosts)
             if (!removed.contains(host.id)) host,
       ],
+      profiles: base.profiles,
       agents: base.agents,
       lockRevision: base.lockRevision,
     );

@@ -497,6 +497,7 @@ abstract class AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   });
   Future<LaunchReceipt> queryLaunch(
     String context,
@@ -1487,6 +1488,7 @@ class NativeGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   }) => _launchReceipt('launchAgent', {
     'context': scope.context,
     'host': scope.host,
@@ -1498,6 +1500,7 @@ class NativeGateway implements AstationGateway {
     'workspace': workspace.selection,
     'auth': ?auth,
     'model': ?model,
+    'project': ?project,
   });
   Map<String, Object?> _launch(
     String context,

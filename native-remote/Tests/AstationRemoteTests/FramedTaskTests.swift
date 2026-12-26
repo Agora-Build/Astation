@@ -23,7 +23,7 @@ final class FramedTaskTests: XCTestCase {
             // Atem ends the block with a newline of its own unless the text has one.
             XCTAssertEqual(framed?.prompt, text.hasSuffix("\n") ? String(text.dropLast()) : text, name)
         }
-        XCTAssertEqual(tasks, 7)
+        XCTAssertEqual(tasks, 8)
     }
 
     func testOnlyTheBarAtemAddedIsDropped() throws {

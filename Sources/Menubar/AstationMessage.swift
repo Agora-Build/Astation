@@ -24,9 +24,6 @@ enum AstationMessage: Codable {
 
     case statusUpdate(status: String, data: [String: String])
 
-    // Atem's answer to the retired markTaskAssignment, which this Mac refuses.
-    case markTaskResult(taskId: String, success: Bool, message: String)
-
     case terminal(RemoteTerminalMessage)
     case session(AtemSessionMessage)
     case agentChat(AgentChatWire)
@@ -50,20 +47,9 @@ enum AstationMessage: Codable {
         }
     }
 
-    /// Pairing and link management use the outer socket. Its only session
-    /// reply is the fixed refusal for retired commands.
+    /// Pairing and link management use the outer socket. An agent's traffic goes in a channel only.
     var outerSocketMessage: Self? {
-        switch self {
-        case .session(let message):
-            guard message.op == "error", message.code == "unsupported_version", message.re == nil else { return nil }
-            var refusal = AtemSessionMessage(op: "error")
-            refusal.code = "unsupported_version"
-            return .session(refusal)
-        case .terminal, .agentChat, .markTaskResult:
-            return nil
-        default:
-            return self
-        }
+        isPrivateAgentTraffic ? nil : self
     }
 
     // Custom encoding/decoding to handle the enum cases
@@ -74,7 +60,6 @@ enum AstationMessage: Codable {
     
     private enum MessageType: String, Codable {
         case statusUpdate
-        case markTaskResult
         case terminal
         case session
         case agentChat
@@ -92,13 +77,6 @@ enum AstationMessage: Codable {
             try dataContainer.encode(status, forKey: .status)
             try dataContainer.encode(data, forKey: .data)
             
-        case .markTaskResult(let taskId, let success, let message):
-            try container.encode(MessageType.markTaskResult, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
-            try dataContainer.encode(taskId, forKey: .taskId)
-            try dataContainer.encode(success, forKey: .success)
-            try dataContainer.encode(message, forKey: .message)
-
         case .terminal(let message):
             try container.encode(MessageType.terminal, forKey: .type)
             try container.encode(message, forKey: .data)
@@ -165,13 +143,6 @@ enum AstationMessage: Codable {
             let data = try dataContainer.decode([String: String].self, forKey: .data)
             self = .statusUpdate(status: status, data: data)
             
-        case .markTaskResult:
-            let dataContainer = try container.nestedContainer(keyedBy: MarkTaskResultKeys.self, forKey: .data)
-            let taskId = try dataContainer.decode(String.self, forKey: .taskId)
-            let success = try dataContainer.decode(Bool.self, forKey: .success)
-            let message = try dataContainer.decode(String.self, forKey: .message)
-            self = .markTaskResult(taskId: taskId, success: success, message: message)
-
         case .terminal:
             self = .terminal(try container.decode(RemoteTerminalMessage.self, forKey: .data))
 
@@ -218,10 +189,6 @@ enum AstationMessage: Codable {
 
 private enum StatusUpdateKeys: String, CodingKey {
     case status, data
-}
-
-private enum MarkTaskResultKeys: String, CodingKey {
-    case taskId, success, message
 }
 
 // MARK: - Convenience constructors

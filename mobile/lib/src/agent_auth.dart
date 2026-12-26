@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'account_project.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'theme.dart';
@@ -112,6 +113,62 @@ const _attention = Color(0xFFFBF8EF);
 
 /// Sign-in mode and model for a selected launch profile. A choice appears
 /// only when the profile offers more than one.
+/// New agent's Project: one of the host's, or the one its folder is in. A host
+/// in no project shows nothing.
+class LaunchProject extends StatelessWidget {
+  const LaunchProject({
+    super.key,
+    required this.projects,
+    required this.selected,
+    required this.enabled,
+    required this.onSelected,
+  });
+  final Future<List<AccountProject>> projects;
+  final String? selected;
+  final bool enabled;
+  final ValueChanged<String?> onSelected;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: projects,
+    builder: (context, read) {
+      final projects = read.data ?? const [];
+      if (projects.isEmpty) return const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionLabel('Project'),
+          Wrap(
+            key: const ValueKey('launch-project'),
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final (id, name) in [
+                (null, 'By folder'),
+                for (final project in projects) (project.id, project.name),
+              ])
+                ChoiceChip(
+                  label: Text(name),
+                  selected: id == selected,
+                  onSelected: enabled ? (_) => onSelected(id) : null,
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              selected == null
+                  ? 'Atem uses the project that holds the folder’s repo, if there is one.'
+                  : 'Uses this project’s credentials, memory and vaults, and the repo’s own.',
+              style: _quiet,
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 class LaunchOptions extends StatelessWidget {
   const LaunchOptions({
     super.key,

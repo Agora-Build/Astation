@@ -25,7 +25,8 @@ final class RetiredAgoraMessageTests: XCTestCase {
             #"{"type":"credentialProjectListRequest"}"#,
             #"{"type":"agentListResponse","data":{"agents":[]}}"#,
             #"{"type":"userCommand","data":{"command":"ls","context":{}}}"#,
-            #"{"type":"markTaskAssignment","data":{"taskId":"old","receivedAtMs":1}}"#] {
+            #"{"type":"markTaskAssignment","data":{"taskId":"old","receivedAtMs":1}}"#,
+            #"{"type":"markTaskResult","data":{"taskId":"old","success":false,"message":"old"}}"#] {
             XCTAssertThrowsError(try AstationMessage.decodePacket(Data(json.utf8)), json)
         }
         XCTAssertNoThrow(try AstationMessage.decodePacket(Data(#"{"type":"statusUpdate","data":{"status":"hello","data":{}}}"#.utf8)))

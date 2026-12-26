@@ -258,10 +258,20 @@ final class RemoteHostItemsTests: XCTestCase {
         return try XCTUnwrap(root["data"] as? [String: Any])
     }
 
-    /// The shape of the answer differs between Atem's libraries, so only its `re` is read.
+    /// The host's answer to the request `re`, a new `task`.
+    private func took(_ task: Any?, re: Any?, _ status: String = "delivered", reason: String? = nil, n: Int = 1) throws -> ClientEvent {
+        var data = try XCTUnwrap(cases("results").first?["result"] as? [String: Any])
+        var item: [String: Any] = ["id": try XCTUnwrap((task as? [String: Any])?["task_id"]), "kind": "task", "status": status,
+            "n": n, "at": 1_793_264_005_000]
+        item["reason"] = reason
+        data["re"] = re
+        data["result"] = ["kind": "item", "item": item]
+        return try answer(data).event
+    }
+
     @MainActor
-    func testANewTaskIsTheHostsOnceItAnswersInAnyShape() throws {
-        for content in [["work": ["state": "queued"]], ["kind": "something later"], [:]] as [[String: Any]] {
+    func testANewTaskHasTheStatusItsHostAnswers() throws {
+        for (status, reason, n) in [("delivered", nil, 1), ("delivered", "no agent running", 1), ("cancelled", "expired", 2)] as [(String, String?, Int)] {
             let f = ItemsFixture()
             var sent: Result<ActivityEntry, RemoteHostReadError>?
             enqueue(f) { sent = $0 }
@@ -275,14 +285,16 @@ final class RemoteHostItemsTests: XCTestCase {
             XCTAssertEqual(target["session_id"] as? String, "ses-aaaaaaaaaaaa")
             XCTAssertEqual(target["process_gen"] as? String, "44444444-4444-4444-8444-444444444444")
 
-            XCTAssertFalse(f.items.receive(try answer(["re": "another", "result": content]).event))
+            XCTAssertFalse(f.items.receive(try took(task, re: "another", status, reason: reason, n: n)))
             XCTAssertNil(sent)
-            XCTAssertTrue(f.items.receive(try answer(["re": f.nextID, "result": content]).event))
+            XCTAssertTrue(f.items.receive(try took(task, re: f.nextID, status, reason: reason, n: n)))
             let entry = try XCTUnwrap(sent).get()
             XCTAssertEqual(entry.id, task["task_id"] as? String)
             XCTAssertEqual(entry.to, .host(hostId: "host-a", sessions: ["ses-aaaaaaaaaaaa"]))
-            XCTAssertEqual(entry.presentation as NSDictionary, ["id": entry.id, "kind": "task", "from": "member:phone-1",
-                "host": "host-a", "status": "sent", "n": 0, "createdAt": f.time] as NSDictionary)
+            var row: [String: Any] = ["id": entry.id, "kind": "task", "from": "member:phone-1", "host": "host-a",
+                "status": status, "n": n, "createdAt": f.time]
+            row["reason"] = reason
+            XCTAssertEqual(entry.presentation as NSDictionary, row as NSDictionary)
         }
     }
 
@@ -312,8 +324,8 @@ final class RemoteHostItemsTests: XCTestCase {
             guard case .message(let wire)? = f.sent.last else { return "" }
             return wire
         }
-        func id(_ wire: String) throws -> String {
-            try XCTUnwrap(((JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["data"] as? [String: Any])?["id"] as? String)
+        func data(_ wire: String) throws -> [String: Any] {
+            try XCTUnwrap((JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["data"] as? [String: Any])
         }
         let first = try send()
         f.time += 15_000; f.items.tick()
@@ -326,7 +338,8 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(try send(), first)
         f.items.disconnected()
         XCTAssertEqual(try send(), first)
-        XCTAssertTrue(f.items.receive(try answer(["re": id(first), "result": ["work": ["state": "running"]]]).event))
+        let asked = try data(first)
+        XCTAssertTrue(f.items.receive(try took(asked["task"], re: asked["id"], "working", n: 4)))
         let task = try XCTUnwrap(sent.last).get()
         XCTAssertTrue(first.contains(task.id))
 
@@ -337,7 +350,7 @@ final class RemoteHostItemsTests: XCTestCase {
         f.time += 3_600_000
         let third = try send()
         XCTAssertNotEqual(third, second)
-        XCTAssertTrue(f.items.receive(refusal("busy", re: try id(third))))
+        XCTAssertTrue(f.items.receive(refusal("busy", re: try data(third)["id"] as? String)))
         XCTAssertNotEqual(try send(), third, "refused, it is over")
     }
 

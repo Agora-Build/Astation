@@ -19,13 +19,11 @@ public final class RemoteHostItems {
     private enum Reader {
         case page(project: String?, Answer<ActivityPage>)
         case item(id: String, Answer<ItemInfo>)
-        case accepted(Answer<Void>)
 
         func fail(_ error: RemoteHostReadError) {
             switch self {
             case .page(_, let answer): answer(.failure(error))
             case .item(_, let answer): answer(.failure(error))
-            case .accepted(let answer): answer(.failure(error))
             }
         }
 
@@ -84,8 +82,8 @@ public final class RemoteHostItems {
     }
 
     /// `work_enqueue {task}`: a task for one running session, sent from this `device`. The host's answer means it
-    /// has the task, which is Sent until the host lists it. The same words to the same session after no answer are the
-    /// same task, until it expires.
+    /// has the task, and gives its status. The same words to the same session after no answer are the same task, until
+    /// it expires.
     public func enqueue(session: String, process: String, prompt: String, deadline: UInt64, device: String,
                         completion: @escaping Answer<ActivityEntry>) {
         guard prompt.utf8.count <= Self.longestTask else { completion(.failure(.tooLarge)); return }
@@ -95,12 +93,16 @@ public final class RemoteHostItems {
         guard let task = Self.unanswered.removeValue(forKey: key)
             ?? newTask(session: session, process: process, prompt: prompt, expires: now + min(deadline, Self.longestDeadline),
                 device: device, now: now) else { completion(.failure(.unavailable)); return }
-        send(.message(task.wire), id: task.id, .accepted { answer in
+        send(.message(task.wire), id: task.id, .item(id: task.entry.id) { answer in
             switch answer {
             case .success, .failure(.refused): break
             case .failure: Self.unanswered[key] = task
             }
-            completion(answer.map { task.entry })
+            completion(answer.map { item in
+                var entry = task.entry
+                (entry.status, entry.reason, entry.n) = (item.status, item.reason, item.n)
+                return entry
+            })
         })
     }
 
@@ -155,12 +157,6 @@ public final class RemoteHostItems {
         case .family("session", "host_work_result", let json):
             let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
             guard let re = (root?["data"] as? [String: Any])?["re"] as? String, let reader = pending[re]?.reader else { return false }
-            // What the host says of a new task isn't read: that answer's shape changes with Atem's next library.
-            if case .accepted(let answer) = reader {
-                pending[re] = nil
-                answer(.success(()))
-                return true
-            }
             guard let result = try? itemResultRead(messageJson: json).result else { return false }
             pending[re] = nil
             switch (reader, result) {

@@ -1483,8 +1483,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
               args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
+              args["project"] == nil || args["project"] is String,
               let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
-                auth: args["auth"] as? String, model: args["model"] as? String) else {
+                auth: args["auth"] as? String, model: args["model"] as? String, project: args["project"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
