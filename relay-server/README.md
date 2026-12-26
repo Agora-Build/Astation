@@ -296,7 +296,12 @@ hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
 for the stored hash and `repo` for the new one. `repo` hashes count toward the
 fields that must be under the new key before `on`. A memory that a live row
 already equals under the new key is deleted instead, and its op is `ok`. A skill
-version whose number the new key already has is refused alone: `version_conflict`.
+version whose number the new key already has stays, the older row is dropped, and
+the op is `ok` with the `seq` of the one that stays. A row deleted or purged since
+it was read stays deleted and empty, and only its `repo` moves to the new key.
+`POST /api/vault/:id/encryption` keeps each entry's `seq`. When the vault's `repo`
+is already another hash under the new key, or its scope isn't `repo` any more, the
+answer is `409` and nothing changes: read the vault again.
 
 ### Project repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
