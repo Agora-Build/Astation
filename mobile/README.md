@@ -144,8 +144,9 @@ open, a manager phone also answers a host that asks for the current key, with
 no notification.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
-signed, a retry submits the saved entry. The list's first account data key is
-on from the start.
+signed, a retry submits the saved entry. If the Station refuses the list because
+the account already has one or this one ended, the saved entry is dropped and
+setup starts over. The list's first account data key is on from the start.
 Creating a new list gives it its own hosts. To join an existing list on iOS
 or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed
