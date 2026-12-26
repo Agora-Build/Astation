@@ -1125,3 +1125,119 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertTrue(credentialsPane.rootView.projects === store)
     }
 }
+
+/// Agents' requests and what they have for one session, from dev-1's channel to its credentials.
+@MainActor
+final class AgentRequestStoresTests: XCTestCase {
+    private let session = "ses-abcdefgh2345", id = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    private var answers: [CredAnswer] = []
+    private var isAsking = true
+    private lazy var items = RemoteHostItems(host: RemoteWorkHost(account: "acct-1", device: "dev-1", trust: 1)) { [unowned self] in
+        try perform($0)
+    }
+
+    /// dev-1 at the other end of the channel, with one request until it is answered.
+    private func perform(_ operation: RemoteAgentOperation) throws -> String {
+        let operationID = UUID().uuidString.lowercased(), op: String, fields: [String: Any]
+        switch operation {
+        case .credRequests:
+            (op, fields) = ("cred_requests_result", ["requests": isAsking ? [["request_id": id, "ref": "NPM_TOKEN",
+                "why": "Publish the package", "session_id": session, "project_id": Account.project, "repo": Account.repo,
+                "created_at": 1_799_999_999_000, "expires_at": 1_800_086_399_000] as [String: Any]] : []])
+        case .credAnswer(let request, let answer):
+            answers.append(answer)
+            isAsking = false
+            (op, fields) = ("cred_answer_result", ["request_id": request, "outcome": "recorded"])
+        default: throw RemoteChannelError.notReady
+        }
+        let data = fields.merging(["v": 1, "op": op, "id": UUID().uuidString.lowercased(), "re": operationID]) { mine, _ in mine }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: ["type": "session", "data": data]), as: UTF8.self)
+        Task { XCTAssertTrue(items.receive(.family(family: "session", op: op, json: json))) }
+        return operationID
+    }
+
+    private func pages(_ account: Account, channel: @escaping @MainActor (OwnerConfirmation) async throws -> Void = { _ in })
+        -> (requests: AgentRequests, sessions: SessionAccesses, shared: RemoteAgentRequests) {
+        let agents = [session: RemoteAgentRequests.Agent(provider: "claude", process: "p", project: Account.project, state: "running")!]
+        let shared = RemoteAgentRequests(device: "mgr-1", environment: .init(items: { [unowned self] _ in items }, agents: { _ in agents },
+            store: { RemoteCredentialStore(account.custodian) }, connections: { [] }, key: { _ in throw RemoteChannelError.notReady },
+            now: { 1_800_000_000_000 }))
+        let sessions = SessionAccesses(store: SessionAccessStore(store: { RemoteCredentialStore(account.custodian) }, agents: { _ in agents }))
+        let requests = AgentRequests(store: AgentRequestStore(requests: { shared }, agents: { _ in agents },
+            channel: { [unowned self] host, owner in
+                XCTAssertEqual(host, "dev-1")
+                try await channel(owner)
+                return items
+            }), sessions: sessions, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+        return (requests, sessions, shared)
+    }
+
+    private func add(to account: Account) async throws {
+        try await ScopedItemStore.credentials(account.custodian)
+            .save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", scope: .repo(Account.repo)), value: "npm-1"), nil)
+    }
+
+    func testAnApprovalForTheSessionIsListedUntilItIsRemoved() async throws {
+        let account = try Account(), host = CredScope.host("dev-1"), genie = ProjectHost(id: "dev-1", name: "Genie", label: "Genie (dev-1)",
+            pairing: "Paired on Truck", status: .connected, hasKey: true)
+        try await add(to: account)
+        let asked = account.asked, (requests, sessions, shared) = pages(account)
+        await shared.read("dev-1")
+        await requests.read()
+        let request = try XCTUnwrap(requests.on(.credentials).first)
+        XCTAssertEqual([request.id, request.ref, request.host, request.agent, request.session, request.project, request.repo],
+            [id, "NPM_TOKEN", "dev-1", "Claude Code", session, Account.project, Account.repo])
+
+        await requests.answer(request, .session, reason: "shown by the signer")
+        XCTAssertNil(requests.failure)
+        XCTAssertEqual(answers, [.session])
+        XCTAssertEqual(account.asked, asked + 1, "one Touch ID")
+        XCTAssertEqual(account.prompts.last?.hasPrefix("sign this change to Atem credentials: "), true)
+        XCTAssertTrue(requests.open.isEmpty)
+        XCTAssertEqual(try account.station.hostRead(host, "NPM_TOKEN"), .value(value: "npm-1", sessions: [session]))
+        let access = try XCTUnwrap(sessions.list.first)
+        XCTAssertEqual([access.name, access.host, access.agent, access.project], ["NPM_TOKEN", "dev-1", "Claude Code", Account.project])
+
+        await sessions.remove(access, hosts: [genie])
+        XCTAssertNil(sessions.failure)
+        XCTAssertTrue(sessions.list.isEmpty)
+        XCTAssertEqual(account.asked, asked + 1, "taking access away asks nothing")
+        XCTAssertNil(try account.station.hostRead(host, "NPM_TOKEN"))
+    }
+
+    func testTheAnswerThatOpenedTheChannelSignsTheApprovalToo() async throws {
+        let account = try Account()
+        try await add(to: account)
+        let asked = account.asked
+        var connects = 0
+        let (requests, _, shared) = pages(account) { owner in
+            let at = await owner.answer { connects += 1; return true }
+            XCTAssertNotNil(at)
+        }
+        await shared.read("dev-1")
+        await requests.read()
+        await requests.answer(try XCTUnwrap(requests.open.first), .project, reason: nil)
+        XCTAssertNil(requests.failure)
+        XCTAssertEqual(answers, [.project])
+        XCTAssertEqual([connects, account.asked - asked], [1, 0])
+    }
+
+    func testADenialAsksNothingAndOneThatDoesntConfirmStays() async throws {
+        let account = try Account()
+        try await add(to: account)
+        let (requests, _, shared) = pages(account)
+        await shared.read("dev-1")
+        await requests.read()
+        let request = try XCTUnwrap(requests.open.first), commits = account.station.commits
+        account.approve = false
+        await requests.answer(request, .host, reason: nil)
+        XCTAssertNil(requests.failure, "not confirmed is no failure")
+        XCTAssertEqual(requests.open, [request])
+        XCTAssertEqual(answers, [])
+        let asked = account.asked
+        await requests.answer(request, .denied, reason: nil)
+        XCTAssertEqual(answers, [.denied])
+        XCTAssertEqual([account.asked, account.station.commits], [asked, commits])
+        XCTAssertTrue(requests.open.isEmpty)
+    }
+}

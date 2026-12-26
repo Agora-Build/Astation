@@ -29,6 +29,7 @@ enum CredVectors {
 
     static let account = "acct-1"
     static let managerSecret = Data(repeating: 0x55, count: 32)
+    static let managerEncryptionSecret = Data(repeating: 0x61, count: 32)
     static let removedManagerSecret = Data(repeating: 0x56, count: 32)
     static let secondManagerSecret = Data(repeating: 0x57, count: 32)
     static let viewerSecret = Data(repeating: 0x58, count: 32)

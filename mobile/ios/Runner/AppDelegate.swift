@@ -612,8 +612,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
       keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
       keyStation: { [weak self] _ in try Self.custodyApplicant(self).custodyKeyStation() },
-      resealRepos: { [weak self] scope, log, kid in
-        try await Self.custodyApplicant(self).custodyResealRepos(scope, in: log, under: kid)
+      reseal: { [weak self] scope, log, kid, retired, count in
+        try await Self.custodyApplicant(self).custodyReseal(scope, in: log, under: kid, retired: retired, deleting: count)
       },
       rotateIfDue: { [weak self] in
         guard let self, let applicant = custodyApplicant() else { return }
@@ -638,6 +638,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       sendLock: { [weak self] host, lock in
         if let agents = self?.agents, agents.host.atem_device_id == host { agents.sendHostLock(lock) }
       },
+      requests: .init(
+        items: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.requestItems : nil } },
+        agents: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.sessionAgents : nil } },
+        store: { [weak self] in RemoteCredentialStore(try Self.custodyApplicant(self).credentials()) },
+        connections: { [weak self] in try await Self.agoraPage(self).connections },
+        key: { [weak self] id in try await Self.agoraPage(self).key(id) }),
       revoke: { [weak self] host, trust in
         let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
         let current = { [weak self] in self?.homeGeneration == generation }
@@ -665,6 +671,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private static func custodyApplicant(_ bridge: MobileWorkspaceBridge?) throws -> RemotePhoneEnrollment {
     guard let applicant = bridge?.custodyApplicant() else { throw RemoteDeviceEnrollmentError.wrongContext }
     return applicant
+  }
+
+  /// Agora Console through Agora.Build's Portal, which this phone must have been allowed to use.
+  private static func agoraPage(_ bridge: MobileWorkspaceBridge?) async throws -> RemotePhoneConnectionPage {
+    guard let login = bridge?.accountLogin, let owner = login.subject else { throw AccountLoginError.changed }
+    guard try await login.hasIntegrationAccess(for: owner) else {
+      throw PhoneAgentRequestError.refused(RemotePhoneConnectionPage.needsConsent.message)
+    }
+    return try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
+  }
+
+  /// The owner's check during one thing they asked for: one that opened a channel for it covers the rest of it too.
+  @MainActor
+  private final class OwnerCheck {
+    @TaskLocal static var running: OwnerCheck?
+    /// The page's words, for a channel opened for it.
+    let reason: String?
+    private var confirmed: ContinuousClock.Instant?
+    init(reason: String?) { self.reason = reason }
+    var covers: Bool { confirmed.map { ContinuousClock.now - $0 < .seconds(25) } ?? false }
+    func allowed() { confirmed = .now }
   }
 
   /// Only the alert's buttons hold it, so an alert that goes without a choice answers no.
@@ -712,10 +739,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         // End Now is a lock by hand: no call ends one session's unlock alone.
         case "lockHost", "endHostSessions": try await custody.lockHost(host)
         case "unlockHost":
-          guard !(args["session"] is String), let reason = args["reason"] as? String else {
-            throw RemotePhoneCustody.LockRefused.unsupported
+          guard let reason = args["reason"] as? String else { throw RemoteChannelError.invalidInput }
+          try await OwnerCheck.$running.withValue(OwnerCheck(reason: reason)) {
+            try await custody.unlockHost(host, session: args["session"] as? String, reason: reason)
           }
-          try await custody.unlockHost(host, reason: reason)
         case "denyHostUnlock": try custody.denyHostUnlock(host, args["request"] as? String ?? "")
         default:
           try await custody.setAutomaticUnlock(host, args["on"] as? Bool == true) { [weak self] in
@@ -732,6 +759,50 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  /// What agents ask the owner for, the owner's answers, and what agents have for one session.
+  private func agentRequests(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+          args["account"] as? String == owner, let custody, let applicant = custodyApplicant(),
+          (try? applicant.trustedDevices()) != nil, UIApplication.shared.applicationState != .background,
+          UIApplication.shared.isProtectedDataAvailable else {
+      reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+    }
+    let epoch = contextID
+    let current = { [weak self, weak login] () -> Bool in
+      guard let self, let login else { return false }
+      return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+        && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+    }
+    let id = ((args["request"] ?? args["access"]) as? [String: Any])?["id"] as? String ?? ""
+    Task {
+      do {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: args["reason"] as? String)) {
+          switch method {
+          case "agentRequests": return ["requests": custody.agentRequests]
+          case "answerAgentRequest":
+            guard let answer = args["answer"] as? String else { throw RemoteChannelError.invalidInput }
+            // A denial needs no credentials.
+            guard answer != "denied" else { return try await custody.answerAgentRequest(id, answer) }
+            return try await applicant.withCredentials(current: current) { _ in try await custody.answerAgentRequest(id, answer) }
+          case "replyToAgentRequest":
+            guard let text = args["text"] as? String else { throw RemoteChannelError.invalidInput }
+            try await custody.replyToAgentRequest(id, text)
+          case "sessionAccesses":
+            return ["accesses": try await applicant.withCredentials(current: current) { _ in try await custody.sessionAccesses() }]
+          default:
+            try await applicant.withCredentials(current: current) { _ in try await custody.removeSessionAccess(id) }
+          }
+          return nil
+        }
+        guard current() else { throw AccountLoginError.changed }
+        reply(answer)
+      } catch {
+        let failure = RemotePhoneCustody.requestFailure(error, replying: method == "replyToAgentRequest")
+        reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+      }
+    }
+  }
+
   /// One routine owner confirmation covers this phone's unlock and agent channels for five minutes.
   private func custodySigner(_ applicant: RemotePhoneEnrollment) -> RemoteRoutineChannelSigner {
     if let custodySigner, custodySigner.applicant == ObjectIdentifier(applicant) { return custodySigner.signer }
@@ -740,7 +811,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }, confirm: { [weak self] in
       guard let self else { return false }
       let generation = homeGeneration
-      let answer = await askOwner("Check your hosts' unlock requests.", current: { [weak self] in
+      let answer = await askOwner(OwnerCheck.running?.reason ?? "Check your hosts' unlock requests.", current: { [weak self] in
         self?.homeGeneration == generation
       })
       custodyOwnerUnavailable = answer == .unavailable
@@ -790,6 +861,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   /// The owner's Face ID, Touch ID or passcode. `unavailable` when they couldn't be asked: another prompt is open,
   /// the app isn't in front, or the system ended the prompt.
   private func askOwner(_ reason: String, current: () -> Bool) async -> OwnerAnswer {
+    if OwnerCheck.running?.covers == true { return current() ? .allowed : .unavailable }
     guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return .unavailable }
     let context = LAContext()
     managerPrompt = context
@@ -803,7 +875,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       } catch {
         return .unavailable
       }
-      return current() && !Task.isCancelled ? .allowed : .unavailable
+      guard current(), !Task.isCancelled else { return .unavailable }
+      OwnerCheck.running?.allowed()
+      return .allowed
     } onCancel: { context.invalidate() }
   }
 
@@ -1191,6 +1265,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "hostLock", "lockHost", "unlockHost", "denyHostUnlock", "endHostSessions", "setAutomaticUnlock":
       hostLock(call.method, args, reply: reply)
+    case "agentRequests", "answerAgentRequest", "replyToAgentRequest", "sessionAccesses", "removeSessionAccess":
+      agentRequests(call.method, args, reply: reply)
     case "dismissCustodyNotice":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
             let id = args["id"] as? String, id.utf8.count <= 64 else {
@@ -1210,12 +1286,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     // The owner confirmed in the app; no biometric prompt.
-    case "leaveKeyRowsBehind":
+    case "deleteUnreadableRows":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
-            let kid = args["kid"] as? String, kid.utf8.count <= 64 else {
+            let kid = args["kid"] as? String, kid.utf8.count <= 64, let count = args["count"] as? Int, count > 0 else {
         reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
       }
-      reply(custody.keys.leaveRowsBehind(kid: kid))
+      Task { @MainActor in
+        do {
+          try await custody.keys.deleteUnreadable(kid: kid, count: count)
+          reply(nil)
+        } catch {
+          let failure = RemotePhoneCredentialPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     // The owner's own key change: the rotation a removal starts, once they confirm.
     case "changeAccountKey":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
@@ -1427,7 +1511,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
         }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
-        workspace.credReported = { [weak self] json in self?.custody?.credReported(json, host: host.atem_device_id) }
+        workspace.credReported = { [weak self] cred in self?.custody?.credReported(cred, host: host.atem_device_id) }
+        workspace.channelReady = { [weak self] in self?.custody?.channelReady(host.atem_device_id) }
+        workspace.activityChanged = { [weak self] entry in self?.custody?.activity(entry, host: host.atem_device_id) }
+        workspace.agentsChanged = { [weak self] in self?.custody?.agentsChanged(host.atem_device_id) }
         agents = workspace
         agentApplicant = applicant
         publish()
@@ -1483,8 +1570,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
               args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
+              args["project"] == nil || args["project"] is String,
               let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
-                auth: args["auth"] as? String, model: args["model"] as? String) else {
+                auth: args["auth"] as? String, model: args["model"] as? String, project: args["project"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
@@ -1635,7 +1723,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             return nil
           }
           if call.method == "finishCredentials" {
-            try await device.withCredentials(current: current) { _ = try await $0.finish() }
+            try await device.finishCredentials(current: current)
             guard current() else { throw AccountLoginError.changed }
             reply(nil)
             return

@@ -1,5 +1,5 @@
 //! Golden answers: Atem's credentials vectors (`fixtures/`, copied from Atem's
-//! designs/protocol/fixtures/credentials at 6b20a853; the device list unchanged
+//! designs/protocol/fixtures/credentials at 7d204f8a; the device list unchanged
 //! since b8af9826), the agreed wire's examples, and the refusals of Atem's
 //! `FileStation`. The host's own read checks (`check_read`) and grant opening run
 //! over what the Station serves.
@@ -83,7 +83,8 @@ fn row_hex(r: &Value) -> Value {
 }
 
 /// The vectors' whole state as one commit: directory 7, both manifests, the
-/// four rows and the four grants to dev-1 (one at the repo's next kid).
+/// four rows and every grant to dev-1 (one at the repo's next kid, four of
+/// earlier directories).
 pub(super) fn vectors_commit(v: &Value) -> Value {
     json!({
         "v": 1,
@@ -365,8 +366,10 @@ fn get_device_serves_grants_only_at_the_kids_the_directory_pins() {
     let directory = Directory::parse(&unhex(s(&v["directory"]["statement"]))).unwrap();
     let grants: Vec<Grant> =
         v["grants"].as_array().unwrap().iter().map(|g| Grant::parse(&unhex(s(&g["statement"]))).unwrap()).collect();
-    // Index at 1d2e3f40, global at 2a3b4c5d, the repo at 3c4d5e6f; the repo's next kid isn't pinned yet.
-    assert_eq!(grants.iter().map(|g| store::current(&directory, g)).collect::<Vec<_>>(), [true, true, true, false]);
+    // Index at 1d2e3f40, global at 2a3b4c5d, the repo at 3c4d5e6f; the repo's next kid isn't pinned yet,
+    // and the last four are an earlier directory's.
+    let served = [true, true, true, false, false, false, false, false];
+    assert_eq!(grants.iter().map(|g| store::current(&directory, g)).collect::<Vec<_>>(), served);
     let mut newer = grants[0].clone();
     newer.dir_counter = directory.counter + 1;
     assert!(!store::current(&directory, &newer), "a grant newer than the directory served with it");
@@ -443,7 +446,7 @@ fn the_vectors_state_commits_whole() {
     let v = vectors();
     let plan = check_commit(&list, &empty(&list), &commit(vectors_commit(&v))).unwrap();
     assert_eq!(plan.directory.counter, 7);
-    assert_eq!((plan.manifests.len(), plan.rows.len(), plan.grants.len()), (2, 4, 4));
+    assert_eq!((plan.manifests.len(), plan.rows.len(), plan.grants.len()), (2, 4, 8));
     assert_eq!(plan.signed.statement, unhex(s(&v["directory"]["statement"])));
 }
 

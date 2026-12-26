@@ -76,6 +76,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val hostTasks = mutableMapOf<Pair<String, Long>, MobileHostTasks>()
     private var recentChats = emptyList<MobileRecentChat>()
     private var recentChatsChange = 0L
+    private var endedSessionsJob: Job? = null
+    /** Sessions went that [endedSessionsJob] hasn't followed yet. */
+    private var endedSessions = false
     private var agentJob: Job? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
@@ -682,6 +685,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(null)
             }
             "hostLock", "lockHost", "endHostSessions", "unlockHost", "denyHostUnlock", "setAutomaticUnlock" -> hostLock(call, result)
+            "agentRequests", "answerAgentRequest", "replyToAgentRequest" -> agentRequests(call, result)
+            "sessionAccesses", "removeSessionAccess" -> sessionAccess(call, result)
             "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval" -> {
                 val host = call.argument<String>("host")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || host == null || host.toByteArray().size > 128) {
@@ -696,13 +701,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "changeAccountKey" -> changeAccountKey(call, result)
             // The owner confirmed in the app; no biometric prompt.
-            "leaveKeyRowsBehind" -> {
+            "deleteUnreadableRows" -> {
                 val kid = call.argument<String>("kid")
+                val count = call.argument<Int>("count")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || !managesList || kid == null ||
-                    kid.toByteArray().size > 64) {
+                    kid.toByteArray().size > 64 || count == null || count < 1) {
                     result.error("context_changed", "Open Account again and retry.", null); return
                 }
-                accountScope.launch { result.success(custody.keyController.leaveRowsBehind(kid)) }
+                accountScope.launch {
+                    if (custody.keyController.deleteUnreadableRows(kid, count)) result.success(null)
+                    else result.error("rows_left", "Some items weren't deleted. Check how many are left, then try again.", null)
+                }
             }
             "readIntegrationRevocation" -> accountScope.launch {
                 try {
@@ -825,9 +834,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val revision = call.argument<Any>("profileRevision")
                         val auth = call.argument<Any>("auth")
                         val model = call.argument<Any>("model")
-                        require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String))
+                        val project = call.argument<Any>("project")
+                        require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String) &&
+                            (project == null || project is String))
                         result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
-                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model))
+                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model, project))
                     } else {
                         result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
                     }
@@ -945,11 +956,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "hostLock" -> { result.success(custody.hostLock(host)); return@launch }
                     // End Now is a lock by hand: no call ends one session's unlock alone.
                     "lockHost", "endHostSessions" -> custody.lockHost(host)
-                    "unlockHost" -> {
-                        val reason = requireNotNull(call.argument<String>("reason"))
-                        if (call.argument<String>("session") != null) throw MobileHostLocks.unsupported()
-                        custody.unlockHost(host, reason)
-                    }
+                    "unlockHost" -> custody.unlockHost(host, call.argument<String>("session"),
+                        requireNotNull(call.argument<String>("reason")))
                     "denyHostUnlock" -> custody.denyHostUnlock(host, requireNotNull(call.argument<String>("request")))
                     else -> {
                         val on = requireNotNull(call.argument<Boolean>("on"))
@@ -967,6 +975,154 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
     }
+
+    /** Agents' requests for access and what else they need ([MobileCredRequests], [MobileAgentNeeds]), and the owner's answers. */
+    private fun agentRequests(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val replying = call.method == "replyToAgentRequest"
+        val answering = call.method == "answerAgentRequest"
+        val request = call.argument<Map<*, *>>("request")
+        val id = request?.get("id") as? String
+        val host = request?.get("host") as? String
+        val answer = if (answering) MobileCredRequests.answer(call.argument<String>("answer")) else null
+        val writes = answer != null && answer != uniffi.atem_client_ffi.CredAnswer.DENIED
+        fun current() = context == contextId && account === active && active?.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        if (active == null || owner == null || !current() || call.argument<String>("account") != owner || !managesList ||
+            custodyScope() == null || (answering && answer == null) ||
+            ((answering || replying) && (id == null || host == null || host !in hostDirectory)) || (writes && managerJob != null)) {
+            result.error(MobileCredentialStore.CONTEXT_CHANGED, "Review the request again.", null); return
+        }
+        val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (answering) {
+                    val outcome = custody.answerCredRequest(requireNotNull(host), requireNotNull(id), requireNotNull(answer)) { open ->
+                        homeJob?.cancelAndJoin()
+                        directoryJob?.cancelAndJoin()
+                        withCredentials(active, owner, ::current, reading = false, confirm = { summary ->
+                            // The answer may need a channel of its own: this confirmation counts for it too.
+                            current() && foreground && channelApproval.fresh { confirmOwner("Change Atem credentials", summary) }
+                        }) { custodian ->
+                            val store = MobileCredentialStore(custodian)
+                            suspend fun <T> agora(use: suspend (MobileConnectionsPage) -> T): T {
+                                if (!active.hasIntegrationAccess) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+                                    MobileConnectionsPage.NEEDS_CONSENT_TEXT)
+                                return use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
+                            }
+                            store.approve(open.request, open.host, answer, { appId -> agora { it.projectName(appId) } }) { reference ->
+                                agora { it.key(reference) }
+                            }
+                        }
+                    }
+                    result.success(MobileCredRequests.outcome(outcome))
+                } else if (replying) {
+                    val workspace = agentWorkspace?.takeIf { it.host == host && it.online }
+                        ?: throw AgentRequestRefused("Connect to this host again, then reply.")
+                    workspace.reply(requireNotNull(id), requireNotNull(request?.get("session") as? String),
+                        requireNotNull(call.argument<String>("text")))
+                    result.success(null)
+                } else {
+                    val rows = agentRequestRows()
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    result.success(mapOf("requests" to rows))
+                }
+            } catch (error: Exception) {
+                val (code, message) = MobileAgentRequests.failure(error, replying)
+                result.error(code, message, null)
+            } finally {
+                if (writes) {
+                    managerJob = null
+                    refreshHosts()
+                }
+            }
+        }
+        // Set before the job runs, so one that fails before it first suspends still clears it.
+        if (writes) managerJob = job
+        job.start()
+    }
+
+    /** What the cards show, oldest first. */
+    private suspend fun agentRequestRows(): List<Map<String, Any>> {
+        val asked = custody.credRequests().filter { it.host in hostDirectory }.map { row ->
+            row.request.createdAt.toLong() to MobileAgentRequests.row(row, row.request.sessionId?.let { sessionName(row.host, it) })
+        }
+        val needs = agentWorkspace?.let { workspace ->
+            workspace.needs().map { it.createdAt to MobileAgentRequests.row(workspace.host, it, workspace.sessionName(it.session)) }
+        }.orEmpty()
+        return (asked + needs).sortedBy { it.first }.map { it.second }
+    }
+
+    /** What single sessions can use, and Remove, which only takes access away, so nobody is asked. */
+    private fun sessionAccess(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val removing = call.method == "removeSessionAccess"
+        val removed = if (removing) MobileCredentialStore.SessionAccess.parse(call.argument<Map<*, *>>("access")?.get("id") as? String) else null
+        fun current() = context == contextId && account === active && active?.subject == owner && foreground && !isFinishing && !isDestroyed
+        if (active == null || owner == null || !current() || call.argument<String>("account") != owner || !managesList ||
+            custodyScope() == null || (removing && removed == null)) {
+            result.error(MobileCredentialStore.CONTEXT_CHANGED, "Go back and open this page again.", null); return
+        }
+        accountScope.launch {
+            try {
+                if (removing) {
+                    withCredentials(active, owner, ::current, reading = false) { MobileCredentialStore(it).endSessionAccesses { row -> row == removed } }
+                    result.success(null)
+                } else {
+                    val rows = withCredentials(active, owner, ::current, reading = true) { MobileCredentialStore(it).sessionAccesses() }
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    result.success(mapOf("accesses" to rows.map { MobileAgentRequests.row(it, sessionName(it.host, it.session)) }))
+                }
+            } catch (error: Exception) {
+                val (code, message) = MobileCredentialStore.failure(error, removing)
+                result.error(code, message, null)
+            }
+        }
+    }
+
+    /**
+     * Sessions of [workspace]'s host went: what they had for themselves alone goes too, with nobody asked. A try that
+     * fails is made again when the sessions are next listed.
+     */
+    private fun endSessionAccess(workspace: MobileAgentWorkspace) {
+        val active = account ?: return
+        val owner = active.subject ?: return
+        if (!managesList || custodyScope() == null) return
+        endedSessions = true
+        if (endedSessionsJob?.isActive == true) return
+        fun current() = agentWorkspace === workspace && account === active && active.subject == owner && foreground && !isFinishing && !isDestroyed
+        endedSessionsJob = accountScope.launch {
+            while (endedSessions && current()) {
+                endedSessions = false
+                try {
+                    withCredentials(active, owner, ::current, reading = true) { custodian ->
+                        MobileCredentialStore(custodian).endSessionAccesses { row ->
+                            row.host == workspace.host && workspace.keptSessions()?.contains(row.session) == false
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private suspend fun <T> withCredentials(active: MobileAccountAuth, owner: String, current: () -> Boolean, reading: Boolean,
+        confirm: suspend (String) -> Boolean = { false }, use: suspend (MobileCredentialCustodian) -> T): T = identityLock.withLock {
+        if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+            MobileHomeManager(this@MainActivity, active, owner, identity).withCredentials(current, inFront = { current() && foreground },
+                confirm = confirm, keysChanged = ::handOnCredentialKeys, reading = reading,
+                activated = { accountScope.launch { custody.receiveBridge(); custody.keyController.resync() } }, name = ::nameOf, use = use)
+        }
+    }
+
+    /** A session by what this phone knows of its host now, or of its chats. */
+    private fun sessionName(host: String, id: String): MobileSessionName? =
+        agentWorkspace?.takeIf { it.host == host }?.sessionName(id)
+            ?: recentChats.firstOrNull { it.target.host == host && it.target.session == id }
+                ?.let { MobileSessionName(MobileAgentRequests.agent(it.provider), it.name, null) }
 
     private fun custodyScope(): MobileCustody.Scope? {
         val active = account ?: return null
@@ -1053,6 +1209,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             withManager(scope, active) { manager, _ -> manager.resealProjects(kid) { current(scope, active) } }
         }
 
+        override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
+            val active = requireNotNull(account)
+            return withManager(scope, active) { manager, _ -> manager.resealRows(kids, delete) { current(scope, active) } }
+        }
+
         override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)
 
         override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =
@@ -1088,7 +1249,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 check(current())
                 val channel = MobileCustodyChannel(relay, client, info.head)
-                events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.json))
+                events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.cred))
                 accountScope.launch { channel.serve(receivedAt + info.authorizationMsLeft.toLong(), events) }
                 return channel
             } catch (failure: Exception) {
@@ -1101,7 +1262,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         override fun hostName(host: String): String? =
             agentWorkspace?.takeIf { it.host == host && it.welcomed }?.hostName ?: hostNames.get(host)
 
-        override suspend fun authenticate(reason: String) = foreground && confirmOwner("Approve unlock", reason)
+        // It counts for the channel that the unlock may still need too.
+        override suspend fun authenticate(reason: String) = foreground && channelApproval.fresh { confirmOwner("Approve unlock", reason) }
 
         override suspend fun releaseOldKey(host: String, stale: uniffi.atem_client_ffi.UnlockStaleKey) =
             foreground && dialog("Unlock $host?", MobileCustody.display(stale.text, 1000), "Release Old Key")
@@ -1119,9 +1281,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             agentWorkspace?.takeIf { it.host == hint.host && it.trust.toULong() == hint.generation }?.taskHinted(hint.task)
         }
 
-        override fun sendHostLock(host: String, message: String) {
-            agentWorkspace?.takeIf { it.host == host }?.sendHostLock(message)
-        }
+        override fun session(host: String, id: String) = sessionName(host, id)
 
         override suspend fun revoke(host: String, generation: ULong): Boolean {
             val (scope, active) = scoped()
@@ -1144,7 +1304,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     throw MobileDeviceIdentityFailure("interrupted")
                 }
                 if (removed && current()) {
-                    if (credentials.missed) notice = "The host was removed. ${MobileCredentialFollow.UNCHANGED}"
+                    credentials.missed?.let { notice = "The host was removed. $it" }
                     if (agentWorkspace?.host == host) disconnectAgents()
                     hostDirectory = hostDirectory - host
                     homeHosts = homeHosts - host
@@ -1347,9 +1507,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
         val tasks = hostTasks.getOrPut(host to trust) { MobileHostTasks(this, owner, host) }
-        workspace = MobileAgentWorkspace(owner, host, trust, tasks, ::current, { message ->
-            accountScope.launch { custody.credReported(host, message) }
-        }) { publish() }
+        workspace = MobileAgentWorkspace(owner, host, trust, tasks, ::current, object : MobileAgentWorkspace.Listener {
+            override fun changed() = publish()
+            override fun creds(event: MobileCustody.ChannelEvent) {
+                accountScope.launch { custody.agentEvent(host, workspace, event) }
+            }
+            override fun needsChanged() = custody.needsChanged()
+            override fun sessionsEnded() {
+                custody.needsChanged()
+                endSessionAccess(workspace)
+            }
+        })
         agentWorkspace = workspace
         publish()
         agentJob = accountScope.launch {
@@ -2054,7 +2222,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         deviceListHead = null
                     }
                 }
-                if (credentials.missed) result.error("credentials_unchanged", "The device list was changed. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error("credentials_unchanged", "The device list was changed. $missed", null)
                 else result.success(null)
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
@@ -2179,6 +2348,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     homeJob?.cancelAndJoin()
                     directoryJob?.cancelAndJoin()
                 }
+                // Before the identity is held: custody may still have to open it.
+                val hostDefaults = if (saving) emptyList() else custody.hostDefaults()
                 val answer = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -2192,7 +2363,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             if (saving) {
                                 page.save(connections.orEmpty().filterNotNull(), requireNotNull(names), requireNotNull(revision))
                                 null
-                            } else page.read() + ("hostDefaults" to custody.hostDefaults())
+                            } else page.read() + ("hostDefaults" to hostDefaults)
                         }
                     }
                 }
@@ -2263,7 +2434,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
-                if (credentials.missed) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. ${MobileCredentialFollow.UNCHANGED}", null)
+                val missed = credentials.missed
+                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. $missed", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
@@ -2485,7 +2657,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem." +
-                                if (credentials.missed) " ${MobileCredentialFollow.UNCHANGED}" else ""
+                                credentials.missed?.let { " $it" }.orEmpty()
                         }
                     }
                 }

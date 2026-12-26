@@ -116,7 +116,7 @@ enum DeviceCheckTestSupport {
             revision: revision, features: [], accountId: account ?? log.accountId(), atemDeviceId: host, hostTrustGen: trust,
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 100_000,
             serverTime: 0, head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil,
-            verifier: verifier, displayName: nil, json: "")
+            verifier: verifier, displayName: nil, cred: nil, json: "")
     }
 }
 

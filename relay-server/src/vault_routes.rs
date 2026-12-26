@@ -26,6 +26,7 @@ fn vault_error(error: VaultError) -> ErrResp {
             StatusCode::CONFLICT,
             "vault content does not match the account encryption mode",
         ),
+        VaultError::RepoChanged => err(StatusCode::CONFLICT, &error.to_string()),
         VaultError::NotCurrent => err(StatusCode::FORBIDDEN, NOT_CURRENT),
         VaultError::OutOfScope => err(StatusCode::FORBIDDEN, "out of scope"),
         VaultError::Db(message) => {
@@ -347,7 +348,8 @@ pub struct RewriteVaultRequest {
 }
 
 /// POST /api/vault/:id/encryption re-seals exactly the listed history rows, and the summary when given, in one
-/// transaction; unlisted rows keep their content. An unknown row is 404 and nothing changes.
+/// transaction; unlisted rows keep their content. An unknown row is 404, a vault whose repo changed since it was
+/// read 409, and nothing changes.
 pub async fn rewrite_encryption_handler(
     State(state): State<AppState>,
     parts: Parts,

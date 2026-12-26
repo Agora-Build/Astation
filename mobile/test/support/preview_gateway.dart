@@ -758,6 +758,7 @@ class PreviewGateway implements AstationGateway {
   String? launchFailureDetail;
   String? lastAuth;
   String? lastModel;
+  String? lastProject;
   String? lastSignInKind;
   String? lastSignInCode;
   String? lastSetModel;
@@ -1227,10 +1228,11 @@ class PreviewGateway implements AstationGateway {
   Future<void> changeAccountKey(String context, String account) async =>
       custodyCalls.add('changeKey');
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async {
-    custodyCalls.add('leaveRows $kid');
-    return true;
-  }
+  Future<void> deleteUnreadableRows(
+    String context,
+    String kid,
+    int count,
+  ) async => custodyCalls.add('deleteRows $kid $count');
 
   @override
   Future<String> sendTask(
@@ -1520,10 +1522,12 @@ class PreviewGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final id = 'preview-launch-${++commandCount}';
     lastAuth = auth;
     lastModel = model;
+    lastProject = project;
     final launch = (scope: scope, profile: profile, workspace: workspace);
     final mode = auth ?? profile.auth.firstOrNull;
     final used = model ?? profile.model;

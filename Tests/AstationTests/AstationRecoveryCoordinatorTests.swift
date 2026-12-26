@@ -606,7 +606,7 @@ private final class RecoveryCoordinatorHarness {
                 hostTrustGen: try XCTUnwrap(log.host(hostId: host)).hostTrustGen, attachmentGen: "attachment",
                 controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 100_000, serverTime: 0,
                 head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifier,
-                displayName: nil, json: ""), in: log)
+                displayName: nil, cred: nil, json: ""), in: log)
         }
     }
 
@@ -1294,14 +1294,19 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     /// The entry the Mac signs carries what the host revealed, and a draft kept from before is used only for the same proof.
     func testAHostsMachineProofGoesIntoTheEntryTheMacSigns() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
-        let machine: [String: Any] = ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]
-        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, machine: machine)
-        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(draft.bodyJson).utf8)) as? [String: Any])
-        XCTAssertEqual((body["host"] as? [String: Any])?["machine"] as? NSDictionary, machine as NSDictionary)
-        let entries = try await coordinator.commitHost(request: draft,
-            confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        XCTAssertTrue(try XCTUnwrap(entries.last).contains("fingerprint"))
+        let key = ["alg": "p256", "pub": recoveryTestBase64(P256.Signing.PrivateKey().publicKey.x963Representation)]
+        let proofs: [[String: Any]] = [["kind": "secure_enclave", "key": key], ["kind": "tpm2", "key": key],
+            ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]]
+        for (index, machine) in proofs.enumerated() {
+            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-\(index)", machine: machine)
+            let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+            let entries = try await coordinator.commitHost(request: draft,
+                confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+            let entry = try JSONSerialization.jsonObject(with: Data(XCTUnwrap(entries.last).utf8)) as? [String: Any]
+            let host = (entry?["body"] as? [String: Any])?["host"] as? [String: Any]
+            XCTAssertEqual(host?["host_id"] as? String, "host-\(index)")
+            XCTAssertEqual(host?["machine"] as? NSDictionary, machine as NSDictionary)
+        }
     }
 
     func testDenyAndRevokeRemovesTheHostAfterItsOwnConfirmationAndResumesADeclinedOne() async throws {

@@ -42,6 +42,7 @@ class MobileAstationMessagesTest {
             failure?.let { throw it }
             return texts
         }
+        override suspend fun credRequestHints(genesis: String, device: String) = messageHints(genesis, device)
         override suspend fun taskHints(genesis: String, device: String) = messageHints(genesis, device)
     }
 
@@ -85,6 +86,7 @@ class MobileAstationMessagesTest {
     @Test fun hintsAreReadFromTheirRoutes() {
         assertEquals("message-hints", route { messageHints(genesis, "dev-phone") })
         assertEquals("task-hints", route { taskHints(genesis, "dev-phone") })
+        assertEquals("cred-request-hints", route { credRequestHints(genesis, "dev-phone") })
     }
 
     /** The route a read asks this device's hints of. */

@@ -207,12 +207,174 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         XCTAssertEqual(signer.summaries.last?.title, "Save SHOP_TOKEN in project Shop.")
         try CredVectors.removeHost("dev-1", from: log, now: now)
         try await follow()
-        XCTAssertTrue(["Grants Laptop: Global, project Shop.", "Grants Laptop: project Shop, Global."]
-            .contains(signer.summaries.last?.details.last))
+        let granted = try XCTUnwrap(signer.summaries.last?.details.last)
+        XCTAssertTrue(granted.hasPrefix("Grants Laptop: "), granted)
+        for key in ["the credential index", "Global", "project Shop", "host Laptop"] { XCTAssertTrue(granted.contains(key), granted) }
         try CredVectors.removeProject(CredVectors.projectID, from: log, now: now)
         try await follow()
         XCTAssertEqual(signer.summaries.last?.title, "Delete project Shop and its credentials.")
         for summary in signer.summaries { XCTAssertFalse(summary.text.contains(CredVectors.projectID), summary.text) }
+    }
+
+    // MARK: - A removed host
+
+    /// dev-2 left the account, whose scopes were global, the project's, dev-1's and dev-2's, and dev-3 is another host.
+    private func removeSecondHost() async throws {
+        try CredVectors.addHost("dev-3", to: log, now: now)
+        try await custodian.uploadCertificate(device: "dev-3", certificate: CredVectors.certificate(log: log, device: "dev-3",
+            devicePub: Data(repeating: 0x44, count: 32), host: "dev-3"))
+        try await follow()
+        try await custodian.save("FIRST_KEY", "first", in: .host("dev-1"))
+        try await custodian.save("SECOND_KEY", "second", in: .host("dev-2"))
+        try CredVectors.removeHost("dev-2", from: log, now: now)
+    }
+
+    /// The grants a commit's body carries: each host's scopes by hmac, nil for the index key.
+    private func grants(in body: Data) throws -> [String: Set<String?>] {
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        var held: [String: Set<String?>] = [:]
+        for wire in object["grants"] as! [[String: Any]] {
+            guard case .grant(let grant) = try credStatementParse(kind: .grant,
+                statement: RemoteCredentialSigned.parse(wire["signed"]).statement) else { continue }
+            held[grant.deviceId, default: []].insert(grant.scopeHmac)
+        }
+        return held
+    }
+
+    private func checkRotated(from old: CredDirectory, kids: [CredScope: String]) async throws {
+        let directory = try XCTUnwrap(station.directoryStatement), overview = try await custodian.overview()
+        XCTAssertNotEqual(directory.indexKid, old.indexKid)
+        XCTAssertTrue(Set(directory.entries.map(\.scopeHmac)).isDisjoint(with: old.entries.map(\.scopeHmac)))
+        XCTAssertEqual(Set(overview.scopes.map(\.scope)), [.global, CredVectors.project, .host("dev-1")])
+        for scope in overview.scopes {
+            // dev-1's own key was never dev-2's.
+            if scope.scope == .host("dev-1") { XCTAssertEqual(scope.kid, kids[scope.scope]) } else {
+                XCTAssertNotEqual(scope.kid, kids[scope.scope])
+            }
+        }
+        XCTAssertEqual(overview.names.entries.map(\.reference), ["TOKEN", "SHOP_KEY", "FIRST_KEY"])
+        XCTAssertEqual(overview.grantsDue, 0)
+        let holders = try await holders()
+        XCTAssertEqual(holders, [.global: ["dev-1", "dev-3"], CredVectors.project: ["dev-1"], .host("dev-1"): ["dev-1"]])
+        XCTAssertEqual(try station.hostValue("TOKEN"), "global")
+        XCTAssertEqual(try station.hostValue("SHOP_KEY", in: CredVectors.project), "project")
+        XCTAssertEqual(try station.hostValue("FIRST_KEY", in: .host("dev-1")), "first")
+        XCTAssertNil(try storage.keystore().behind)
+    }
+
+    /// The list of names first, since a commit with a new index key changes none, then every key at once with the
+    /// grants of the hosts that stay.
+    func testARemovedHostReplacesTheIndexKeyAndEveryKeyItHeld() async throws {
+        try await removeSecondHost()
+        let old = try XCTUnwrap(station.directoryStatement), kids = try await keys()
+        let commits = station.locked { station.commitBodies.count }, asked = signer.summaries.count
+        let calls = try await follow()
+        XCTAssertEqual(calls.indexKey, true)
+        XCTAssertEqual(Set(calls.newKeys), [.global, CredVectors.project])
+        XCTAssertEqual(calls.deleted, [.host("dev-2")])
+        let sent = station.locked { Array(station.commitBodies.dropFirst(commits)) }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(signer.summaries.dropFirst(asked).map(\.title),
+            ["Delete host Laptop and its credentials.", "Replace the key that names this account's credentials."])
+        XCTAssertEqual(try grants(in: sent[0]), [:])
+        let scopes = try await custodian.overview().scopes
+        func hmac(_ scope: CredScope) -> String? { scopes.first { $0.scope == scope }?.scopeHmac }
+        XCTAssertEqual(try grants(in: sent[1]), ["dev-1": [nil, hmac(.global), hmac(CredVectors.project), hmac(.host("dev-1"))],
+            "dev-3": [nil, hmac(.global)]])
+        // The grants came with the rotation, so nothing was sent after it.
+        XCTAssertNotNil(station.locked { station.journal.last }?["commit"])
+        try await checkRotated(from: old, kids: kids)
+    }
+
+    /// The owner confirms the first commit and not the second: the entry stays open, and finishing makes the rotation.
+    func testAStopBeforeTheRotationLeavesTheEntryOpen() async throws {
+        try await removeSecondHost()
+        let old = try XCTUnwrap(station.directoryStatement), kids = try await keys(), place = place - 1
+        let signer = self.signer!
+        station.locked { station.beforeCommit = { signer.cancel = true } }
+        do {
+            try await follow()
+            XCTFail("the owner declined the second commit")
+        } catch { XCTAssertEqual(error as? RemoteCredentialError, .cancelled) }
+        station.locked { station.beforeCommit = nil }
+        signer.cancel = false
+        let between = try XCTUnwrap(station.directoryStatement), scopes = try await keys()
+        XCTAssertEqual(between.counter, old.counter + 1)
+        XCTAssertEqual(between.indexKid, old.indexKid)
+        XCTAssertEqual(Set(scopes.keys), [.global, CredVectors.project, .host("dev-1")])
+        XCTAssertEqual(try storage.keystore().behind, place)
+        let open = try await unfinished()
+        XCTAssertTrue(open)
+
+        let commits = station.locked { station.commitBodies.count }, calls = try await custodian.finish()
+        XCTAssertEqual(calls?.indexKey, true)
+        XCTAssertEqual(Set(calls?.newKeys ?? []), [.global, CredVectors.project])
+        XCTAssertEqual(calls?.deleted, [], "it went with the first commit")
+        XCTAssertEqual(station.locked { station.commitBodies.count }, commits + 1)
+        try await checkRotated(from: old, kids: kids)
+    }
+
+    /// The Station took the rotation, or takes it when it is sent again, and the answer was lost. The keys aren't replaced
+    /// a second time.
+    func testARotationWhoseAnswerWasLostIsNotMadeAgain() async throws {
+        for fault in [CredMemoryStation.Fault.applyThenLose, .loseBeforeApply] {
+            try await setUp()
+            try await removeSecondHost()
+            let old = try XCTUnwrap(station.directoryStatement), kids = try await keys()
+            station.locked { station.faults = [.slow, fault] }
+            do {
+                try await follow()
+                XCTFail("the answer was lost")
+            } catch { XCTAssertEqual(error as? RemoteCredentialStationError, .unavailable) }
+            var open = try await unfinished()
+            XCTAssertTrue(open)
+            let signed = signer.signed, sent = try XCTUnwrap(station.locked { station.commitBodies.last })
+            try await custodian.finish()
+            XCTAssertEqual(signer.signed, signed, "nothing more to confirm")
+            XCTAssertEqual(station.locked { station.commitBodies.last }, sent)
+            open = try await unfinished()
+            XCTAssertFalse(open)
+            try await checkRotated(from: old, kids: kids)
+        }
+    }
+
+    /// One commit can't write the whole account again. The change stays open, and deleting makes room for it.
+    func testAnAccountWithTooMuchKeepsTheChangeOpen() async throws {
+        let store = RemoteCredentialStore(custodian), value = String(repeating: "v", count: 64_000)
+        for part in 0..<2 {
+            var list = try await custodian.names(), changes: [RemoteCredentialChange] = []
+            for number in 0..<92 {
+                list.entries.append(CredListEntry(reference: "BIG_\(part)_\(number)", service: nil, description: "", scopes: [.global]))
+                changes.append(.put(scope: .global, reference: "BIG_\(part)_\(number)", content: .value(value: value, sessions: [])))
+            }
+            try await custodian.apply(changes + [.names(list)])
+        }
+        try CredVectors.removeHost("dev-2", from: log, now: now)
+        let asked = signer.summaries.count, old = try XCTUnwrap(station.directoryStatement)
+        do {
+            try await follow()
+            XCTFail("a commit of the whole account")
+        } catch {
+            XCTAssertEqual(error as? RemoteCredentialError, .tooMuchToReplace)
+            XCTAssertEqual(error.localizedDescription,
+                "This account holds too many credentials to replace their keys. Delete some of them, then try again.")
+        }
+        XCTAssertEqual(signer.summaries.count, asked, "the owner isn't asked for what can't be done")
+        XCTAssertEqual(station.directoryStatement, old)
+        func change(_ op: RemoteScopedChange.Op, _ name: String) -> RemoteScopedChange {
+            RemoteScopedChange(op: op, item: RemoteScopedItem(kind: .credential, name: name,
+                scope: RemoteConnectionPlace(scope: "global", id: nil)), value: op == .add ? "new" : nil)
+        }
+        do {
+            try await store.save(change(.add, "NEW_TOKEN"))
+            XCTFail("sealed to a key the removed host holds")
+        } catch { XCTAssertEqual(error as? RemoteCredentialError, .tooMuchToReplace) }
+
+        for number in 0..<12 { try await store.save(change(.delete, "BIG_0_\(number)")) }
+        let open = try await store.unfinished()
+        XCTAssertFalse(open, "a deletion that made room for it finished the change")
+        XCTAssertNotEqual(station.directoryStatement?.indexKid, old.indexKid)
+        XCTAssertEqual(try station.hostValue("TOKEN"), "global")
     }
 
     // MARK: - The Credentials and Connections pages

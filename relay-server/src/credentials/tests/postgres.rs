@@ -511,9 +511,11 @@ async fn postgres_the_cores_commit_history_is_taken_one_whole_commit_at_a_time()
     let app = replica(database.pool.clone());
     let v = vectors();
     assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(Ceremony::dev1(&device_list()).upload())).await.status, StatusCode::OK);
-    // The last case is built on another state than the one the history leaves.
-    let (stale, history) = v["commits"]["cases"].as_array().unwrap().split_last().unwrap();
-    assert_eq!(history.len(), 18);
+    // The last three cases are each built on another state than the one the history leaves.
+    let cases = v["commits"]["cases"].as_array().unwrap();
+    let (history, others) = cases.split_at(cases.len() - 3);
+    assert_eq!((history.len(), s(&history[17]["name"])), (18, "without_the_committed_row"));
+    let stale = &others[0];
     let commit_of = |case: &Value, base: Value, grants: &[Value]| {
         let expect = &case["expect"];
         json!({"v": 1, "base": base, "directory": signed_hex(&expect["directory"]),

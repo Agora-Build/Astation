@@ -10,10 +10,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.ResealedRowData
 import uniffi.atem_client_ffi.RowScopeData
 import uniffi.atem_client_ffi.SealedFactData
 import uniffi.atem_client_ffi.SealedSkillData
 import uniffi.atem_client_ffi.SkillFileData
+import uniffi.atem_client_ffi.StoredFactData
+import uniffi.atem_client_ffi.StoredSkillData
+import uniffi.atem_client_ffi.StoredVaultData
 
 /**
  * Stands in for the core. A sealed text is `e1.`, the kid, the key, then the record and the field it is sealed for and
@@ -66,6 +70,48 @@ private object RowsCore : MobileRowsCore() {
     override fun readRepos(key: AccountKey, vault: String, entries: List<String>) = entries.mapNotNull {
         try { openEntry(key, vault, it) } catch (_: AtemException) { null }
     }.associateBy { hash(key, it) }
+
+    /** Every kid a row was sealed again with. */
+    val used = mutableSetOf<String>()
+
+    /** [body] gets the new key, the row's scope under it, and the held key a text is under. */
+    private fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, scope: RowScopeData, texts: Collection<String>,
+        body: (AccountKey, RowScopeData, (String) -> AccountKey) -> Map<String, Any?>): ResealedRowData {
+        used += keys.map { it.kid }
+        fun held(kid: String) = keys.find { it.kid == kid } ?: throw AtemException.Field("unavailable_kid", "")
+        val old = scope.repo.takeIf { it.isNotEmpty() }?.split('.')?.get(1) ?: kid
+        if (old == kid && texts.all { it.isEmpty() || kid(it) == kid }) return ResealedRowData.Unchanged
+        val to = if (old == kid) scope
+            else repo(held(kid), repoKeys.find { hash(held(old), it) == scope.repo } ?: return ResealedRowData.UnnamedRepo)
+        return ResealedRowData.Rewrite(MobileManagerCoding.jcs(body(held(kid), to) { held(if (it.isEmpty()) kid else kid(it)) }))
+    }
+
+    override fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredFactData) =
+        reseal(keys, kid, repoKeys, row.scope, listOf(row.content)) { key, scope, under ->
+            val text = openFact(under(row.content), row.id, row.content)
+            val sealed = sealFact(key, row.id, scope, text)
+            mapOf("op" to "rewrite", "id" to row.id, "repo" to scope.repo, "content" to sealed.content,
+                "content_hash" to if (text.isEmpty()) "" else sealed.contentHash)
+        }
+
+    override fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredSkillData) =
+        reseal(keys, kid, repoKeys, row.scope, row.files.keys + row.files.values) { key, scope, under ->
+            val version = row.version.toLong()
+            val files = row.files.flatMap { openSkill(under(it.key), row.scope, row.name, version, mapOf(it.toPair())) }
+            val sealed = sealSkill(key, scope, row.name, version, files)
+            scope.fields() + mapOf("op" to "rewrite", "old_repo" to row.scope.repo, "name" to row.name, "version" to version,
+                "files" to sealed.files, "files_encoding" to "e1-text", "content_hash" to sealed.contentHash)
+        }
+
+    override fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredVaultData) =
+        reseal(keys, kid, repoKeys, row.scope, row.entries.map { it.content } + row.summary) { key, scope, under ->
+            val entries = row.entries.filter { kid(it.content) != kid }.map {
+                mapOf("entry_no" to it.entryNo.toLong(), "version" to it.version.toLong(),
+                    "content" to sealEntry(key, row.id, openEntry(under(it.content), row.id, it.content)))
+            }
+            mapOf("summary" to sealSummary(key, row.id, openSummary(under(row.summary), row.id, row.summary)), "entries" to entries) +
+                if (scope.repo.isEmpty()) emptyMap() else mapOf("repo" to scope.repo)
+        }
 }
 
 /**
@@ -117,9 +163,8 @@ class MobileRowsTest {
 
     private fun JSONObject.at(scope: RowScopeData) = apply { scope.fields().forEach { (name, value) -> put(name, value) } }
 
-    private fun ops(call: LoopbackStation.Call) = JSONObject(String(call.body)).getJSONArray("ops").let { ops ->
-        (0 until ops.length()).map(ops::getJSONObject)
-    }
+    private fun objects(rows: JSONArray): List<JSONObject> = (0 until rows.length()).map(rows::getJSONObject)
+    private fun ops(call: LoopbackStation.Call) = objects(JSONObject(String(call.body)).getJSONArray("ops"))
 
     private fun members(json: JSONObject): Map<String, Any?> = json.keys().asSequence().associateWith(json::get)
 
@@ -149,10 +194,23 @@ class MobileRowsTest {
                 "invalidate" -> done.also {
                     facts[op.getString("id")]?.put("invalid_at", op.get("invalid_at"))?.put("superseded_by", op.get("superseded_by"))?.put("seq", ++seq)
                 }
+                "rewrite" -> JSONObject().put("ok", facts[op.getString("id")]?.also { row ->
+                    for (name in listOf("repo", "content", "content_hash")) row.put(name, op.get(name))
+                    row.put("seq", ++seq)
+                } != null)
                 else -> done.also { facts[op.getString("id")]?.put("deleted", true)?.put("content", "")?.put("seq", ++seq) }
             }
         }
         if (path == "/api/skills/batch") return results { op ->
+            if (op.get("op") == "rewrite" || op.get("op") == "purge") {
+                val stored = scope(op).let { if (op.has("old_repo")) it.copy(repo = op.getString("old_repo")) else it }
+                val version = op.optJSONArray("versions")?.getLong(0) ?: op.getLong("version")
+                val kept = skills.find { scope(it) == stored && it.get("name") == op.get("name") && it.getLong("version") == version }
+                if (op.get("op") == "purge") kept?.put("files", JSONObject())?.put("deleted", true)
+                else for (name in listOf("repo", "files", "content_hash")) kept?.put(name, op.get(name))
+                kept?.put("seq", ++seq)
+                return@results JSONObject().put("ok", kept != null)
+            }
             val row = op.optJSONObject("skill") ?: op
             val versions = skills.filter { scope(it) == scope(row) && it.get("name") == row.get("name") }
             val newest = versions.maxOfOrNull { it.getLong("version") } ?: 0
@@ -175,8 +233,13 @@ class MobileRowsTest {
         when {
             call.method == "DELETE" -> vaults -= vault
             call.method == "GET" -> return 200 to JSONArray(vault.entries.mapIndexed { index, text ->
-                JSONObject().put("entry_no", index + 1).put("version", 1).put("content", text)
+                JSONObject().put("entry_no", index + 1).put("version", 1).put("content", text).put("seq", index + 1)
             }.reversed()).toString()
+            path.endsWith("/encryption") -> {
+                vault.summary = body.getString("summary")
+                if (body.has("repo")) vault.scope = vault.scope.copy(repo = body.getString("repo"))
+                for (row in objects(body.getJSONArray("entries"))) vault.entries[row.getInt("entry_no") - 1] = row.getString("content")
+            }
             path.endsWith("/summary") -> vault.summary = body.getString("text")
             path.endsWith("/scope") -> vault.scope = scope(body)
             else -> vault.entries += body.getString("text")
@@ -212,10 +275,12 @@ class MobileRowsTest {
     }
 
     private fun skill(scope: RowScopeData, name: String, version: Long, files: Map<String, String>, deleted: Boolean = false,
-        with: AccountKey = key): JSONObject = JSONObject().put("name", name).put("version", version).put("files",
-            JSONObject(RowsCore.sealSkill(with, scope, name, version, files.map { SkillFileData(it.key, it.value.toByteArray()) }).files))
-            .put("files_encoding", if (deleted) "" else "e1-text").put("source_agent", "claude").put("source_machine", truck)
-            .put("deleted", deleted).put("seq", ++seq).at(scope)
+        with: AccountKey = key): JSONObject {
+        val sealed = RowsCore.sealSkill(with, scope, name, version, files.map { SkillFileData(it.key, it.value.toByteArray()) })
+        return JSONObject().put("name", name).put("version", version).put("files", JSONObject(sealed.files))
+            .put("content_hash", sealed.contentHash).put("files_encoding", if (deleted) "" else "e1-text").put("source_agent", "claude")
+            .put("source_machine", truck).put("deleted", deleted).put("seq", ++seq).at(scope)
+    }
 
     private fun vault(summary: String, scope: RowScopeData = global, vararg entries: String, with: AccountKey = key, writer: String? = genie,
         writtenAt: String = "2026-12-25T10:00:00.250Z"): Vault {
@@ -574,6 +639,159 @@ class MobileRowsTest {
         moveToGlobal()
         assertEquals("only the skill is left", listOf("POST /api/skills/batch", "POST /api/skills/batch"), changes().drop(before))
         assertEquals(listOf(global), facts.values.filter(::live).map(::scope))
+    }
+
+    // The next account key
+
+    /** What this phone does before the `on` of [key]: [older] are the older keys no `on` has retired. */
+    private fun reseal(older: List<AccountKey> = listOf(old), delete: Int = 0): Int =
+        runBlocking { store().reseal(listOf(key.kid) + older.map { it.kid }, delete) }
+
+    private fun bodies(path: String) = station.calls.filter { it.method == "POST" && it.target.startsWith(path) }.map { String(it.body) }
+
+    @Test fun everyRowUnderAnOlderKeyIsSealedAgain() {
+        val inRepo = RowsCore.repo(old, atem)
+        vault("atem.repos", global, atem, with = old)
+        vault("Release notes", inRepo, "one", "two", with = old)
+        vault("Empty", with = old)
+        vault("New already", global, "three")
+        fact("mem_1", "In the repo", inRepo, with = old)
+        fact("mem_2", "On a host", RowsCore.host(genie), with = old)
+        fact("mem_3", "New already")
+        fact("mem_4", "Gone", inRepo, with = old)
+        facts.getValue("mem_4").put("deleted", true).put("content", "").put("content_hash", "")
+        skills += skill(inRepo, "deploy", 1, mapOf("SKILL.md" to "x"), with = old)
+        skills += skill(inRepo, "deploy", 2, emptyMap(), deleted = true, with = old)
+
+        assertEquals(0, reseal())
+        val there = RowsCore.repo(key, atem)
+        assertEquals(listOf(there, RowsCore.host(genie), global, there), facts.values.map(::scope))
+        assertEquals(listOf("In the repo", "On a host", "New already", ""),
+            facts.values.map { RowsCore.openFact(key, it.getString("id"), it.getString("content")) })
+        assertTrue("a deleted fact stays deleted", facts.getValue("mem_4").getBoolean("deleted"))
+        assertEquals(listOf(there, there), skills.map(::scope))
+        val file = skills.first().getJSONObject("files").let { files -> files.keys().asSequence().associateWith(files::getString) }
+        assertEquals("x", String(RowsCore.openSkill(key, there, "deploy", 1, file).single().bytes))
+        assertEquals(listOf(global, there, global, global), vaults.map { it.scope })
+        assertEquals(listOf("atem.repos", "Release notes", "Empty", "New already"), vaults.map { RowsCore.openSummary(key, it.id, it.summary) })
+        assertEquals(listOf(listOf(atem), listOf("one", "two"), emptyList(), listOf("three")),
+            vaults.map { vault -> vault.entries.map { RowsCore.openEntry(key, vault.id, it) } })
+
+        val sent = changes().size
+        assertEquals("nothing is left to send", 0, reseal())
+        assertEquals(sent, changes().size)
+    }
+
+    @Test fun aRetiredKeyIsNeverUsed() {
+        vault("atem.repos", global, atem, with = old)
+        fact("mem_1", "A removed device may have forged this", with = old)
+        fact("mem_2", "In a repo that only the older key names", RowsCore.repo(lost, atem), with = key)
+        RowsCore.used.clear()
+        assertEquals("the directory, and both facts", 3, reseal(older = emptyList()))
+        assertEquals("though this phone still holds the other one", setOf(key.kid), RowsCore.used)
+        assertTrue(changes().isEmpty())
+    }
+
+    @Test fun aVaultGoesInPartsInItsHistorysOrderWithTheSummaryOfThatTime() {
+        val large = "x".repeat(300 shl 10)
+        val vault = vault("Notes", global, "0$large", "1$large", "2$large", "3${large.repeat(3)}", "4", with = old)
+        // Somebody renames the vault after the first part.
+        instead = { call ->
+            if (call.method == "GET" && bodies("/api/vault/${vault.id}/encryption").size == 1)
+                vault.summary = RowsCore.sealSummary(key, vault.id, "Renamed")
+            null
+        }
+        assertEquals(0, reseal())
+        val parts = bodies("/api/vault/${vault.id}/encryption").map(::JSONObject)
+        assertEquals(listOf(listOf(1, 2), listOf(3), listOf(4), listOf(5)),
+            parts.map { part -> objects(part.getJSONArray("entries")).map { it.getInt("entry_no") } })
+        assertEquals("Renamed", RowsCore.openSummary(key, vault.id, vault.summary))
+        assertEquals(listOf("0", "1", "2", "3", "4"), vault.entries.map { RowsCore.openEntry(key, vault.id, it).take(1) })
+    }
+
+    @Test fun opsGoInRequestsOfAtMostSixtyFour() {
+        for (number in 1..65) fact("mem_$number", "Fact $number", with = old)
+        assertEquals(0, reseal())
+        assertEquals(listOf(64, 1), station.calls.filter { it.target.startsWith("/api/memory/batch") }.map { ops(it).size })
+    }
+
+    @Test fun aRowThatChangedMeanwhileIsReadAgain() {
+        fact("mem_1", "Fact", with = old)
+        val vault = vault("Notes", global, "one", with = old)
+        // A host seals both first.
+        var first = true
+        instead = { call ->
+            when {
+                first && call.target.startsWith("/api/memory/batch") -> {
+                    val sealed = RowsCore.sealFact(key, "mem_1", global, "Fact")
+                    facts.getValue("mem_1").put("content", sealed.content).put("content_hash", sealed.contentHash).put("seq", ++seq)
+                    200 to """{"results":[{"ok":false}]}"""
+                }
+                first && call.target.contains("/encryption") -> {
+                    first = false
+                    vault.summary = RowsCore.sealSummary(key, vault.id, "Notes")
+                    vault.entries[0] = RowsCore.sealEntry(key, vault.id, "one")
+                    409 to """{"error":"the vault changed"}"""
+                }
+                else -> null
+            }
+        }
+        assertEquals(0, reseal())
+        assertEquals("each was sent once", 2, changes().size)
+
+        fact("mem_2", "Another", with = old)
+        instead = { if (it.target.startsWith("/api/memory/batch")) 200 to """{"results":[{"ok":false}]}""" else null }
+        assertEquals("one that never settles ends it", "refused", failure { reseal() }.reason)
+        assertEquals(2 + 3, changes().size)
+    }
+
+    @Test fun theRowsNobodyCanSealAreCountedAndOnlyTheyAreDeleted() {
+        val unnamed = RowsCore.repo(old, astation)
+        fact("mem_1", "Opens", with = old)
+        fact("mem_2", "Under a retired key", with = lost)
+        fact("mem_3", "In a repo without a name", unnamed, with = old)
+        fact("mem_4", "Gone", unnamed, with = old)
+        facts.getValue("mem_4").put("deleted", true).put("content", "").put("content_hash", "")
+        skills += skill(global, "deploy", 1, mapOf("SKILL.md" to "x"), with = lost)
+        skills += skill(global, "deploy", 2, mapOf("SKILL.md" to "y"), with = old)
+        vault("Notes", global, "opens", with = old).entries += RowsCore.sealEntry(lost, "v-1", "doesn't")
+        vault("Plans", global, "opens", with = old)
+
+        assertEquals("the deleted fact has nothing to lose", 4, reseal())
+        assertEquals("it waits for the others", unnamed, scope(facts.getValue("mem_4")))
+        assertEquals("more than the owner agreed to", 4, reseal(delete = 3))
+        assertEquals(2, vaults.size)
+        assertTrue(facts.values.filter { it.getString("id") != "mem_4" }.none { it.getBoolean("deleted") })
+
+        assertEquals(0, reseal(delete = 4))
+        assertEquals(listOf("Opens"), facts().map { it.name })
+        assertEquals("only the version that didn't open", listOf(1L to true, 2L to false),
+            skills.map { it.getLong("version") to it.getBoolean("deleted") })
+        assertEquals(listOf("Plans"), listed().map { it.name })
+        assertTrue("no hash is left under the older key", (facts.values + skills).none { it.getString("repo").startsWith("h1.${old.kid}.") })
+        assertEquals("both deleted facts of that repo", 1, listOf("mem_3", "mem_4").map { scope(facts.getValue(it)) }.toSet().size)
+        val sent = changes().size
+        assertEquals(0, reseal())
+        assertEquals("nothing is left to send", sent, changes().size)
+    }
+
+    @Test fun aDeletedSkillWaitsForItsVersionsNobodyCanName() {
+        val unnamed = RowsCore.repo(old, astation)
+        skills += skill(unnamed, "deploy", 1, mapOf("SKILL.md" to "x"), with = old)
+        skills += skill(unnamed, "deploy", 2, emptyMap(), deleted = true, with = old)
+        assertEquals(1, reseal())
+        assertTrue("else a host that knows the name would bring version 1 back", changes().isEmpty())
+        assertEquals(0, reseal(delete = 1))
+        assertEquals(listOf(1L to true, 2L to true), skills.map { it.getLong("version") to it.getBoolean("deleted") })
+        assertEquals("one skill still, under the new key", listOf(key.kid), skills.map { it.getString("repo").split('.')[1] }.distinct())
+    }
+
+    @Test fun nothingIsCountedOrDeletedWhileThisPhoneLacksAKey() {
+        fact("mem_1", "Under a key another manager may hold", with = lost)
+        fact("mem_2", "Opens", with = old)
+        for (delete in listOf(0, 1)) assertEquals("missing_key", failure { reseal(listOf(old, lost), delete) }.reason)
+        assertFalse(facts.getValue("mem_1").getBoolean("deleted"))
+        assertEquals("the rest is sealed all the same", key.kid, RowsCore.kid(facts.getValue("mem_2").getString("content")))
     }
 
     // What the page is told

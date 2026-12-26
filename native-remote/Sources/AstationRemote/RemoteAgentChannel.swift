@@ -50,6 +50,14 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
     case unlockAnswer(unlockID: String, body: UnlockAnswerBody)
+    /// `host.creds`: Unlock Host, answered by an `unlock_pending` for the whole host.
+    case unlockBegin
+    /// `host.creds`: the newest lock statement, after the Station took it.
+    case hostLock(RemoteCredentialSigned)
+    /// `host.creds`: the access requests the host has open.
+    case credRequests
+    /// `host.creds`: the owner's answer to one, on an approval after its commit was stored.
+    case credAnswer(request: String, answer: CredAnswer)
     /// `host.keys`: what the host holds and needs, answered by `key_info`.
     case keyGet
     /// `host.keys`: a custodian's state and grants, answered by `key_put_result`.
@@ -65,6 +73,8 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case workCancel(item: String)
     /// `host.work`: a task's status.
     case workQuery(task: String)
+    /// `host.messages`: a message's status, and one to Astation with its content.
+    case messageQuery(id: String)
 }
 
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
@@ -344,6 +354,10 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
+        case .unlockBegin: return try connection.sendUnlockBegin(nowMs: now)
+        case let .hostLock(lock): return try connection.sendHostLock(lock: lock.cred, nowMs: now)
+        case .credRequests: return try connection.sendCredRequests(nowMs: now)
+        case let .credAnswer(request, answer): return try connection.sendCredAnswer(requestId: request, answer: answer, nowMs: now)
         case .keyGet: return try connection.sendKeyGet(nowMs: now)
         case let .keyPut(state, grants): return try connection.sendKeyPut(state: state, grants: grants, nowMs: now)
         case let .activityList(project, after): return try connection.sendActivityList(projectId: project, after: after, nowMs: now)
@@ -351,6 +365,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .workDone(task, request): return try connection.sendWorkDone(taskId: task, requestId: request, nowMs: now)
         case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
         case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
+        case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
         }
     }
 }

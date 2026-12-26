@@ -26,7 +26,7 @@ pub(crate) struct PresenceQuery {
 }
 
 /// Where `host_target` sends a channel for one listed host.
-pub(super) struct Listed {
+pub(crate) struct Listed {
     pub(super) host: String,
     room: String,
     pub(super) binding: Option<HostBinding>,
@@ -145,7 +145,7 @@ impl RecoveryStore {
 /// live replica: a host's socket leaves it on close, a dead replica's entries
 /// are dropped, and a replacement overwrites it. A proved binding outlives its
 /// socket in storage, so the binding alone never counts.
-pub(super) async fn connected(
+pub(crate) async fn connected(
     hub: &crate::relay::RelayHub,
     listed: &[Listed],
 ) -> Result<BTreeSet<String>, StoreError> {

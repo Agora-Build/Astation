@@ -27,6 +27,8 @@ final class RowsStation: @unchecked Sendable {
     private(set) var pages: [String] = []
     /// Every change the Station got, by its `op`.
     private(set) var ops: [Row] = []
+    /// The body of every vault that was sealed again.
+    private(set) var rewrites: [Row] = []
     private(set) var refused = 0
     private var seq = 0
 
@@ -44,6 +46,7 @@ final class RowsStation: @unchecked Sendable {
     func forget() {
         calls = []
         ops = []
+        rewrites = []
     }
 
     static func same(_ one: Row, _ other: Row) -> Bool {
@@ -107,6 +110,10 @@ final class RowsStation: @unchecked Sendable {
                     "writer_id": "dev-1", "content": $1, "created_at": "2026-12-18T10:00:00Z"] as Row }
             case ("POST", nil): entries[id, default: []].append(body["text"] as! String)
             case ("POST", "summary"): vaults[index]["summary"] = body["text"]
+            case ("POST", "encryption"):
+                rewrites.append(body)
+                for key in ["summary", "repo"] { vaults[index][key] = body[key] ?? vaults[index][key] }
+                for entry in body["entries"] as! [Row] { entries[id]![entry["entry_no"] as! Int - 1] = entry["content"] as! String }
             case ("POST", "scope"):
                 guard !gone.contains(body["project"] as! String) else { return Refusal(why: "out of scope") }
                 vaults[index].merge(body) { $1 }
@@ -142,14 +149,37 @@ final class RowsStation: @unchecked Sendable {
                 facts[index]["invalid_at"] = op["invalid_at"]
                 facts[index]["superseded_by"] = op["superseded_by"]
             }
+            if kind == "delete" { facts[index].merge(["content": "", "content_hash": ""]) { $1 } }
             facts[index]["seq"] = next()
             return ["ok": true, "id": op["id"]!, "seq": facts[index]["seq"]!]
+        case "rewrite":
+            guard let index = facts.firstIndex(where: { $0["id"] as? String == op["id"] as? String }) else {
+                return ["ok": false, "id": op["id"]!, "seq": 0]
+            }
+            facts[index].merge(op.filter { ["repo", "content", "content_hash"].contains($0.key) }.merging(["seq": next()]) { $1 }) { $1 }
+            return ["ok": true, "id": op["id"]!, "seq": seq]
         default: return failed("unknown op")
         }
     }
 
     private func changeSkill(_ op: Row) -> Row {
         let skill = op["skill"] as? Row ?? op
+        if ["purge", "rewrite"].contains(op["op"] as? String) {
+            let numbers = op["versions"] as? [Int] ?? [op["version"] as! Int]
+            let stored = op.merging(["repo": op["old_repo"] ?? op["repo"]!]) { $1 }
+            func index(of row: Row, _ version: Int) -> Int? {
+                skills.firstIndex { $0["name"] as? String == op["name"] as? String && Self.same($0, row) && $0["version"] as? Int == version }
+            }
+            for number in numbers {
+                guard let old = index(of: stored, number) else { return ["ok": false, "version": number, "seq": 0] }
+                if op["op"] as? String == "purge" {
+                    skills[old].merge(["files": Row(), "content_hash": "", "deleted": true, "seq": next()]) { $1 }
+                } else {
+                    skills[old].merge(["repo": op["repo"]!, "files": op["files"]!, "content_hash": op["content_hash"]!, "seq": next()]) { $1 }
+                }
+            }
+            return ["ok": true, "seq": seq]
+        }
         let versions = skills.filter { $0["name"] as? String == skill["name"] as? String && Self.same($0, skill) }
         let latest = versions.map { $0["version"] as! Int }.max() ?? 0
         if op["op"] as? String == "push" {
@@ -209,6 +239,15 @@ final class RowsStation: @unchecked Sendable {
     }
 
     // MARK: - What it holds now, opened
+
+    /// The kids that the hashes and texts of its rows name.
+    var kids: Set<String> {
+        let files = skills.flatMap { ($0["files"] as! [String: String]).flatMap { [$0.key, $0.value] } }
+        let texts = (facts + skills).flatMap { [$0["repo"], $0["content"], $0["content_hash"]] }
+            + vaults.flatMap { [$0["repo"], $0["summary"]] }
+        return Set((texts.compactMap { $0 as? String } + files + entries.values.flatMap { $0 })
+            .filter { !$0.isEmpty }.map { String($0.split(separator: ".")[1]) })
+    }
 
     func opened(_ keys: [AccountKey]) throws -> [(text: String, scope: String)] {
         try facts.filter { $0["deleted"] as? Bool != true && !($0["invalid_at"] is Int) }.map { row in
@@ -702,5 +741,183 @@ final class RemoteRowsTests: XCTestCase {
         let pushed = try XCTUnwrap(station.ops.compactMap { $0["skill"] as? RowsStation.Row }.first)
         XCTAssertEqual(pushed["content_hash"] as? String, skill["content_hash"] as? String, "the same files")
         XCTAssertEqual(logged, [])
+    }
+
+    // MARK: - A new account key
+
+    private let retired = AccountKey(kid: "89ab0123", k: Data(repeating: 0x77, count: 32))
+
+    func testEveryRowUnderAnOlderKeyIsSealedAgain() async throws {
+        let older = AccountKey(kid: "cdef4567", k: Data(repeating: 0x11, count: 32))
+        let oldRepo = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: repo)
+        let olderRepo = try rowScopeRepo(kid: older.kid, accountKey: older.k, repoKey: repo)
+        try station.fact("Global", in: rowScopeGlobal(), key: old)
+        try station.fact("Host", in: rowScopeHost(atemId: "dev-1"), key: older)
+        try station.fact("Repo", in: oldRepo, key: old)
+        try station.fact("Done", in: rowScopeGlobal(), key: key)
+        let retiredFact = try station.fact("Was so", in: oldRepo, key: old), deleted = try station.fact("Gone", in: olderRepo, key: older)
+        station.facts[station.facts.firstIndex { $0["id"] as? String == retiredFact }!]["invalid_at"] = 500
+        station.facts[station.facts.firstIndex { $0["id"] as? String == deleted }!].merge(
+            ["deleted": true, "content": "", "content_hash": ""]) { $1 }
+        for version in 1...3 { try station.skill("build", version: version, in: oldRepo, files: ["SKILL.md": "v\(version)"], key: old) }
+        try station.skill("build", version: 4, in: oldRepo, files: [:], key: old, deleted: true)
+        try station.skill("lint", version: 1, in: rowScopeProject(projectId: project), files: ["SKILL.md": "lint", "a/b": ""], key: older)
+        let notes = try station.vault("Notes", in: olderRepo, entries: ["one", "two"], key: older)
+        try station.vault("Empty", in: rowScopeGlobal(), key: old)
+        // The directory names the repo under the older key only.
+        let directory = try station.directory([repo], key: older)
+        XCTAssertEqual(station.kids, [key.kid, old.kid, older.kid])
+
+        let listed = [key.kid, old.kid, older.kid], store = try store(keys: [key, old, older])
+        var left = try await store.sealAgain(listed: listed, retired: [])
+        XCTAssertEqual(left, 0)
+        XCTAssertEqual(station.kids, [key.kid])
+        let hash = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo
+        XCTAssertEqual(Set((station.facts + station.skills + station.vaults).map { $0["repo"] as! String }), ["", hash])
+        XCTAssertEqual(try station.opened([key]).map(\.text), ["Global", "Host", "Repo", "Done"])
+        XCTAssertEqual(try station.texts(notes, key: key), ["one", "two"])
+        XCTAssertEqual(try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: directory, entries: station.entries[directory]!).names,
+            [hash: repo])
+        let files = station.skills[2]["files"] as! [String: String]
+        XCTAssertEqual(try skillOpen(kid: key.kid, accountKey: key.k, scope: rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo),
+            name: "build", version: 3, files: files).map { String(decoding: $0.bytes, as: UTF8.self) }, ["v3"])
+
+        // Nothing is sent for what is done, and nothing is read for a list with one key.
+        station.forget()
+        left = try await store.sealAgain(listed: listed, retired: [])
+        XCTAssertEqual(station.calls.filter { !$0.hasPrefix("GET") }, [])
+        station.forget()
+        left = try await store.sealAgain(listed: [key.kid], retired: [])
+        XCTAssertEqual(station.calls, [])
+    }
+
+    func testARetiredKeyOpensNothingThoughTheListStillNamesIt() async throws {
+        let ok = try station.fact("Ok", in: rowScopeGlobal(), key: old)
+        try station.fact("Forged", in: rowScopeGlobal(), key: retired)
+        try station.vault("Forged", in: rowScopeGlobal(), entries: ["x"], key: retired)
+        // Its repo names don't count either.
+        try station.directory([repo], key: retired)
+        let inRepo = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: repo)
+        try station.skill("build", version: 1, in: inRepo, files: ["SKILL.md": "v1"], key: old)
+        let store = try store(keys: [key, old, retired]), listed = [key.kid, old.kid, retired.kid]
+        let left = try await store.sealAgain(listed: listed, retired: [retired.kid])
+        XCTAssertEqual(left, 4, "the fact, the skill whose repo only that key names, and both vaults")
+        XCTAssertEqual(station.ops.map { $0["id"] as? String }, [ok])
+        XCTAssertEqual(station.rewrites.count, 0)
+        XCTAssertTrue((station.facts[1]["content"] as! String).hasPrefix("e1.\(retired.kid)."))
+
+        // A key this device should hold and doesn't is no reason to delete anything.
+        let error = await thrown { try await self.store(keys: [self.key, self.retired]).sealAgain(listed: listed, retired: [self.retired.kid]) }
+        XCTAssertEqual(error as? RemoteRowsError, .missingKey)
+    }
+
+    func testAVaultTooLargeForOneCallGoesInParts() async throws {
+        let texts = (0..<9).map { String(repeating: "\($0)", count: 1_000_000) }
+        let id = try station.vault("Before", in: rowScopeGlobal(), entries: texts, key: old)
+        let renamed = try vaultSummarySeal(kid: key.kid, accountKey: key.k, id: id, summary: "After")
+        // Another device writes the summary between the parts.
+        station.answer = { [station] call, _ in
+            if call == "GET /api/vault", station.rewrites.count == 1 { station.vaults[0]["summary"] = renamed }
+            return nil
+        }
+        let left = try await store().sealAgain(listed: [key.kid, old.kid], retired: [])
+        XCTAssertEqual(left, 0)
+        let parts = station.rewrites.map { ($0["entries"] as! [RowsStation.Row]).map { $0["entry_no"] as! Int } }
+        XCTAssertGreaterThan(parts.count, 1)
+        XCTAssertEqual(parts.flatMap { $0 }, Array(1...9), "in the history's order")
+        XCTAssertEqual(try station.summary(station.vaults[0], key: key), "After")
+        XCTAssertEqual(try station.texts(id, key: key), texts)
+    }
+
+    func testARowThatChangedMeanwhileIsReadAgain() async throws {
+        let id = try station.fact("One", in: rowScopeGlobal(), key: old)
+        try station.skill("build", version: 1, in: rowScopeGlobal(), files: ["SKILL.md": "v1"], key: old)
+        try station.vault("Notes", in: rowScopeGlobal(), entries: ["x"], key: old)
+        var first: Set<String> = []
+        station.answer = { call, _ in
+            guard call.hasPrefix("POST"), first.insert(call).inserted else { return nil }
+            return call.hasSuffix("/batch") ? (200, ["results": [["ok": false, "seq": 0]]]) : (409, ["error": "invalid encryption migration"])
+        }
+        let left = try await store().sealAgain(listed: [key.kid, old.kid], retired: [])
+        XCTAssertEqual(left, 0)
+        XCTAssertEqual(station.kids, [key.kid])
+        XCTAssertEqual(first.count, 3)
+
+        // A Station that says so each time ends the pass.
+        try station.fact("Two", in: rowScopeGlobal(), key: old)
+        station.answer = { call, _ in call == "POST /api/memory/batch" ? (200, ["results": [["ok": false, "seq": 0]]]) : nil }
+        var error = await thrown { try await self.store().sealAgain(listed: [self.key.kid, self.old.kid], retired: []) }
+        XCTAssertEqual(error as? RemoteRowsError, .unavailable(.memory))
+        station.answer = { call, _ in
+            call == "POST /api/memory/batch" ? (200, ["results": [["ok": false, "error": "invalid encryption migration"]]]) : nil
+        }
+        error = await thrown { try await self.store().sealAgain(listed: [self.key.kid, self.old.kid], retired: []) }
+        XCTAssertEqual(error as? RemoteRowsError, .refused(.memory, "invalid encryption migration"))
+        XCTAssertEqual(try station.opened([key, old]).map(\.text), ["One", "Two"], id)
+    }
+
+    func testRowsNobodyCanSealAreCountedAndDeletedWhenAsked() async throws {
+        let unnamed = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
+        let lost = try station.fact("Lost", in: unnamed, key: old), swapped = try station.fact("Swapped", in: rowScopeHost(atemId: "dev-1"), key: old)
+        station.facts[1]["content"] = station.facts[0]["content"]
+        try station.fact("Kept", in: rowScopeGlobal(), key: old)
+        let gone = try station.fact("Gone", in: unnamed, key: old)
+        station.facts[3].merge(["deleted": true, "content": "", "content_hash": ""]) { $1 }
+        try station.skill("lint", version: 1, in: unnamed, files: ["SKILL.md": "old"], key: old)
+        let vault = try station.vault("Notes", in: rowScopeGlobal(), entries: ["one", "two"], key: old)
+        station.entries[vault]![1] = station.entries[vault]![0].dropLast(4) + "AAAA"
+
+        let listed = [key.kid, old.kid], store = try store()
+        for asked in [0, 3] {
+            let left = try await store.sealAgain(listed: listed, retired: [], deleting: asked)
+            XCTAssertEqual(left, 4, "the deleted fact has nothing to lose")
+            XCTAssertFalse(station.ops.contains { ["delete", "purge"].contains($0["op"] as? String) }, "more than the owner confirmed")
+            XCTAssertFalse(station.ops.contains { $0["id"] as? String == gone }, "the deleted fact waits for the others")
+        }
+
+        station.forget()
+        let left = try await store.sealAgain(listed: listed, retired: [], deleting: 4)
+        XCTAssertEqual(left, 0)
+        XCTAssertEqual(try station.opened([key]).map(\.text), ["Kept"])
+        XCTAssertEqual(station.ops.filter { $0["op"] as? String == "delete" }.map { $0["id"] as? String }, [lost, swapped])
+        XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(station.ops.first { $0["op"] as? String == "purge" })),
+            ["op": "purge", "scope": "repo", "host": "", "project": "", "repo": unnamed.repo, "name": "lint", "versions": [1]])
+        XCTAssertTrue(station.calls.contains("DELETE /api/vault/\(vault)"))
+        XCTAssertNil(station.entries[vault])
+        // No hash is left under the older key, and those of one repo stay one.
+        XCTAssertEqual(station.kids, [key.kid])
+        XCTAssertEqual(station.facts[0]["repo"] as? String, station.facts[3]["repo"] as? String)
+
+        station.forget()
+        let again = try await store.sealAgain(listed: listed, retired: [])
+        XCTAssertEqual(again, 0)
+        XCTAssertEqual(station.calls.filter { !$0.hasPrefix("GET") }, [], "nothing is left to send")
+    }
+
+    func testADeletedSkillWaitsForItsVersionsNobodyCanName() async throws {
+        let unnamed = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
+        try station.skill("deploy", version: 1, in: unnamed, files: ["SKILL.md": "x"], key: old)
+        try station.skill("deploy", version: 2, in: unnamed, files: [:], key: old, deleted: true)
+        let listed = [key.kid, old.kid], store = try store()
+        var left = try await store.sealAgain(listed: listed, retired: [])
+        XCTAssertEqual(left, 1)
+        XCTAssertEqual(station.ops.count, 0, "else a host that knows the name would bring version 1 back")
+        left = try await store.sealAgain(listed: listed, retired: [], deleting: 1)
+        XCTAssertEqual(left, 0)
+        XCTAssertEqual(station.skills.map { $0["deleted"] as? Bool }, [true, true])
+        XCTAssertEqual(station.kids, [key.kid])
+        XCTAssertEqual(Set(station.skills.map { $0["repo"] as! String }).count, 1, "one skill still")
+        let move = try XCTUnwrap(station.ops.first { $0["version"] as? Int == 2 })
+        XCTAssertEqual(NSDictionary(dictionary: move), ["op": "rewrite", "files_encoding": "base64", "scope": "repo", "host": "", "project": "",
+            "old_repo": unnamed.repo, "repo": station.skills[1]["repo"]!, "name": "deploy", "version": 2, "files": [String: String](),
+            "content_hash": ""])
+
+        // A host named the repo while the owner read the question: what is left is sealed, not deleted.
+        try station.skill("deploy", version: 3, in: unnamed, files: ["SKILL.md": "y"], key: old)
+        try station.directory(["github.com/agora-build/lost"], key: key)
+        left = try await store.sealAgain(listed: listed, retired: [], deleting: 1)
+        XCTAssertEqual(left, 0)
+        XCTAssertEqual(station.skills[2]["deleted"] as? Bool, false)
+        XCTAssertEqual(station.kids, [key.kid])
     }
 }

@@ -259,7 +259,7 @@ final class DirectConnectionTests: XCTestCase {
         _ = socket.close()
     }
 
-    func testAuthenticatedDirectSocketRefusesLegacyMarkAndNeverSendsRawAgentFrames() throws {
+    func testAuthenticatedDirectSocketNeverSendsRawAgentFrames() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -271,7 +271,6 @@ final class DirectConnectionTests: XCTestCase {
             return auth(fields)
         }).wait()
         defer { _ = socket.close() }
-        let refused = expectation(description: "Received the fixed version refusal")
         let sent = expectation(description: "Link management still works after discarded writes")
         try socket.eventLoop.submit {
             socket.onText { _, text in
@@ -279,11 +278,6 @@ final class DirectConnectionTests: XCTestCase {
                     return XCTFail("Unexpected frame on the authenticated socket")
                 }
                 switch message {
-                case .session(let reply):
-                    XCTAssertEqual(reply.op, "error")
-                    XCTAssertEqual(reply.code, "unsupported_version")
-                    XCTAssertNil(reply.detail)
-                    refused.fulfill()
                 case .verifyAbort:
                     sent.fulfill()
                 default:
@@ -291,9 +285,6 @@ final class DirectConnectionTests: XCTestCase {
                 }
             }
         }.wait()
-        let mark = AstationMessage.markTaskResult(taskId: "old", success: false, message: "old mark")
-        socket.send(String(decoding: try JSONEncoder().encode(mark), as: UTF8.self))
-        wait(for: [refused], timeout: 3)
         fixture.server.sendMessageToClient(.terminal(.list), clientId: clientID)
         fixture.server.sendMessageToClient(.session(AtemSessionMessage(op: "hello")), clientId: clientID)
         fixture.server.sendMessageToClient(.verifyAbort(reason: "done"), clientId: clientID)

@@ -67,7 +67,7 @@ final class RemoteHostWorkTests: XCTestCase {
     private var session: SessionInfo {
         SessionInfo(sessionId: "ses-aaaaaaaaaaaa", processGen: "33333333-3333-4333-8333-333333333333",
             provider: "codex", cwdLabel: "phone", state: "running", activity: "ready", controllerSession: nil,
-            leaseEpoch: nil, capabilities: [], model: nil, models: [], signIn: nil, lastMessage: nil, json: "{}")
+            leaseEpoch: nil, capabilities: [], model: nil, models: [], signIn: nil, lastMessage: nil, projectId: nil, json: "{}")
     }
 
     @MainActor
@@ -243,6 +243,28 @@ final class RemoteHostWorkTests: XCTestCase {
         XCTAssertTrue(restarted.receive(f.reply(f.launchResult(id))))
         XCTAssertEqual(restarted.currentLaunches.first?.status?.state, .started)
         XCTAssertEqual(f.starts, 1)
+    }
+
+    /// The core takes a launch with a project's ID, and one with none (projects.md §4).
+    @MainActor
+    func testALaunchNamesItsProjectAndSaysWhyAProjectWasRefused() {
+        let f = HostWorkFixture(), project = "0b6c1f0e-5a7d-4c1b-9f3e-2d8a4b6c7e10"
+        _ = f.launch()
+        XCTAssertNil(f.sent.last?["project_id"])
+        for (named, detail, code) in [
+            (nil, "the workspace is in several projects; name one", "several_projects"),
+            (project, "the workspace isn't in that project", "other_project"),
+            (project, "not allowed", "forbidden"),
+        ] {
+            let error: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "id": UUID().uuidString.lowercased(),
+                "re": f.sent.last?["id"] ?? "", "code": "forbidden", "detail": detail]]
+            XCTAssertTrue(f.client.receive(String(decoding: try! JSONSerialization.data(withJSONObject: error), as: UTF8.self)))
+            XCTAssertEqual(f.saved.last?.refusal, code)
+            f.time += 1
+            XCTAssertNotNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, project: named))
+            XCTAssertEqual(f.sent.last?["project_id"] as? String, named)
+        }
+        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace, project: "not an ID"))
     }
 
     @MainActor

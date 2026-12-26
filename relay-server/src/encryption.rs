@@ -174,17 +174,15 @@ pub fn transition(
 }
 
 /// Plain fields never block: hosts don't read them, and nothing migrates them.
-/// Fields under other `listed` kids block, unless the owner chose to leave
-/// them behind (`leave_obsolete`): then they stay, unread, under kids the `on`
-/// retires. Every obsolete field stays counted in `obsolete_fields`.
+/// Fields under other `listed` kids block. Every obsolete field stays counted in
+/// `obsolete_fields`.
 pub fn finish(
     next: EncryptionState,
     counts: EncryptionCounts,
     listed: &[String],
-    leave_obsolete: bool,
 ) -> Result<EncryptionState, Refused> {
     let blocking = counts.blocking(listed);
-    if blocking != 0 && !leave_obsolete {
+    if blocking != 0 {
         return Err(Refused::MigrationIncomplete { obsolete: blocking });
     }
     Ok(EncryptionState {
@@ -299,15 +297,12 @@ mod tests {
         for value in [format!("h1.{K2}.{}", "a".repeat(64)), format!("h1.{K2}.{}", "b".repeat(64))] {
             obsolete.add(classify_hash(&value, Some(K1)));
         }
-        assert_eq!(finish(next.clone(), obsolete.clone(), &listed, false), Err(Refused::MigrationIncomplete { obsolete: 2 }));
+        assert_eq!(finish(next.clone(), obsolete.clone(), &listed), Err(Refused::MigrationIncomplete { obsolete: 2 }));
         let plain = EncryptionCounts { plaintext: 5, ciphertext: 3, ..Default::default() };
-        let on = finish(next.clone(), plain, &listed, false).unwrap();
+        let on = finish(next.clone(), plain, &listed).unwrap();
         assert_eq!((on.mode.as_str(), on.plaintext_fields, on.ciphertext_fields), ("on", 5, 3));
-        // The owner chose to leave the rest behind: they stay, counted.
-        let left = finish(next.clone(), obsolete.clone(), &listed, true).unwrap();
-        assert_eq!((left.mode.as_str(), left.ciphertext_fields, left.obsolete_fields), ("on", 3, 2));
         // Once a list no longer names K2, its fields are counted but hold nothing.
-        let retired = finish(next, obsolete, &[K1.to_string()], false).unwrap();
+        let retired = finish(next, obsolete, &[K1.to_string()]).unwrap();
         assert_eq!((retired.mode.as_str(), retired.obsolete_fields), ("on", 2));
     }
 

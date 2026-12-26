@@ -21,7 +21,7 @@ use atem_client::{
 };
 use axum::{
     body::{to_bytes, Body},
-    extract::{Path, RawQuery, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -83,15 +83,13 @@ pub(super) type Notice = Arc<Mutex<Option<ReplicaChange>>>;
 
 pub(super) enum Command {
     Get(String),
-    /// `leave_obsolete`: the owner chose to leave fields no host could migrate
-    /// behind, so an `on` finishes with them left (`?leave_obsolete=true`).
-    Put { signer: String, state: SignedStatement, notice: Notice, leave_obsolete: bool },
+    Put { signer: String, state: SignedStatement, notice: Notice },
 }
 
 impl Command {
     #[cfg(test)]
     pub(super) fn put(signer: &str, state: SignedStatement) -> Self {
-        Command::Put { signer: signer.into(), state, notice: Notice::default(), leave_obsolete: false }
+        Command::Put { signer: signer.into(), state, notice: Notice::default() }
     }
 
     fn signer(&self) -> &str {
@@ -257,10 +255,10 @@ pub(super) async fn database(
     prune(&mut kept, &signer, log);
     let reply = match command {
         Command::Get(_) => served(&kept),
-        Command::Put { state, notice, leave_obsolete, .. } => match admit(&kept, log, &signer, &state) {
+        Command::Put { state, notice, .. } => match admit(&kept, log, &signer, &state) {
             Err(reply) => reply,
             Ok(Admit::Same) => served(&kept),
-            Ok(Admit::New(checked)) => match move_replica(connection, log, &checked, leave_obsolete).await? {
+            Ok(Admit::New(checked)) => match move_replica(connection, log, &checked).await? {
                 Err(reply) => reply,
                 Ok(change) => {
                     keep(&mut kept, &checked, state);
@@ -280,7 +278,6 @@ async fn move_replica(
     connection: &mut sqlx::PgConnection,
     log: &Membership,
     checked: &AccountStateV2,
-    leave_obsolete: bool,
 ) -> Result<Result<Option<ReplicaChange>, Reply>, sqlx::Error> {
     let account = log.account_id();
     let now = chrono::Utc::now().timestamp();
@@ -291,7 +288,6 @@ async fn move_replica(
         &checked.kid,
         listed_kids(log),
         now,
-        leave_obsolete,
     )
     .await
     .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
@@ -417,30 +413,18 @@ async fn read_state(body: Body) -> Result<SignedStatement, Reply> {
     SignedStatement::from_json(value.value()).map_err(|refusal| refused(&refusal))
 }
 
-/// The only query a PUT takes. Anything else is refused, so a misspelled flag
-/// can't quietly mean "wait".
-pub(super) fn leave_obsolete(query: Option<&str>) -> Result<bool, Reply> {
-    match query {
-        None => Ok(false),
-        Some("leave_obsolete=true") => Ok(true),
-        Some(_) => Err(invalid()),
-    }
-}
-
 pub(crate) async fn put(
     State(state): State<AppState>,
     Path((genesis, signer)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Reply {
     let notice = Notice::default();
     let command = async {
-        let leave_obsolete = leave_obsolete(query.as_deref())?;
         if !id_ok(&signer) {
             return Err(invalid());
         }
-        Ok(Command::Put { signer, state: read_state(body).await?, notice: notice.clone(), leave_obsolete })
+        Ok(Command::Put { signer, state: read_state(body).await?, notice: notice.clone() })
     }
     .await;
     let reply = perform(&state, &genesis, &headers, command).await;

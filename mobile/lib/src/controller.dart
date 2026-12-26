@@ -758,8 +758,17 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Account opens Credentials with Add open, for an agent that needs one.
+  bool addingCredential = false;
+
+  void addCredential() {
+    selectTab(WorkspaceTab.account);
+    addingCredential = true;
+  }
+
   void selectTab(WorkspaceTab value) {
     _dropOpenTarget();
+    addingCredential = false;
     tab = value;
     securityTab = null;
     if (value == WorkspaceTab.agents) selectedHost = null;
@@ -817,18 +826,19 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
-  /// Leaves the rows no host could move behind for the key the owner
-  /// reviewed, once they confirmed; the status then reads again.
-  Future<void> leaveKeyRowsBehind(WorkspaceSnapshot reviewed) async {
-    final kid = reviewed.keyStatus?.kid;
-    if (kid == null) return;
+  /// Deletes the rows nobody can seal under the key the owner reviewed, once
+  /// they confirmed that many; the status then reads again.
+  Future<void> deleteUnreadableRows(WorkspaceSnapshot reviewed) async {
+    final key = reviewed.keyStatus;
+    final kid = key?.kid;
+    if (key == null || kid == null || key.rowsLeft == 0) return;
     await _custody(
       reviewed,
       (state) =>
           state.managesDeviceList &&
           state.keyStatus?.kid == kid &&
-          state.keyStatus?.canLeaveRows == true,
-      (context) => gateway.leaveKeyRowsBehind(context, kid),
+          state.keyStatus?.rowsLeft == key.rowsLeft,
+      (context) => gateway.deleteUnreadableRows(context, kid, key.rowsLeft),
     );
   }
 
@@ -1622,12 +1632,15 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
+  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace,
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1656,6 +1669,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
+        project: project,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;

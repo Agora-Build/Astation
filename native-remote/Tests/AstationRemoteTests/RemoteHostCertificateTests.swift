@@ -15,12 +15,12 @@ final class PhoneHostPairing {
     private let list: HandoffFixture
     private var journal: Data?
 
-    init(identity: RemoteAppleDeviceIdentity, list: HandoffFixture) throws {
+    init(identity: RemoteAppleDeviceIdentity, list: HandoffFixture, machine: [String: Any]? = nil) throws {
         self.identity = identity
         self.list = list
         func key(_ byte: UInt8) -> Data { Data(repeating: byte, count: 32) }
         let channel = try Curve25519.Signing.PrivateKey(rawRepresentation: key(0xaa))
-        let fields: [String: Any] = [
+        var fields: [String: Any] = [
             "device_pub": try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: key(0x11)).publicKey.rawRepresentation.base64EncodedString(),
             "device_sign_pub": try Curve25519.Signing.PrivateKey(rawRepresentation: key(0x22)).publicKey.rawRepresentation.base64EncodedString(),
             "unlock_auth_pub": try Curve25519.Signing.PrivateKey(rawRepresentation: key(0x33)).publicKey.rawRepresentation.base64EncodedString(),
@@ -28,6 +28,7 @@ final class PhoneHostPairing {
             "host_enc_key": try pairingTestBinding(channel: channel, account: list.log.accountId(),
                 genesis: list.log.genesisHash(), host: host, generation: 1),
             "nonce": key(0x44).base64EncodedString()]
+        fields["machine"] = machine
         reveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": fields]))
         commit = try RemotePairingCommit(context: RemotePairingContext(accountID: list.log.accountId(), hostID: host,
             linkGeneration: UUID()), hostTrustGeneration: 1, commitment: reveal.commitment())
@@ -101,6 +102,24 @@ final class RemoteHostCertificateTests: XCTestCase {
             XCTAssertNil(after.host(hostId: "host-b"))
             XCTAssertFalse(try authority.hasOutstanding(in: after))
             try await f.settle()
+        }
+    }
+
+    /// The host pins only a list whose `add_host` holds what it revealed.
+    @MainActor
+    func testAHostsMachineProofGoesIntoTheEntryThePhoneSigns() async throws {
+        let device = DeviceIdentityFixture()
+        let identity = try device.load(account: "account-a")
+        let key = ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(identity.publicIdentity.authKey.raw)]
+        let proofs: [[String: Any]?] = [["kind": "secure_enclave", "key": key], ["kind": "tpm2", "key": key],
+            ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)], nil]
+        for proof in proofs {
+            let list = try HandoffFixture(member: identity.publicIdentity)
+            _ = try await PhoneHostPairing(identity: identity, list: list, machine: proof).pair { _, _, _ in }
+            let entry = try JSONSerialization.jsonObject(with: Data(XCTUnwrap(list.log.entries().last).utf8)) as? [String: Any]
+            let body = try XCTUnwrap(entry?["body"] as? [String: Any]), host = try XCTUnwrap(body["host"] as? [String: Any])
+            XCTAssertEqual(body["action"] as? String, "add_host")
+            XCTAssertEqual(host["machine"] as? NSDictionary, proof as NSDictionary?)
         }
     }
 

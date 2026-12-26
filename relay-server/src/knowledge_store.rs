@@ -283,7 +283,7 @@ pub trait KnowledgeStore: Send + Sync {
 
     /// `repo` is the row's new keyed hash: set exactly when its scope is `repo`.
     /// A live row that another one already equals under the new key becomes a
-    /// tombstone, as a duplicate does in an account merge.
+    /// tombstone, as a duplicate does in an account merge. A tombstone only takes `repo`.
     async fn rewrite_memory_fields(
         &self,
         account: &str,
@@ -295,7 +295,8 @@ pub trait KnowledgeStore: Send + Sync {
     ) -> Result<i64, KnowledgeError>;
 
     /// `scope` names the stored skill (its `repo` the stored hash); `repo` is the new one.
-    /// `VersionConflict` when the skill already has this version under the new hash.
+    /// When the skill already has this version under the new hash, that one stays and the
+    /// older row is dropped. A deleted or purged version only takes `repo`.
     #[allow(clippy::too_many_arguments)]
     async fn rewrite_skill_fields(
         &self,
@@ -829,7 +830,7 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
             row.content_hash.clear();
             row.deleted = true;
             row.deleted_at = Some(now_secs());
-        } else {
+        } else if !row.deleted {
             row.content = content.to_string();
             row.content_hash = content_hash.to_string();
         }
@@ -855,22 +856,21 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
         };
         let moved = Scope { repo: repo.to_string(), ..scope.clone() };
         if moved != *scope {
-            let held: Vec<i64> = st
-                .skills
-                .iter()
-                .filter(|(owner, row)| skill_key_matches(owner, row, account, &moved, name))
-                .map(|(_, row)| row.version)
-                .collect();
-            if held.contains(&version) {
-                let current_version = held.into_iter().max().unwrap_or(0);
-                return Err(KnowledgeError::VersionConflict { current_version });
+            let held = st.skills.iter().find(|(owner, row)| {
+                skill_key_matches(owner, row, account, &moved, name) && row.version == version
+            });
+            if let Some(seq) = held.map(|(_, row)| row.seq) {
+                st.skills.remove(index);
+                return Ok(seq);
             }
         }
         let seq = st.next_seq();
         let row = &mut st.skills[index].1;
         row.scope.repo = repo.to_string();
-        row.files = files;
-        row.content_hash = content_hash.to_string();
+        if !row.deleted {
+            row.files = files;
+            row.content_hash = content_hash.to_string();
+        }
         row.seq = seq;
         Ok(seq)
     }
@@ -1642,7 +1642,9 @@ impl KnowledgeStore for PgKnowledgeStore {
             return Ok(seq);
         }
         let seq: Option<i64> = sqlx::query_scalar(&format!(
-            "UPDATE memories SET repo = $3, content = $4, content_hash = $5, \
+            "UPDATE memories SET repo = $3, \
+               content = CASE WHEN deleted_at IS NULL THEN $4 ELSE '' END, \
+               content_hash = CASE WHEN deleted_at IS NULL THEN $5 ELSE '' END, \
                seq = nextval('knowledge_seq') WHERE account_id = $1 AND id = $2 \
                AND (scope = 'repo') = ($3 <> '') AND {} RETURNING seq",
             sent_sql("$6", "$7")
@@ -1683,8 +1685,31 @@ impl KnowledgeStore for PgKnowledgeStore {
         .await?;
         let files = serde_json::to_string(&files)
             .map_err(|error| KnowledgeError::Db(error.to_string()))?;
-        let seq: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(&format!(
-            "UPDATE skill_versions SET repo = $8, files = $9::jsonb, content_hash = $10, \
+        // First as a duplicate: moved, its row would break the primary key.
+        let kept: Option<i64> = sqlx::query_scalar(&format!(
+            "WITH kept AS (SELECT seq FROM skill_versions WHERE account_id = $1 AND scope = $2 \
+               AND host = $3 AND project = $4 AND repo = $8 AND repo <> $5 AND name = $6 AND version = $7) \
+             DELETE FROM skill_versions USING kept WHERE {SKILL_KEY} AND version = $7 RETURNING kept.seq"
+        ))
+        .bind(account)
+        .bind(&scope.scope)
+        .bind(&scope.host)
+        .bind(&scope.project)
+        .bind(&scope.repo)
+        .bind(name)
+        .bind(version)
+        .bind(repo)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(seq) = kept {
+            tx.commit().await.map_err(db_err)?;
+            return Ok(seq);
+        }
+        let seq: Option<i64> = sqlx::query_scalar(&format!(
+            "UPDATE skill_versions SET repo = $8, \
+               files = CASE WHEN deleted THEN '{{}}'::jsonb ELSE $9::jsonb END, \
+               content_hash = CASE WHEN deleted THEN '' ELSE $10 END, \
                seq = nextval('knowledge_seq') WHERE {SKILL_KEY} AND version = $7 RETURNING seq"
         ))
         .bind(account)
@@ -1698,30 +1723,10 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(files)
         .bind(content_hash)
         .fetch_optional(&mut *tx)
-        .await;
-        match seq {
-            Ok(seq) => {
-                tx.commit().await.map_err(db_err)?;
-                Ok(seq.unwrap_or(0))
-            }
-            Err(e) if is_unique_violation(&e) => {
-                tx.rollback().await.map_err(db_err)?;
-                let current_version: i64 = sqlx::query_scalar(&format!(
-                    "SELECT COALESCE(MAX(version), 0)::bigint FROM skill_versions WHERE {SKILL_KEY}"
-                ))
-                .bind(account)
-                .bind(&scope.scope)
-                .bind(&scope.host)
-                .bind(&scope.project)
-                .bind(repo)
-                .bind(name)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(db_err)?;
-                Err(KnowledgeError::VersionConflict { current_version })
-            }
-            Err(e) => Err(db_err(e)),
-        }
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(seq.unwrap_or(0))
     }
 }
 
@@ -1867,7 +1872,7 @@ mod tests {
             assert_eq!(rows.iter().filter(|row| row.deleted).count(), 1);
         }
 
-        pub async fn a_skill_version_the_new_key_already_has_is_refused_alone(
+        pub async fn a_skill_version_the_new_key_already_has_stays(
             s: &dyn KnowledgeStore,
             pool: Option<&sqlx::PgPool>,
         ) {
@@ -1885,37 +1890,71 @@ mod tests {
                 s.push_skill(A, version(OLD, number, body), number - 1).await.unwrap();
             }
             enabling(pool, NEW).await;
+            let mut kept = Vec::new();
             for (number, body) in [(1, "new one"), (2, "new two")] {
-                s.push_skill(A, version(NEW, number, body), number - 1).await.unwrap();
+                kept.push(s.push_skill(A, version(NEW, number, body), number - 1).await.unwrap().seq);
             }
 
+            let rewrite = |scope: &Scope, number: i64, body: &str| {
+                let (scope, repo, files, hash) = (scope.clone(), new.repo.clone(), files(NEW, body), hashed(NEW, 'c'));
+                async move { s.rewrite_skill_fields(A, &scope, "deploy", number, &repo, files, &hash).await.unwrap() }
+            };
+            for (number, seq) in [(1, kept[0]), (2, kept[1])] {
+                assert_eq!(rewrite(&old, number, "old").await, seq, "the seq of the version that stays");
+            }
+            assert!(rewrite(&old, 3, "old three").await > kept[1]);
+            assert_eq!(s.skill_versions(A, &old, "deploy").await.unwrap(), []);
+            for (number, body) in [(1, "new one"), (2, "new two"), (3, "old three")] {
+                assert_eq!(s.skill_version(A, &new, "deploy", number).await.unwrap().unwrap().files, files(NEW, body));
+            }
+            let counts = s.encryption_counts(A, Some(NEW)).await.unwrap();
+            assert_eq!((counts.plaintext, counts.obsolete), (0, 0));
+
+            assert_eq!(rewrite(&old, 3, "old three").await, 0, "no such row any more");
+            assert!(rewrite(&new, 1, "new one").await > kept[1], "a version isn't in its own way");
+            assert_eq!(s.skill_versions(A, &new, "deploy").await.unwrap().len(), 3);
+        }
+
+        pub async fn a_row_deleted_since_it_was_read_stays_deleted(s: &dyn KnowledgeStore, pool: Option<&sqlx::PgPool>) {
+            use base64::Engine;
+            let files = |kid: &str| json!({ sealed(kid, "SKILL.md"): base64::engine::general_purpose::STANDARD.encode(sealed(kid, "x")) });
+            let (old, new) = (Scope::repo(&hashed(OLD, 'a')), Scope::repo(&hashed(NEW, 'a')));
+            enabling(pool, OLD).await;
+            s.add_memory(A, fact("gone", OLD, "use pnpm", 'b')).await.unwrap();
             for number in [1, 2] {
-                let refused = s
-                    .rewrite_skill_fields(A, &old, "deploy", number, &new.repo, files(NEW, "old"), &hashed(NEW, 'c'))
-                    .await;
-                assert!(matches!(refused, Err(KnowledgeError::VersionConflict { current_version: 2 })), "{refused:?}");
+                let row = SkillRow {
+                    scope: old.clone(),
+                    files: files(OLD),
+                    content_hash: hashed(OLD, 'b'),
+                    ..skill_at("deploy", "", number)
+                };
+                s.push_skill(A, row, number - 1).await.unwrap();
             }
-            let moved = s
-                .rewrite_skill_fields(A, &old, "deploy", 3, &new.repo, files(NEW, "old three"), &hashed(NEW, 'c'))
-                .await;
-            assert_ne!(moved.unwrap(), 0);
-            // Neither row of a refused version changed, and one that isn't there is no conflict.
-            for (scope, number, expected) in [
-                (&old, 1, files(OLD, "old one")),
-                (&new, 1, files(NEW, "new one")),
-                (&new, 2, files(NEW, "new two")),
-                (&new, 3, files(NEW, "old three")),
-            ] {
-                assert_eq!(s.skill_version(A, scope, "deploy", number).await.unwrap().unwrap().files, expected);
+            enabling(pool, NEW).await;
+            s.delete_memory(A, ALL, "gone").await.unwrap();
+            s.purge_skill(A, &old, "deploy", Some(vec![1])).await.unwrap();
+            assert_eq!(s.delete_skill(A, &old, "deploy").await.unwrap().version, 3);
+
+            let before = s.pull_memories(A, ALL, 0, 100).await.unwrap()[0].clone();
+            let seq = s
+                .rewrite_memory_fields(A, ALL, "gone", &new.repo, &sealed(NEW, "use pnpm"), &hashed(NEW, 'b'))
+                .await
+                .unwrap();
+            assert!(seq > before.seq);
+            assert_eq!(s.pull_memories(A, ALL, 0, 100).await.unwrap(), [MemoryRow { scope: new.clone(), seq, ..before }]);
+
+            for number in [1, 2, 3] {
+                let rewritten =
+                    s.rewrite_skill_fields(A, &old, "deploy", number, &new.repo, files(NEW), &hashed(NEW, 'b')).await;
+                assert_ne!(rewritten.unwrap(), 0, "{number}");
             }
-            let again = s
-                .rewrite_skill_fields(A, &old, "deploy", 3, &new.repo, files(NEW, "old three"), &hashed(NEW, 'c'))
-                .await;
-            assert_eq!(again.unwrap(), 0);
-            let same = s
-                .rewrite_skill_fields(A, &new, "deploy", 1, &new.repo, files(NEW, "new one"), &hashed(NEW, 'c'))
-                .await;
-            assert_ne!(same.unwrap(), 0, "a version isn't in its own way");
+            for (number, purged) in [(1, true), (3, false)] {
+                let row = s.skill_version(A, &new, "deploy", number).await.unwrap().unwrap();
+                assert_eq!((row.files, row.content_hash.as_str(), row.deleted, row.purged), (json!({}), "", true, purged));
+            }
+            assert_eq!(s.skill_version(A, &new, "deploy", 2).await.unwrap().unwrap().files, files(NEW));
+            let counts = s.encryption_counts(A, Some(NEW)).await.unwrap();
+            assert_eq!((counts.plaintext, counts.obsolete), (0, 0));
         }
 
         pub async fn add_is_idempotent_by_id(s: &dyn KnowledgeStore) {
@@ -2588,8 +2627,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_skill_version_the_new_key_already_has_is_refused_alone() {
-        scenarios::a_skill_version_the_new_key_already_has_is_refused_alone(&InMemoryKnowledgeStore::new(), None).await;
+    async fn a_skill_version_the_new_key_already_has_stays() {
+        scenarios::a_skill_version_the_new_key_already_has_stays(&InMemoryKnowledgeStore::new(), None).await;
+    }
+
+    #[tokio::test]
+    async fn a_row_deleted_since_it_was_read_stays_deleted() {
+        scenarios::a_row_deleted_since_it_was_read_stays_deleted(&InMemoryKnowledgeStore::new(), None).await;
     }
 
     // ───────────── Postgres (ignored; needs KNOWLEDGE_TEST_DATABASE_URL) ─────────────
@@ -2654,9 +2698,17 @@ mod tests {
 
                 #[tokio::test]
                 #[ignore]
-                async fn a_skill_version_the_new_key_already_has_is_refused_alone() {
+                async fn a_skill_version_the_new_key_already_has_stays() {
                     let (database, s) = fresh_pg().await;
-                    scenarios::a_skill_version_the_new_key_already_has_is_refused_alone(&s, Some(&database.pool)).await;
+                    scenarios::a_skill_version_the_new_key_already_has_stays(&s, Some(&database.pool)).await;
+                    database.cleanup().await;
+                }
+
+                #[tokio::test]
+                #[ignore]
+                async fn a_row_deleted_since_it_was_read_stays_deleted() {
+                    let (database, s) = fresh_pg().await;
+                    scenarios::a_row_deleted_since_it_was_read_stays_deleted(&s, Some(&database.pool)).await;
                     database.cleanup().await;
                 }
 

@@ -436,7 +436,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertTrue(channel.isClosed)
     }
 
-    /// Only what the host itself says is its lock: one that can't be read is none, and the channel stays open.
+    /// Only what the host itself says is its lock.
     @MainActor
     func testTheHostsOwnReportOfItsLockIsKeptWhileItsChannelIsOpen() {
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
@@ -445,26 +445,20 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
             welcomed: { _ in }, receive: { _ in XCTFail("A lock report was passed on") },
             failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in }, credChanged: { changes += 1 })
-        func report(_ cred: String) {
-            channel.observe(.update(.family(family: "session", op: "cred_changed",
-                json: #"{"type":"session","data":{"v":1,"op":"cred_changed","id":"22222222-2222-4222-8222-222222222222","cred":\#(cred)}}"#)))
-        }
-        report(#"{"state":"locked","since":1793264100000,"cause":"command","lock":3,"defaults":[]}"#)
+        func report(_ cred: CredState) { channel.observe(.update(.credChanged(cred: cred))) }
+        let locked = CredState(state: .locked, since: 1_793_264_100_000, cause: .command, by: nil, lock: 3, defaults: [])
+        report(locked)
         XCTAssertEqual(channel.hostCred?.state, .locked)
         XCTAssertEqual(channel.hostCred?.cause, .command)
         XCTAssertEqual(channel.hostCred?.lock, 3)
-        report(#"{"state":"locked","since":1793264100000,"cause":"command","lock":3,"defaults":[]}"#)
+        report(locked)
         XCTAssertEqual(changes, 1, "the same report changes nothing")
-        report(#"{"state":"asleep","since":1793264100001,"cause":"command","lock":3,"defaults":[]}"#)
-        XCTAssertNil(channel.hostCred)
-        XCTAssertEqual(changes, 2)
-        XCTAssertFalse(channel.isClosed)
 
-        report(#"{"state":"unlocked","since":1793264100002,"cause":"grant","by":"manager-a","lock":3,"defaults":[]}"#)
+        report(CredState(state: .unlocked, since: 1_793_264_100_002, cause: .grant, by: "manager-a", lock: 3, defaults: []))
         XCTAssertEqual(channel.hostCred?.by, "manager-a")
         channel.disconnect()
         XCTAssertNil(channel.hostCred, "a host without a channel says nothing")
-        XCTAssertEqual(changes, 4)
+        XCTAssertEqual(changes, 3)
     }
 
     @MainActor
@@ -472,8 +466,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let f = try NativeChannelFixture()
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "local-host", connectionId: "connection-a"),
             account: "account-a", device: "host-a", pairingSession: "pairing-a")
-        for (cred, state) in [(#"{"state":"unlocked","since":1,"cause":"grant","by":"manager-a","lock":0,"defaults":[]}"#, RemoteHostCred.State.unlocked),
-                              (#"{"state":"locked"}"#, nil)] {
+        for cred in [CredState(state: .unlocked, since: 1, cause: .grant, by: "manager-a", lock: 0, defaults: []), nil] {
             var changes = 0
             let channel = AstationR9Connection(context: context, current: { true }, write: { _, completion in completion(nil) },
                 welcomed: { _ in }, receive: { _ in }, failed: { message, _ in XCTFail(message) }, refreshMembership: { _ in },
@@ -485,9 +478,9 @@ final class AstationR9NativeChannelTests: XCTestCase {
                 attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
                 authorizationMsLeft: 1_000, serverTime: 1_792_400_000_000, head: f.log.head(),
                 pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifierInventory(), displayName: nil,
-                json: #"{"type":"session","data":{"v":1,"op":"welcome","cred":\#(cred)}}"#)))
-            XCTAssertEqual(channel.hostCred?.state, state)
-            XCTAssertEqual(changes, state == nil ? 0 : 1)
+                cred: cred, json: "{}")))
+            XCTAssertEqual(channel.hostCred, cred)
+            XCTAssertEqual(changes, cred == nil ? 0 : 1)
             XCTAssertFalse(channel.isClosed)
             channel.disconnect()
         }

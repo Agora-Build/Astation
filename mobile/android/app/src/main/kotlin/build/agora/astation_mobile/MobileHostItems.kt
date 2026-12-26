@@ -23,8 +23,8 @@ import uniffi.atem_client_ffi.itemStatusInfo
 
 /**
  * A host channel's messages and tasks (Atem's messages-and-tasks contract): a page of its activity list (section 12),
- * the owner's decisions on an item (sections 9 and 10), and [tasks], sent from here and kept current. The connection
- * checks the answers.
+ * the owner's decisions on an item (sections 9 and 10), [tasks], sent from here and kept current, and what its agents
+ * need from a person ([MobileAgentNeeds]). The connection checks the answers.
  */
 internal class MobileHostItems(
     /** Seals one request for the host's ready channel. */
@@ -34,6 +34,8 @@ internal class MobileHostItems(
     /** This device may read the host's activity list. */
     private val lists: Boolean,
     private val changed: () -> Unit = {},
+    /** What the agents need changed. */
+    private val needsChanged: () -> Unit = {},
     private val read: (String) -> ItemResultMessage = { itemResultRead(it) },
     private val readChange: (String) -> ActivityEntry = { activityChangedRead(it).entry },
     private val statusName: (ItemStatus) -> String = { itemStatusInfo(it).name },
@@ -53,16 +55,21 @@ internal class MobileHostItems(
         data class Query(val task: String) : Request
         /** `work_enqueue {task}` */
         data class Enqueue(val task: JSONObject) : Request
+        /** `message_query {message_id}` */
+        data class Read(val message: String) : Request
+        /** `message_publish {message}` */
+        data class Publish(val message: JSONObject) : Request
     }
 
-    /** A sent request. Its answer is null when it isn't read. */
-    private class Waiting(val reads: Boolean) { val answer = CompletableDeferred<ItemResult?>() }
 
-    private val pending = mutableMapOf<String, Waiting>()
+    private val pending = mutableMapOf<String, CompletableDeferred<ItemResult>>()
     /** The `seq` of the last entry read without a project. */
     private var cursor = 0L
     /** Tasks to ask the host about. */
     private val asked = linkedSetOf<String>()
+    private val agentNeeds = MobileAgentNeeds(now)
+    /** Replies the host hasn't answered, by need and words: the same words go again as the very same message. */
+    private val unanswered = mutableMapOf<Pair<String, String>, JSONObject>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** One page as the gateway hands it over. `after` is the `seq` of the last entry read, 0 at first. */
@@ -95,17 +102,43 @@ internal class MobileHostItems(
             JSONObject().put("task_id", makeId()).put("workflow_id", makeId()).put("target", target)
                 .put("expires_at", at + minOf(deadline, LONGEST_DEADLINE)).put("prompt", words).put("context", JSONArray())
         }
-        try { exchange(Request.Enqueue(task)) }
+        val id = task.getString("task_id")
+        val item = try { item(id, Request.Enqueue(task)) }
         catch (refused: HostWorkRefused) {
             if (refused.reason != "disconnected") tasks.unanswered -= session to words
             throw refused
         }
         tasks.unanswered -= session to words
-        val id = task.getString("task_id")
         tasks.sent(id, session, words, at)
-        ask(id)
+        tasks.take(item)
         changed()
         return id
+    }
+
+    /** What the agents need from a person, oldest first. */
+    val needs: List<MobileAgentNeeds.Need> get() = agentNeeds.open()
+
+    /** Sends `words` from [sender] to the session `target` names, as the reply to its [need]. */
+    suspend fun reply(need: String, sender: String, target: JSONObject, words: String) {
+        if (words.toByteArray().size > LONGEST_MESSAGE) throw AgentRequestRefused("This reply is too long. Shorten it and try again.")
+        val at = now()
+        val message = unanswered.getOrPut(need to words) {
+            JSONObject().put("message_id", makeId()).put("workflow_id", makeId()).put("sender", sender).put("created_at", at)
+                .put("expires_at", at + LONGEST_DEADLINE).put("target", target).put("text", words).put("context", JSONArray())
+        }
+        try { item(message.getString("message_id"), Request.Publish(message)) }
+        catch (refused: HostWorkRefused) {
+            if (refused.reason != "disconnected") unanswered -= need to words
+            throw refused
+        }
+        unanswered -= need to words
+        noting { agentNeeds.replied(need) }
+    }
+
+    private inline fun noting(change: () -> Unit) {
+        val before = needs
+        change()
+        if (needs != before) needsChanged()
     }
 
     /** Keeps [tasks] current while the channel lasts. A failed read goes on when the next one is due. */
@@ -114,6 +147,10 @@ internal class MobileHostItems(
         if (!lists) asked += tasks.unfinished
         while (true) {
             if (lists) attempt(::readTasks)
+            for (id in agentNeeds.unread()) attempt {
+                val content = item(id, Request.Read(id)).content ?: throw HostWorkRefused("changed")
+                noting { agentNeeds.read(id, content.text) }
+            }
             while (asked.isNotEmpty()) {
                 val id = asked.first()
                 asked -= id
@@ -127,11 +164,16 @@ internal class MobileHostItems(
     private suspend fun readTasks() {
         do {
             val page = page(null, cursor)
-            page.entries.forEach(tasks::take)
+            noting { page.entries.forEach(::take) }
             cursor = page.next.toLong()
             changed()
         } while (page.more)
         tasks.listed()
+    }
+
+    private fun take(entry: ActivityEntry) {
+        tasks.take(entry)
+        agentNeeds.take(entry)
     }
 
     private suspend fun attempt(read: suspend () -> Unit) {
@@ -154,42 +196,43 @@ internal class MobileHostItems(
     private suspend fun item(id: String, request: Request): ItemInfo =
         (exchange(request) as? ItemResult.Item)?.item?.takeIf { it.id == id } ?: throw HostWorkRefused("changed")
 
-    private suspend fun exchange(request: Request): ItemResult? {
+    private suspend fun exchange(request: Request): ItemResult {
         check(pending.size < 4)
         val sent = seal(request)
-        // An accepted task's answer isn't read: its shape changes with the core.
-        val waiting = Waiting(reads = request !is Request.Enqueue)
-        pending[sent.id] = waiting
+        val answer = CompletableDeferred<ItemResult>()
+        pending[sent.id] = answer
         try {
             frame(sent.frame)
-            return withTimeout(15_000) { waiting.answer.await() }
+            return withTimeout(15_000) { answer.await() }
         } finally { pending.remove(sent.id) }
     }
 
     /** A `host_work_result`. True when it answers one of these requests. */
     fun receive(json: String): Boolean {
         if (pending.isEmpty()) return false
-        val waiting = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
-        try { waiting.answer.complete(if (waiting.reads) read(json).result else null) }
-        catch (_: Exception) { waiting.answer.completeExceptionally(HostWorkRefused("changed")) }
+        val answer = pending[JSONObject(json).getJSONObject("data").opt("re")] ?: return false
+        try { answer.complete(read(json).result) }
+        catch (_: Exception) { answer.completeExceptionally(HostWorkRefused("changed")) }
         return true
     }
 
     /** An `activity_changed`. */
     fun receiveChange(json: String): Boolean {
-        tasks.take(try { readChange(json) } catch (_: Exception) { return false })
+        val entry = try { readChange(json) } catch (_: Exception) { return false }
+        noting { take(entry) }
+        if (agentNeeds.unread().isNotEmpty()) wake.trySend(Unit)
         return true
     }
 
     fun refused(re: String?, code: String) {
-        pending[re]?.answer?.completeExceptionally(HostWorkRefused(code))
+        pending[re]?.completeExceptionally(HostWorkRefused(code))
     }
 
     fun disconnect() {
         // A waiting request may resume in place and take itself out of the map.
         val waiting = pending.values.toList()
         pending.clear()
-        for (request in waiting) request.answer.completeExceptionally(HostWorkRefused("disconnected"))
+        for (answer in waiting) answer.completeExceptionally(HostWorkRefused("disconnected"))
     }
 
     /** The agent's tasks as the gateway hands them over. */
@@ -216,6 +259,8 @@ internal class MobileHostItems(
         /** Atem refuses a task that ends more than 24 h ahead by its host's clock, which may be a little behind this one. */
         private const val LONGEST_DEADLINE = 86_340_000L
         private const val TOO_LARGE = "too_large"
+        /** Atem's limit on a message's text, in bytes. */
+        const val LONGEST_MESSAGE = 16 * 1024
 
         /** Why a read or a decision didn't go through, as the gateway's code and text. A refusal keeps the host's code. */
         fun failure(error: Throwable): Pair<String, String> {

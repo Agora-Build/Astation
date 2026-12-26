@@ -522,9 +522,8 @@ void main() {
         {'state': 'rotationDue', 'reason': 'A host was removed.'},
         {'state': 'waitingForKeys', 'reason': 'Keys missing.'},
         {'state': 'waitingForKeys', 'hostsOn': 0, 'hosts': 1},
-        // Rows left only while rotating, as a count and a flag.
+        // Rows left only while rotating, as a count.
         {'state': 'on', 'kid': '0a1b2c3d', 'rowsLeft': 37},
-        {'state': 'rotationDue', 'leavingRows': true},
         {
           'state': 'rotating',
           'kid': 'ffee0011',
@@ -539,44 +538,21 @@ void main() {
           'hosts': 1,
           'rowsLeft': '37',
         },
-        {
-          'state': 'rotating',
-          'kid': 'ffee0011',
-          'hostsOn': 0,
-          'hosts': 1,
-          'leavingRows': 1,
-        },
       ]) {
         expect(() => status(json), throwsFormatException, reason: '$json');
       }
     });
 
-    test('rows left and the owner\'s choice read only while rotating', () {
+    test('rows left read only while rotating', () {
       final rotating = {
         'state': 'rotating',
         'kid': 'ffee0011',
         'hostsOn': 0,
         'hosts': 1,
       };
-      final plain = status(rotating)!;
-      expect((plain.rowsLeft, plain.leavingRows), (0, false));
-      expect(plain.canLeaveRows, isFalse);
-      final left = status({...rotating, 'rowsLeft': 37})!;
-      expect((left.rowsLeft, left.leavingRows), (37, false));
-      expect(left.canLeaveRows, isTrue);
-      final leaving = status({
-        ...rotating,
-        'rowsLeft': 37,
-        'leavingRows': true,
-      })!;
-      expect((leaving.rowsLeft, leaving.leavingRows), (37, true));
-      expect(leaving.canLeaveRows, isFalse);
-      final absent = status({
-        ...rotating,
-        'rowsLeft': null,
-        'leavingRows': null,
-      })!;
-      expect((absent.rowsLeft, absent.leavingRows), (0, false));
+      expect(status(rotating)!.rowsLeft, 0);
+      expect(status({...rotating, 'rowsLeft': 37})!.rowsLeft, 37);
+      expect(status({...rotating, 'rowsLeft': null})!.rowsLeft, 0);
     });
 
     test('each state reads as a plain sentence', () {
@@ -642,7 +618,7 @@ void main() {
             hosts: 1,
             rowsLeft: 37,
           ),
-          "Changing to key ffee0011. 0 of 1 host uses it so far. 37 rows can't move to the new key: no host knows their project.",
+          "Changing to key ffee0011. 0 of 1 host uses it so far. 37 unreadable items can't move to the new key.",
         ),
         (
           const KeyStatus(
@@ -652,18 +628,7 @@ void main() {
             hosts: 2,
             rowsLeft: 1,
           ),
-          "Changing to key ffee0011. 1 of 2 hosts use it so far. 1 row can't move to the new key: no host knows their project.",
-        ),
-        (
-          const KeyStatus(
-            KeyStatusState.rotating,
-            kid: 'ffee0011',
-            hostsOn: 0,
-            hosts: 1,
-            rowsLeft: 37,
-            leavingRows: true,
-          ),
-          'Changing to key ffee0011. 0 of 1 host uses it so far. The rows no host could move are being left behind.',
+          "Changing to key ffee0011. 1 of 2 hosts use it so far. 1 unreadable item can't move to the new key.",
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue),
@@ -1055,7 +1020,7 @@ void main() {
           reason: case_['name'] as String,
         );
       }
-      expect(tasks, 7);
+      expect(tasks, 8);
     });
 
     test('drops only the bar Atem added before a tag-like line', () {

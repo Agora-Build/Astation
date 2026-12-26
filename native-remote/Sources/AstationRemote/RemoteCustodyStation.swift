@@ -26,6 +26,8 @@ public protocol RemoteCustodyStation: Sendable {
     func copy(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws -> String?
     /// Every open hint addressed to `device` and every resolved hint, as their signed JSON text.
     func unlockHints(genesis: String, device: String) async throws -> [String]
+    /// The same for `cred_requested` hints: an agent's requests for access.
+    func credRequestHints(genesis: String, device: String) async throws -> [String]
     /// `device`'s own `task_status` hints: the latest of each task until it is stale.
     func taskHints(genesis: String, device: String) async throws -> [String]
     /// The `astation_message` hints addressed to `device`: one per message, until it is stale.
@@ -144,6 +146,10 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
 
     public func unlockHints(genesis: String, device: String) async throws -> [String] {
         try await hints(genesis, ["custody", "unlocks", device])
+    }
+
+    public func credRequestHints(genesis: String, device: String) async throws -> [String] {
+        try await hints(genesis, ["cred-request-hints", device])
     }
 
     public func taskHints(genesis: String, device: String) async throws -> [String] {

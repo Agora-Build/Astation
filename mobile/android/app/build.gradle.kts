@@ -45,7 +45,7 @@ android {
     }
 }
 
-val atemSdk = file("../../../build/atem-client/45fcd2a51fdc57853295150a63e4b6ce831c7757/atem-client-android")
+val atemSdk = file("../../../build/atem-client/7d204f8a1a7673e2e5f763763afbd9a4f913cfbe/atem-client-android")
 check(atemSdk.resolve("README.txt").isFile) {
     "Run python3 scripts/check-atem-client-android.py --install from the repository root."
 }

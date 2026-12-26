@@ -16,6 +16,7 @@ import uniffi.atem_client_ffi.ActivityEntry
 import uniffi.atem_client_ffi.ActivityFrom
 import uniffi.atem_client_ffi.ActivityPage
 import uniffi.atem_client_ffi.ActivityTo
+import uniffi.atem_client_ffi.ItemContent
 import uniffi.atem_client_ffi.ItemInfo
 import uniffi.atem_client_ffi.ItemKind
 import uniffi.atem_client_ffi.ItemReason
@@ -72,7 +73,7 @@ class MobileHostItemsTest {
         return ItemResultMessage(data.getString("id"), data.getString("re"), if (result.getString("kind") == "item") {
             val item = result.getJSONObject("item")
             ItemResult.Item(ItemInfo(item.getString("id"), kind(item), status(item), reason(item), item.getLong("n").toULong(),
-                item.getLong("at").toULong(), null))
+                item.getLong("at").toULong(), text(item, "text")?.let { ItemContent(it, emptyList(), text(item, "from_session")) }))
         } else {
             ItemResult.Activity(ActivityPage(list(result.getJSONArray("entries")).map(::entry), result.getLong("next").toULong(),
                 result.getBoolean("more")))
@@ -90,6 +91,8 @@ class MobileHostItemsTest {
             is Request.Cancel -> data.put("op", "work_cancel").put("task_id", request.item)
             is Request.Query -> data.put("op", "work_query").put("task_id", request.task)
             is Request.Enqueue -> data.put("op", "work_enqueue").put("task", request.task)
+            is Request.Read -> data.put("op", "message_query").put("message_id", request.message)
+            is Request.Publish -> data.put("op", "message_publish").put("message", request.message)
         }
         val message = JSONObject().put("type", "session").put("data", data)
         sealed += message
@@ -100,12 +103,13 @@ class MobileHostItemsTest {
     private val other = "ses-bbbbbbbbbbbb"
     private var hidden = emptySet<String>()
     private var published = 0
+    private var needed = 0
 
     private fun tasks(host: String = "host-a") = MobileHostTasks(host, { hidden }, { hidden = it }).apply { opened("dev-phone") }
 
     private fun items(tasks: MobileHostTasks = tasks(), lists: Boolean = true,
         makeId: () -> String = { "22222222-2222-4222-8222-222222222222" }, seal: (Request) -> Outgoing = ::seal) =
-        MobileHostItems(seal, { frames += it }, tasks, lists, { published++ }, ::read,
+        MobileHostItems(seal, { frames += it }, tasks, lists, { published++ }, { needed++ }, ::read,
             { entry(JSONObject(it).getJSONObject("data").getJSONObject("entry")) }, { statuses[it.ordinal] }, { created }, makeId)
 
     private fun op() = sealed.last().getJSONObject("data").getString("op")
@@ -282,10 +286,12 @@ class MobileHostItemsTest {
             listOf("aaaaaaaa-0000-4000-8000-000000000007", "paused", 5L, null, null), listOf(task, "working", 4L, null, true)),
             rows(items).sortedByDescending { it[0].toString() })
         assertTrue("aaaaaaaa-0000-4000-8000-000000000006" in items.rows(other).map { it["id"] })
-        assertEquals("each page is shown, and nothing else is asked", 2 to 2, published to sealed.size)
+        assertEquals("each page is shown, and what an agent needs is read", 2 to "message_query", published to op())
+        assertTrue(items.receive(itemResult("a message cancelled")))
+        yield()
         items.ask(task)
         yield()
-        assertEquals("a hint brings nothing the list doesn't", 2, sealed.size)
+        assertEquals("a hint brings nothing the list doesn't", 3, sealed.size)
         following.cancelAndJoin()
     }
 
@@ -337,13 +343,136 @@ class MobileHostItemsTest {
         following.cancelAndJoin()
     }
 
+    private val need = "aaaaaaaa-0000-4000-8000-000000000005"
+    private val asksFor = "I need a Docker Hub token that can push images."
+
+    private fun changed(id: String, from: JSONObject, to: JSONObject, at: Long = created, status: String = "consumed") = result(JSONObject()
+        .put("op", "activity_changed").put("entry", JSONObject().put("seq", 9).put("id", id).put("kind", "message").put("from", from)
+            .put("to", to).put("status", status).put("n", 1).put("created_at", at).put("changed_at", at)))
+    private fun toAstation(id: String, at: Long = created, status: String = "consumed") =
+        changed(id, JSONObject().put("sender", "host:host-a").put("session", other), JSONObject().put("astation", true), at, status)
+    private fun toSession(sender: String, at: Long, to: String = other) = changed("bbbbbbbb-0000-4000-8000-000000000001",
+        JSONObject().put("sender", sender), JSONObject().put("host_id", "host-a").put("sessions", JSONArray(listOf(to))), at)
+    private fun content(id: String, text: String) = result(JSONObject(named("results", "a message to astation, read with its content")
+        .getJSONObject("result").toString()).apply { getJSONObject("result").getJSONObject("item").put("id", id).put("text", text) })
+
+    @Test fun anAgentsMessageToAstationIsANeedWithItsText() = runBlocking {
+        val items = items()
+        val following = launch { items.follow() }
+        yield()
+        assertTrue(items.receive(result("nothing new")))
+        yield()
+        assertTrue(items.receiveChange(toAstation(need, status = "sent")))
+        assertTrue("nothing to show before its text", items.needs.isEmpty())
+        yield()
+        assertTrue(items.receive(result("nothing new")))
+        yield()
+        assertEquals(listOf("message_query", need), sealed.last().getJSONObject("data").let { listOf(it.getString("op"), it.getString("message_id")) })
+        assertTrue(items.receive(content(need, asksFor)))
+        yield()
+        assertEquals(listOf(MobileAgentNeeds.Need(need, other, null, created, asksFor)), items.needs)
+        assertEquals(1, needed)
+
+        // The read consumed it, which the host tells: nothing is read or shown again.
+        val asked = sealed.size
+        assertTrue(items.receiveChange(toAstation(need)))
+        yield()
+        assertEquals(asked to 1, sealed.size to needed)
+        following.cancelAndJoin()
+    }
+
+    /** A need with its text, on a channel that lists. */
+    private suspend fun withNeed(items: MobileHostItems, id: String = need, at: Long = created) = kotlinx.coroutines.coroutineScope {
+        val following = launch { items.follow() }
+        yield()
+        items.receive(result("nothing new"))
+        yield()
+        items.receiveChange(toAstation(id, at))
+        yield()
+        items.receive(result("nothing new"))
+        yield()
+        items.receive(content(id, asksFor))
+        yield()
+        following.cancelAndJoin()
+        assertEquals(listOf(id), items.needs.map { it.id })
+    }
+
+    @Test fun aNeedIsOverOnceAPersonWroteToItsSessionOrItsMessageWasCancelled() = runBlocking {
+        val items = items()
+        withNeed(items)
+        items.receiveChange(toSession("host:host-b", created + 1))
+        items.receiveChange(toSession("member:dev-mac", created + 1, to = session))
+        items.receiveChange(toSession("member:dev-mac", created - 1))
+        assertEquals("another agent's message, another session's and an earlier one", 1, items.needs.size)
+        items.receiveChange(toSession("member:dev-mac", created + 1))
+        assertTrue(items.needs.isEmpty())
+
+        val cancelled = items()
+        withNeed(cancelled)
+        cancelled.receiveChange(toAstation(need, status = "cancelled"))
+        assertTrue(cancelled.needs.isEmpty())
+    }
+
+    @Test fun aNeedOfYesterdayIsNeitherReadNorShown() = runBlocking {
+        val items = items()
+        val following = launch { items.follow() }
+        yield()
+        items.receive(result("nothing new"))
+        yield()
+        items.receiveChange(toAstation(need, created - MobileAgentNeeds.DAY_MS))
+        yield()
+        assertEquals("activity_list", op())
+        following.cancelAndJoin()
+    }
+
+    @Test fun aReplyIsAMessageToTheSessionThatAsked() = runBlocking {
+        val ids = ArrayDeque(listOf(message, "77777777-7777-4777-8777-777777777777"))
+        val items = items(makeId = { ids.removeFirst() })
+        withNeed(items)
+        val sent = async { items.reply(need, "member:dev-phone", target, "Use the GitHub registry instead") }
+        yield()
+        val vector = named("requests", "a member device's message to one session").getJSONObject("message").getJSONObject("data")
+        val data = sealed.last().getJSONObject("data")
+        assertEquals(vector.keys().asSequence().toSet(), data.keys().asSequence().toSet())
+        assertEquals(vector.getJSONObject("message").keys().asSequence().toSet(), data.getJSONObject("message").keys().asSequence().toSet())
+        assertEquals(mapOf("message_id" to message, "workflow_id" to "77777777-7777-4777-8777-777777777777", "sender" to "member:dev-phone",
+            "created_at" to created, "expires_at" to created + 86_340_000, "target" to plain(target),
+            "text" to "Use the GitHub registry instead", "context" to emptyList<Any>()), plain(data.getJSONObject("message")))
+        assertEquals("until the host took it", 1, items.needs.size)
+        assertTrue(items.receive(itemResult("a message cancelled")))
+        sent.await()
+        assertTrue(items.needs.isEmpty())
+    }
+
+    @Test fun aReplyTheHostDidntAnswerIsSentAgainAsItWas() = runBlocking {
+        val items = items(makeId = { UUID.randomUUID().toString() })
+        withNeed(items)
+        fun sent() = plain(sealed.last().getJSONObject("data").getJSONObject("message")) as Map<*, *>
+        suspend fun reply(words: String) = refused({ items.reply(need, "member:dev-phone", target, words) }) { items.disconnect() }
+        assertEquals("disconnected", reply("Use the GitHub registry"))
+        val first = sent()
+        reply("Something else")
+        assertNotEquals(first["message_id"], sent()["message_id"])
+        reply("Use the GitHub registry")
+        assertEquals(first, sent())
+        assertEquals("busy", refused({ items.reply(need, "member:dev-phone", target, "Use the GitHub registry") }) { items.refused(exchange, "busy") })
+        reply("Use the GitHub registry")
+        assertNotEquals("the host refused that one", first["message_id"], sent()["message_id"])
+        assertEquals("the card stays", 1, items.needs.size)
+
+        val before = sealed.size
+        assertThrows(AgentRequestRefused::class.java) {
+            runBlocking { items.reply(need, "member:dev-phone", target, "é".repeat(MobileHostItems.LONGEST_MESSAGE / 2 + 1)) }
+        }
+        assertEquals(before, sealed.size)
+    }
+
     private val target = JSONObject().put("account_id", "acct-test-1").put("atem_device_id", "host-a").put("host_trust_gen", 1)
         .put("session_id", session).put("process_gen", "66666666-6666-4666-8666-666666666666")
 
-    /** An answer in a shape the core doesn't read. */
-    private val accepted = result(JSONObject().put("re", exchange).put("result", JSONObject().put("kind", "work")))
+    private fun accepted(id: String = task) = itemResult("an accepted request: delivered, n 1").replace(task, id)
 
-    @Test fun aTaskIsListedAsSentOnceTheHostTookIt() = runBlocking {
+    @Test fun aTaskIsListedAsItsHostAnswered() = runBlocking {
         val ids = ArrayDeque(listOf(task, "77777777-7777-4777-8777-777777777777"))
         val items = items(makeId = { ids.removeFirst() })
         val sent = async { items.send(target, "Check the build", 3_600_000) }
@@ -352,10 +481,10 @@ class MobileHostItemsTest {
             "expires_at" to created + 3_600_000, "prompt" to "Check the build", "context" to emptyList<Any>()),
             plain(sealed.single().getJSONObject("data").getJSONObject("task")))
         assertTrue("nothing before the answer", items.rows(session).isEmpty())
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         assertEquals(task, sent.await())
-        assertEquals(mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "status" to "sent",
-            "n" to 0L, "createdAt" to created, "prompt" to "Check the build", "mine" to true), items.rows(session).single())
+        assertEquals(mapOf("id" to task, "kind" to "task", "from" to "member:dev-phone", "host" to "host-a", "status" to "delivered",
+            "n" to 1L, "createdAt" to created, "prompt" to "Check the build", "mine" to true), items.rows(session).single())
         assertTrue(items.rows(other).isEmpty())
         assertTrue(items.receiveChange(change("a task's change")))
         assertEquals("the host's entry keeps the words", listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
@@ -366,7 +495,7 @@ class MobileHostItemsTest {
         val sent = async { items.send(target, "Check the build", 3_600_000) }
         yield()
         assertTrue(items.receiveChange(change("a task's change")))
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         sent.await()
         assertEquals(listOf(listOf(task, "working", 4L, "Check the build", true)), rows(items))
     }
@@ -383,7 +512,7 @@ class MobileHostItemsTest {
     @Test fun aTaskTheHostDidntAnswerIsSentAgainAsItWas() = runBlocking {
         val tasks = tasks()
         var at = created
-        fun channel() = MobileHostItems(::seal, { frames += it }, tasks, true, { published++ }, ::read,
+        fun channel() = MobileHostItems(::seal, { frames += it }, tasks, true, { published++ }, {}, ::read,
             { throw UnsupportedOperationException() }, { statuses[it.ordinal] }, { at })
         fun sent() = plain(sealed.last().getJSONObject("data").getJSONObject("task")) as Map<*, *>
         suspend fun send(words: String = "Check the build", to: String = session, answer: (MobileHostItems) -> Unit) {
@@ -402,7 +531,7 @@ class MobileHostItemsTest {
         send(to = other, answer = lost)
         assertNotEquals("another session", first["task_id"], sent()["task_id"])
         at += 60_000
-        send { it.receive(accepted) }
+        send { it.receive(accepted(sent()["task_id"] as String)) }
         assertEquals("on a later channel, the very same request", first, sent())
         assertEquals(first["task_id"], channel().rows(session).single()["id"])
 
@@ -426,7 +555,7 @@ class MobileHostItemsTest {
         yield()
         assertEquals("a minute less than 24 h", created + 86_340_000,
             sealed.single().getJSONObject("data").getJSONObject("task").getLong("expires_at"))
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         assertEquals(task, sent.await())
     }
 
@@ -438,23 +567,23 @@ class MobileHostItemsTest {
         assertTrue("it never asks for the list", sealed.isEmpty())
         val sent = async { items.send(target, "Check the build", 3_600_000) }
         yield()
-        assertTrue(items.receive(accepted))
+        assertTrue(items.receive(accepted()))
         sent.await()
         yield()
+        assertEquals("the answer was the status", 1, sealed.size)
+        assertEquals(listOf(listOf(task, "delivered", 1L, "Check the build", true)), rows(items))
+
+        items.ask(message)
+        yield()
+        assertEquals("a hint about another task asks nothing", 1, sealed.size)
+        items.ask(task)
+        yield()
+        assertEquals(2, sealed.size)
         assertEquals(plain(named("requests", "a task's status").getJSONObject("message")), plain(sealed.last()))
         assertTrue(items.receive(itemResult("a task paused, its turn over")))
         yield()
         assertEquals(listOf(listOf(task, "paused", 6L, "Check the build", true)), rows(items))
         assertEquals("interrupted", items.rows(session).single()["reason"])
-
-        items.ask(message)
-        yield()
-        assertEquals("a hint about another task asks nothing", 2, sealed.size)
-        items.ask(task)
-        yield()
-        assertEquals(3 to "work_query", sealed.size to op())
-        assertTrue(items.receive(itemResult("a task paused, its turn over")))
-        yield()
 
         val decision = async { items.decide(task, "resume") }
         yield()
@@ -469,7 +598,7 @@ class MobileHostItemsTest {
         tasks.opened("dev-phone")
         val again = launch { items(tasks, lists = false).follow() }
         yield()
-        assertEquals("a new channel asks about the unfinished ones", 6 to "work_query", sealed.size to op())
+        assertEquals("a new channel asks about the unfinished ones", 5 to "work_query", sealed.size to op())
         again.cancelAndJoin()
     }
 

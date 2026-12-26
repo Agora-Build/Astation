@@ -16,16 +16,13 @@ struct SessionAccess: Equatable, Identifiable {
     var agent: String?
     /// The session's project, when it has one.
     var project: String?
-    /// When the owner approved it.
-    let since: Date
 
     /// "Claude Code on Genie"
     func who(hosts: [ProjectHost]) -> String { AgentRequest.who(agent: agent, host: host, hosts: hosts) }
 
-    /// "Claude Code on Genie · truck-genie · since 21:40". A project this Mac doesn't have is left out.
-    func detail(projects: [AccountProject], hosts: [ProjectHost], style: Date.FormatStyle = Date.FormatStyle()) -> String {
-        [who(hosts: hosts), projects.first { $0.id == project }?.name, "since " + since.formatted(style.hour().minute())]
-            .compactMap { $0 }.joined(separator: " · ")
+    /// "Claude Code on Genie · truck-genie". A project this Mac doesn't have is left out.
+    func detail(projects: [AccountProject], hosts: [ProjectHost]) -> String {
+        [who(hosts: hosts), projects.first { $0.id == project }?.name].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// What Remove says once it went.
@@ -34,7 +31,7 @@ struct SessionAccess: Equatable, Identifiable {
 
 /// How what agents have for one session is read and removed.
 struct SessionAccessStore {
-    /// What the running agents on the account's hosts have for their session alone, oldest first.
+    /// What the running agents on the account's hosts have for their session alone.
     var read: () async throws -> [SessionAccess]
     /// Ends it now, as when its agent stops. Nothing is confirmed, and there is no Touch ID.
     var remove: (_ access: SessionAccess) async throws -> Void

@@ -145,8 +145,9 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         var lastList = CredNamesList(entries: [], defaults: [])
         for vector in commits["cases"] as! [[String: Any]] {
             let name = vector["name"] as! String
-            // The client always gives the committed row, and the last case is on another state.
-            if ["without_the_committed_row", "a_sessions_row_put_for_every_session"].contains(name) { continue }
+            // The client always gives the committed row, and the last three cases are on other states.
+            if ["without_the_committed_row", "a_sessions_row_put_for_every_session", "a_new_index_key", "a_host_was_removed"]
+                .contains(name) { continue }
             let listed = vector["changes"] as! [[String: Any]]
             if (vector["directory"] as? [String: Any]) == nil { feed.push(commits["index"] as! [String: Any]) }
             var added = Dictionary(uniqueKeysWithValues: try listed.filter { $0["change"] as? String == "add_scope" }
@@ -186,27 +187,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
                 XCTAssertEqual(signer.summaries.count, asked + 1, name)
                 XCTAssertEqual(signer.routine, routine, name)
             }
-            let body = try XCTUnwrap(station.locked { station.commitBodies.last })
-            XCTAssertEqual(try rows(body), (expect["rows"] as! [[String: Any]]).map {
-                [$0["scope_hmac"] as! String, $0["name_hmac"] as! String, String(($0["version"] as! NSNumber).uint64Value)]
-            }.sorted { $0.lexicographicallyPrecedes($1) }, name)
-            let statement = CredVectors.hex((expect["directory"] as! [String: String])["statement"]!)
-            guard case .directory(let wanted) = try credStatementParse(kind: .directory, statement: statement) else { return XCTFail(name) }
-            let directory = try XCTUnwrap(station.directoryStatement)
-            XCTAssertEqual(directory.counter, wanted.counter, name)
-            XCTAssertEqual(directory.indexKid, wanted.indexKid, name)
-            XCTAssertEqual(directory.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] },
-                wanted.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] }, name)
-            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-            let grants = try (object["grants"] as! [[String: Any]]).map { wire -> [String] in
-                let signed = try RemoteCredentialSigned.parse(wire["signed"])
-                let grant = try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature)
-                XCTAssertEqual(grant.deviceId, "dev-1")
-                return [grant.scopeHmac ?? "index", grant.kid, String(grant.dirCounter)]
-            }.sorted { $0.lexicographicallyPrecedes($1) }
-            XCTAssertEqual(grants, (expect["grants"] as! [[String: Any]]).map {
-                [$0["scope_hmac"] as? String ?? "index", $0["kid"] as! String, String(($0["dir_counter"] as! NSNumber).uint64Value)]
-            }.sorted { $0.lexicographicallyPrecedes($1) }, name)
+            try check(station, wrote: expect, name)
 
             // dev-1 opens what the commit put, by the core's read checks.
             for change in listed where change["change"] as? String == "put" {
@@ -219,6 +200,77 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(overview.names, lastList)
         XCTAssertEqual(overview.scopes.map(\.scope), [.global, .host("dev-1")])
         XCTAssertEqual(overview.scopes.map { $0.rows.map(\.reference) }, [["OpenRouter:work"], []])
+    }
+
+    /// The last commit's rows, pins and grants are the ones a vector expects.
+    private func check(_ station: CredMemoryStation, wrote expect: [String: Any], _ name: String) throws {
+        let body = try XCTUnwrap(station.locked { station.commitBodies.last })
+        XCTAssertEqual(try rows(body), (expect["rows"] as! [[String: Any]]).map {
+            [$0["scope_hmac"] as! String, $0["name_hmac"] as! String, String(($0["version"] as! NSNumber).uint64Value)]
+        }.sorted { $0.lexicographicallyPrecedes($1) }, name)
+        let statement = CredVectors.hex((expect["directory"] as! [String: String])["statement"]!)
+        guard case .directory(let wanted) = try credStatementParse(kind: .directory, statement: statement) else { return XCTFail(name) }
+        let directory = try XCTUnwrap(station.directoryStatement)
+        XCTAssertEqual(directory.counter, wanted.counter, name)
+        XCTAssertEqual(directory.indexKid, wanted.indexKid, name)
+        XCTAssertEqual(directory.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] },
+            wanted.entries.map { [$0.scopeHmac, $0.kid, String($0.manifestCounter)] }, name)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let grants = try (object["grants"] as! [[String: Any]]).map { wire -> [String] in
+            let signed = try RemoteCredentialSigned.parse(wire["signed"])
+            let grant = try verifyCredGrantAnyDevice(log: log, statement: signed.statement, signature: signed.signature)
+            XCTAssertEqual(grant.deviceId, "dev-1")
+            return [grant.scopeHmac ?? "index", grant.kid, String(grant.dirCounter)]
+        }.sorted { $0.lexicographicallyPrecedes($1) }
+        XCTAssertEqual(grants, (expect["grants"] as! [[String: Any]]).map {
+            [$0["scope_hmac"] as? String ?? "index", $0["kid"] as! String, String(($0["dir_counter"] as! NSNumber).uint64Value)]
+        }.sorted { $0.lexicographicallyPrecedes($1) }, name)
+    }
+
+    /// The vectors' rotations: the index key alone, and after a host was removed. Each is on its own state.
+    func testTheClientWritesTheVectorsNewIndexKeys() async throws {
+        let commits = try CredVectors.json("credentials-v1")["commits"] as! [String: Any], index = commits["index"] as! [String: String]
+        func key(_ kid: Any?, _ bytes: Any?) -> RemoteCredentialKey {
+            RemoteCredentialKey(kid: kid as! String, key: CredVectors.hex(bytes as! String))
+        }
+        func signed(_ value: Any?) -> RemoteCredentialSigned {
+            let wire = value as! [String: Any]
+            return RemoteCredentialSigned(statement: CredVectors.hex(wire["statement"] as! String),
+                signature: CredVectors.hex(wire["signature"] as! String))
+        }
+        for name in ["a_new_index_key", "a_host_was_removed"] {
+            let vector = try XCTUnwrap((commits["cases"] as! [[String: Any]]).first { $0["name"] as? String == name })
+            let station = try await certified(), storage = CredMemoryStorage(), feed = KeyFeed()
+            var keystore = RemoteCredentialKeystore(account: CredVectors.account, genesis: genesis, signer: "mgr-1")
+            keystore.index = key(index["kid"], index["key"])
+            for state in vector["scopes"] as! [[String: Any]] {
+                let scope = try CredVectors.scope(state["scope"])
+                let scopeHmac = try credScopeHmac(indexKey: XCTUnwrap(keystore.index).key, scope: scope)
+                keystore.scopes[scopeHmac] = RemoteCredentialScopeRecord(scope, key: key(state["kid"], state["key"]))
+                station.manifests[scopeHmac] = signed(state["manifest"])
+                for wire in state["rows"] as! [[String: Any]] {
+                    guard case .row(let row) = try credStatementParse(kind: .row, statement: signed(wire).statement) else { return XCTFail(name) }
+                    station.rows[scopeHmac, default: [:]][row.nameHmac] = RemoteCredentialRowWire(row: signed(wire),
+                        value: wire["value_c1"] as? String, name: wire["name_c1"] as! String)
+                }
+            }
+            station.directory = signed(vector["directory"])
+            try storage.write(JSONEncoder().encode(keystore))
+            let view = projectView
+            let custodian = custodian(station, storage: storage, view: { _ in view }, random: { try feed.next($0) })
+            try await custodian.apply((vector["changes"] as! [[String: Any]]).map { change in
+                if change["key"] != nil { feed.push(change) }
+                switch change["change"] as! String {
+                case "new_index_key": return .newIndexKey
+                case "delete_scope": return .deleteScope(try CredVectors.scope(change["scope"]))
+                default: return .newKey(try CredVectors.scope(change["scope"]))
+                }
+            })
+            try check(station, wrote: vector["expect"] as! [String: Any], name)
+            let landed = try storage.keystore(), directory = try XCTUnwrap(station.directoryStatement)
+            XCTAssertEqual(landed.index?.kid, directory.indexKid, name)
+            XCTAssertEqual(Set(landed.scopes.keys), Set(directory.entries.map(\.scopeHmac)), name)
+        }
     }
 
     // MARK: - The two confirmations
@@ -652,7 +704,7 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         let storage = CredMemoryStorage()
         let custodian = custodian(station, storage: storage)
         try await custodian.save("TOKEN", "one")
-        // 210 values of 64,000 bytes seal to more than the 16 MiB of one commit.
+        // 210 values of 64,000 bytes seal to more than the 15 MiB of one commit.
         var list = try await custodian.names()
         var changes: [RemoteCredentialChange] = []
         let value = String(repeating: "v", count: 64_000)
@@ -1041,13 +1093,14 @@ final class RemoteCredentialCustodianTests: XCTestCase {
         XCTAssertEqual(try station.hostRead(.global, openRouter), connection(key: "sk-or-1"))
         XCTAssertThrowsError(try station.hostRead(CredVectors.project, openRouter))
 
-        // remove_host asks for a new index key, which the caller is told; global gets a new key.
+        // remove_host asks for a new index key and a new key of global's.
         let global = try XCTUnwrap(station.directoryStatement?.entries.first)
         box.view = CredListView(hosts: [], projects: [])
         let gone = try await custodian.listChanged(before: none, after: box.view)
         XCTAssertEqual(gone.indexKey, true)
         XCTAssertEqual(gone.newKeys, [.global])
         XCTAssertNotEqual(station.directoryStatement?.entries.first?.kid, global.kid)
+        XCTAssertNotEqual(station.directoryStatement?.entries.first?.scopeHmac, global.scopeHmac)
         XCTAssertThrowsError(try station.hostValue("TOKEN"), "dev-1 holds no grant at the new kid")
     }
 

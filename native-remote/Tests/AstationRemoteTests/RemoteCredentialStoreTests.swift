@@ -5,7 +5,7 @@ import XCTest
 
 /// acct-1 of the pinned core's vectors: mgr-1 manages it, and dev-1 is its host, in the vectors' project, which
 /// holds the vectors' repo. The real custodian writes to the Station in memory.
-private final class Account {
+final class Account {
     let station: CredMemoryStation
     let signer = CredTestSigner()
     private(set) lazy var custodian = client()

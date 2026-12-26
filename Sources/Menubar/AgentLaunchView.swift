@@ -1,13 +1,19 @@
 import AstationRemote
 import SwiftUI
 
-/// New Agent: a workspace, an agent, its sign-in and its model.
+/// New Agent: a project, a workspace, an agent, its sign-in and its model.
 struct AgentLaunchView: View {
+    static let byFolder = "Atem uses the project that holds the folder’s repo, if there is one."
+    static let inProject = "Uses this project’s credentials, memory and vaults, and the repo’s own."
+
     @ObservedObject var hub: AstationHubManager
     let clientID: String
+    /// The projects the host is in.
+    let projects: [AccountProject]
     let onAttach: (AtemAgentInfo) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var work: RemoteHostWork?
+    @State private var project: String?
     @State private var workspace: HostFolder?
     @State private var selectedProfile: String?
     @State private var auth: String?
@@ -81,6 +87,15 @@ struct AgentLaunchView: View {
     @ViewBuilder
     private func form(_ work: RemoteHostWork, _ profile: RemoteLaunchProfile, _ attachment: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !projects.isEmpty {
+                field("Project") {
+                    Picker("Project", selection: $project) {
+                        Text("By folder").tag(String?.none)
+                        ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    Text(project == nil ? Self.byFolder : Self.inProject).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             field("Workspace") { AgentLaunchWorkspaceView(work: work, attachment: attachment, selected: $workspace) }
             field("Agent") {
                 Picker("Agent", selection: Binding(get: { profile.id }, set: { selectedProfile = $0 })) {
@@ -122,7 +137,8 @@ struct AgentLaunchView: View {
         guard let work, let profile, let workspace, !workspace.path.isEmpty, work.workspaceAttachment != nil, !optionsMissing else { return }
         let mode = options.map { options in auth.flatMap { options.auth.contains($0) ? $0 : nil } ?? options.auth[0] }
         let chosen = options.flatMap { options in (model ?? options.model).flatMap { options.models.contains($0) ? $0 : nil } }
-        let started = work.launch(profile, workspace: workspace.selection, auth: mode, model: chosen) != nil
+        let started = work.launch(profile, workspace: workspace.selection, auth: mode, model: chosen,
+            project: projects.first { $0.id == project }?.id) != nil
         launchError = started ? nil : "Could not start the agent. Choose a workspace and try again."
         if started { launched = true }
     }

@@ -1627,7 +1627,6 @@ class KeyStatus {
     this.hosts,
     this.reason,
     this.rowsLeft = 0,
-    this.leavingRows = false,
   });
   final KeyStatusState state;
 
@@ -1640,23 +1639,15 @@ class KeyStatus {
   /// Why the last rotation failed, a full sentence.
   final String? reason;
 
-  /// While rotating: the most rows a host reports it can't move (no host
-  /// knows their project), and whether the owner chose to leave them behind.
+  /// While rotating: the memories, skill versions and vaults nobody can seal
+  /// under the new key. The change waits until they are deleted.
   final int rowsLeft;
-  final bool leavingRows;
 
-  /// The owner may choose to leave the rows behind, so the switch finishes.
-  bool get canLeaveRows =>
-      state == KeyStatusState.rotating && rowsLeft > 0 && !leavingRows;
+  /// [rowsLeft], as a noun phrase.
+  String get rows => '$rowsLeft unreadable ${rowsLeft == 1 ? 'item' : 'items'}';
 
-  /// The number of rows, as a noun phrase.
-  String get rows => '$rowsLeft ${rowsLeft == 1 ? 'row' : 'rows'}';
-
-  String get _rowsNote => leavingRows
-      ? ' The rows no host could move are being left behind.'
-      : rowsLeft > 0
-      ? " $rows can't move to the new key: no host knows their project."
-      : '';
+  String get _rowsNote =>
+      rowsLeft > 0 ? " $rows can't move to the new key." : '';
 
   String get text => switch (state) {
     KeyStatusState.none =>
@@ -1694,9 +1685,6 @@ class KeyStatus {
     final rowsLeft = rotating && json['rowsLeft'] != null
         ? _integer(json, 'rowsLeft')
         : 0;
-    final leavingRows = rotating && json['leavingRows'] != null
-        ? _bool(json, 'leavingRows')
-        : false;
     // Null where a key is optional (a due, waiting or failed rotation).
     final keyed = switch (state) {
       KeyStatusState.on || KeyStatusState.rotating => true,
@@ -1710,8 +1698,7 @@ class KeyStatus {
         (!rotating &&
             (json['hostsOn'] != null ||
                 json['hosts'] != null ||
-                json['rowsLeft'] != null ||
-                json['leavingRows'] != null)) ||
+                json['rowsLeft'] != null)) ||
         (rotating && hostsOn! > hosts!) ||
         (!failed && json['reason'] != null)) {
       throw const FormatException('Invalid key status.');
@@ -1723,7 +1710,6 @@ class KeyStatus {
       hosts: hosts,
       reason: reason,
       rowsLeft: rowsLeft,
-      leavingRows: leavingRows,
     );
   }
 }

@@ -30,6 +30,19 @@ class MobileDeviceCryptoTest {
         assertEquals(3, prompts)
     }
 
+    /** An approval of its own, whose answer may still need a channel. */
+    @Test fun aFreshConfirmationAlwaysAsksAndCountsForTheChannels() = kotlinx.coroutines.runBlocking {
+        var prompts = 0
+        val approval = MobileChannelApproval { 100L }
+        assertFalse(approval.fresh { prompts++; false })
+        assertFalse(approval.live)
+        assertTrue(approval.fresh { prompts++; true })
+        approval.quietly()
+        assertTrue("the channel doesn't ask again", approval.confirm { prompts++; false })
+        assertFalse("another approval does", approval.fresh { prompts++; false })
+        assertEquals(3, prompts)
+    }
+
     @Test fun aClearWhileTheOwnerIsAskedVoidsTheirAnswer() {
         kotlinx.coroutines.runBlocking {
             val approval = MobileChannelApproval { 100L }

@@ -187,7 +187,7 @@ struct HostUnlockSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 480)
         // Esc leaves the request open. The bar's Review Request… shows it again.
         .onExitCommand { dismiss() }
     }

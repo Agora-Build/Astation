@@ -5,9 +5,9 @@ use atem_client::{
     membership::service_grant,
     session::{
         attachments::{self, CHUNK_BYTES},
-        host_work::{self, HostTarget, Request, ResultBody, WorkState},
+        host_work::{self, HostTarget, Request, ResultBody, WorkTask, MAX_LIFETIME_MS},
+        items::{self, Aim, Item, Kind, Reason, Status},
         mark::MarkTask,
-        messages::{Delivery, Destination, Message, Recipient},
         new_id,
         wire::Target,
     },
@@ -29,41 +29,33 @@ use tokio::sync::mpsc;
 #[serde(deny_unknown_fields)]
 pub(super) struct MarkCall {
     target: Target,
-    route_id: String,
-    route_revision: u64,
-    message_id: String,
+    task_id: String,
     workflow_id: String,
-    recipient_id: String,
-    created_at: u64,
     expires_at: u64,
     mark: MarkTask,
     png_base64: String,
 }
 
 impl MarkCall {
-    fn message(&self, sender: String) -> Message {
-        Message {
-            message_id: self.message_id.clone(),
+    fn task(&self) -> Result<WorkTask, Response> {
+        let aim = Aim::Session {
+            session_id: self.target.session_id.clone(),
+            process_gen: self.target.process_gen.clone(),
+        };
+        let task = WorkTask {
+            task_id: self.task_id.clone(),
             workflow_id: self.workflow_id.clone(),
-            sender,
-            kind: Default::default(),
-            reply_to: None,
-            from_session: None,
-            created_at: self.created_at,
+            target: items::Target::new(self.host(), aim).map_err(|_| invalid())?,
             expires_at: self.expires_at,
-            recipients: vec![Recipient {
-                recipient_id: self.recipient_id.clone(),
-                host: self.host(),
-                destination: Destination::Agent {
-                    route_id: self.route_id.clone(),
-                    route_revision: self.route_revision,
-                    target: self.target.clone(),
-                },
-            }],
-            text: String::new(),
+            prompt: String::new(),
             context: vec![],
+            attachments: vec![],
             mark: Some(self.mark.clone()),
+        };
+        if !task.valid(&self.host()) {
+            return Err(invalid());
         }
+        Ok(task)
     }
     fn host(&self) -> HostTarget {
         HostTarget {
@@ -74,9 +66,9 @@ impl MarkCall {
     }
     pub(super) fn validate(&self) -> Result<Vec<u8>, Response> {
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        if !self.message("service:validation".into()).valid()
-            || self.created_at > now.saturating_add(60_000)
-            || self.expires_at <= now
+        self.task()?;
+        if self.expires_at <= now
+            || self.expires_at > now.saturating_add(MAX_LIFETIME_MS)
             || self.png_base64.len() > (attachments::MAX_BYTES as usize).div_ceil(3) * 4
         {
             return Err(invalid());
@@ -146,7 +138,7 @@ pub(super) async fn publish(
                     .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
                     .unwrap_or_else(|| "host_connection_lost".into());
                 let _ = tokio::time::timeout(Duration::from_secs(2), tx.send(json!({"event":"error",
-                    "code":code,"delivery":delivery,"message_id":call.message_id,"task_id":call.recipient_id}))).await;
+                    "code":code,"delivery":delivery,"task_id":call.task_id}))).await;
             }
         });
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -164,13 +156,9 @@ async fn check_capabilities(
     connection: &HostedConnection,
 ) -> Result<(), Response> {
     let welcome = connection.attached.welcome();
-    if [
-        attachments::FEATURE,
-        host_work::WORK_FEATURE,
-        atem_client::session::messages::FEATURE,
-    ]
-    .iter()
-    .any(|feature| !welcome.features.iter().any(|f| f == feature))
+    if [attachments::FEATURE, host_work::WORK_FEATURE]
+        .iter()
+        .any(|feature| !welcome.features.iter().any(|f| f == feature))
     {
         return Err(error(StatusCode::CONFLICT, "host_upgrade_required"));
     }
@@ -272,69 +260,65 @@ async fn transfer(
             return Err(lost());
         }
     }
-    let message = call.message(format!("service:{}", admission.context.service_id));
+    let enqueue = Request::Enqueue {
+        v: 1,
+        id: new_id(),
+        host: call.host(),
+        task: call.task()?,
+    };
     // From this point a lost reply is uncertain; callers retain the immutable IDs.
     *delivery = "uncertain";
-    let result = request(
-        runtime,
-        admission,
-        connection,
-        Request::Publish {
-            v: 1,
-            id: new_id(),
-            host: call.host(),
-            message,
-        },
-    )
-    .await?;
-    let ResultBody::Message { message } = result else {
+    let ResultBody::Item { item } = request(runtime, admission, connection, enqueue).await? else {
         return Err(lost());
-    };
-    let Some(recipient) = message.recipients.first() else {
-        return Err(lost());
-    };
-    let Delivery::Work { work } = &recipient.delivery else {
-        *delivery = "not_published";
-        return Err(error(StatusCode::FORBIDDEN, "mark_recipient_refused"));
     };
     *delivery = "accepted";
-    emit(
-        tx,
-        json!({"event":"accepted","message_id":call.message_id,"work":work}),
-    )
-    .await?;
+    emit(tx, json!({"event":"accepted","work":item})).await?;
     let mut last = None;
     let mut last_emitted = tokio::time::Instant::now();
     loop {
-        let result = request(
-            runtime,
-            admission,
-            connection,
-            Request::WorkQuery {
-                v: 1,
-                id: new_id(),
-                host: call.host(),
-                task_id: call.recipient_id.clone(),
-            },
-        )
-        .await?;
-        let ResultBody::Work { work } = result else {
+        let query = items::Request::work_query(&new_id(), &call.host(), &call.task_id);
+        let ResultBody::Item { item } = request(runtime, admission, connection, Request::Item(query)).await?
+        else {
             return Err(lost());
         };
-        if last.as_ref() != Some(&work) || last_emitted.elapsed() >= Duration::from_secs(5) {
-            emit(tx, json!({"event":"work","work":work})).await?;
-            last = Some(work.clone());
+        if last.as_ref() != Some(&item) || last_emitted.elapsed() >= Duration::from_secs(5) {
+            emit(tx, json!({"event":"work","work":item})).await?;
+            last = Some(item.clone());
             last_emitted = tokio::time::Instant::now();
         }
-        if work.state.terminal() || work.state == WorkState::AwaitingResult {
-            // A turn ending is reported honestly; only work_complete supplies a result.
-            emit(
-                tx,
-                json!({"event":"end","state":work.state,"task_id":call.recipient_id}),
-            )
-            .await?;
+        if ended(&item) {
+            emit(tx, json!({"event":"end","status":item.status().as_str(),"task_id":call.task_id})).await?;
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Finished, or Paused with its turn over: only a person's decision moves it then.
+fn ended(item: &Item) -> bool {
+    item.status().finished(Kind::Task)
+        || (item.status() == Status::Paused && item.reason().and_then(Reason::turn_over) == Some(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marks_stream_ends_with_its_turn_and_not_while_a_person_is_asked() {
+        let item = |status, reason| Item::new(&new_id(), Kind::Task, status, reason, 1, 0).unwrap();
+        for (status, reason, end) in [
+            (Status::Delivered, Some(Reason::AgentWorking), false),
+            (Status::Consumed, None, false),
+            (Status::Working, None, false),
+            (Status::Paused, Some(Reason::WaitingForApproval), false),
+            (Status::Paused, Some(Reason::WaitingForAnAnswer), false),
+            (Status::Paused, Some(Reason::Failed), true),
+            (Status::Paused, Some(Reason::NeedsADecision), true),
+            (Status::Completed, None, true),
+            (Status::Cancelled, Some(Reason::Expired), true),
+        ] {
+            assert_eq!(ended(&item(status, reason.clone())), end, "{status:?} {reason:?}");
+        }
     }
 }

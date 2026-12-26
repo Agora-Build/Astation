@@ -140,7 +140,9 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         if (waitingForWorkspace != null) saved.copy(status = "pending", refusalCode = null) else saved
     }
 
-    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, now: Long): MobileLaunchReceipt {
+    /** [project] is a project's ID: with none, the host takes the one that holds the workspace's repo. */
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, now: Long,
+        project: String? = null): MobileLaunchReceipt {
         require(authorized && "host.workspaces" in welcome.features && notice == null && last?.pending != true)
         require(reports || (auth == null && model == null))
         require(workspace.keys == setOf("id") || workspace.keys == setOf("root", "path"))
@@ -154,7 +156,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         // A sign-in may take the host's full ten minutes before the agent is spawned.
         val fields = JSONObject().put("profile_id", profile).put("profile_revision", revision)
             .put("workspace", selection).put("expires_at", System.currentTimeMillis() + if (auth == "oauth") 900_000 else 300_000)
-            .put("auth", auth).put("model", model)
+            .put("auth", auth).put("model", model).put("project_id", project)
         val wire = welcome.hostWorkRequest("host_launch", exchangeId, id, fields)
         val receipt = MobileLaunchReceipt(id, "pending", auth = auth, model = model, reportable = reports)
         journal.saveLaunch(receipt)
@@ -315,7 +317,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         if (!authorized || pending.id != re) return false
         if (pending.isSubmit) {
             val receipt = requireNotNull(last)
-            journal.saveLaunch(receipt.copy(status = "refused", session = null, process = null, refusalCode = code))
+            journal.saveLaunch(receipt.copy(status = "refused", session = null, process = null, refusalCode = launchRefusal(code, detail)))
             exchange = null
             // The host reserved nothing. A new attachment sees the durable refusal.
             if (code == "busy" && detail == "reading the workspace's project" && pending.workspaceRetriesLeft > 0) {
@@ -332,4 +334,12 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         exchange = null
         notice = message
     }
+}
+
+/** A `forbidden` that names the project gets a code of its own. Atem's contract fixes the two texts. */
+internal fun launchRefusal(code: String, detail: String?) = when {
+    code != "forbidden" -> code
+    detail == "the workspace is in several projects; name one" -> "several_projects"
+    detail == "the workspace isn't in that project" -> "other_project"
+    else -> code
 }

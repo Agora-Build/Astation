@@ -91,9 +91,9 @@ class MobileKeyCustodianLogicTest {
     }
 
     private fun custodian(device: String = "dev-mac", keys: List<String>? = null, states: List<String> = emptyList(),
-        retired: Set<String> = emptySet(), committed: String? = null, leaveRowsFor: String? = null) =
+        retired: Set<String> = emptySet(), committed: String? = null) =
         MobileKeyCustodian(device, keys?.let { names -> allKeys.filterKeys { it in names } } ?: allKeys, states.map(::known), retired,
-            committed, leaveRowsFor, check)
+            committed, check)
 
     private fun put(state: MobileKeyCustodian.StatePlan?, vararg grants: String) = MobileKeyCustodian.Answer.Put(state, grants.toList())
     private fun nothing(reason: MobileKeyCustodian.Reason) = MobileKeyCustodian.Answer.NoPut(reason)
@@ -180,15 +180,13 @@ class MobileKeyCustodianLogicTest {
                 nothing(Reason.KeyNotHeld(k2))),
             Triple("on, proof refused", { custodian(states = listOf("S4")).answer(info(two, held = listOf(k2), state = k2 to enabling, need = KeyNeedKind.ON, migration = tampered), "host-a", two) },
                 nothing(Reason.ReportRefused)),
-            // A report that left rows gets no `on`, even one this device already signed.
+            // The rows a host left are the controller's: it seals them before it signs.
             Triple("rows left", { custodian(states = listOf("S4")).answer(info("migrating_with_rows_left"), "host-a", two) },
-                nothing(Reason.RowsLeft(37uL))),
+                put(sign(on, k2))),
             Triple("rows left, own on kept", { custodian(states = listOf("S4", "S5")).answer(info("migrating_with_rows_left"), "host-a", two) },
-                nothing(Reason.RowsLeft(37uL))),
-            Triple("the most rows left", { custodian(states = listOf("S4")).answer(info("migrating_with_the_most_rows_left"), "host-a", two) },
-                nothing(Reason.RowsLeft(9_007_199_254_740_991uL))),
+                put(send("S5"))),
             Triple("one kid, rows left", { custodian().answer(info(one, held = listOf(k1), state = k1 to enabling, migration = leftOnOne), "host-a", one) },
-                nothing(Reason.RowsLeft(5uL))),
+                put(sign(on, k1))),
             Triple("on counts", { custodian(states = listOf("S4", "S5")).answer(info(two, held = listOf(k2), state = k2 to on), "host-a", two) }, nothing(Reason.Satisfied)),
             Triple("key not held, no enabling", { custodian(keys = listOf(k1)).answer(info(two, held = listOf(k1), need = KeyNeedKind.GRANT), "host-a", two) },
                 nothing(Reason.KeyNotHeld(k2))),
@@ -221,17 +219,6 @@ class MobileKeyCustodianLogicTest {
             Triple("no key yet", { custodian().answer(info(head(7), held = listOf()), "host-a", head(7)) }, nothing(Reason.NoKey)),
         )
         for ((name, answer, expected) in rows) assertEquals(name, expected, answer())
-    }
-
-    @Test fun theOwnersChoiceLetsAnOnPastAReportThatLeftRows() {
-        val two = head(11)
-        val left = info("migrating_with_rows_left")
-        assertEquals("a choice for another kid changes nothing", nothing(Reason.RowsLeft(37uL)),
-            custodian(states = listOf("S4"), leaveRowsFor = k1).answer(left, "host-a", two))
-        val subject = custodian(states = listOf("S4"), leaveRowsFor = k2)
-        assertEquals(put(sign(KeyModeKind.ON, k2)), subject.answer(left, "host-a", two))
-        val tampered = left.copy(migration = left.migration!!.copy(keyProof = "0".repeat(64)))
-        assertEquals("the report must still check", nothing(Reason.ReportRefused), subject.answer(tampered, "host-a", two))
     }
 
     @Test fun atMostEightGrantsGoInOnePut() {

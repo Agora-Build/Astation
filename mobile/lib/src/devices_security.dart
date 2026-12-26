@@ -502,26 +502,29 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
                 )
               : null,
         ),
-      if (state.managesDeviceList && key.canLeaveRows)
+      if (state.managesDeviceList && key.rowsLeft > 0)
         ListTile(
-          key: const ValueKey('leave-key-rows'),
+          key: const ValueKey('delete-unreadable-rows'),
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.playlist_remove_rounded),
-          title: const Text('Leave rows behind'),
-          onTap: _idle ? () => _leaveKeyRows(state, key) : null,
+          leading: const Icon(Icons.delete_outline),
+          title: const Text('Delete unreadable items'),
+          onTap: _idle ? () => _deleteUnreadableRows(state, key) : null,
         ),
     ] else
       const Text('A manager shows the account key.', style: _muted),
   ];
 
   /// An in-app confirmation only: no biometric prompt.
-  Future<void> _leaveKeyRows(WorkspaceSnapshot reviewed, KeyStatus key) async {
-    final leave = await showDialog<bool>(
+  Future<void> _deleteUnreadableRows(
+    WorkspaceSnapshot reviewed,
+    KeyStatus key,
+  ) async {
+    final delete = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Leave ${key.rows} behind?'),
+        title: Text('Delete ${key.rows}?'),
         content: const Text(
-          "No host knows the project these rows belong to, so they can't move to the new key. They stay on Station, but no device or host can read them again. The key switch then finishes.",
+          "These are memories, skill versions and vaults that don't open, or whose repo nobody can name. If a host is off, turn it on first: it may still know the name. This phone can't show which ones. A vault is deleted whole, even when only one of its entries doesn't open. You can't undo this.",
         ),
         actions: [
           TextButton(
@@ -531,13 +534,13 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Leave behind'),
+            child: const Text('Delete'),
           ),
         ],
       ),
     );
-    if (leave != true || !mounted) return;
-    await controller.leaveKeyRowsBehind(reviewed);
+    if (delete != true || !mounted) return;
+    await controller.deleteUnreadableRows(reviewed);
   }
 
   List<Widget> _recovery(WorkspaceSnapshot state) {

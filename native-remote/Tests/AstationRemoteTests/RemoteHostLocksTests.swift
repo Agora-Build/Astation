@@ -9,6 +9,8 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     var log: MembershipLog
     var locks: [String: RemoteCredentialSigned] = [:]
     var copies: Set<String> = []
+    var network = RemoteHostLink.Network.same
+    var linkReads = 0
     /// Runs before the next store is weighed: another manager's change, or an outage.
     var beforeStore: (() throws -> Void)?
     var readError: Error?
@@ -45,7 +47,9 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     }
 
     func hostLink(genesis: String, host: String) async throws -> RemoteHostLink {
-        RemoteHostLink(copies: copies.contains(host), lock: locks[host])
+        linkReads += 1
+        if let readError { throw readError }
+        return RemoteHostLink(connected: true, network: network, copies: copies.contains(host), lock: locks[host])
     }
 
     func hostUnlocked(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws {
@@ -57,6 +61,7 @@ final class HostLockMemoryStation: RemoteHostLockStation, @unchecked Sendable {
     func challenge(genesis: String, device: String) async throws -> String { challenge }
     func copy(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws -> String? { nil }
     func unlockHints(genesis: String, device: String) async throws -> [String] { [] }
+    func credRequestHints(genesis: String, device: String) async throws -> [String] { [] }
     func taskHints(genesis: String, device: String) async throws -> [String] { [] }
     func messageHints(genesis: String, device: String) async throws -> [String] { [] }
     func keyHints(genesis: String, device: String) async throws -> [String] { [] }
@@ -77,7 +82,7 @@ final class RemoteHostLocksTests: XCTestCase {
     private var time: UInt64 = 1_800_000_050_000
     private var signed: [(request: SignRequest, confirmed: Bool)] = []
     private var sent: [(host: String, lock: RemoteCredentialSigned)] = []
-    private var creds: [String: RemoteHostCred] = [:]
+    private var creds: [String: CredState] = [:]
     private var unlocking = false
     private var refreshes = 0
     private nonisolated(unsafe) var pauses: [TimeInterval] = []
@@ -118,11 +123,9 @@ final class RemoteHostLocksTests: XCTestCase {
         return RemoteCredentialSigned(statement: bytes, signature: try CredVectors.sign(bytes, secret: secret))
     }
 
-    private func cred(_ state: String = "locked", cause: String = "command", since: UInt64 = 10, lock: UInt64 = 0,
-        by: String? = nil) -> RemoteHostCred {
-        let by = by.map { #","by":"\#($0)""# } ?? ""
-        return RemoteHostCred(message:
-            #"{"type":"session","data":{"op":"cred_changed","cred":{"state":"\#(state)","since":\#(since),"cause":"\#(cause)"\#(by),"lock":\#(lock),"defaults":[]}}}"#)!
+    private func cred(_ state: LockState = .locked, cause: CredCause = .command, since: UInt64 = 10, lock: UInt64 = 0,
+        by: String? = nil) -> CredState {
+        CredState(state: state, since: since, cause: cause, by: by, lock: lock, defaults: [])
     }
 
     private func settle(until done: () -> Bool = { false }) async throws {
@@ -347,7 +350,7 @@ final class RemoteHostLocksTests: XCTestCase {
         try await settle()
         XCTAssertEqual(station.stores, 1)
 
-        for other in [cred(cause: "start", lock: 6), cred(cause: "manager", lock: 6, by: "mgr-1"), cred("unlocked", cause: "grant", lock: 6, by: "mgr-1")] {
+        for other in [cred(cause: .start, lock: 6), cred(cause: .manager, lock: 6, by: "mgr-1"), cred(.unlocked, cause: .grant, lock: 6, by: "mgr-1")] {
             creds["dev-1"] = other
             locks.reported(other, host: "dev-1")
         }
@@ -394,52 +397,15 @@ final class RemoteHostLocksTests: XCTestCase {
 
     // MARK: The host's report
 
-    func testReadingAHostsCred() throws {
-        func read(_ cred: String) -> RemoteHostCred? {
-            RemoteHostCred(message: #"{"type":"session","data":{"v":1,"op":"cred_changed","id":"x","cred":\#(cred)}}"#)
-        }
-        // The contract's example, in a welcome and on its own.
-        let example = #"{"state":"locked","since":1793264007000,"cause":"manager","by":"dev-phone","lock":3,"defaults":[{"service":"Agora","ref":"Agora:Playground","project_id":"3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"}]}"#
-        let locked = try XCTUnwrap(read(example))
-        XCTAssertEqual(RemoteHostCred(message: #"{"account_id":"acct-1","cred":\#(example)}"#), locked)
-        XCTAssertEqual(locked.state, .locked)
-        XCTAssertEqual(locked.since, 1_793_264_007_000)
-        XCTAssertEqual(locked.cause, .manager)
-        XCTAssertEqual(locked.by, "dev-phone")
-        XCTAssertEqual(locked.lock, 3)
-        XCTAssertEqual(locked.defaults, [.init(ref: "Agora:Playground", project: "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3")])
-        XCTAssertEqual(read(#"{"state":"locked","since":1,"cause":"start","lock":0,"defaults":[{"service":"Agora","ref":"Agora:Billing","session_id":"ses-1"},{"service":"Agora","ref":"Agora:Astation dev"}]}"#)?.defaults,
-            [.init(ref: "Agora:Astation dev", project: nil)], "the host's own; not the one an agent set for its session")
-        let session = try XCTUnwrap(read(#"{"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":["ses-1"],"lock":0,"defaults":[]}"#))
-        XCTAssertEqual(session.sessions, ["ses-1"])
-        XCTAssertEqual(read(#"{"state":"locked","since":1,"cause":"session_end","lock":0,"defaults":[]}"#)?.cause, .sessionEnd)
-
-        for unreadable in [
-            "null", "{}", #""locked""#,
-            #"{"state":"open","since":1,"cause":"grant","by":"mgr-1","lock":0}"#,
-            #"{"state":"locked","since":1,"cause":"reboot","lock":0}"#,
-            #"{"state":"locked","since":1,"cause":"start"}"#,
-            #"{"state":"locked","since":-1,"cause":"start","lock":0}"#,
-            #"{"state":"locked","since":true,"cause":"start","lock":0}"#,
-            #"{"state":"locked","since":1,"cause":"start","lock":4611686018427387905}"#,
-            #"{"state":"locked","since":1,"cause":"start","by":"mgr-1","lock":0}"#,
-            #"{"state":"locked","since":1,"cause":"manager","lock":1}"#,
-            #"{"state":"locked","since":1,"cause":"manager","by":"a b","lock":1}"#,
-            #"{"state":"locked","since":1,"cause":"grant","by":"mgr-1","lock":0}"#,
-            #"{"state":"unlocked","since":1,"cause":"start","lock":0}"#,
-            #"{"state":"unlocked","since":1,"cause":"grant","by":"mgr-1","sessions":["ses-1"],"lock":0}"#,
-            #"{"state":"session","since":1,"cause":"grant","by":"mgr-1","lock":0}"#,
-            #"{"state":"session","since":1,"cause":"grant","by":"mgr-1","sessions":[],"lock":0}"#
-        ] { XCTAssertNil(read(unreadable), unreadable) }
-        XCTAssertNil(RemoteHostCred(message: ""))
-        XCTAssertNil(RemoteHostCred(message: #"{"type":"session","data":{"op":"welcome"}}"#), "a host that reports none")
-    }
-
-    func testTheMessageToTheHost() throws {
-        let lock = try statement()
-        let message = try RemoteHostLocks.message(id: "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b", lock: lock)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(message.utf8)) as? NSDictionary)
-        XCTAssertEqual(object, ["type": "session", "data": ["v": 1, "op": "host_lock", "id": "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b",
-            "lock": ["statement": lock.statement.base64EncodedString(), "signature": lock.signature.base64EncodedString()]]])
+    func testWhatAPageShowsOfAHostsReport() {
+        var cred = cred(.session(sessions: ["ses-1"]), cause: .grant, by: "mgr-1")
+        cred.defaults = [HostDefault(service: "Agora", reference: "Agora:Playground", scope: .project(projectId: CredVectors.projectID)),
+            HostDefault(service: "Agora", reference: "Agora:Billing", scope: .session(sessionId: "ses-1")),
+            HostDefault(service: "Agora", reference: "Agora:Astation dev", scope: .host)]
+        XCTAssertEqual(cred.sessions, ["ses-1"])
+        XCTAssertEqual(cred.pageDefaults.map(\.reference), ["Agora:Playground", "Agora:Astation dev"],
+            "not the one an agent set for its session")
+        XCTAssertEqual(cred.pageDefaults.map(\.project), [CredVectors.projectID, nil])
+        XCTAssertEqual(self.cred(.unlocked, cause: .grant).sessions, [])
     }
 }

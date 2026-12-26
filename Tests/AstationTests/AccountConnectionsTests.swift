@@ -1,4 +1,5 @@
 import AstationRemote
+import AtemClient
 import XCTest
 @testable import Menubar
 
@@ -219,10 +220,11 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testARowSaysWhereAHostSetTheDefault() throws {
         let connection = agora(), (host, name) = (hosts[0].id, hosts[0].name)
+        func set(_ ref: String, _ scope: DefaultScope) -> HostDefault { HostDefault(service: "Agora", reference: ref, scope: scope) }
         let shown = connection.with(hostDefaults: [
-            (host, .init(ref: "agora:PRODUCTION", project: truckGenie.id)), (host, .init(ref: "Agora:Production", project: nil)),
-            (host, .init(ref: "Agora:Production", project: "gone")), ("gone", .init(ref: "Agora:Production", project: nil)),
-            (host, .init(ref: "Other:Production", project: nil)),
+            (host, set("agora:PRODUCTION", .project(projectId: truckGenie.id))), (host, set("Agora:Production", .host)),
+            (host, set("Agora:Production", .project(projectId: "gone"))), ("gone", set("Agora:Production", .host)),
+            (host, set("Other:Production", .host)),
         ])
         let item = try XCTUnwrap(shown.items.first { $0.name == "Production" })
         XCTAssertEqual(ConnectionPage.pills(item, projects: projects, hosts: hosts),

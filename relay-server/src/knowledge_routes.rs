@@ -2454,6 +2454,7 @@ mod tests {
                 .method(method)
                 .uri(format!("{path}?{caller}{query}"))
                 .header("authorization", authorization)
+                .header("x-forwarded-for", "203.0.113.50")
                 .header("content-type", "application/json");
             let request = crate::scopes::signing::request(request, body.to_string());
             let resp = self.app.clone().oneshot(request).await.unwrap();
@@ -2751,8 +2752,9 @@ mod tests {
         accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 2).await.unwrap().unwrap();
     }
 
+    /// Rows changed after they were read under the older key, each sealed again as it was read.
     #[tokio::test]
-    async fn a_skill_version_the_new_key_already_has_doesnt_stop_the_batch() {
+    async fn a_row_changed_since_it_was_read_doesnt_hold_back_the_new_key() {
         let (mut state, _) = test_state("ws-1").await;
         let accounts = Arc::new(InMemoryAccountStore::with_verifier(
             state.knowledge.clone(),
@@ -2761,33 +2763,61 @@ mod tests {
         ));
         state.accounts = accounts.clone();
         let h1 = bind_session(&state, "ws-1").await;
-        let s = scoped_in(state, h1).await;
-        let kid = "0123abcd";
-        let hash = format!("h1.{kid}.{}", "a".repeat(64));
-        let envelope = format!("e1.{kid}.{}", b64(&"s".repeat(40)));
-        let files = Value::Object([(envelope.clone(), json!(b64(&envelope)))].into_iter().collect());
-        let batch = |ops: Vec<Value>| s.call("h1", "POST", "/api/skills/batch", "", json!({"ops": ops}));
-        let push = |repo: &str, version: i64, files: &Value| {
-            let skill = json!({"scope": "repo", "repo": repo, "name": "deploy", "version": version,
-                "files_encoding": "base64", "files": files,
-                "content_hash": if repo == hash { hash.clone() } else { "plain".into() },
-                "source_agent": "claude", "source_machine": "m1", "created_at": 1});
-            json!({"op": "push", "skill": skill, "base_version": version - 1})
+        let mut s = scoped_in(state, h1).await;
+        s.app = crate::router(s.state.clone());
+        let (old, new) = ("0123abcd", "4567cdef");
+        let hash = |kid: &str, marker: char| format!("h1.{kid}.{}", marker.to_string().repeat(64));
+        let envelope = |kid: &str| format!("e1.{kid}.{}", b64(&"s".repeat(40)));
+        let files = |kid: &str| Value::Object([(envelope(kid), json!(b64(&envelope(kid))))].into_iter().collect());
+        let scope = |kid: &str, marker: char| json!({"scope": "repo", "host": "", "project": "", "repo": hash(kid, marker)});
+        let push = |kid: &str, version: i64| {
+            json!({"op": "push", "base_version": version - 1, "skill": {"scope": "repo", "repo": hash(kid, 'a'),
+                "name": "deploy", "version": version, "files_encoding": "base64", "files": files(kid),
+                "content_hash": hash(kid, 'b'), "source_agent": "claude", "source_machine": "m1", "created_at": 1}})
         };
-        let plain = json!({"SKILL.md": b64("old")});
-        let (_, old) = batch(vec![push("repo-x", 1, &plain), push("repo-x", 2, &plain)]).await;
-        assert_eq!((&old["results"][0]["ok"], &old["results"][1]["ok"]), (&json!(true), &json!(true)), "{old}");
-        accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 1).await.unwrap().unwrap();
-        let (_, new) = batch(vec![push(&hash, 1, &files)]).await;
-        assert_eq!(new["results"][0]["ok"], true, "{new}");
+        let skills = |ops: Vec<Value>| s.call("h1", "POST", "/api/skills/batch", "", json!({"ops": ops}));
+
+        accounts.set_key_state("ws-1", KeyMode::On, old, 1, 1).await.unwrap().unwrap();
+        let mut fact = sample_memory("m-1", &envelope(old));
+        fact["scope"] = json!("repo");
+        fact["repo"] = json!(hash(old, 'a'));
+        fact["content_hash"] = json!(hash(old, 'b'));
+        assert_eq!(s.op("h1", "memory", json!({"op": "add", "memory": fact})).await["ok"], true);
+        let (_, body) = skills(vec![push(old, 1), push(old, 2), push(old, 3)]).await;
+        assert!(body["results"].as_array().unwrap().iter().all(|r| r["ok"] == true), "{body}");
+        let mut vault = scope(old, 'a');
+        vault["summary"] = json!(envelope(old));
+        let (_, created) = s.call("h1", "POST", "/api/vault", "", vault).await;
+        let vault = format!("/api/vault/{}", created["vault_id"].as_str().unwrap());
+
+        // Since then: version 1 pushed under the new key too, version 2 purged, the fact deleted, the vault moved.
+        accounts.set_key_state("ws-1", KeyMode::Enabling, new, 2, 2).await.unwrap().unwrap();
+        let (_, pushed) = skills(vec![push(new, 1)]).await;
+        let purge = json!({"op": "purge", "scope": "repo", "repo": hash(old, 'a'), "name": "deploy", "versions": [2]});
+        assert_eq!(s.op("h1", "skills", purge).await["ok"], true);
+        assert_eq!(s.op("h1", "memory", json!({"op": "delete", "id": "m-1"})).await["ok"], true);
+        assert_eq!(s.call("h1", "POST", &format!("{vault}/scope"), "", scope(new, 'c')).await.0, StatusCode::OK);
 
         let rewrite = |version: i64| {
-            json!({"op": "rewrite", "files_encoding": "base64", "scope": "repo", "old_repo": "repo-x",
-                "repo": hash, "name": "deploy", "version": version, "files": files, "content_hash": hash})
+            json!({"op": "rewrite", "files_encoding": "base64", "scope": "repo", "old_repo": hash(old, 'a'),
+                "repo": hash(new, 'a'), "name": "deploy", "version": version, "files": files(new), "content_hash": hash(new, 'b')})
         };
-        let (status, body) = batch(vec![rewrite(1), rewrite(2)]).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["results"][0], json!({"ok": false, "error": "version_conflict", "current_version": 1}));
-        assert_eq!((&body["results"][1]["ok"], &body["results"][1]["version"]), (&json!(true), &json!(2)), "{body}");
+        let (_, body) = skills(vec![rewrite(1), rewrite(2), rewrite(3)]).await;
+        assert_eq!(body["results"][0], json!({"ok": true, "version": 1, "seq": pushed["results"][0]["seq"]}));
+        assert_eq!((&body["results"][1]["ok"], &body["results"][2]["ok"]), (&json!(true), &json!(true)), "{body}");
+        let fact = json!({"op": "rewrite", "id": "m-1", "repo": hash(new, 'a'), "content": envelope(new), "content_hash": hash(new, 'b')});
+        assert_eq!(s.op("h1", "memory", fact).await["ok"], true);
+        let path = format!("{vault}/encryption");
+        let seal = |marker: char| {
+            s.call("h1", "POST", &path, "", json!({"summary": envelope(new), "repo": hash(new, marker), "entries": []}))
+        };
+        assert_eq!(seal('a').await, (StatusCode::CONFLICT, json!({"error": "the vault's repo changed; read it again"})));
+        let refused = accounts.set_key_state("ws-1", KeyMode::On, new, 2, 3).await.unwrap();
+        assert!(refused.is_err(), "the vault's summary is still under the older key");
+        assert_eq!(seal('c').await.0, StatusCode::OK);
+        accounts.set_key_state("ws-1", KeyMode::On, new, 2, 4).await.unwrap().unwrap();
+
+        let (_, pulled) = s.call("h1", "GET", "/api/memory", "", json!(null)).await;
+        assert_eq!((&pulled["memories"][0]["deleted"], &pulled["memories"][0]["content"]), (&json!(true), &json!("")));
     }
 }

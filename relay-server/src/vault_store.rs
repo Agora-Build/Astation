@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::encryption::{classify_envelope, classify_hash, valid_envelope, valid_hash, EncryptionCounts};
+use crate::encryption::{classify_envelope, classify_hash, hash_kid, valid_envelope, valid_hash, EncryptionCounts};
 use crate::scopes::{sent_sql, Judged, Reach, Scope, Stale, NOT_CURRENT};
 
 /// One row in a vault. Field names/types must match the atem client
@@ -66,6 +66,8 @@ pub struct VaultRewriteEntry {
 pub enum VaultError {
     NotFound,
     EncryptionConflict,
+    /// A vault to seal again moved to another repo, or out of its repo, since it was read.
+    RepoChanged,
     /// The device list stopped naming the caller after it was judged (`Judged::hold`).
     NotCurrent,
     /// A vault's new host or project stopped being live after the caller was judged.
@@ -80,10 +82,25 @@ impl std::fmt::Display for VaultError {
             VaultError::EncryptionConflict => {
                 write!(f, "vault content does not match the account encryption mode")
             }
+            VaultError::RepoChanged => write!(f, "the vault's repo changed; read it again"),
             VaultError::NotCurrent => write!(f, "{NOT_CURRENT}"),
             VaultError::OutOfScope => write!(f, "out of scope"),
             VaultError::Db(s) => write!(f, "database error: {}", s),
         }
+    }
+}
+
+/// Refuses `repo`, the hash a vault read earlier gets under the new key, when `stored` has
+/// another hash under that key already or is no repo any more: the vault was moved in between.
+fn check_repo(stored: &Scope, repo: Option<&str>) -> Result<(), VaultError> {
+    match repo {
+        Some(repo)
+            if stored.scope != "repo"
+                || (stored.repo != repo && hash_kid(&stored.repo) == hash_kid(repo)) =>
+        {
+            Err(VaultError::RepoChanged)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -193,8 +210,8 @@ pub trait VaultStore: Send + Sync {
     ) -> Result<EncryptionCounts, VaultError>;
 
     /// Re-seals exactly the listed entry versions in one transaction, and the summary when given (`None` keeps
-    /// it), so a migration may send a vault's history in several calls. `repo` is the new keyed hash of a
-    /// vault whose scope is `repo`.
+    /// it), so a migration may send a vault's history in several calls. Each keeps its `seq`, so the history
+    /// keeps its order. `repo` is the new keyed hash of a vault whose scope is `repo`.
     async fn rewrite_encrypted_fields(
         &self,
         account: &str,
@@ -534,6 +551,7 @@ impl VaultStore for InMemoryVaultStore {
             return Err(VaultError::NotFound);
         }
         // All or nothing, as the Postgres transaction.
+        check_repo(&vault.scope, repo)?;
         let mut found = Vec::with_capacity(entries.len());
         for rewrite in entries {
             let index = vault
@@ -550,9 +568,7 @@ impl VaultStore for InMemoryVaultStore {
             vault.scope.repo = repo.to_string();
         }
         for (index, rewrite) in found.into_iter().zip(entries) {
-            let entry = &mut vault.entries[index];
-            entry.content = rewrite.content.clone();
-            entry.seq = self.next_seq();
+            vault.entries[index].content = rewrite.content.clone();
         }
         Ok(())
     }
@@ -1034,26 +1050,27 @@ impl VaultStore for PgVaultStore {
             true,
         )
         .await?;
-        let updated = sqlx::query(
-            "UPDATE vaults SET summary = COALESCE($3, summary), repo = COALESCE($4, repo) \
-             WHERE vault_id = $1 AND work_session_id = $2",
+        // The account's lock, held from here on, keeps `set_scope` out.
+        let stored: Option<Scope> = sqlx::query_as(
+            "SELECT scope, host, project, repo FROM vaults WHERE vault_id = $1 AND work_session_id = $2",
         )
         .bind(vault_id)
         .bind(account)
-        .bind(summary)
-        .bind(repo)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
-        if updated.rows_affected() == 0 {
-            return Err(VaultError::NotFound);
-        }
+        check_repo(&stored.ok_or(VaultError::NotFound)?, repo)?;
+        sqlx::query("UPDATE vaults SET summary = COALESCE($2, summary), repo = COALESCE($3, repo) WHERE vault_id = $1")
+            .bind(vault_id)
+            .bind(summary)
+            .bind(repo)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
 
         for rewrite in entries {
             let updated = sqlx::query(
-                "UPDATE vault_entries SET content = $4, \
-                 seq = nextval(pg_get_serial_sequence('vault_entries', 'seq')) \
-                 WHERE vault_id = $1 AND entry_no = $2 AND version = $3",
+                "UPDATE vault_entries SET content = $4 WHERE vault_id = $1 AND entry_no = $2 AND version = $3",
             )
             .bind(vault_id)
             .bind(rewrite.entry_no)
@@ -1324,5 +1341,116 @@ mod scope_tests {
         assert!(matches!(store.delete_vault("acct", &own).await, Err(VaultError::NotFound)));
         assert_eq!(listed(Reach::Manager).await, vec![global]);
         assert!(matches!(store.read(&own, None, true).await, Err(VaultError::NotFound)));
+    }
+}
+
+#[cfg(test)]
+mod key_change_tests {
+    use super::*;
+    use crate::test_database::TestDatabase;
+
+    const OLD: &str = "0123abcd";
+    const NEW: &str = "4567cdef";
+
+    fn sealed(kid: &str, text: &str) -> String {
+        use base64::Engine;
+        format!("e1.{kid}.{}", base64::engine::general_purpose::STANDARD.encode(format!("{text:>40}")))
+    }
+
+    fn hashed(kid: &str, marker: char) -> String {
+        format!("h1.{kid}.{}", marker.to_string().repeat(64))
+    }
+
+    /// The change to `kid` runs. The memory store holds no mode.
+    async fn enabling(pool: Option<&sqlx::PgPool>, kid: &str) {
+        let Some(pool) = pool else { return };
+        sqlx::query(
+            "INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ('acct', 'enabling', $1, 1) \
+             ON CONFLICT (data_account) DO UPDATE SET kid = EXCLUDED.kid",
+        )
+        .bind(kid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn entry(entry_no: i32, version: i32, text: &str) -> VaultRewriteEntry {
+        VaultRewriteEntry { entry_no, version, content: sealed(NEW, text) }
+    }
+
+    async fn entries_sealed_again_keep_their_order(s: &dyn VaultStore, pool: Option<&sqlx::PgPool>) {
+        enabling(pool, OLD).await;
+        let id = s.create_vault("acct", "host-1", &Scope::global(), &sealed(OLD, "notes")).await.unwrap();
+        s.append("acct", &id, "host-1", &sealed(OLD, "one")).await.unwrap();
+        s.append("acct", &id, "host-2", &sealed(OLD, "two")).await.unwrap();
+        s.override_entry("acct", &id, 1, "host-3", &sealed(OLD, "one again")).await.unwrap();
+        let before = s.read(&id, None, true).await.unwrap();
+
+        // In two calls, the last version first.
+        enabling(pool, NEW).await;
+        let (last, first) = ([entry(1, 2, "one again")], [entry(2, 1, "two"), entry(1, 1, "one")]);
+        s.rewrite_encrypted_fields("acct", &id, Some(&sealed(NEW, "notes")), None, &last).await.unwrap();
+        s.rewrite_encrypted_fields("acct", &id, None, None, &first).await.unwrap();
+
+        let after = s.read(&id, None, true).await.unwrap();
+        assert_eq!(after.iter().map(|e| e.seq).collect::<Vec<_>>(), before.iter().map(|e| e.seq).collect::<Vec<_>>());
+        let rows: Vec<_> = after.iter().map(|e| (e.entry_no, e.version, e.content.clone())).collect();
+        assert_eq!(rows, [(1, 1, sealed(NEW, "one")), (2, 1, sealed(NEW, "two")), (1, 2, sealed(NEW, "one again"))]);
+        let item = &s.list_readable("acct", &Reach::Manager).await.unwrap()[0];
+        assert_eq!(item.last_writer.as_deref(), Some("host-3"));
+    }
+
+    async fn a_vault_moved_since_it_was_read_keeps_its_repo(s: &dyn VaultStore, pool: Option<&sqlx::PgPool>) {
+        enabling(pool, OLD).await;
+        let id = s.create_vault("acct", "host-1", &Scope::repo(&hashed(OLD, 'a')), &sealed(OLD, "notes")).await.unwrap();
+        s.append("acct", &id, "host-1", &sealed(OLD, "one")).await.unwrap();
+        enabling(pool, NEW).await;
+        let (summary, one) = (sealed(NEW, "notes"), [entry(1, 1, "one")]);
+        let rewrite = |marker: char| {
+            let (repo, id, summary, one) = (hashed(NEW, marker), &id, &summary, &one);
+            async move { s.rewrite_encrypted_fields("acct", id, Some(summary), Some(&repo), one).await }
+        };
+
+        for moved in [Scope::repo(&hashed(NEW, 'b')), Scope::global()] {
+            s.set_scope("acct", &id, &moved).await.unwrap();
+            assert!(matches!(rewrite('a').await, Err(VaultError::RepoChanged)), "{moved:?}");
+            let item = &s.list_readable("acct", &Reach::Manager).await.unwrap()[0];
+            assert_eq!((&item.scope, &item.summary), (&moved, &sealed(OLD, "notes")));
+            assert_eq!(s.read(&id, None, true).await.unwrap()[0].content, sealed(OLD, "one"));
+        }
+        // Read again, it is sealed with the repo it is in, in as many calls as it takes.
+        s.set_scope("acct", &id, &Scope::repo(&hashed(NEW, 'b'))).await.unwrap();
+        rewrite('b').await.unwrap();
+        rewrite('b').await.unwrap();
+        let counts = s.encryption_counts("acct", Some(NEW)).await.unwrap();
+        assert_eq!((counts.ciphertext, counts.plaintext, counts.obsolete), (3, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn memory_entries_sealed_again_keep_their_order() {
+        entries_sealed_again_keep_their_order(&InMemoryVaultStore::new(), None).await;
+    }
+
+    #[tokio::test]
+    async fn memory_a_vault_moved_since_it_was_read_keeps_its_repo() {
+        a_vault_moved_since_it_was_read_keeps_its_repo(&InMemoryVaultStore::new(), None).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated Postgres"]
+    async fn postgres_entries_sealed_again_keep_their_order() {
+        let database = TestDatabase::migrated("KNOWLEDGE_TEST_DATABASE_URL", 2).await;
+        let store = PgVaultStore::new(database.pool.clone());
+        entries_sealed_again_keep_their_order(&store, Some(&database.pool)).await;
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated Postgres"]
+    async fn postgres_a_vault_moved_since_it_was_read_keeps_its_repo() {
+        let database = TestDatabase::migrated("KNOWLEDGE_TEST_DATABASE_URL", 2).await;
+        let store = PgVaultStore::new(database.pool.clone());
+        a_vault_moved_since_it_was_read_keeps_its_repo(&store, Some(&database.pool)).await;
+        database.cleanup().await;
     }
 }

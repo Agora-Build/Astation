@@ -43,10 +43,9 @@ internal interface MobileKeyChannel {
  *
  * The owner's rules: `enabling` only for the kid of a `k_backup` this device just committed ([committed]); `on`
  * only after that host's own migration report checks against an `enabling` this device knows, or at once when the
- * newest `k_backup` lists one kid, and never to a host whose report left rows (`remaining` > 0) unless the owner
- * chose to leave them behind for that kid ([leaveRowsFor]); grants only to a host current at this head, sealed to
- * the key its `key_info` gave; never anything under a retired kid, and a retired kid made current again is a
- * failed rotation.
+ * newest `k_backup` lists one kid (the rows a report left, `remaining`, are the controller's: it seals them itself
+ * before it signs); grants only to a host current at this head, sealed to the key its `key_info` gave; never anything
+ * under a retired kid, and a retired kid made current again is a failed rotation.
  */
 internal class MobileKeyCustodian(
     val device: String,
@@ -57,11 +56,6 @@ internal class MobileKeyCustodian(
     val retired: Set<String>,
     /** The kid of a `k_backup` this device just committed: the only kid it signs `enabling` for. */
     val committed: String? = null,
-    /**
-     * The kid whose rows no host could move the owner chose to leave behind on this device: a report's rows left no
-     * longer hold back `on` for it. The report must still check.
-     */
-    val leaveRowsFor: String? = null,
     private val checkReport: ReportCheck = ReportCheck { key, account, host, kid, stateHash, report ->
         try { keyVerifyMigrationReport(key, account, host, kid, stateHash, report) } catch (_: AtemException) { false }
     },
@@ -163,11 +157,6 @@ internal class MobileKeyCustodian(
         data object NoEnabling : Reason()
         /** `enabling` counts and the host's migration report isn't ready. */
         data object Migrating : Reason()
-        /**
-         * The host's report left rows under projects it can't name: no `on` until a report leaves none (the Station
-         * refuses it, `migration_incomplete`).
-         */
-        data class RowsLeft(val remaining: ULong) : Reason()
         /** The report answers no `enabling` this device knows for the current kid. */
         data object ReportUnknown : Reason()
         /** The report's proof doesn't check with the current kid's `K`. */
@@ -219,9 +208,7 @@ internal class MobileKeyCustodian(
             KeyModeKind.ON -> {}
             KeyModeKind.ENABLING -> {
                 val report = info.migration
-                if (report != null && report.remaining > 0uL && leaveRowsFor != current) {
-                    if (reason == Reason.Satisfied) reason = Reason.RowsLeft(report.remaining)
-                } else if (head.listed.size == 1) {
+                if (head.listed.size == 1) {
                     state = on(current, head.account)
                 } else if (report != null) {
                     val failure = verify(report, host, current, head.account)
@@ -331,12 +318,8 @@ internal class MobileKeyCustodian(
         return Put(known?.wire, grants, known, signed, kids)
     }
 
-    /**
-     * `on` goes to a host only on a one-kid list or after its own migration report checks, and never beside a report
-     * that left rows unless the owner chose to leave them behind for [kid].
-     */
+    /** `on` goes to a host only on a one-kid list or after its own migration report checks. */
     private fun onAllowed(kid: String, info: KeyInfoMessage, log: MembershipLog): Boolean {
-        if ((info.migration?.remaining ?: 0uL) > 0uL && leaveRowsFor != kid) return false
         if (keyListedKids(log).size == 1) return true
         val report = info.migration ?: return false
         return verify(report, info.deviceId, kid, log.accountId()) == null

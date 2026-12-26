@@ -19,6 +19,8 @@ public enum RemoteRowsError: LocalizedError, Equatable {
     case refused(Part, String)
     /// Delete Project stopped before it signed, and why.
     case notMoved(String)
+    /// Rows that nobody can seal are still there after the owner chose to delete them.
+    case rowsLeft
 
     public var errorDescription: String? {
         switch self {
@@ -35,6 +37,7 @@ public enum RemoteRowsError: LocalizedError, Equatable {
         case .refused(.memory, let why): return "The Station refused the memory request (\(why))."
         case .refused(.vault, let why): return "The Station refused the vault request (\(why))."
         case .notMoved(let why): return "The project wasn’t deleted because its memory couldn’t be moved. \(why)"
+        case .rowsLeft: return "Some items weren’t deleted. Check how many are left, then try again."
         }
     }
 }
@@ -228,12 +231,52 @@ private struct VaultRow: Decodable, ScopedRow {
     let last_writer, last_written_at: String?
 }
 
+private struct SkillPurge: Encodable {
+    let op = "purge"
+    let scope, host, project, repo: String
+    let name: String
+    let versions: [UInt64]
+}
+
+/// Gives a deleted fact another repo hash.
+private struct FactMove: Encodable {
+    let op = "rewrite"
+    let id, repo: String
+    let content = "", content_hash = ""
+}
+
+/// Gives a deleted skill version another repo hash.
+private struct SkillMove: Encodable {
+    let op = "rewrite", files_encoding = "base64"
+    let scope, host, project, old_repo, repo: String
+    let name: String
+    let version: UInt64
+    let files: [String: String] = [:], content_hash = ""
+}
+
 private struct VaultEntryRow: Decodable {
+    let entry_no, version: UInt32
     let content: String
 }
 
 private struct NewVault: Decodable {
     let vault_id: String
+}
+
+/// What is done with a row that nobody can seal again under a new account key: its repo isn't in the directory of repo
+/// names, or a text of it doesn't open.
+private enum UnreadableRow {
+    /// Deletes it, once the owner chose that.
+    case fact(FactOp), skill(SkillPurge), vault(String)
+    /// Only the repo's hash is left of a deleted one.
+    case deletedFact(FactMove), deletedSkill(SkillMove)
+
+    var deleted: Bool {
+        switch self {
+        case .deletedFact, .deletedSkill: return true
+        case .fact, .skill, .vault: return false
+        }
+    }
 }
 
 /// Where the items of a page are kept.
@@ -491,8 +534,12 @@ public struct RemoteRowsStore: RemoteScopedStore {
     }
 
     private func batch(_ ops: [some Encodable], to path: String = "/api/memory/batch") async throws -> [BatchResults.Result] {
-        let answer: BatchResults = try decode(await http.call("POST", path, body: encode(["ops": ops]), .memory), .memory)
-        guard answer.results.count == ops.count else { throw RemoteRowsError.invalidResponse(.memory) }
+        try await batch(encode(["ops": ops]), of: ops.count, to: path)
+    }
+
+    private func batch(_ body: Data, of count: Int, to path: String) async throws -> [BatchResults.Result] {
+        let answer: BatchResults = try decode(await http.call("POST", path, body: body, .memory), .memory)
+        guard answer.results.count == count else { throw RemoteRowsError.invalidResponse(.memory) }
         return answer.results
     }
 
@@ -529,8 +576,10 @@ public struct RemoteRowsStore: RemoteScopedStore {
         var names: [String: String] = [:]
         for id in ids {
             let entries = try await entries(of: id)
-            for key in keys {
-                names.merge(try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: id, entries: entries).names) { first, _ in first }
+            let repos = try keys.flatMap { try repoDirectoryRead(kid: $0.kid, accountKey: $0.k, id: id, entries: entries).names.values }
+            // While the account key changes, a row's hash can be under another key than the entry that names it.
+            for repo in Set(repos) {
+                for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
             }
         }
         return (ids, names)
@@ -629,6 +678,191 @@ public struct RemoteRowsStore: RemoteScopedStore {
                 files: sealed.files, files_encoding: "e1-text", content_hash: sealed.contentHash, source_agent: row.source_agent,
                 source_machine: row.source_machine, created_at: seconds)
         }
+    }
+
+    // MARK: - A new account key
+
+    private typealias Sealed = (left: [UnreadableRow], changed: Bool)
+
+    /// Seals again, under the account key the list names now, every row that is still under an older one of `listed`, and
+    /// answers how many nobody can seal. When there are at most `deleting`, they are deleted instead. No key in `retired`
+    /// opens anything: a removed device may hold it, and hosts would trust what it forged once it is under the new key.
+    public func sealAgain(listed: [String], retired: Set<String>, deleting most: Int = 0) async throws -> Int {
+        let older = Set(listed.filter { $0 != kid })
+        guard !older.isEmpty else { return 0 }
+        let usable = try listed.filter { !retired.contains($0) }.map { kid in
+            guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteRowsError.missingKey }
+            return key
+        }
+        let store = RemoteRowsStore(http, keys: usable, kid: kid, name: name, log: log)
+        let key = try store.sealing()
+        var left = try await store.sealAll(under: older, key), live = left.filter { !$0.deleted }
+        if !live.isEmpty, live.count <= most {
+            try await delete(live)
+            // What is deleted now still has its repo's hash.
+            left = try await store.sealAll(under: older, key)
+            live = left.filter { !$0.deleted }
+        }
+        // Not before: a host that can name the repo of a skill's live versions would bring them back without the deleted one.
+        if live.isEmpty { try await move(left) }
+        return live.count
+    }
+
+    private func sealAll(under older: Set<String>, _ key: AccountKey) async throws -> [UnreadableRow] {
+        let names = try await Array(Set(directory(in: vaultRows()).names.values))
+        return try await settled(.memory) { try await sealFacts(under: older, key, names) }
+            + settled(.memory) { try await sealSkills(under: older, key, names) }
+            + settled(.vault) { try await sealVaults(under: older, key.kid, names) }
+    }
+
+    /// Reads and seals the rows of a kind once more while one of them changed meanwhile.
+    private func settled(_ part: RemoteRowsError.Part, _ seal: () async throws -> Sealed) async throws -> [UnreadableRow] {
+        for _ in 0..<3 {
+            let (left, changed) = try await seal()
+            if !changed { return left }
+        }
+        throw RemoteRowsError.unavailable(part)
+    }
+
+    /// Whether a sealed text or a keyed hash is under one of `kids`.
+    private static func kid(_ text: String, in kids: Set<String>) -> Bool {
+        let parts = text.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count == 3 && ["e1", "h1"].contains(parts[0]) && kids.contains(String(parts[1]))
+    }
+
+    /// nil for a row that doesn't open.
+    private func resealed(_ reseal: () throws -> ResealedRowData) throws -> ResealedRowData? {
+        do { return try reseal() } catch AtemError.Field(let code, _) where !["bad_key", "key_conflict"].contains(code) { return nil }
+    }
+
+    /// Sends what replaces each row. `seal` gives it with what the row is when nobody can seal it.
+    private func rewrite<Row>(_ rows: [Row], at path: String, most: Int, bytes: Int,
+        seal: (Row) throws -> (unreadable: UnreadableRow, sealed: ResealedRowData?)) async throws -> Sealed {
+        var left: [UnreadableRow] = [], changed = false
+        var ops: [String] = []
+        for row in rows {
+            let (unreadable, sealed) = try seal(row)
+            switch sealed {
+            case .rewrite(let body)?: ops.append(body)
+            case .unchanged?: break
+            case .unnamedRepo?, nil: left.append(unreadable)
+            }
+        }
+        for group in Self.groups(ops, most: most, bytes: bytes, size: \.utf8.count) {
+            let body = Data(#"{"ops":[\#(group.joined(separator: ","))]}"#.utf8)
+            for result in try await batch(body, of: group.count, to: path) where !result.ok {
+                if result.error == nil { changed = true } else { try check(result) }
+            }
+        }
+        return (left, changed)
+    }
+
+    private static func groups<One>(_ all: [One], most: Int, bytes: Int = .max, size: (One) -> Int = { _ in 0 }) -> [[One]] {
+        var groups: [[One]] = [], total = 0
+        for one in all {
+            let size = size(one)
+            if groups.isEmpty || groups[groups.count - 1].count == most || total + size > bytes {
+                groups.append([])
+                total = 0
+            }
+            groups[groups.count - 1].append(one)
+            total += size
+        }
+        return groups
+    }
+
+    private func sealFacts(under older: Set<String>, _ key: AccountKey, _ names: [String]) async throws -> Sealed {
+        let rows: [FactRow] = try await pages("/api/memory", limit: 8 << 20, rows: \.memories) { row in
+            [row.repo, row.content, row.content_hash].contains { Self.kid($0, in: older) }
+        }
+        return try await rewrite(rows, at: "/api/memory/batch", most: 50, bytes: 1 << 20) { row in
+            (row.deleted == true ? try .deletedFact(FactMove(id: row.id, repo: standIn(row.repo, key)))
+                : .fact(FactOp(op: "delete", id: row.id)),
+                try resealed {
+                    try factReseal(keys: keys, kid: key.kid, repoKeys: names, row: StoredFactData(id: row.id,
+                        scope: row.fields, content: row.content, contentHash: row.content_hash))
+                })
+        }
+    }
+
+    private func sealSkills(under older: Set<String>, _ key: AccountKey, _ names: [String]) async throws -> Sealed {
+        let rows: [SkillRow] = try await pages("/api/skills", limit: 32 << 20, rows: \.skills) { row in
+            ([row.repo, row.content_hash] + row.files.keys + row.files.values).contains { Self.kid($0, in: older) }
+        }
+        return try await rewrite(rows, at: "/api/skills/batch", most: 16, bytes: 8 << 20) { row in
+            (row.deleted == true
+                ? try .deletedSkill(SkillMove(scope: row.scope, host: row.host, project: row.project, old_repo: row.repo,
+                    repo: standIn(row.repo, key), name: row.name, version: row.version))
+                : .skill(SkillPurge(scope: row.scope, host: row.host, project: row.project, repo: row.repo, name: row.name,
+                    versions: [row.version])),
+                try resealed {
+                    try skillReseal(keys: keys, kid: key.kid, repoKeys: names, row: StoredSkillData(scope: row.fields,
+                        name: row.name, version: row.version, files: row.files, contentHash: row.content_hash))
+                })
+        }
+    }
+
+    /// A vault goes in parts when its history is too large for one call: in the history's order, one part after the other,
+    /// each with the summary the Station has just before it.
+    private func sealVaults(under older: Set<String>, _ kid: String, _ names: [String]) async throws -> Sealed {
+        var left: [UnreadableRow] = [], changed = false
+        for row in try await vaultRows() {
+            do {
+                let history: [VaultEntryRow] = try decode(await http.call("GET", path(row.vault_id), query: "&history=true",
+                    limit: 64 << 20, .vault), .vault)
+                let entries = history.filter { Self.kid($0.content, in: older) }
+                    .map { StoredVaultEntryData(entryNo: $0.entry_no, version: $0.version, content: $0.content) }
+                guard !entries.isEmpty || [row.repo, row.summary].contains(where: { Self.kid($0, in: older) }) else { continue }
+                let parts = Self.groups(entries, most: .max, bytes: 8 << 20) { $0.content.utf8.count }
+                for part in parts.isEmpty ? [[]] : parts {
+                    guard let now = try await vaultRows().first(where: { $0.vault_id == row.vault_id }) else { break }
+                    let sealed = try resealed {
+                        try vaultReseal(keys: keys, kid: kid, repoKeys: names, row: StoredVaultData(id: row.vault_id,
+                            scope: now.fields, summary: now.summary, entries: part))
+                    }
+                    if case .rewrite(let body)? = sealed {
+                        try await http.call("POST", path(row.vault_id) + "/encryption", body: Data(body.utf8), .vault)
+                    } else if sealed != .unchanged {
+                        left.append(.vault(row.vault_id))
+                        break
+                    }
+                }
+            } catch RemoteRowsError.refused(.vault, let status) where ["404", "409"].contains(status) { changed = true }
+        }
+        return (left, changed)
+    }
+
+    private func delete(_ rows: [UnreadableRow]) async throws {
+        var facts: [FactOp] = [], skills: [SkillPurge] = []
+        for row in rows {
+            switch row {
+            case .fact(let op): facts.append(op)
+            case .skill(let op): skills.append(op)
+            case .vault(let id): do { try await delete(id) } catch RemoteRowsError.refused(.vault, "404") {}
+            case .deletedFact, .deletedSkill: break
+            }
+        }
+        for group in Self.groups(facts, most: 50) { try await apply(group) }
+        for group in Self.groups(skills, most: 16) { try await apply(group, to: "/api/skills/batch") }
+    }
+
+    /// The hash, under the new key, of a name that no repo has: one for each repo without a name.
+    private func standIn(_ repo: String, _ key: AccountKey) throws -> String {
+        try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: "deleted.invalid/" + (repo.split(separator: ".").last ?? "")).repo
+    }
+
+    /// Puts the hash of its stand-in on each deleted row, or its older one would hold back `on` for ever.
+    private func move(_ rows: [UnreadableRow]) async throws {
+        var facts: [FactMove] = [], skills: [SkillMove] = []
+        for row in rows {
+            switch row {
+            case .deletedFact(let op): facts.append(op)
+            case .deletedSkill(let op): skills.append(op)
+            case .fact, .skill, .vault: break
+            }
+        }
+        for group in Self.groups(facts, most: 50) { try await apply(group) }
+        for group in Self.groups(skills, most: 16) { try await apply(group, to: "/api/skills/batch") }
     }
 
     // MARK: - JSON

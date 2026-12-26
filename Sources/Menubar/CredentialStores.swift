@@ -102,7 +102,10 @@ extension ScopedItemStore {
         let credentials = RemoteCredentialStore(custodian)
         var store = ScopedItemStore(credentials)
         store.unfinished = { try await credentials.unfinished() }
-        store.finish = { try await credentials.finish() }
+        // One answer covers it, whether it takes one commit or two.
+        store.finish = {
+            try await AtemCredentialSigner.$entry.withValue(OwnerConfirmation()) { _ = try await credentials.finish() }
+        }
         return store
     }
 

@@ -103,8 +103,10 @@ internal class MobileChannelApproval(private val now: () -> Long) {
     fun quietly() { if (!live) throw MobileCustody.NeedsOwner() }
 
     /** Asks the owner only when no confirmation is live. A clear while they're asked voids their answer. */
-    suspend fun confirm(ask: suspend () -> Boolean): Boolean {
-        if (live) return true
+    suspend fun confirm(ask: suspend () -> Boolean): Boolean = live || fresh(ask)
+
+    /** Always asks, for what needs a confirmation of its own. That one counts for the channels too. */
+    suspend fun fresh(ask: suspend () -> Boolean): Boolean {
         val asked = synchronized(lock) { generation }
         if (!ask()) return false
         return synchronized(lock) {

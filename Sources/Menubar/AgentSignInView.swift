@@ -83,7 +83,13 @@ enum AgentAuthText {
         }
     }
 
-    static func launchRefusal(_ code: String) -> String { "Launch refused: \(code)" }
+    static func launchRefusal(_ code: String) -> String {
+        switch code {
+        case "several_projects": return "Several projects hold this folder’s repo. Choose the one to use."
+        case "other_project": return "This folder’s repo isn’t in that project. Choose another project or folder."
+        default: return "Launch refused: \(code)"
+        }
+    }
 
     /// The mode, how the host checked it, and the model, or nil with nothing to say.
     static func summary(_ report: RemoteLaunchReport, provider: String) -> String? {

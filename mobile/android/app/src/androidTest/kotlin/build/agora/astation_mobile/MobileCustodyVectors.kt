@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import android.content.Context
+import com.google.crypto.tink.subtle.Ed25519Sign
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
@@ -22,6 +23,8 @@ import uniffi.atem_client_ffi.ProviderException
 import uniffi.atem_client_ffi.PublicKeyData
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.encodeFields
+import uniffi.atem_client_ffi.signedObjectInfo
 
 /** Atem's published custody vectors (`custody-v1.json`), shared with native-remote's tests. */
 internal class CustodyVectors(context: Context) {
@@ -33,9 +36,31 @@ internal class CustodyVectors(context: Context) {
     fun named(list: String, name: String) = list(list).single { it.getString("name") == name }
     fun obj(name: String): String = json(named("objects", name).get("object"))
 
-    fun log(head: Int, now: Long = 1_793_264_500_000): MembershipLog =
-        MembershipLog.verify(account, genesis, list("chain").take(head).map { json(it.get("entry")) },
-            HostClock(now.toULong(), 1000uL, "custody-vectors"))
+    fun log(head: Int, now: Long = 1_793_264_500_000): MembershipLog = log(list("chain").take(head).map { json(it.get("entry")) }, now)
+
+    fun log(entries: List<String>, now: Long): MembershipLog =
+        MembershipLog.verify(account, genesis, entries, HostClock(now.toULong(), 1000uL, "custody-vectors"))
+
+    /** The vectors' list with host-a paired as a host that reveals [machine], and dev-phone added after it; and dev-phone's
+     * copy of epoch 2, signed by host-a at that list's head. */
+    fun paired(machine: JSONObject, now: Long): Pair<List<String>, String> {
+        val chain = list("chain").map { it.getJSONObject("entry") }
+        val entries = mutableListOf(json(chain[0]))
+        for (added in chain.subList(1, 3).map { it.getJSONObject("body") }) {
+            val action = JSONObject().put("action", added.get("action"))
+            if (added.has("host")) action.put("host", JSONObject(added.getJSONObject("host").toString()).put("machine", machine))
+            else action.put("member", added.get("member"))
+            val body = log(entries, now).draftEntry("dev-mac", added.getLong("signed_at").toULong(), action.toString())
+            fun entry(signature: ByteArray) = """{"body":$body,"sig":"${MobileDeviceEnrollment.text(signature)}"}"""
+            entries += entry(keys("dev-mac").signRaw(signedObjectInfo(entry(ByteArray(64))).signingInput))
+        }
+        val copy = JSONObject(obj("e2-dev-phone"))
+        val body = copy.getJSONObject("body").put("signed_at_head", JSONObject().put("seq", entries.size)
+            .put("hash", signedObjectInfo(entries.last()).entryHash))
+        val input = encodeFields(listOf("atem-custody-v1".toByteArray(), json(body).toByteArray()))
+        copy.put("sig", MobileDeviceEnrollment.text(Ed25519Sign(hex(key("host-a").getString("host_secret"))).sign(input)))
+        return entries to json(copy)
+    }
 
     class Request(val statement: ByteArray, val signature: ByteArray, val hash: String)
     fun request(name: String) = named("requests", name).let {

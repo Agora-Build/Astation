@@ -1,6 +1,7 @@
 use super::*;
 use crate::cluster::local::FrameScope;
-use crate::remote_api::recovery::{host_mailbox, HostBinding, RecoveryStore};
+use crate::remote_api::recovery::host_mailbox::{self, MailboxResponse};
+use crate::remote_api::recovery::{host_presence, HostBinding, RecoveryStore};
 use atem_client::canonical::StrictValue;
 use atem_client::host_mail::mailbox::{is_mailbox_op, MailboxToStation};
 use std::borrow::Cow;
@@ -290,43 +291,48 @@ impl RelayHub {
             return false;
         }
         let echo = self.mailbox_echo(binding);
-        let (reply, recipient, scope) = match store.mailbox_transaction(binding, call, echo).await {
-            Ok(Some(host_mailbox::MailboxResponse::RelayOnly(frame))) => {
-                (frame, None, FrameScope::DelegatedFeed)
-            }
-            Ok(Some(host_mailbox::MailboxResponse::Served(frame, recipient))) => {
-                let scope = if call.is_none() {
-                    FrameScope::MailboxHeads
-                } else {
-                    FrameScope::MailboxReply
-                };
-                (frame, recipient, scope)
-            }
+        let response = match store.mailbox_transaction(binding, call, echo).await {
+            Ok(Some(response)) => response,
             Ok(None) => return false,
             Err(error) => {
                 tracing::warn!(%error, "Station mailbox transaction failed");
                 return false;
             }
         };
+        let (reply, scope) = match response {
+            MailboxResponse::RelayOnly(frame) => (frame, FrameScope::DelegatedFeed),
+            MailboxResponse::Served(frame) if call.is_none() => (frame, FrameScope::MailboxHeads),
+            MailboxResponse::Served(frame) => (frame, FrameScope::MailboxReply),
+            MailboxResponse::Stored { mut receipt, to, wake } => {
+                if let Some(recipient) = wake {
+                    self.wake_mailbox(&binding.genesis, &recipient.host_id, recipient.host_trust_gen);
+                    let notice = BroadcastMessage::HostMailStored {
+                        source_replica: self.replica_id().into(),
+                        genesis: binding.genesis.clone(),
+                        host: recipient.host_id,
+                        generation: recipient.host_trust_gen,
+                    };
+                    let _ = self.inner.bus.broadcast(notice).await;
+                }
+                // Without the directory there is no answer: the link ends, as in
+                // `delegated_peer_current`, and the host puts the object again.
+                receipt.online = match host_presence::connected(self, &[to]).await {
+                    Ok(hosts) => !hosts.is_empty(),
+                    Err(error) => {
+                        tracing::warn!(%error, "relay state unavailable for a mailbox receipt");
+                        return false;
+                    }
+                };
+                match receipt.to_json() {
+                    Ok(frame) => (frame, FrameScope::MailboxReply),
+                    Err(_) => return false,
+                }
+            }
+        };
         if call.is_none() {
             self.heads_sent(binding);
         }
-        let queued = self.local().send_scoped(binding, scope, reply.to_string());
-        if let Some(recipient) = recipient {
-            self.wake_mailbox(
-                &binding.genesis,
-                &recipient.host_id,
-                recipient.host_trust_gen,
-            );
-            let notice = BroadcastMessage::HostMailStored {
-                source_replica: self.replica_id().into(),
-                genesis: binding.genesis.clone(),
-                host: recipient.host_id,
-                generation: recipient.host_trust_gen,
-            };
-            let _ = self.inner.bus.broadcast(notice).await;
-        }
-        queued
+        self.local().send_scoped(binding, scope, reply.to_string())
     }
 
     pub(super) async fn host_mail_frame(&self, conn: &str, text: &str) -> Result<bool, ()> {

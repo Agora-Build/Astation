@@ -2,11 +2,13 @@ package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CredAnswer
 import uniffi.atem_client_ffi.CredContent
 import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredNamesList
+import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredScopeKind
 
@@ -200,11 +202,10 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     /** A reference as Atem compares it: two that differ only in ASCII case are one. */
     private fun key(reference: String): String = try { core.reference(reference).key } catch (_: AtemException) { reference }
 
+    fun same(one: String, other: String) = key(one) == key(other)
+
     /** Service names that differ only in case are one to Atem, as references are. */
     private fun sameService(one: String, other: String) = one.lowercase() == other.lowercase()
-
-    /** A `:` makes a reference a connection's. */
-    private fun isConnection(reference: String) = ':' in reference
 
     /** A place as the scope of a row. One that names no scope is refused. */
     private fun scope(place: MobileConnectionPlace?): CredScope = place?.let { MobileCredentialScope.of(it.scope, it.id) }
@@ -248,10 +249,13 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
     /**
      * One change to a credential, as one commit. The core says whether the owner confirms it; one they don't confirm
      * throws [MobileCredentialFailure.CANCELLED]. What the credentials missed is made up for first: a new value is never
-     * sealed under a key that a removed host still holds.
+     * sealed under a key that a removed host still holds. Only a deletion goes on while they hold too much for that: it is
+     * what makes room.
      */
     suspend fun save(change: MobileScopedChange) {
-        custodian.finish()
+        try { custodian.finish() } catch (failure: MobileCredentialFailure) {
+            if (failure.reason != MobileCredentialFailure.KEYS_TOO_LARGE || change.op != MobileScopedChange.Op.DELETE) throw failure
+        }
         val overview = readable()
         custodian.apply(changes(change, overview.names), read = overview)
     }
@@ -494,7 +498,127 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             defaults + others))
     }
 
+    // What agents ask access for
+
+    /** The spelling in [list] of what an agent [asked] for: a credential's reference, or an App ID, which is its project's. */
+    private suspend fun meant(asked: String, list: CredNamesList, project: suspend (appId: String) -> String?): String {
+        fun listed(reference: String?) = reference?.let { list.entries.firstOrNull { entry -> key(entry.reference) == key(it) }?.reference }
+        return listed(asked) ?: listed(if (isAppId(asked)) project(asked)?.let { reference("Agora", it) } else null)
+            ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
+    }
+
+    /**
+     * The owner's [answer] to an agent's [request] on [host], as one ordinary change that they confirm: the credential
+     * gets a row where the answer says. For this session that is a row of the host for this session alone, or the
+     * session joins the ones it names. Where agents have the access already, nothing is written. [project] names the
+     * Agora project of an App ID, and [fetch] gets a project's key by its reference.
+     */
+    suspend fun approve(request: CredRequest, host: String, answer: CredAnswer,
+        project: suspend (appId: String) -> String?, fetch: suspend (reference: String) -> MobileAgoraKey) {
+        val place = scope(when (answer) {
+            CredAnswer.SESSION, CredAnswer.HOST -> MobileConnectionPlace("host", host)
+            CredAnswer.REPO -> request.repo?.let { MobileConnectionPlace("repo", it) }
+            CredAnswer.PROJECT -> request.projectId?.let { MobileConnectionPlace("project", it) }
+            CredAnswer.GLOBAL -> MobileConnectionPlace("global", null)
+            CredAnswer.DENIED -> null
+        })
+        val session = if (answer != CredAnswer.SESSION) null
+            else request.sessionId ?: throw MobileCredentialFailure(MobileCredentialFailure.NO_SCOPE)
+        custodian.finish()
+        val overview = readable()
+        val list = overview.names
+        val ref = meant(request.reference, list, project)
+        val entries = list.entries.filter { key(it.reference) == key(ref) }
+        if (entries.any { place in it.scopes }) return
+        val content = if (isConnection(ref)) entries.single().scopes.firstOrNull()?.let { custodian.content(it, ref) }
+            ?: content(fetch(ref))
+            else value(ref, entries)
+        // The host's row for some sessions, which its list of names doesn't show.
+        val sessions = if (session == null) emptyList() else overview.scopes.firstOrNull { it.scope == place }?.rows
+            ?.firstOrNull { key(it.reference) == key(ref) }?.let { sessions(custodian.content(place, it.reference)) }.orEmpty()
+        if (session != null) {
+            if (session in sessions) return
+            return custodian.apply(listOf(MobileCredentialChange.Put(place, ref, withSessions(content, sessions + session))), read = overview)
+        }
+        val rows: List<MobileCredentialChange>
+        val names: List<CredListEntry>
+        if (isConnection(ref)) {
+            // Its rows are written together, one in each of its places.
+            val entry = entries.single().let { it.copy(scopes = it.scopes + place) }
+            rows = entry.scopes.map { MobileCredentialChange.Put(it, ref, content) }
+            names = list.entries.map { if (key(it.reference) == key(ref)) entry else it }
+        } else {
+            refusal(ref, (content as CredContent.Value).value) { other ->
+                list.entries.any { key(it.reference) == key(other) && place in it.scopes }
+            }?.let { throw it }
+            rows = listOf(MobileCredentialChange.Put(place, ref, content))
+            names = list.entries + entries.first().copy(scopes = listOf(place))
+        }
+        custodian.apply(rows + MobileCredentialChange.Names(list.copy(entries = names)), read = overview)
+    }
+
+    /** A named value has its own value in each scope: only one that is the same everywhere can be given without asking which. */
+    private suspend fun value(name: String, entries: List<CredListEntry>): CredContent {
+        val values = entries.map { custodian.content(it.scopes.single(), it.reference) }.distinct()
+        return values.singleOrNull() ?: throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
+            "$name has different values in different scopes. In Credentials, copy the one the agent needs.")
+    }
+
+    private fun sessions(content: CredContent) = when (content) {
+        is CredContent.Value -> content.sessions
+        is CredContent.Connection -> content.sessions
+        is CredContent.Names -> emptyList()
+    }
+
+    private fun withSessions(content: CredContent, sessions: List<String>) = when (content) {
+        is CredContent.Value -> content.copy(sessions = sessions)
+        is CredContent.Connection -> content.copy(sessions = sessions)
+        is CredContent.Names -> content
+    }
+
+    // For one session
+
+    /** What the session [session] of [host] alone can use. */
+    data class SessionAccess(val host: String, val session: String, val reference: String) {
+        /** A reference may hold spaces, the ids don't. */
+        val id get() = "$host $session $reference"
+
+        companion object {
+            fun parse(id: String?): SessionAccess? = id?.split(" ", limit = 3)?.takeIf { parts -> parts.size == 3 && parts.none { it.isEmpty() } }
+                ?.let { (host, session, reference) -> SessionAccess(host, session, reference) }
+        }
+    }
+
+    /** Every credential row that names sessions: a host's row that the list of names doesn't show. */
+    suspend fun sessionAccesses(): List<SessionAccess> = sessionAccesses(readable())
+
+    private suspend fun sessionAccesses(overview: MobileCredentialOverview) = overview.scopes.filter { it.scope.kind == CredScopeKind.HOST }
+        .flatMap { held ->
+            held.rows.filter { row -> overview.names.entries.none { held.scope in it.scopes && key(it.reference) == key(row.reference) } }
+                .flatMap { row -> sessions(custodian.content(held.scope, row.reference)).map {
+                    SessionAccess(requireNotNull(held.scope.id), it, row.reference) } }
+        }
+
+    /** Ends the [ended] ones, with nobody asked: a change that only takes access away. One that is gone already is left. */
+    suspend fun endSessionAccesses(ended: (SessionAccess) -> Boolean) {
+        val overview = readable()
+        val gone = sessionAccesses(overview).filter(ended)
+        if (gone.isEmpty()) return
+        custodian.apply(gone.groupBy({ it.host to it.reference }) { it.session }.map { (row, sessions) ->
+            MobileCredentialChange.RemoveSessions(MobileCredentialScope.host(row.first), row.second, sessions)
+        }, read = overview, routineOnly = true)
+    }
+
     companion object {
+        private val APP_ID = Regex("[0-9a-f]{32}")
+        private fun isAppId(reference: String) = APP_ID.matches(reference)
+
+        /** A `:` makes a reference a connection's. */
+        private fun isConnection(reference: String) = ':' in reference
+
+        /** Whether an agent asks for a connection, else for a named value. */
+        fun namesConnection(reference: String) = isConnection(reference) || isAppId(reference)
+
         const val CONTEXT_CHANGED = "context_changed"
         /** The gateway's `GatewayFailure.stale`: what a change was based on changed meanwhile, and nothing was written. */
         const val STALE = "stale"
@@ -536,6 +660,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             MobileCredentialFailure.INVALID_URL -> "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment."
             MobileCredentialFailure.NOT_FOUND -> "That credential no longer exists. Refresh and try again."
             MobileCredentialFailure.NO_SCOPE -> "That scope no longer exists. Refresh and try again."
+            MobileCredentialFailure.KEYS_TOO_LARGE -> MobileCredentialFollow.KEYS_TOO_LARGE
             MobileCredentialFailure.CANCELLED -> "Authentication was cancelled. Nothing was changed."
             MobileCredentialFailure.STATION_KEPT_CHANGING -> "The Station's credentials kept changing while saving. Refresh and try again."
             else -> failure.detail
@@ -575,6 +700,17 @@ internal class MobileConnectionsPage(private val store: MobileCredentialStore, p
         val project = projects.firstOrNull { it.appId == appId }
             ?: throw MobileAgoraPortalFailure(MobileAgoraPortalFailure.INVALID_RESPONSE)
         return MobileAgoraKey(project.appId, portal.certificate(project.projectId, project.appId).orEmpty())
+    }
+
+    /** The name of the Agora project with this App ID. */
+    suspend fun projectName(appId: String): String? = projects()?.firstOrNull { it.appId == appId }?.name
+
+    /** An Agora project's key by its [reference]. */
+    suspend fun key(reference: String): MobileAgoraKey {
+        val projects = projects() ?: throw MobileAgoraPortalFailure(MobileAgoraPortalFailure.CONNECT_AGORA)
+        val project = projects.firstOrNull { project -> store.reference("Agora", project.name)?.let { store.same(it, reference) } == true }
+            ?: throw MobileCredentialFailure(MobileCredentialFailure.NOT_FOUND)
+        return key(project.appId, projects)
     }
 
     /**

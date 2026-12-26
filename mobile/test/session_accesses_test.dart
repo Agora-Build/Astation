@@ -105,6 +105,13 @@ class _PageState extends State<_Page> {
     unawaited(controller.start());
   }
 
+  /// Account reads the list as it opens the page.
+  SessionAccesses _read(WorkspaceSnapshot opened) {
+    final sessions = SessionAccesses(controller, opened);
+    if (widget.listed) unawaited(sessions.read());
+    return sessions;
+  }
+
   @override
   void dispose() {
     requests?.dispose();
@@ -123,10 +130,7 @@ class _PageState extends State<_Page> {
           builder: (context, _) {
             final opened = reviewed ??= controller.snapshot;
             if (opened == null) return const SizedBox.shrink();
-            final sessions = this.sessions ??= SessionAccesses(
-              controller,
-              opened,
-            );
+            final sessions = this.sessions ??= _read(opened);
             requests ??= AgentRequests(
               controller,
               opened,
