@@ -477,7 +477,7 @@ final class AtemCustodyController {
             },
             present: { [weak session] prompt, decide in
                 // It needs a person now, so the channel that read it with nobody asked closes.
-                Task { @MainActor in session?.unlocks.update(prompt.hostID) }
+                Task { @MainActor in session?.unlocks.release(prompt.hostID) }
                 return env.present(prompt, decide)
             },
             send: { [weak self, weak session] path, unlockID, body in

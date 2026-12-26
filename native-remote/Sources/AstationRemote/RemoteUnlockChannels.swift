@@ -84,6 +84,11 @@ public final class RemoteUnlockChannels {
         }
     }
 
+    /// Closes the channel to `host` once nothing there needs it. It never opens one, unlike `update`.
+    public func release(_ host: String) {
+        if entries[host] != nil { update(host) }
+    }
+
     /// False with no channel opened here to `host`.
     public func answer(_ host: String, unlockID: String, _ body: UnlockAnswerBody) -> Bool {
         guard let entry = entries[host], entry.ready,
