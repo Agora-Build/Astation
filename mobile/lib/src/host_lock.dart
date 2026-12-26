@@ -293,6 +293,13 @@ abstract final class HostLockPage {
       'It leaves every project, its own credentials, memory and vaults are '
       'deleted, and your account key changes. If it’s online, it locks at '
       'once. To use it again, pair it again.';
+
+  /// Remove host, of a host that could use the Agora projects [named], or null
+  /// when they couldn't be read.
+  static String certificates(List<String>? named) =>
+      '${named == null ? 'Astation couldn’t check which Agora projects it could use' : 'It could use ${ProjectRules.names(named)}'}. '
+      'If someone you don’t trust may have used this host while it was '
+      'unlocked, also change the certificate in Agora Console.';
   static const denied = 'Denied. It stays locked.';
   static const unsent = 'The lock wasn’t changed. Try again.';
   static const stale = 'Open the page again.';

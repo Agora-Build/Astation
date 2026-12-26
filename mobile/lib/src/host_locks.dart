@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'account_connection.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
@@ -700,6 +701,7 @@ Future<void> showRemoveHost(
       text: HostLockPage.removeText,
       button: 'Remove with $deviceCheck',
       destructive: true,
+      children: [_Certificates(controller, reviewed, host.id)],
       onSave: () async {
         if (controller.busy) return WorkspaceController.notNow;
         failure = controller.canReviewPairedHost(reviewed, host)
@@ -719,6 +721,64 @@ Future<void> showRemoveHost(
     problem: failure != null,
     below: below,
   );
+}
+
+/// Under Remove host's text: the Agora projects the host could use, and when
+/// to change their certificate. Nothing until they are read, and nothing when
+/// there are none.
+class _Certificates extends StatefulWidget {
+  const _Certificates(this.controller, this.reviewed, this.host);
+  final WorkspaceController controller;
+  final WorkspaceSnapshot reviewed;
+  final String host;
+
+  @override
+  State<_Certificates> createState() => _CertificatesState();
+}
+
+class _CertificatesState extends State<_Certificates> {
+  List<String>? named = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_read());
+  }
+
+  Future<void> _read() async {
+    final gateway = widget.controller.gateway;
+    final context = widget.reviewed.context;
+    final account = widget.reviewed.account!.id;
+    try {
+      final read = await gateway.accountConnections(context, account);
+      final projects = (await gateway.accountProjects(
+        context,
+        account,
+      )).projects;
+      if (!mounted) return;
+      setState(
+        () => named = ConnectionRules.ofHost(
+          widget.host,
+          read.connections,
+          projects,
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => named = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => named?.isEmpty ?? false
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            HostLockPage.certificates(named),
+            key: const ValueKey('host-certificates'),
+            style: mutedText,
+          ),
+        );
 }
 
 /// "Lock Truck?"

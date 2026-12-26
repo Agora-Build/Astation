@@ -554,6 +554,26 @@ abstract final class ConnectionRules {
     }
   }
 
+  /// What [host] can use of the [connections]: "Agora: Astation dev".
+  static List<String> ofHost(
+    String host,
+    List<AccountConnection> connections,
+    List<AccountProject> projects,
+  ) {
+    final own = projects.where((project) => project.hosts.contains(host));
+    bool reaches(ConnectionPlace place) => switch (place.scope) {
+      'repo' => own.any((project) => project.repos.contains(place.id)),
+      'project' => own.any((project) => project.id == place.id),
+      'host' => place.id == host,
+      _ => true,
+    };
+    return [
+      for (final connection in connections)
+        for (final item in connection.shown)
+          if (item.places.any(reaches)) connection.fullName(item),
+    ];
+  }
+
   /// A row's pills: "Default", or "Default in truck-genie" for each project.
   /// One that a host set for itself says so: "Default in truck-genie, on
   /// Genie" or "Default on Genie".

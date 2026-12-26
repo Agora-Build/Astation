@@ -549,6 +549,43 @@ void main() {
       );
     });
 
+    test('a host can use what its projects, their repos, it and every host '
+        'have', () {
+      ConnectionItem at(String id, List<ConnectionPlace> places) =>
+          ConnectionItem(id: id, name: id, ref: 'Agora:$id', places: places);
+      final items = [
+        at('project', [const ConnectionPlace.project('p1')]),
+        at('repo', [const ConnectionPlace.repo(_astation)]),
+        at('host', [const ConnectionPlace.host(_genie)]),
+        at('every', [ConnectionPlace.global]),
+        at('none', const []),
+        at('elsewhere', [
+          const ConnectionPlace.project('p2'),
+          const ConnectionPlace.repo(_atem),
+          const ConnectionPlace.host(_studio),
+        ]),
+        at('hidden', [ConnectionPlace.global]),
+      ];
+      final connections = [
+        _agora(
+          items: items,
+          only: {
+            for (final item in items)
+              if (item.id != 'hidden') item.id,
+          },
+        ),
+      ];
+      expect(ConnectionRules.ofHost(_genie, connections, _projects), [
+        'Agora: project',
+        'Agora: repo',
+        'Agora: host',
+        'Agora: every',
+      ]);
+      expect(ConnectionRules.ofHost('new', connections, _projects), [
+        'Agora: every',
+      ]);
+    });
+
     test('a row says which hosts set it as their own default', () {
       const connection = AccountConnection(
         id: 'agora',
