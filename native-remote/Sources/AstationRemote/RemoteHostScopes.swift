@@ -45,3 +45,18 @@ extension MachineInfo {
         }
     }
 }
+
+/// Who paired a listed host: the manager device that signed its newest add_host.
+public enum HostPairing {
+    /// Each host's signer, read from the device list's entries.
+    public static func signers(entries: [String]) -> [String: String] {
+        var signers: [String: String] = [:]
+        for entry in entries {
+            guard let body = try? RemoteCredentialHostCheck.body(entry), body["action"] as? String == "add_host",
+                  let host = (body["host"] as? [String: Any])?["host_id"] as? String,
+                  let signer = body["signer"] as? String else { continue }
+            signers[host] = signer
+        }
+        return signers
+    }
+}

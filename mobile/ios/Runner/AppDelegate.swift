@@ -76,6 +76,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeHosts: Set<String> = []
   /// Station's word on the account's devices, by device ID, from the last home link. Shown only.
   private var stationDevices: [String: RemoteStationDevice] = [:]
+  /// Who paired each host, by the device list whose head this is.
+  private var hostSigners: (head: String, by: [String: String])?
   private var custody: RemotePhoneCustody?
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
   /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
@@ -276,6 +278,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           present = hostPresence(login: login, owner: owner, genesis: membership.genesisHash())
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
+          let head = membership.head().hash
+          if hostSigners?.head != head { hostSigners = (head, HostPairing.signers(entries: membership.entries())) }
           let hostNames = HostNameCache()
           hosts = roster.map { host in
             if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
@@ -288,6 +292,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               row["status"] = status.rawValue
             }
             if let name = hostNames.name(for: host.atem_device_id) { row["hostName"] = name }
+            if let signer = hostSigners?.by[host.atem_device_id] {
+              row["pairedOn"] = signer == localDeviceID ? "this phone" : stationDevices[signer]?.name
+            }
+            row["machineProof"] = membership.host(hostId: host.atem_device_id)?.machine?.kind
             if let live = session {
               if live.online {
                 row["attachment"] = live.welcome?.attachmentGen
