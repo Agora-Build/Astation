@@ -18,7 +18,10 @@ final class RecoveryHTTPStub: URLProtocol, @unchecked Sendable {
         handlers.removeValue(forKey: host)
         removed.insert(host)
     }
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    /// A test serves a loopback manager room itself.
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host != "127.0.0.1" || request.url?.path != "/ws"
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock()
@@ -365,7 +368,7 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         }
         for (code, message) in [
             ("account_has_device_list",
-             "This account already has a device list. Add this Mac from another manager, or restore it with your Recovery Kit."),
+             "This account already has a device list. Restore this Mac with your Recovery Kit."),
             ("device_list_ended", "This device list has ended. Set up this Mac again.")
         ] {
             do { _ = try await append("{\"error\":{\"code\":\"\(code)\"}}"); XCTFail("accepted \(code)") }

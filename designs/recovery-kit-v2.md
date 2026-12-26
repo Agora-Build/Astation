@@ -75,7 +75,9 @@ local committed-genesis checkpoint both succeed. Saving the kit is a separate
 durable acknowledgment bound to that genesis; an old kit's acknowledgment
 does not satisfy it. An uncertain local write halts the instance until its
 protected checkpoint is reloaded and reconciled. Another operation must not
-replace a saved pending setup.
+replace a saved pending setup. Only a relay's refusal of the genesis itself
+(`account_has_device_list` or `device_list_ended`) drops it: the relay stored
+nothing, and no kit was shown.
 
 ## Restore
 

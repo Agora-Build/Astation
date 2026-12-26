@@ -242,7 +242,11 @@ final class PhoneEnrollmentViewController: UIViewController {
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")
           presentRecovery(kit.text(), setupKit: kit, id: id)
-        } catch { if valid(id) { showHomeError(error) } }
+        } catch {
+          guard valid(id) else { return }
+          enrollmentChanged?()
+          showHomeError(error)
+        }
       }
     })
     present(review, animated: true)

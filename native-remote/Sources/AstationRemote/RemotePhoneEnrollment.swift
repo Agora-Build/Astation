@@ -1140,7 +1140,12 @@ public final class RemotePhoneEnrollment {
                 request = try await identity.confirmGenesis(operation, dataAccount: account, now: now,
                     current: current, confirm: { await confirm(.setup) })
             }
-            let reply = try await transport.append(genesisHash: operation.genesisHash, request: request)
+            let reply: RemoteRecoveryAppendReply
+            do { reply = try await transport.append(genesisHash: operation.genesisHash, request: request) }
+            catch let refused as RemoteRecoveryTransportError where refused.refusesNewList {
+                try save(.idle)
+                throw refused
+            }
             try check()
             guard case .stored = reply else { throw RemoteRecoveryError.requiresReview }
             try operation.relayStored(now: now())
