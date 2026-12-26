@@ -184,6 +184,9 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
     /** The Station sees a repo only as a hash. The global vaults with the reserved summary name them, and aren't shown. */
     private fun isDirectory(vault: Vault) = vault.row.scope == core.global() && vault.summary == core.directorySummary()
 
+    /** Every repo key the directories name: the repos seen on the hosts, which a project's sheets offer. */
+    suspend fun repoKeys(): List<String> = repos(vaults()).values.distinct().sorted()
+
     /** Each repo key the directories hold, by its hash under every one of [keys]. */
     private suspend fun repos(vaults: List<Vault>, keys: List<AccountKey> = held): Map<String, String> {
         val names = mutableMapOf<String, String>()

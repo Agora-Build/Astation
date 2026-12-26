@@ -523,13 +523,22 @@ void main() {
 
     await _tap(tester, _key('tick-host-$_truck'));
     await _tap(tester, _key('tick-repo-$_atem'));
+    // What isn't a remote is refused, as in the project's own Repos sheet.
+    await tester.enterText(_key('project-repo'), 'the portal repo');
+    await _tap(tester, _saveButton);
+    expect(find.text(ProjectRules.noRepoKey), findsOneWidget);
+    expect(gateway.projects, isEmpty);
+    await tester.enterText(
+      _key('project-repo'),
+      'git@github.com:Agora-Build/Portal.git',
+    );
     await _tap(tester, _saveButton);
     expect(gateway.projectReasons, ['Create Portal release']);
     final saved = gateway.projects.single;
     expect(saved.name, 'Portal release');
     expect(saved.address, 'Portal-release');
     expect(saved.hosts, [_genie, _truck]);
-    expect(saved.repos, [_atem]);
+    expect(saved.repos, [_atem, 'github.com/agora-build/portal']);
     expect(saved.messaging, isTrue);
 
     // The sheet is gone and the new project's page shows.
