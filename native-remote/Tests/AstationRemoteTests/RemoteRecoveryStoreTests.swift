@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 import XCTest
 @testable import AstationRemote
 
@@ -19,6 +20,22 @@ private final class CheckpointBackend: RecoveryCheckpointBackend {
 }
 
 final class RemoteRecoveryStoreTests: XCTestCase {
+    /// Only what a Mac's automatic unlock reads stays readable with its screen locked.
+    func testOnlyTheDeviceListAndTheCustodyRecordStayReadableOnALockedMac() {
+        func readable(_ account: String) -> Bool {
+            KeychainCheckpointBackend.accessible(account) == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        #if os(macOS)
+        XCTAssertTrue(readable("account:account-a"))
+        XCTAssertTrue(readable("unlock-custody:0a"))
+        #else
+        XCTAssertFalse(readable("account:account-a"))
+        XCTAssertFalse(readable("unlock-custody:0a"))
+        #endif
+        for account in ["phone-enrollment-v1:a", "device-identity:a", "push-hints:0a", "control-author:a", "manager-kit-v1:a"] {
+            XCTAssertFalse(readable(account), account)
+        }
+    }
     @MainActor
     func testDifferentRecoveryOperationsCannotOwnTheSameAccountConcurrently() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

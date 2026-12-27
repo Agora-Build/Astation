@@ -112,7 +112,7 @@ class AstationHubManager: ObservableObject {
         let context = SHA256.hash(data: Data([settings.issuer, settings.clientID, origin].joined(separator: "|").utf8))
             .map { String(format: "%02x", $0) }.joined()
         return AstationAccountAuth(configuration: configuration,
-            storage: AccountKeychainStorage(service: "build.agora.astation.station-account-v1." + context))
+            storage: AccountKeychainStorage(service: "build.agora.astation.station-account-v1." + context, whileLocked: true))
     }
 
     @MainActor func configureIntegrationRelayAuth() throws {
@@ -301,7 +301,8 @@ class AstationHubManager: ObservableObject {
         guard let settings, let config = try? settings.oidcConfiguration else { return nil }
         // Include the destination as well as the issuer/audience in credential storage isolation.
         return AstationAccountAuth(configuration: config,
-            storage: AccountKeychainStorage(service: "build.agora.astation.portal-account-v1." + settings.storageContext))
+            storage: AccountKeychainStorage(service: "build.agora.astation.portal-account-v1." + settings.storageContext,
+                whileLocked: true))
     }
     let rtcManager = RTCManager()
     let deviceSessionStore: SessionStore
@@ -684,19 +685,21 @@ class AstationHubManager: ObservableObject {
             },
             taskHinted: { [weak self] hint in self?.taskHinted(hint) },
             keyHints: { [weak self] hints in
-                self?.atemKeys.poll(hints: hints)
-                self?.accountRecovery?.announceCommittedKey()
-                self?.rotateKeyIfDue()
+                // Key work signs, so it waits for an unlocked screen. Station lists the same hints at the next poll.
+                guard let self, !self.atemE2EIdentity.screenLocked() else { return }
+                self.atemKeys.poll(hints: hints)
+                self.accountRecovery?.announceCommittedKey()
+                self.rotateKeyIfDue()
             })
     }
 
-    /// This Mac's own channel to `host` for an unlock that waits there and nothing else, with the owner not asked: only
-    /// while its session is in use and unlocked.
+    /// This Mac's own channel to `host` for an unlock that waits there and nothing else, with the owner not asked: with
+    /// the screen locked too, but not while another user's session is in front.
     @MainActor private func openForUnlock(_ host: String, _ events: @escaping (RemoteAgentChannel.Event) -> Void) async throws
         -> RemoteUnlockChannel {
         let coordinator = try recoveryCoordinator(), current = try verifierContext(for: coordinator)
         let signer = try AstationChannelSigner.forUnlocks(identity: atemE2EIdentity, keyID: AstationIdentity.shared.id,
-            active: { ManagerRequestWatcher.sessionPauses.isEmpty })
+            active: { !ManagerRequestWatcher.sessionPauses.contains(.resigned) })
         return try await verifierTransport(current: current).openForUnlock(host: host, device: AstationIdentity.shared.id,
             signer: signer, log: { try await coordinator.refreshCustodyMembership() }, isCurrent: current, observe: events)
     }
@@ -1505,7 +1508,8 @@ class AstationHubManager: ObservableObject {
         self.readRelaySessionGenesis = readRelaySessionGenesis
         self.relayIdentityKeyManager = relayIdentityKeyManager
         self.relayIdentityRepairDefaults = relayIdentityRepairDefaults
-        self.atemE2EIdentity = atemE2EIdentity ?? AtemE2EIdentity(storage: AtemIdentityKeychainStorage(astationId: AstationIdentity.shared.id))
+        self.atemE2EIdentity = atemE2EIdentity ?? AtemE2EIdentity(storage: AtemIdentityKeychainStorage(astationId: AstationIdentity.shared.id),
+            screenLocked: { ManagerRequestWatcher.sessionPauses.contains(.locked) })
         self.sessionJournal = sessionJournal
         Log.info("Initializing Astation Hub Manager")
         deviceSessionStore.onSessionGranted = { [weak self] sessionId in

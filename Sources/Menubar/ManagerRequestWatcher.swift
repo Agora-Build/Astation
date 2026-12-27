@@ -128,8 +128,8 @@ final class ManagerRequestWatcher {
         for (center, observer) in observers { center.removeObserver(observer) }
     }
 
-    /// The session's state at launch, before any lock or switch notification arrives.
-    static var sessionPauses: Set<Pause> {
+    /// The session's state now, which at launch no lock or switch notification has told yet.
+    nonisolated static var sessionPauses: Set<Pause> {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return [] }
         var pauses: Set<Pause> = []
         if session["CGSSessionScreenIsLocked"] as? Bool == true { pauses.insert(.locked) }

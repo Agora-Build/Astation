@@ -926,7 +926,8 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertNil(page.failure)
     }
 
-    /// A host's request after a restart, from credentials-cred-requests-v1.json, with mgr-1's keys behind the Mac's.
+    /// A host's request after a restart, from credentials-cred-requests-v1.json, with mgr-1's keys behind the Mac's, whose
+    /// screen is locked.
     func testARestartedHostIsUnlockedByItself() async throws {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures")
@@ -943,7 +944,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         wall = try XCTUnwrap(row["now"] as? UInt64)
         let crypto = TestAtemCryptography(signing: try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32)),
             encryption: try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x61, count: 32)))
-        identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: crypto)
+        identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: crypto, screenLocked: { true })
         _ = try identity.remotePublicKeys()
         device = "mgr-1"
         keys = try AstationCustodyKeyProvider(identity: identity, keyID: device)

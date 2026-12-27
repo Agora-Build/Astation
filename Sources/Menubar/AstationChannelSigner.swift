@@ -75,7 +75,7 @@ final class AstationChannelSigner {
     static func forUnlocks(identity: AtemE2EIdentity, keyID: String, active: @escaping () -> Bool) throws -> RemoteRoutineChannelSigner {
         let expected = try identity.remotePublicKeys(create: false).signing
         return RemoteRoutineChannelSigner(keyID: keyID, now: { RemoteSystemClock.now().monoMs }, active: active,
-            confirm: { false }, sign: { try identity.signChannel($0, keyID: keyID, expectedPublicKey: expected) })
+            confirm: { false }, sign: { try identity.signChannel($0, keyID: keyID, expectedPublicKey: expected, forUnlock: true) })
     }
 
     func sign(_ request: SignRequest, isCurrent: () -> Bool) async throws -> Data {

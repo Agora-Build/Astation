@@ -25,8 +25,18 @@ protocol RecoveryCheckpointBackend {
     func write(_ data: Data, creating: Bool) throws
 }
 
-private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
+struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
     let account: String
+
+    /// A Mac unlocks its hosts with its screen locked too, so what that reads (the device list and the custody record) stays
+    /// readable once someone has signed in to the Mac. Everything else, and all of it on a phone, needs an unlocked screen.
+    static func accessible(_ account: String) -> CFString {
+        #if os(macOS)
+        if account.hasPrefix("account:") || account.hasPrefix("unlock-custody:") { return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+        #endif
+        return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    }
+
     private var query: [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -50,7 +60,7 @@ private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
         if creating {
             var item = query
             item.removeValue(forKey: kSecUseAuthenticationContext as String)
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = Self.accessible(account)
             item[kSecValueData as String] = data
             status = SecItemAdd(item as CFDictionary, nil)
         } else {

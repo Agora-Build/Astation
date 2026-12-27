@@ -554,7 +554,9 @@ private final class RecoveryCoordinatorHarness {
     var protectedJournal: ((MembershipLog, String) throws -> RemoteControlSigningJournal)?
     let identityStorage = TestAtemStorage()
     let identityCryptography = TestAtemCryptography()
-    lazy var identity = AtemE2EIdentity(storage: identityStorage, crypto: identityCryptography)
+    var screenLocked = false
+    lazy var identity = AtemE2EIdentity(storage: identityStorage, crypto: identityCryptography,
+        screenLocked: { [unowned self] in screenLocked })
     var ownerRequests: [SignRequest] = []
     var savedKits: [String] = []
     var allowNewDataKey = true
@@ -8081,6 +8083,26 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertThrowsError(try h.identity.signManagerReport(phoneReport, log: log, managerID: phone.id))
         XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
         XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
+
+        // With the screen locked a manager's keys read no request and no handoff, and report nothing.
+        h.screenLocked = true
+        let own = try RemoteManagerAccessRequest.input(RemoteManagerReport.presenceLabel,
+            RemoteManagerReport.presence(station: "https://configured.example", log: log, device: "manager-a",
+                at: AstationRecoveryCoordinator.clock().wallMs, active: true))
+        let uses: [() throws -> Void] = [
+            { _ = try h.identity.managerRequestOpeningSecret(peer: Data(repeating: 9, count: 32), managerID: "manager-a", log: log) },
+            { _ = try h.identity.openManagerHandoff(enc: Data(repeating: 9, count: 32), ciphertext: Data(repeating: 1, count: 48),
+                info: Data(), aad: Data(), log: log, managerID: "manager-a") },
+            { _ = try h.identity.signManagerReport(own, log: log, managerID: "manager-a") }
+        ]
+        for use in uses {
+            XCTAssertThrowsError(try use()) {
+                guard case .keychain(errSecInteractionNotAllowed)? = $0 as? AtemIdentityError else { return XCTFail("\($0)") }
+            }
+        }
+        h.screenLocked = false
+        XCTAssertNoThrow(try uses[0]())
+        XCTAssertNoThrow(try uses[2]())
 
         // A locked key store is a failure to retry, not a demotion that would close the notices.
         h.identityStorage.failRead = true

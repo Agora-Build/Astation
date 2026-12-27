@@ -61,7 +61,7 @@ final class AstationChannelSignerTests: XCTestCase {
     /// The signer for unlocks alone: the owner is never asked, so it signs no other channel.
     @MainActor
     func testTheSignerForUnlocksSignsNoOtherChannel() async throws {
-        let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography())
+        let identity = AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography(), screenLocked: { true })
         _ = try identity.remotePublicKeys()
         let signer = try AstationChannelSigner.forUnlocks(identity: identity, keyID: "manager-a", active: { true })
         for quietly in [false, true] {

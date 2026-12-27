@@ -61,7 +61,7 @@ final class RecoveryProvisionedStoreTests: XCTestCase {
         var item: CFTypeRef?
         XCTAssertEqual(SecItemCopyMatching(attributes as CFDictionary, &item), errSecSuccess)
         XCTAssertEqual((item as? [String: Any])?[kSecAttrAccessible as String] as? String,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
         store = nil
         store = try RemoteRecoveryStore(accountID: account)
         XCTAssertEqual(try store?.read(), Data([1, 2, 3]))

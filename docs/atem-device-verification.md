@@ -109,7 +109,7 @@ runs (backing off to once a minute while the Station fails) and checks when a
 push arrives. The request is then fetched with
 `unlock_get` on that host's encrypted channel. Without one, Astation
 opens a channel for that unlock and signs its handshake without asking (this
-Mac awake and its session unlocked). That channel carries only `unlock_get`, `unlock_answer` and their
+Mac awake, and no other user's session in front). That channel carries only `unlock_get`, `unlock_answer` and their
 replies, never counts as a confirmation, and closes when the unlock ends or
 needs a person; approving or denying then uses an ordinary channel.
 A host advertises this with `host.unlock`.
@@ -204,7 +204,12 @@ the 72-hour recovery signing-key rotation belong to later build steps;
 the legacy ID-only restore refuses a kit containing R.
 
 Identity storage uses the Data Protection Keychain with
-`WhenUnlockedThisDeviceOnly`. It requires a provisioned app with authorized
+`AfterFirstUnlockThisDeviceOnly`, so this Mac can unlock a host while its own
+screen is locked. The device list, the custody record and the Station and
+Agora.Build sign-ins, which that also reads, have the same class. With the
+screen locked `AtemE2EIdentity` signs and opens only what a host's automatic
+lock and unlock need; every other use is refused as if the keys were locked.
+Identity storage requires a provisioned app with authorized
 Keychain entitlements. Unsigned/ad hoc processes cannot access this storage
 (`errSecMissingEntitlement`, -34018); there is no weaker storage fallback.
 The separate login Keychain does not enforce this accessibility class.

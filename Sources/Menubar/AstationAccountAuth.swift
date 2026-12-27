@@ -10,8 +10,8 @@ import Security
 struct AccountKeychainStorage: AccountSessionStorage {
     private let bytes: AccountKeychainDataStorage
     private let lockURL: URL
-    init(service: String = "build.agora.astation.oidc-account-v1") {
-        bytes = AccountKeychainDataStorage(service: service, account: "account-session")
+    init(service: String = "build.agora.astation.oidc-account-v1", whileLocked: Bool = false) {
+        bytes = AccountKeychainDataStorage(service: service, account: "account-session", whileLocked: whileLocked)
         let key = SHA256.hash(data: Data(service.utf8)).map { String(format: "%02x", $0) }.joined()
         lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("astation-account-" + key + ".lock")
     }
@@ -57,6 +57,11 @@ protocol AccountDataStorage {
 struct AccountKeychainDataStorage: AccountDataStorage {
     let service: String
     let account: String
+    /// Readable with this Mac's screen locked too: the sign-ins that an automatic unlock of a host needs.
+    var whileLocked = false
+    private var accessible: CFString {
+        whileLocked ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    }
     private var query: [String: Any] {
         let context = LAContext(); context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
@@ -78,12 +83,12 @@ struct AccountKeychainDataStorage: AccountDataStorage {
             guard status == errSecSuccess || status == errSecItemNotFound else { throw AccountLoginError.storage }
             return
         }
-        let attributes = [kSecValueData as String: data]
+        let attributes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: accessible]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var item = query; item.removeValue(forKey: kSecUseAuthenticationContext as String)
             item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = accessible
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw AccountLoginError.storage }
         } else if status != errSecSuccess { throw AccountLoginError.storage }
     }

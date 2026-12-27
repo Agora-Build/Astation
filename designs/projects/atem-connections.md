@@ -234,8 +234,9 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 | Syncing memory | Messages and tasks between hosts |
 | | A command that already has its value |
 
-**What it needs:** Astation running on a Mac, or open on a phone. Otherwise the host stays Locked until one opens. Today the Mac's key also needs the
-Mac's own screen to be unlocked. That has to change, or a host that restarts at night waits until morning.
+**What it needs:** Astation running on a Mac, or open on a phone. Otherwise the host stays Locked until one opens. The Mac does this with its own
+screen locked too, once someone has signed in to it since it started, so a host that restarts at night doesn't wait until morning. With its screen
+locked the Mac's key does only this, and locks a host. Everything else waits until the screen is unlocked. A sleeping Mac unlocks nothing.
 
 **The risk:** a stolen computer that starts up on your own network is unlocked too, until you lock or remove it. On another network it
 asks you first.
