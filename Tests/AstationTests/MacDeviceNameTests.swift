@@ -51,7 +51,7 @@ final class MacDeviceNameTests: XCTestCase {
     func testTheRenameSheetShowsTheNameAndTheComputersAsItsPlaceholder() throws {
         let alert = SettingsWindowController.renameAlert(name: "Truck", computerName: "Brents-Working-Truck", refused: false)
         let field = try XCTUnwrap(alert.accessoryView as? NSTextField)
-        XCTAssertEqual(alert.messageText, "Rename This Mac")
+        XCTAssertEqual(alert.messageText, "Rename this Mac")
         XCTAssertEqual(field.stringValue, "Truck")
         XCTAssertEqual(field.placeholderString, "Brents-Working-Truck")
         XCTAssertEqual(alert.buttons.map(\.title), ["Save", "Cancel"])

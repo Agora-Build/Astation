@@ -35,10 +35,7 @@ fn floors(review: &Value) -> Result<BTreeMap<String, u64>, sqlx::Error> {
         .ok_or_else(invalid)?
     {
         let id = key["service_id"].as_str().ok_or_else(invalid)?;
-        observe(
-            &ControlPrincipal::Service(id.into()).name(),
-            &key["highest_ms"],
-        )?;
+        observe(&format!("service:{id}"), &key["highest_ms"])?;
     }
     Ok(result)
 }

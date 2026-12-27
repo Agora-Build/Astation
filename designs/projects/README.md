@@ -166,6 +166,10 @@ memory and vaults. Credentials are managed only in Astation.
   could read, so they can be changed at the provider. Atem removes the project's memory and vaults from that
   host. What's in the host's own scope stays with it.
 - **Revoking a host** also deletes what's in its own scope.
+- **Removing a manager,** or taking Manage away from a device, gives every credential a new key. What that
+  manager signed is signed again first, so the credentials stay readable. Only a declined confirmation or a
+  Station that can't be reached stops the removal there. Otherwise it goes ahead, and if the credentials can't
+  be opened after it, you start over with them (section 3).
 - **Deleting a project** deletes its credentials. Astation asks whether its memory and vaults move to
   Global or are deleted too.
 
@@ -173,6 +177,10 @@ memory and vaults. Credentials are managed only in Astation.
 moves the item. Copy To leaves it where it is and makes a separate copy in the scope you pick, which can be any
 Git repo, project, host or Global. Changing one later doesn't change the other. For a credential, either one
 needs Touch ID.
+
+**Change Value.** A credential's ⋯ menu also has **Change Value…**, which replaces the value where it is, for
+example after a key was rotated. It needs Touch ID. A value can have several lines, such as a PEM key or a JSON
+key file (the owner, 2026-12-25).
 
 **One repo in two projects.** A session belongs to one project. If the host and repo match only one, Atem
 picks it. If they match several, a launch from Astation names the project, and in a terminal Atem asks
@@ -248,15 +256,17 @@ copied once by a separate script: a Git project's memory to repo scope, machine 
     Account…**.
   - **Messaging.** **Enable Messaging…** opens one sheet that lists the ticked hosts, then asks for
     one Touch ID. Once messaging is on, the section says so and offers **Turn Off…**.
-  - **Git repositories.** Suggestions come from the hosts' repo reports; **Add Repository…** takes
-    any remote.
+  - **Git repositories.** Suggestions come from the workspaces your hosts list and the repos they have used;
+    **Add Repository…** takes any remote.
   - **Activity.** Recent messages and tasks between the project's hosts, each with a status bar
     and **Cancel**.
   - **Credentials, Memory, Vault.** Each tab lists everything this project's agents can use, grouped by
     Git repo, Project, Host and Global. Adding something asks for its scope and says which hosts will
     get it. A credential that a closer scope overrides is marked. Only credentials need Touch ID.
 - **Settings › Credentials** stays as the list of every credential in every scope. Its **Host access**
-  checkboxes go away.
+  checkboxes go away. When every device that could open the saved ones is gone, Credentials and Connections
+  offer **Start Over…**: one confirmation deletes them and gives the hosts new keys. A project's Credentials
+  tab only says that they are gone.
 - **Add Project** opens a sheet with a name, a list of hosts to tick, a list of repos to tick, and
   an "Enable messaging between these hosts" checkbox. **Create with Touch ID** finishes it.
 - **Security loses its Host Sending Access section** (decided by the owner, 2026-12-23), with **Manage Host
@@ -295,10 +305,9 @@ Security**, with four tabs, and actions move onto the thing they act on.
 | Review Manager Requests… | A line at the top of Devices, only when a device asks. Phones and other Macs are notified, as today |
 | Remove… (list) and Remove a Device… | One **Remove Device…** in the ⋯ menu. The device doesn't have to be online |
 | Finish Removing… | Astation finishes it by itself. If it can't, that device's row says so |
-| Merge…, Leave Shared Group… | In a Mac's ⋯ menu, only when they apply |
 | — | **Rename This Mac…**, new on the Mac (below) |
 | Refresh | Gone. The list updates by itself |
-| Leave Rows Behind… | In Encryption, only when a key change is stuck on rows no host can move |
+| Leave Rows Behind… | Gone. Encryption offers Delete Unreadable Items…, only when a key change waits for items nobody can open or name |
 | Retry Key Access, Repair Device Key…, Recover Relay Trust…, Complete Relay Reset… | In This Mac, only when that repair is needed |
 | Host Sending Access | Gone (below) |
 
@@ -322,7 +331,7 @@ Phone:
 | Manager Access, Manager Request Approved | **Devices**: Ask to Be a Manager, shown only while the phone isn't one |
 | Finish Manager Setup | Gone. The phone gets the account keys by itself after the approval, or the next time it's opened. The Face ID it already gave when it asked or accepted covers this step |
 | Review Manager Requests | **Devices**: a card at the top, only when a device asks. Account shows "1 needs you" |
-| Account data encryption, Leave rows behind | **Encryption**. Leave rows behind shows only when it's needed |
+| Account data encryption, Leave rows behind | **Encryption**. Delete unreadable items takes the place of Leave rows behind, and shows only when it's needed |
 | Show Recovery Kit, Show encryption recovery key | **Recovery** |
 | This device | **This Phone** |
 | Device compatibility | Gone. The check runs by itself (section 5.2) |
@@ -386,12 +395,13 @@ name (the owner, 2026-12-23: "we want to use connections to bring more capabilit
   on that host only, with no approval from Astation. The closest one wins.
 - **Each has a description,** so agents can pick the right one. It comes from the backend when there is one, and
   **Edit Description…** changes it.
-- **Agora fills itself in.** Every project in Agora Console shows up in Astation by itself, hidden from Atem until you tick it. If you ticked the whole
-  connection, new projects are ticked too. Either way there's no access until you give it.
+- **Agora fills itself in.** Every project in Agora Console shows up in Astation by itself, hidden from Atem until you tick it.
+  Ticking the whole connection ticks what is in it then; a project added later waits for its own tick (the owner, 2026-12-25).
 - **Agora stays up to date by itself.** Astation always tries to get the latest certificate from Agora.Build, and saves a changed one for the same
   hosts with no Touch ID. Hosts sign tokens with the last one if Agora.Build is down (the owner, 2026-12-23).
 - **Locked or Unlocked is a status of each host,** beside its connection status, and Astation controls it automatically (the owner,
-  2026-12-23). It unlocks a host after a restart by itself, and asks only if something changed. When an agent asks, you unlock
+  2026-12-23). It unlocks a host after a restart by itself, and asks only if something changed: Astation connects to the host with no
+  question, over a connection that can do nothing but answer the unlock (the owner, 2026-12-26). When an agent asks, you unlock
   for that session only or until locked. While it's unlocked, agents use what they have access to with no more questions. `atem cred lock` and `atem cred unlock`
   stay for doing it by hand ([atem-connections.md](atem-connections.md)).
 - **More services** can come once they support this. OpenRouter documents it, so it's the example in the mocks. LiveKit, OpenAI and
@@ -493,6 +503,7 @@ Sender Atem                   Station                      Target Atem          
 - The sender reads the newest status with `atem message status <id>`. Nobody needs a host terminal.
 - **Astation's Activity list asks the hosts.** Each host lists its own items, sent and received, with
   the newest status, reason and times, and no content. It pushes changes while a manager is connected.
+  A project's Activity connects to the project's online hosts when it opens, with one confirmation.
   Either host of a pair has the whole picture of an item, so one of them online is enough. Station
   keeps no copy.
 - Queueing rules:
@@ -509,6 +520,9 @@ Sender Atem                   Station                      Target Atem          
 - **Revoke Host from Account…** asks for confirmation, then Touch ID. The host is removed from every
   project and from the account device list, and the account key rotates, as removal does today.
   The Mac gets the same action the phones already have.
+- **Removing a manager, or its Manager role, changes every credential key,** under the same Touch ID (the owner, 2026-12-26).
+  What it signed counts only while it's a manager, so Astation signs the credentials again just before the change. The
+  removal waits for that only when you decline or Station can't be reached.
 - **A removed host deletes its keys only on signed proof.** When it reads its own removal in the device
   list, it locks and deletes. If Station only refuses it, it locks and keeps its data. Station keeps
   serving the device list to a host it refuses, so the host can read its removal.
@@ -685,9 +699,13 @@ upgrade to the unified version", to keep the architecture clean.
 - **No conversion code, no old message shapes, and no switches to turn the old way back on.**
 - **The device list starts fresh, with a new account key** (the owner, 2026-12-24), so no app has to read the old project and sender
   entries. Every device and host pairs once more, and you save a new Recovery Kit.
+- **An account has one device list at the Station** (the owner, 2026-12-26). A second one is refused, so a removed phone that is still
+  signed in can't start its own. When every device and the Recovery Kit are lost, the Station's operator ends the list and the owner
+  starts over ([DEPLOY.md](../../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost)).
 - **Station starts with empty memory, skill and vault tables.**
 - **A host's first run of v0.20.0 sets its old profile aside whole** and keeps only its identity, so nothing on it needs converting.
-- **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones.
+- **Credentials are entered again,** as the owner chose on 2026-12-19 for the Mac's saved ones. The same goes after a Recovery Kit
+  restore with every manager lost: **Start Over…** (section 3).
 - **Memory, skills and vaults can't be typed again,** so a script outside the apps copies them once, and isn't shipped. Atem writes
   it: export with the old build on one host, import with v0.20.0. Nothing old is deleted until you've seen the copy.
 - **Old design text goes with what it describes** (the owner, 2026-12-24).
@@ -730,7 +748,7 @@ upgrade to the unified version", to keep the architecture clean.
   - The Connections page, choosing what Atem sees, a description for each credential, and requests from agents, on the Mac and the phones (sections 2.2 and 3.4).
   - Locking and unlocking hosts: by itself after a restart, by hand, and for one session when an agent asks (section 3.4).
   - Showing the defaults that hosts set for themselves.
-  - Change Scope and Copy To.
+  - Change Scope, Copy To and Change Value.
   - The scopes in Credentials, and new Memory and Vault screens (Astation has neither today).
   - Credential access that follows project membership, under the same Touch ID.
   - Everything marked "New" for the phones in section 3.5: Projects, Credentials, Memory and Vault, and

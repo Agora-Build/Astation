@@ -34,7 +34,11 @@ mod recovery_signatures;
 const ORIGIN: &str = "https://station-dev.agora.build";
 
 pub(crate) fn fixture() -> Fixture {
-    let mut f = Fixture::new(now().wall_ms);
+    fixture_for("account-test")
+}
+
+fn fixture_for(account: &str) -> Fixture {
+    let mut f = Fixture::for_account(account, now().wall_ms);
     let key = KeyId::new("service");
     f.keys.insert_ed25519(key.clone(), &[9; 32]);
     let action = service_add(
@@ -120,30 +124,18 @@ fn delegated_recovery_inspection_never_ticks_reports_or_exposes_record_bodies() 
 }
 
 #[test]
-fn delegated_recovery_review_preserves_host_interrupts_and_never_trusts_unknown_authority() {
-    let mut f = fixture();
-    let action = atem_client::membership::host_sender_revoke("host-a", false, f.created).unwrap();
-    let entry = sign_entry(&f.keys, &KeyId::new("manager"), f.log.draft("phone", f.created, &action)).unwrap();
-    let next = f.log.evaluate_objects(&[entry.object().clone()], &HostNow {
-        wall_ms: f.created, mono_ms: 0, boot_id: "test".into(),
-    });
-    assert_eq!(next.appended, 1);
-    f.log = next.next;
+fn delegated_recovery_review_keeps_native_stops_and_never_trusts_unknown_authority() {
+    let f = fixture();
     let mut feed = Stored::new(ORIGIN, &f.log).unwrap();
-    let record = ControlRecord::from_signed(build_control(&f.keys, &KeyId::new("manager"), &ControlBody {
-        account_id: f.log.account_id().into(), genesis_hash: f.log.genesis_hash(), feed: None,
-        principal: ControlPrincipal::Host("host-a".into()), principal_key: None,
-        signer: ControlSigner::Member("phone".into()),
-        action: ControlAction::InterruptRunning { revoke_seq: Some(f.log.head().seq) },
-        record_id: uuid::Uuid::new_v4().to_string(), issued_at: f.created + 1,
-        about: ControlAbout { integration_id: None, by: "owner".into() },
-    }).unwrap()).unwrap();
+    let stop = ControlAction::Revoke { interrupt_running: true };
+    let mut body = record(&f, &feed, &uuid::Uuid::new_v4().to_string(), stop).body().clone();
+    body.signer = ControlSigner::Member("phone".into());
+    let record = ControlRecord::from_signed(build_control(&f.keys, &KeyId::new("manager"), &body).unwrap()).unwrap();
     feed.publish(ORIGIN, &f.log, &record, None, &["host-a".into()], f.created).unwrap();
     let before = serde_json::to_value(&feed).unwrap();
     let review = feed.recovery_review(ORIGIN, &f.log).unwrap();
-    assert_eq!(review["records"][0]["requirement"], "retain_host_record");
+    assert_eq!(review["records"][0]["requirement"], "retain_service_stop");
     assert_eq!(review["records"][0]["interrupt_running"], true);
-    assert_eq!(review["records"][0]["revoke_seq"], f.log.head().seq);
     assert_eq!(serde_json::to_value(&feed).unwrap(), before);
     feed.records[0]["body"]["signer"] = json!("member:unknown-manager");
     let unknown = feed.recovery_review(ORIGIN, &f.log).unwrap();
@@ -178,18 +170,18 @@ fn record(f: &Fixture, feed: &Stored, id: &str, action: ControlAction) -> Contro
         &ControlBody {
             account_id: f.log.account_id().into(),
             genesis_hash: f.log.genesis_hash(),
-            feed: Some(ControlFeed {
+            feed: ControlFeed {
                 origin: ORIGIN.into(),
                 feed_id: feed.feed_id.clone(),
-            }),
-            principal: ControlPrincipal::Service("svc-test".into()),
-            principal_key: Some(principal_key_of(&f.keys.public_key(&key).unwrap()).unwrap()),
+            },
+            principal: ControlPrincipal::service("svc-test").unwrap(),
+            principal_key: principal_key_of(&f.keys.public_key(&key).unwrap()).unwrap(),
             signer: ControlSigner::Principal,
             action,
             record_id: id.into(),
             issued_at: f.created,
             about: ControlAbout {
-                integration_id: Some("i-01234567890123456789012345".into()),
+                integration_id: "i-01234567890123456789012345".into(),
                 by: "owner".into(),
             },
         },
@@ -238,11 +230,11 @@ fn ack(f: &Fixture, feed: &Stored, cursor: u64, results: Value) -> ControlAck {
     ack
 }
 
-pub(crate) async fn pending_report(store: &RecoveryStore) -> Fixture {
-    let f = fixture();
-    f.publish(store).await;
+pub(crate) async fn pending_report(store: &RecoveryStore, login: &str) -> Fixture {
+    let f = fixture_for(&format!("account-{login}"));
+    f.publish_for(store, login).await;
     let (status, reply) = store
-        .delegated_operation(&f.log.genesis_hash().to_hex(), "alice", Command::Ensure)
+        .delegated_operation(&f.log.genesis_hash().to_hex(), login, Command::Ensure)
         .await;
     assert_eq!(status, StatusCode::OK);
     let mut local = root(&f);
@@ -260,7 +252,7 @@ pub(crate) async fn pending_report(store: &RecoveryStore) -> Fixture {
     let (status, _) = store
         .delegated_operation(
             &f.log.genesis_hash().to_hex(),
-            "alice",
+            login,
             Command::Publish {
                 record,
                 revoked_at: f.created,
@@ -416,76 +408,6 @@ async fn native_status_counts_all_effects_not_cursor_and_survives_restart() {
     }
 }
 
-#[tokio::test]
-async fn host_interrupt_waits_only_for_receivers_across_publication_restore_and_restart() {
-    use atem_client::membership::entry::HostRecord;
-
-    let mut f = fixture();
-    let sender_key = KeyId::new("second-host");
-    f.keys.insert_ed25519(sender_key.clone(), &[10; 32]);
-    let manager = KeyId::new("manager");
-    let sender = "host-b";
-    for action in [
-        Action::AddHost { host: HostRecord {
-            host_id: sender.into(), host_trust_gen: 1,
-            host_key: f.keys.public_key(&sender_key).unwrap(),
-        } },
-        atem_client::membership::host_sender_revoke(sender, false, f.created).unwrap(),
-    ] {
-        let entry = sign_entry(&f.keys, &manager, f.log.draft("phone", f.created, &action)).unwrap();
-        let result = f.log.evaluate_objects(&[entry.object().clone()], &HostNow {
-            wall_ms: f.created, mono_ms: 0, boot_id: "test".into(),
-        });
-        assert_eq!(result.appended, 1);
-        f.log = result.next;
-    }
-    let store = RecoveryStore::memory();
-    f.publish(&store).await;
-    let receiver = admit(&store, &f, "interrupt-receiver").await;
-    let id = uuid::Uuid::new_v4().to_string();
-    let record = ControlRecord::from_signed(build_control(&f.keys, &manager, &ControlBody {
-        account_id: f.log.account_id().into(), genesis_hash: f.log.genesis_hash(), feed: None,
-        principal: ControlPrincipal::Host(sender.into()), principal_key: None,
-        signer: ControlSigner::Member("phone".into()),
-        action: ControlAction::InterruptRunning { revoke_seq: Some(f.log.head().seq) },
-        record_id: id.clone(), issued_at: f.created,
-        about: ControlAbout { integration_id: None, by: "owner".into() },
-    }).unwrap()).unwrap();
-
-    let mut root = root(&f);
-    ensure(&mut root, ORIGIN, &f.log).unwrap();
-    owner(&mut root, ORIGIN, &f.log, OwnerCommand::Publish {
-        record: record.clone(), expected: f.log.head(),
-    }, f.created).unwrap();
-    let published = &root.delegated[ORIGIN];
-    let replacement = Stored::recovered(ORIGIN, &f.log, &uuid::Uuid::new_v4().to_string(),
-        std::slice::from_ref(&record), BTreeMap::new(), &BTreeMap::new(), &[], f.created).unwrap();
-    let status = |feed: &Stored| {
-        feed.native_status(ORIGIN, &f.log, std::slice::from_ref(&id)).unwrap()["records"][0]["state"].clone()
-    };
-    for mut feed in [published.clone(), replacement] {
-        assert_eq!(feed.ledger["records"][&id]["covered"], json!(["host-a"]));
-        let pending = ack(&f, &feed, 1, json!([]));
-        feed.acknowledge(ORIGIN, &f.log, &receiver, &pending, f.created).unwrap();
-        assert_eq!(status(&feed), "awaiting_application");
-
-        let applied = ack(&f, &feed, 1, json!([{"record_id":id,
-            "effects":[{"effect":"interrupt","result":"applied"}]}]));
-        feed.acknowledge(ORIGIN, &f.log, &receiver, &applied, f.created).unwrap();
-        assert_eq!(status(&feed), "effects_reported");
-
-        let expected = feed.ledger.clone();
-        assert_eq!(expected["done"].as_array().unwrap().len(), 1);
-        feed.ledger["records"][&id]["covered"] = json!(["host-a",sender]);
-        let mut restarted: Stored = serde_json::from_slice(&serde_json::to_vec(&feed).unwrap()).unwrap();
-        assert_eq!(status(&restarted), "effects_reported");
-        restarted.update_ledger(ORIGIN, &f.log, LedgerUpdate::Tick, f.created).unwrap();
-        assert_eq!(restarted.ledger, expected, "keep the actual receipt and all other ledger state");
-        feed.ledger["records"][&id]["covered"] = json!(["host-a",sender,sender]);
-        assert!(feed.native_status(ORIGIN, &f.log, std::slice::from_ref(&id)).is_err());
-    }
-}
-
 #[test]
 fn publication_conflicts_and_signature_failures_never_become_visible() {
     let f = fixture();
@@ -580,6 +502,7 @@ fn membership_freeze_blocks_new_authority_but_keeps_committed_report_settlement(
                     host_id: "host-b".into(),
                     host_trust_gen: 1,
                     host_key: f.keys.public_key(&f.host_key).unwrap(),
+                    machine: None,
                 },
             },
         ),
@@ -1071,7 +994,7 @@ async fn postgres_report_scan_is_bounded_and_selects_only_this_stations_feeds() 
         .unwrap();
     let mut expected = Vec::new();
     for index in 0..35 {
-        let f = fixture();
+        let f = fixture_for(&format!("account-{index}"));
         let owner = format!("owner-{index}");
         for entry in f.log.entries() {
             assert_eq!(
@@ -1097,13 +1020,13 @@ async fn postgres_report_scan_is_bounded_and_selects_only_this_stations_feeds() 
     }
     let without_feed = fixture();
     without_feed.publish(&store).await;
-    let other_root = fixture();
-    other_root.publish(&other_station).await;
+    let other_root = fixture_for("account-other");
+    other_root.publish_for(&other_station, "bob").await;
     assert_eq!(
         other_station
             .delegated_operation(
                 &other_root.log.genesis_hash().to_hex(),
-                "alice",
+                "bob",
                 Command::Ensure
             )
             .await

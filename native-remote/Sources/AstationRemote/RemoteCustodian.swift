@@ -40,6 +40,8 @@ public struct RemoteCustodyState: Codable, Equatable, Sendable {
         var alarmed: [String] = []
         /// Set when `copy` came in a manager handoff: sealed to the handing manager, with the key it opened.
         var bridged: Bridged?
+        /// The highest counter seen of the host's lock statements.
+        var lockCounter: UInt64?
     }
 
     /// A floor a manager handoff's bridge set (e2e-encryption.md "The bridge while locked").
@@ -340,6 +342,14 @@ public final class RemoteCustodian: CustodianClock, @unchecked Sendable {
         }
     }
 
+    /// The host's own request after its start, over this app's own channel: released with nobody asked only when all
+    /// five conditions of credentials.md "Automatic unlock" hold.
+    func checkAutomatic(statement: Data, signature: Data, ask: UnlockAsk, held: RemoteCustodyHeld, log: MembershipLog,
+        evidence: AutoUnlockEvidence) throws -> AutoUnlock {
+        try unlockCheckRequestAuto(log: log, custodian: device, heldJson: held.copy, statement: statement, signature: signature,
+            nowMs: try now(), ask: ask, evidence: evidence)
+    }
+
     // MARK: The release log
 
     /// Logs a release from `held` before the grant leaves. Throws when it can't be stored: send nothing.
@@ -358,12 +368,28 @@ public final class RemoteCustodian: CustodianClock, @unchecked Sendable {
         return state.hosts[host]?.releases.last?.releasedAt
     }
 
-    /// Forgets hosts no longer current at `log`'s head: their copies count for nothing.
+    // MARK: The lock statements
+
+    /// The highest counter seen of `host`'s lock statements, or 0.
+    public func lockCounter(host: String) -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return state.hosts[host]?.lockCounter ?? 0
+    }
+
+    /// Stores `counter` before its statement is acted on. It never goes down.
+    public func sawLock(_ counter: UInt64, host: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard counter > state.hosts[host]?.lockCounter ?? 0 else { return }
+        try save { $0.hosts[host, default: .init()].lockCounter = counter }
+    }
+
+    /// Forgets hosts no longer current at `log`'s head: their copies count for nothing. A host id's lock counter
+    /// goes on when the host is paired again, so it stays.
     public func prune(log: MembershipLog) throws {
         lock.lock(); defer { lock.unlock() }
         let gone = state.hosts.keys.filter { log.host(hostId: $0) == nil }
         guard !gone.isEmpty else { return }
-        try save { for host in gone { $0.hosts.removeValue(forKey: host) } }
+        try save { for host in gone { $0.hosts[host] = $0.hosts[host]?.lockCounter.map { .init(lockCounter: $0) } } }
     }
 
     var snapshot: RemoteCustodyState {

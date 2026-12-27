@@ -3,10 +3,10 @@
 Pairing shows one modeless window containing the requesting device, a prominent
 selectable safety code, comparison instructions and Apple's embedded
 `LAAuthenticationView`. The user compares the code with `atem pair` and clicks
-**Codes Match**. That action starts Touch ID inside the same window, keeping
+**Pair with Touch ID**. That action starts Touch ID inside the same window, keeping
 the code visible throughout authentication. It does not complete verification
-by itself. **Deny** remains available before and during authentication.
-After Codes Match, **Use Mac Password...** can instead open macOS's system
+by itself. **They Don’t Match** remains available before and during authentication.
+After that click, **Use Mac Password...** can instead open macOS's system
 authentication dialog, including when the lid is closed or Touch ID is unavailable.
 
 Both biometric prompts share a 420-point content column, rounded detail cards
@@ -17,8 +17,7 @@ and long device labels wrap within the card instead of widening the window.
 The authentication panel reserves space for unavailable-Touch-ID guidance so
 the layout remains stable during evaluation.
 
-Unlike the [storage-key unlock prompt](atem-unlock-ui.md), verification must
-not start Touch ID automatically. An incidental biometric match before code
+Verification must not start Touch ID automatically. An incidental biometric match before code
 comparison must never approve a device.
 
 ## Lifecycle and Security

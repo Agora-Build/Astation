@@ -153,7 +153,9 @@ With Postgres configured, authenticated account storage is implemented:
 
 These routes require the existing verified account access token; login controls
 storage visibility, never membership. Initial genesis also requires the creator's
-existing registration to that subject/data account. Clients independently pin
+existing registration to that subject/data account, and that neither has another
+list: a second one is `409 account_has_device_list`, and a list that has ended is
+`409 device_list_ended`. Clients independently pin
 and verify the genesis, signed chain, backup and host challenge. Imported kit
 URLs never receive the user's token. The probe can reach the host with the Mac
 offline but cannot forward a controller handshake finish, encrypted records or
@@ -193,9 +195,6 @@ here, and storing one is what moves the account's encryption replica:
 
 Rules, codes and the replica's transitions are in "Account states the Station
 keeps" in [mobile device enrollment](../designs/protocol/mobile-device-enrollment.md).
-The relay no longer accepts `relayEncryptionSet`: it is dropped without an
-answer. Migration `0064_account_states_v2.sql` replaces the v1 table and
-removes `disabling` replicas.
 
 ## Unlock custody
 
@@ -215,9 +214,11 @@ Custodians read with these routes, specified in
 | GET | `/logs/{genesis_hash}/custody/unlocks/{device_id}` | The custodian's accepted `unlock_requested` hints |
 | GET | `/logs/{genesis_hash}/task-hints/{device_id}` | A task sender's latest accepted `task_status` hint per task |
 | GET | `/logs/{genesis_hash}/key-hints/{device_id}` | The custodian's accepted `key_needed` hints (K rotation v2) |
+| GET | `/logs/{genesis_hash}/cred-request-hints/{device_id}` | The custodian's accepted `cred_requested` hints |
+| GET | `/logs/{genesis_hash}/message-hints/{device_id}` | A manager device's accepted `astation_message` hints, one per message |
 
-Custodians see unlock hints only by polling the unlocks route; provider push
-comes in a later release. `key_needed` hints are silent: custodians poll the
+Custodians see unlock and credential request hints only by polling their
+routes; provider push comes in a later release. `key_needed` hints are silent: custodians poll the
 key-hints route, and no provider push is ever sent for them.
 
 Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`);

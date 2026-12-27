@@ -43,6 +43,17 @@ internal class MobileKeyController(private val env: Environment, private val wor
         fun writeBook(scope: MobileCustody.Scope, book: MobileKeyBook)
         /** Runs [block] with this phone's routine signer (Android opens its identity per operation). */
         suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T): T
+        /**
+         * Before this phone signs the `on` of [kid], the current key: every live project's repos document stored again
+         * under it (projects.md, section 3). Throws when one isn't.
+         */
+        suspend fun resealProjects(scope: MobileCustody.Scope, kid: String)
+        /**
+         * Before the same `on`: every memory, skill and vault row still under an older key sealed again. [kids] are the
+         * current one, then each older one no `on` has retired. Answers how many rows nobody can seal; when they are at most
+         * [delete], they are deleted instead.
+         */
+        suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int
         fun station(scope: MobileCustody.Scope): MobileKeyStation
         /** Opens the sealed part of a hint (this phone's `enc` key), under [encKeyId]; usable only inside [withHintKeys]. */
         suspend fun hintKeys(scope: MobileCustody.Scope): AppKeyProvider
@@ -76,6 +87,8 @@ internal class MobileKeyController(private val env: Environment, private val wor
         var announcing = false
         /** The Station's copies were read once this session. */
         var synced = false
+        /** The last look at the account's rows found some nobody can seal: the next one waits until then. */
+        var rowsAt = 0L
     }
 
     private var session: Session? = null
@@ -289,20 +302,15 @@ internal class MobileKeyController(private val env: Environment, private val wor
     }
 
     /**
-     * The owner confirmed leaving the rows no host could move behind for [kid], the current one: an `on` for it now
-     * goes past a report with rows left, and the Station takes it with those fields left under the retired kids.
-     * Every ready host is asked again. False when [kid] isn't current or the record can't be written.
+     * The owner confirmed deleting the [count] rows nobody can seal under [kid], the current key: they are gone, unless
+     * more were found. Every ready host is asked again. False when some are left.
      */
-    suspend fun leaveRowsBehind(kid: String): Boolean {
+    suspend fun deleteUnreadableRows(kid: String, count: Int): Boolean {
         val session = current() ?: return false
-        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return false }
-        if (this.session !== session || keyCurrentKid(log) != kid) return false
         try {
-            val book = book(session)
-            book.leaveRowsFor = kid
-            env.writeBook(session.scope, book)
-        } catch (_: Exception) { return false }
-        env.changed()
+            val log = env.log()
+            if (keyCurrentKid(log) != kid || !resealRows(log, session, delete = count)) return false
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return false }
         for (host in env.ready()) start(host, session)
         return true
     }
@@ -327,7 +335,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
     }
 
     private fun custodian(session: Session, book: MobileKeyBook, keys: Map<String, ByteArray>) =
-        MobileKeyCustodian(session.scope.device, keys, book.states, book.retired, book.committed, book.leaveRowsFor)
+        MobileKeyCustodian(session.scope.device, keys, book.states, book.retired, book.committed)
 
     private suspend fun received(info: KeyInfoMessage, host: String, entry: Host, session: Session) {
         var keys: Map<String, ByteArray> = emptyMap()
@@ -347,16 +355,21 @@ internal class MobileKeyController(private val env: Environment, private val wor
             } else {
                 book.hostNotOn(host)
             }
-            head.currentKid?.let { current ->
-                book.hostRowsLeft(host, current, info.migration?.takeIf { it.kid == current }?.remaining ?: 0uL)
-            }
             if (book.json() != before) {
                 env.writeBook(session.scope, book)
                 env.changed()
             }
-            val answer = entry.exchange.next(custodian.answer(info, host, head))
-            if (answer !is MobileKeyCustodian.Answer.Put) return
-            val put = env.withSigner(session.scope) { signer -> custodian.put(answer, info, log, signer) } ?: return
+            var answer = custodian.answer(info, host, head)
+            // What no host sealed again is this phone's to seal before it signs `on`. Until then the grants go alone, and
+            // the host is asked again later.
+            if (sealsFirst(answer, book) && !resealed(log, session)) {
+                entry.retryAt = env.wall() + RETRY_DELAY
+                (answer as? MobileKeyCustodian.Answer.Put)?.let { answer = it.copy(state = null) }
+            }
+            if (!live(session, host, entry)) return
+            val given = entry.exchange.next(answer)
+            if (given !is MobileKeyCustodian.Answer.Put) return
+            val put = env.withSigner(session.scope) { signer -> custodian.put(given, info, log, signer) } ?: return
             if (!live(session, host, entry)) return
             val known = put.known
             if (put.signed && known != null) {
@@ -461,6 +474,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
                 ?: if (current in book.on) null else book.own(KeyModeKind.ENABLING, current, device)
             if (state == null && book.committed == current && current !in book.on) {
                 val mode = if (listed.size == 1) KeyModeKind.ON else KeyModeKind.ENABLING
+                if (mode == KeyModeKind.ON && !resealed(log, session)) return
                 val made = env.withSigner(session.scope) { signer -> keyStateRequest(log, device, mode, current).use(signer::sign) }
                 if (made !is KeySigned.State || this.session !== session) return
                 val known = MobileKeyCustodian.KnownState.read(made.state)
@@ -479,10 +493,44 @@ internal class MobileKeyController(private val env: Environment, private val wor
         finally { session.announcing = false }
     }
 
+    /** An `on` that the Station hasn't taken yet. */
+    private fun sealsFirst(answer: MobileKeyCustodian.Answer, book: MobileKeyBook): Boolean =
+        ((answer as? MobileKeyCustodian.Answer.Put)?.state?.item as? MobileKeyCustodian.Outcome.Item.State)
+            ?.let { it.mode == KeyModeKind.ON && it.kid !in book.on } == true
+
+    /** Whether every row and every live project's repos are sealed under [log]'s current key, so its `on` may be signed. */
+    private suspend fun resealed(log: MembershipLog, session: Session): Boolean = try {
+        // A list with one key has no row under an older one.
+        val rows = keyListedKids(log).size == 1 || resealRows(log, session)
+        if (rows) env.resealProjects(session.scope, requireNotNull(keyCurrentKid(log)))
+        rows
+    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+
+    /** Whether no row is left under an older key than [log]'s current one ([Environment.resealRows]). */
+    private suspend fun resealRows(log: MembershipLog, session: Session, delete: Int = 0): Boolean {
+        if (delete == 0 && env.wall() < session.rowsAt) return false
+        // Another manager's `on` may have retired a key since: none goes in while its states can't be read.
+        if (!learn(session, own = false)) return false
+        val book = book(session)
+        val kid = requireNotNull(keyCurrentKid(log))
+        // The Station took an `on` for it, so nothing is left.
+        if (kid in book.on) return true
+        val left = env.resealRows(session.scope, keyListedKids(log).filter { it !in book.retired }, delete)
+        if (this.session !== session) return false
+        session.rowsAt = if (left > 0) env.wall() + ROWS_DELAY else 0
+        val latest = book(session)
+        if (latest.rowsLeft(kid) != left) {
+            latest.rowsLeft = left
+            latest.rowsLeftKid = kid
+            env.writeBook(session.scope, latest)
+            env.changed()
+        }
+        return left == 0
+    }
+
     /** Stores this phone's [state] at the Station, recording it; null when the Station couldn't be reached. */
     private suspend fun store(state: MobileKeyCustodian.KnownState, session: Session): MobileKeyStateStore? = try {
-        val leave = state.mode == KeyModeKind.ON && book(session).leaveRowsFor == state.kid
-        val outcome = env.station(session.scope).storeKeyState(state.wire, session.scope.genesis, session.scope.device, leave)
+        val outcome = env.station(session.scope).storeKeyState(state.wire, session.scope.genesis, session.scope.device)
         if (this.session !== session) null else {
             if (outcome == MobileKeyStateStore.Stored || outcome == MobileKeyStateStore.Superseded) {
                 val listed = if (outcome == MobileKeyStateStore.Stored && state.mode == KeyModeKind.ON) keyListedKids(env.log()) else null
@@ -504,21 +552,22 @@ internal class MobileKeyController(private val env: Environment, private val wor
     /**
      * Each other current manager's states at the Station, checked at this phone's head as a host would. A checked `on`
      * retires the kids listed after it; a state that doesn't check is ignored. With [own], a state of this phone's the
-     * Station no longer keeps is sent again by [announce].
+     * Station no longer keeps is sent again by [announce]. False unless every other manager's were read.
      */
-    private suspend fun learn(session: Session, own: Boolean) {
-        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
-        if (log.genesisHash() != session.scope.genesis) return
+    private suspend fun learn(session: Session, own: Boolean): Boolean {
+        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return false }
+        if (log.genesisHash() != session.scope.genesis) return false
         val listed = keyListedKids(log)
-        if (listed.isEmpty()) return
-        val station = try { env.station(session.scope) } catch (_: Exception) { return }
+        if (listed.isEmpty()) return false
+        val station = try { env.station(session.scope) } catch (_: Exception) { return false }
         val device = session.scope.device
         val genesis = session.scope.genesis
         val managers = log.members().map { it.deviceId }.filter { it != device && custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
         val found = mutableListOf<MobileKeyCustodian.KnownState>()
+        var complete = true
         for (manager in managers) {
             val kept = try { station.keyStates(genesis, manager) }
-                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { complete = false; continue }
             found += kept.mapNotNull { wire ->
                 try {
                     MobileKeyCustodian.KnownState.verified(wire.statement, wire.signature, log)
@@ -528,7 +577,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
         }
         val mine = if (!own) null else try { station.keyStates(genesis, device) }
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-        if (this.session !== session) return
+        if (this.session !== session) return false
         try {
             val book = book(session)
             val before = book.json()
@@ -540,10 +589,11 @@ internal class MobileKeyController(private val env: Environment, private val wor
                 val kept = mine.mapNotNull { try { MobileKeyCustodian.KnownState.read(it).stateHash } catch (_: Exception) { null } }.toSet()
                 book.stored = book.stored.filter { hash -> hash in kept || book.states.none { it.stateHash == hash && it.signer == device } }.toSet()
             }
-            if (book.json() == before) return
+            if (book.json() == before) return complete
             env.writeBook(session.scope, book)
-        } catch (_: Exception) { return }
+        } catch (_: Exception) { return false }
         env.changed()
+        return complete
     }
 
     // Session
@@ -572,5 +622,7 @@ internal class MobileKeyController(private val env: Environment, private val wor
     companion object {
         /** A refused or held-back step waits this long before `key_get` again. */
         const val RETRY_DELAY = 60_000L
+        /** As often as a host looks for new repo names, which may let a row be sealed after all. */
+        const val ROWS_DELAY = 600_000L
     }
 }

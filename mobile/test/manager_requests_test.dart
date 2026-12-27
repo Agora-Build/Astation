@@ -9,7 +9,7 @@ final _other = 'B' * 43;
 
 class _ReviewGateway extends ManagerGateway {
   List<ManagerRequestNotice> notices = [];
-  final reviews = <String?>[];
+  final reviews = <String>[];
 
   @override
   WorkspaceSnapshot state() {
@@ -37,7 +37,7 @@ class _ReviewGateway extends ManagerGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) async => reviews.add(request);
 }
 
@@ -82,21 +82,27 @@ void main() {
     expect(find.text('No approvals waiting'), findsOneWidget);
   });
 
-  testWidgets('Devices opens the reviewer only on a manager', (tester) async {
+  testWidgets('Devices shows a request only when a device asks a manager', (
+    tester,
+  ) async {
     final gateway = _ReviewGateway();
     await launch(tester, gateway, null);
     await openSecurity(tester);
-    final tile = find.byKey(const ValueKey('review-manager-requests'));
-    await tester.ensureVisible(tile);
-    await tester.tap(tile);
+    final card = find.byKey(ValueKey('manager-request-$_id'));
+    expect(card, findsNothing);
+    expect(find.text('Review Manager Requests'), findsNothing);
+
+    gateway
+      ..notices = [_notice(_id, 'Hai iPad')]
+      ..emit();
     await tester.pumpAndSettle();
-    expect(gateway.reviews, [null]);
+    expect(card, findsOneWidget);
 
     gateway
       ..managesList = false
       ..emit();
     await tester.pumpAndSettle();
-    expect(tile, findsNothing);
+    expect(card, findsNothing);
   });
 
   test('only a manager gets notices, each once with a request ID', () {

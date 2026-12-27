@@ -8,6 +8,7 @@ struct AtemCustodyUnlockRequest: Equatable {
     let request: Data
     let signature: Data
     let unlockID: String
+    var ask = UnlockAsk(by: .person, why: nil, machine: nil)
 }
 
 enum AtemCustodyLink {
@@ -15,7 +16,8 @@ enum AtemCustodyLink {
         let request: Data
         let signature: Data
         let unlockID: String
-        enum CodingKeys: String, CodingKey { case request, signature, unlockID = "unlock_id" }
+        let ask: RemoteLinkUnlockAsk
+        enum CodingKeys: String, CodingKey { case request, signature, ask, unlockID = "unlock_id" }
     }
 
     struct Grant: Codable, Equatable {
@@ -77,7 +79,8 @@ enum AtemCustodyLink {
     /// refuses it under that id (`bad_request`).
     static func request<K: CodingKey>(_ container: KeyedDecodingContainer<K>, key: K) throws -> AtemCustodyUnlockRequest {
         if let value = try? container.decode(Request.self, forKey: key) {
-            return AtemCustodyUnlockRequest(request: value.request, signature: value.signature, unlockID: value.unlockID)
+            return AtemCustodyUnlockRequest(request: value.request, signature: value.signature, unlockID: value.unlockID,
+                ask: value.ask.ask)
         }
         let id = try container.nestedContainer(keyedBy: AnyKey.self, forKey: key).decode(String.self, forKey: AnyKey("unlock_id"))
         return AtemCustodyUnlockRequest(request: Data(), signature: Data(), unlockID: id)

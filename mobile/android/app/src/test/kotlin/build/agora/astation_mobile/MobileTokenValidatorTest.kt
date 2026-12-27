@@ -55,6 +55,26 @@ class MobileTokenValidatorTest {
             rejected { verify(jwt(claims().put(field, value))) }
         }
     }
+    @Test fun aPortalTokenCarriesExactlyTheIntegrationAndAgoraPermissions() {
+        fun portal(scope: String) = jwt(claims().put("aud", config.portal).put("scope", scope))
+        fun verifyPortal(token: String) = MobileTokenValidator.verify(token, keys(), config, false, now, portal = true) { it }
+        val granted = "integrations:read integrations:approve agora:projects agora:certificates"
+        assertEquals(granted, MobileOAuthConfig.PORTAL_SCOPES)
+        assertEquals(config.portal, verifyPortal(portal("openid profile offline_access $granted")).getString("aud"))
+        for (scope in listOf("integrations:read integrations:approve", "agora:projects agora:certificates",
+            "integrations:read integrations:approve agora:projects", "$granted astation.remote")) {
+            rejected { verifyPortal(portal(scope)) }
+        }
+        rejected { verify(portal(granted)) }
+        rejected { verifyPortal(jwt()) }
+    }
+    @Test fun aSignInSavedWithOtherPortalPermissionsReadsAsHavingNone() {
+        assertTrue(MobileOAuthConfig.portalGranted(MobileOAuthConfig.PORTAL_SCOPES))
+        // `true` is what a sign-in saved before the Agora permissions recorded.
+        for (saved in listOf(true, false, "", "integrations:read integrations:approve", null)) {
+            assertFalse(MobileOAuthConfig.portalGranted(saved))
+        }
+    }
     @Test fun signatureTypeAlgorithmAndKeySubstitutionAreRefused() {
         rejected { verify(jwt(alg = "none")) }
         rejected { verify(jwt(typ = "JWT")) }

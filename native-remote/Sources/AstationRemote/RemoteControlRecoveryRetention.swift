@@ -32,7 +32,7 @@ public struct RemoteControlRecoveryRetention: Equatable, Sendable {
             // which also hold the original, check its feed against the signed copy.
             guard body.accountId == context.accountID, body.genesisHash == context.genesisHash,
                   body.signer.hasPrefix("member:"), ["revoke", "interrupt_running"].contains(body.action),
-                  body.origin == nil || body.origin == context.stationOrigin,
+                  body.origin == context.stationOrigin,
                   RemoteControlRecoveryContext.validUUID(body.recordId), body.recordId != original,
                   ids.insert(body.recordId).inserted else { throw RemoteChannelError.invalidInput }
             result.append(body.recordId)

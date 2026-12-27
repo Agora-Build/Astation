@@ -15,7 +15,7 @@ const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', tim
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const postRoutes = [
   '/api/agent/v1/dns-change-probe', '/api/skills/batch', '/api/memory/batch',
-  '/api/dns-change-probe', '/agora-build/dns-change-probe', '/auth/dns-change-probe', '/pair/dns-change-probe',
+  '/api/dns-change-probe', '/agora-build/dns-change-probe',
 ];
 
 function call(origin, path, body) {

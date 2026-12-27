@@ -641,6 +641,11 @@ final class RemoteRecoveryRestoreTests: XCTestCase {
             host: "host-a", generation: 4)
         let otherReveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": other]))
         XCTAssertThrowsError(try keys.membershipEntries(log: f.log, managerID: "manager-a", commit: commit, reveal: otherReveal))
+        var proven = fields
+        proven["machine"] = ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]
+        let provenReveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": proven]))
+        XCTAssertThrowsError(try keys.membershipEntries(log: f.log, managerID: "manager-a", commit: commit, reveal: provenReveal),
+            "the host pins only a list that carries its machine proof")
     }
 
     @MainActor

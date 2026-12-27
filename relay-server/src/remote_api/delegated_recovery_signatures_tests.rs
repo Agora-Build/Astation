@@ -40,10 +40,10 @@ fn original(state: &Value) -> ControlRecord {
 
 fn fresh(f: &Fixture, plan: &Value, source: &ControlRecord, offset: u64) -> Value {
     let mut body = source.body().clone();
-    body.feed = source.feed().map(|_| ControlFeed {
+    body.feed = ControlFeed {
         origin: ORIGIN.into(),
         feed_id: plan["candidate_feed_id"].as_str().unwrap().into(),
-    });
+    };
     body.record_id = uuid::Uuid::new_v4().to_string();
     body.issued_at = f.created + offset;
     build_control(&f.keys, &KeyId::new("manager"), &body)
@@ -90,7 +90,7 @@ async fn postgres_recovery_original_feed_copy_survives_reload() {
     let plan = prepare(&database.pool, &binding, &genesis).await.unwrap();
     let source = original(&saved(&database.pool).await);
     let mut body = source.body().clone();
-    assert_ne!(body.feed.as_ref().unwrap().feed_id, plan["candidate_feed_id"]);
+    assert_ne!(body.feed.feed_id, plan["candidate_feed_id"]);
     body.record_id = uuid::Uuid::new_v4().to_string();
     body.issued_at = f.created + 1000;
     let copy = build_control(&f.keys, &KeyId::new("manager"), &body).unwrap().to_json();
@@ -212,8 +212,8 @@ async fn postgres_delegated_recovery_signatures_refuse_changed_intent_authority_
                     interrupt_running: false,
                 }
             }
-            "feed_id" => changed.feed.as_mut().unwrap().feed_id = uuid::Uuid::new_v4().to_string(),
-            "principal_key" => changed.principal_key = Some(atem_client::Hash32::of(b"other")),
+            "feed_id" => changed.feed.feed_id = uuid::Uuid::new_v4().to_string(),
+            "principal_key" => changed.principal_key = atem_client::Hash32::of(b"other"),
             "issued_at" => changed.issued_at = source.issued_at(),
             "record_id" => changed.record_id = source.record_id().into(),
             "signer" => changed.signer = ControlSigner::Principal,
@@ -531,85 +531,47 @@ async fn postgres_delegated_recovery_signatures_failed_commit_retains_no_signatu
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-async fn postgres_delegated_recovery_signatures_refuse_partial_batches_and_keep_exact_host_interrupts(
-) {
+async fn postgres_delegated_recovery_signatures_refuse_partial_batches() {
     let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 3).await;
-    let (store, mut f, genesis, binding) = retained(&database).await;
-    let revoke = atem_client::membership::host_sender_revoke("host-a", false, f.created).unwrap();
-    let entry = sign_entry(
-        &f.keys,
-        &KeyId::new("manager"),
-        f.log.draft("phone", f.created, &revoke),
-    )
-    .unwrap();
-    let next = f.log.evaluate_objects(
-        &[entry.object().clone()],
-        &HostNow {
-            wall_ms: f.created,
-            mono_ms: 0,
-            boot_id: "test".into(),
-        },
-    );
-    assert_eq!(next.appended, 1);
-    f.log = next.next;
-    let mut root = saved(&database.pool).await["remote_recovery_roots"][0]["state"].clone();
-    root["membership"] = f.log.to_stored();
-    sqlx::query("UPDATE remote_recovery_roots SET state=$1 WHERE genesis_hash=$2")
-        .bind(root)
-        .bind(&genesis)
-        .execute(&database.pool)
-        .await
-        .unwrap();
+    let (store, f, genesis, binding) = retained(&database).await;
     binding.initialize(&database.pool, true).await.unwrap();
     let plan = prepare(&database.pool, &binding, &genesis).await.unwrap();
     let source = original(&saved(&database.pool).await);
-    let mut host = source.body().clone();
-    host.record_id = uuid::Uuid::new_v4().to_string();
-    host.feed = None;
-    host.principal_key = None;
-    host.about.integration_id = None;
-    host.principal = ControlPrincipal::Host("host-a".into());
-    host.action = ControlAction::InterruptRunning {
-        revoke_seq: Some(f.log.head().seq),
-    };
-    let host =
-        ControlRecord::from_signed(build_control(&f.keys, &KeyId::new("manager"), &host).unwrap())
+    let mut later = source.body().clone();
+    later.record_id = uuid::Uuid::new_v4().to_string();
+    later.issued_at += 100;
+    let later =
+        ControlRecord::from_signed(build_control(&f.keys, &KeyId::new("manager"), &later).unwrap())
             .unwrap();
     let updated = stops::retain(&database.pool, &binding, &genesis, &serde_json::to_vec(&json!({
-        "plan_id":plan["plan_id"],"source_hash":plan["source_hash"],"records":[host.object().to_json()]})).unwrap()).await.unwrap();
+        "plan_id":plan["plan_id"],"source_hash":plan["source_hash"],"records":[later.object().to_json()]})).unwrap()).await.unwrap();
     assert_eq!(
-        obligation(&updated, host.record_id())["requirement"],
-        "retain_host_record"
+        obligation(&updated, later.record_id())["requirement"],
+        "retain_service_stop"
     );
-    assert!(obligation(&updated, host.record_id())["copy_record_id"].is_null());
-    assert_eq!(
-        obligation(&updated, host.record_id())["original"]["revoke_seq"],
-        f.log.head().seq
-    );
+    assert!(obligation(&updated, later.record_id())["copy_record_id"].is_null());
     let before = saved(&database.pool).await;
     let mut batch = input(&updated, &source, fresh(&f, &updated, &source, 1000));
-    let mut invalid_host = host.body().clone();
-    invalid_host.record_id = uuid::Uuid::new_v4().to_string();
-    invalid_host.issued_at += 1000;
-    invalid_host.action = ControlAction::InterruptRunning {
-        revoke_seq: Some(2),
-    };
-    batch["replacements"].as_array_mut().unwrap().push(json!({"original_record_id":host.record_id(),
-        "record":build_control(&f.keys, &KeyId::new("manager"), &invalid_host).unwrap().to_json()}));
+    let mut changed = later.body().clone();
+    changed.record_id = uuid::Uuid::new_v4().to_string();
+    changed.issued_at += 1000;
+    changed.action = ControlAction::InterruptRunning;
+    batch["replacements"].as_array_mut().unwrap().push(json!({"original_record_id":later.record_id(),
+        "record":build_control(&f.keys, &KeyId::new("manager"), &changed).unwrap().to_json()}));
     assert!(submit(&database.pool, &binding, &genesis, &updated, &batch)
         .await
         .is_err());
     assert_eq!(
         saved(&database.pool).await,
         before,
-        "the valid service prefix must roll back"
+        "the valid prefix must roll back"
     );
-    batch["replacements"][1]["record"] = fresh(&f, &updated, &host, 1000);
+    batch["replacements"][1]["record"] = fresh(&f, &updated, &later, 1001);
     let accepted = submit(&database.pool, &binding, &genesis, &updated, &batch)
         .await
         .unwrap();
     assert_eq!(
-        obligation(&accepted, host.record_id())["requirement"],
+        obligation(&accepted, later.record_id())["requirement"],
         "signed_copy_retained"
     );
     assert_eq!(
@@ -620,21 +582,12 @@ async fn postgres_delegated_recovery_signatures_refuse_partial_batches_and_keep_
         2
     );
     assert_eq!(accepted["recovery_ready"], false);
-    let host_copy = saved(&database.pool).await["station_delegated_recovery_signatures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["original_record_id"] == host.record_id())
-        .unwrap()["record"]
-        .clone();
-    assert!(host_copy["body"].get("feed_id").is_none());
-    assert_eq!(host_copy["body"]["revoke_seq"], f.log.head().seq);
     let staged = stage(&database.pool, &binding, &genesis,
         accepted["reconstruction_hash"].as_str().unwrap()).await.unwrap();
     assert_eq!(staged["stop_count"], 4);
     let records: Value = sqlx::query_scalar("SELECT records FROM station_delegated_snapshot_stops")
         .fetch_one(&database.pool).await.unwrap();
-    assert!(records.as_array().unwrap().contains(&host.object().to_json()));
+    assert!(records.as_array().unwrap().contains(&later.object().to_json()));
     assert!(records.as_array().unwrap().contains(&source.object().to_json()));
     for replacement in batch["replacements"].as_array().unwrap() {
         assert!(records.as_array().unwrap().contains(&replacement["record"]));
@@ -909,7 +862,7 @@ async fn postgres_delegated_restore_preserves_carried_stops_and_their_old_feed_i
     let hold = feed.records[0].clone();
     let revoke = feed.records[1].clone();
     let interrupt = record(&f, feed, &uuid::Uuid::new_v4().to_string(),
-        ControlAction::InterruptRunning { revoke_seq: None });
+        ControlAction::InterruptRunning);
     feed.publish(ORIGIN, &f.log, &interrupt, None, &[], f.created).unwrap();
 
     // Restore the state a replacement feed keeps: both original signatures
@@ -925,7 +878,7 @@ async fn postgres_delegated_restore_preserves_carried_stops_and_their_old_feed_i
     feed.records.pop();
     let mut foreign = interrupt.body().clone();
     foreign.record_id = uuid::Uuid::new_v4().to_string();
-    foreign.feed.as_mut().unwrap().origin = "https://other.example".into();
+    foreign.feed.origin = "https://other.example".into();
     let signed = build_control(&f.keys, &KeyId::new("service"), &foreign).unwrap();
     feed.records.push(signed.to_json());
     assert!(feed.recovery_review(ORIGIN, &f.log).is_err());

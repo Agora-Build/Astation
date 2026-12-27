@@ -18,10 +18,12 @@ final class AgentAuthTextTests: XCTestCase {
     }
 
     func testModesNameWhatTheyUse() {
-        XCTAssertEqual(AgentAuthText.modeLabel("env", provider: "claude"), "API key")
+        XCTAssertEqual(AgentAuthText.modeLabel("env", provider: "claude"), "API key on the host")
         XCTAssertEqual(AgentAuthText.modeLabel("none", provider: "claude"), "Host setup")
-        XCTAssertEqual(AgentAuthText.modeLine("oauth", provider: "codex"), "Your ChatGPT account, signed in on the host")
-        XCTAssertEqual(AgentAuthText.modeLine("env", provider: "claude"), "The API key set for this profile on the host")
+        XCTAssertEqual(AgentAuthText.modeLine("oauth", provider: "codex"), "Your ChatGPT account, signed in on the host.")
+        XCTAssertEqual(AgentAuthText.modeLabel("oauth", provider: "codex"), "ChatGPT sign-in")
+        XCTAssertEqual(AgentAuthText.modeLine("none", provider: "claude"), "Claude Code as it’s already set up on the host.")
+        XCTAssertEqual(AgentAuthText.modeLine("env", provider: "claude"), "The key already set on this host.")
     }
 
     func testCredentialsModeAndItsRefusals() {
@@ -33,19 +35,26 @@ final class AgentAuthTextTests: XCTestCase {
         XCTAssertFalse(texts.contains("The host refused this launch."))
         XCTAssertEqual(AgentAuthText.launchRefusal("busy"), "Launch refused: busy")
         XCTAssertEqual(AgentAuthText.launchRefusal("forbidden"), "Launch refused: forbidden")
+        XCTAssertEqual(AgentAuthText.launchRefusal("several_projects"), "Several projects hold this folder’s repo. Choose the one to use.")
+        XCTAssertEqual(AgentAuthText.launchRefusal("other_project"),
+            "This folder’s repo isn’t in that project. Choose another project or folder.")
     }
 
     func testCredentialsTextsNameTheProvidersKey() {
         XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "claude"),
-            "Your account's Anthropic key from Atem Credentials, never given to the agent")
+            "Uses ANTHROPIC_API_KEY. The agent never sees the key.")
         XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "codex"),
-            "Your account's OpenAI key from Atem Credentials, never given to the agent")
+            "Uses OPENAI_API_KEY. The agent never sees the key.")
+        XCTAssertEqual(AgentAuthText.keyLine(("ANTHROPIC_API_KEY", "truck-genie"), provider: "claude"),
+            "Uses ANTHROPIC_API_KEY from truck-genie. The agent never sees the key.")
+        XCTAssertEqual(AgentAuthText.keyLine(nil, provider: "claude"),
+            "Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "credentials", provider: "codex"),
             "Atem Credentials has no usable OpenAI key for this workspace. Add one in Credentials, or choose another sign-in.")
         XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "codex"),
-            "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.")
+            "This host doesn't have the account's OpenAI key yet. Open Credentials to see if a change still has to finish, then launch again.")
         XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "claude"),
-            "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.")
+            "This host doesn't have the account's Anthropic key yet. Open Credentials to see if a change still has to finish, then launch again.")
     }
 
     func testSettingsArgsHasItsOwnTextInEveryMode() {

@@ -235,30 +235,28 @@ export async function verifyStation({ origin, minReplicas, requireRedis, expecte
 
   await Promise.all([verifyFrontendBuild({ origin, expectedWebappTree }), verifyAgentChat({ origin }), verifyStoa({ origin })]);
 
-  for (const path of ['/ws', '//ws']) {
-    const url = new URL(origin);
-    url.pathname = path;
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.searchParams.set('role', 'astation');
-    url.searchParams.set('code', `astation-${randomUUID()}`);
-    await new Promise((resolve, reject) => {
-      const socket = new WebSocket(url);
-      const timer = setTimeout(() => {
-        reject(new Error('Identity WebSocket connection timed out'));
-        socket.close();
-      }, 15_000);
-      socket.addEventListener('open', () => {
-        clearTimeout(timer);
-        console.log(`Identity WebSocket ${path}: connected`);
-        socket.close();
-        resolve();
-      }, { once: true });
-      socket.addEventListener('error', () => {
-        clearTimeout(timer);
-        reject(new Error('Identity WebSocket connection failed'));
-      }, { once: true });
-    });
-  }
+  const url = new URL(origin);
+  url.pathname = '/ws';
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('role', 'astation');
+  url.searchParams.set('code', `astation-${randomUUID()}`);
+  await new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const timer = setTimeout(() => {
+      reject(new Error('Identity WebSocket connection timed out'));
+      socket.close();
+    }, 15_000);
+    socket.addEventListener('open', () => {
+      clearTimeout(timer);
+      console.log('Identity WebSocket: connected');
+      socket.close();
+      resolve();
+    }, { once: true });
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('Identity WebSocket connection failed'));
+    }, { once: true });
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -6,7 +6,7 @@ host operations are in Atem's `designs/e2e-encryption.md` ("K rotation v2
 [the remote API](../docs/remote-api.md) ("Account states") and
 [device enrollment](protocol/mobile-device-enrollment.md) ("Account states the
 Station keeps"). There is no v1 path: `encryptionMode`, `keyRequest`,
-`keyGrant`, `encryptionMigrationComplete` and `relayEncryptionSet` are gone.
+`keyGrant` and `encryptionMigrationComplete` are gone.
 
 ## R9 Pairing Integration
 
@@ -49,7 +49,7 @@ Password...** button invalidates that attempt and creates a separate, nonembedde
 entry when the lid is closed, biometrics are unavailable or the user selects the
 system password option. Astation never collects, stores or relays the password.
 
-Verification enables either method only after **Codes Match**. Switching methods
+Verification enables either method only after **Pair with Touch ID**. Switching methods
 invalidates the previous attempt before presenting the next; late or queued
 callbacks cannot approve a successor. Denial, revocation, window close, peer
 cancellation and expiry invalidate all active contexts and complete at most once.
@@ -77,16 +77,21 @@ kids they retire, the last committed kid, and the states the Station keeps.
   state that won; `migration_incomplete` and `migration_not_started` mean the
   `on` waits and is tried again; `account_state_changed` means the list is read
   again.
-- `on` goes to a host only after that host's migration report verifies with no
-  rows left (`remaining` 0) and the Station stored the `on`, or at once when the
-  backup lists one kid. A host whose report left rows gets no `on`, and Settings
-  shows the most rows any host reports left.
-- Rows a host can't move are under projects no host has used, so no host can
-  name them. **Leave Rows Behind…** (Mac) or **Leave rows behind** (phones),
-  after one in-app confirmation, records the owner's choice for the current kid:
-  the `on` then goes past a verified report with rows left, and its `PUT` carries
-  `?leave_obsolete=true`. Hosts that apply it retire the old kid and wipe its K;
-  the rows stay on Station, unread for good.
+- `on` goes to a host only after that host's migration report verifies, no row is
+  left under an older key and the Station stored the `on`, or at once when the
+  backup lists one kid.
+- What no host sealed again, the app seals itself before it signs the `on` or
+  sends it to the Station: every memory, skill and vault row, under the new key,
+  opened with the current key and the older ones no `on` has retired. A retired
+  key opens nothing, also when the backup still lists it, because a removed
+  device may have forged rows under it.
+- A row that doesn't open, or whose repo no name in the repo directory matches,
+  holds the `on` back. Settings and the phones show how many there are, and
+  **Delete Unreadable Items…** (Mac) or **Delete unreadable items** (phones)
+  deletes them after one in-app confirmation; when more are found by then,
+  nothing is deleted and the new number shows. Of a deleted row in such a repo
+  only the repo's hash is left: once nothing else is, it gets the hash of a name
+  no repo has, under the new key.
 
 ## Hosts
 

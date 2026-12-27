@@ -6,7 +6,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import org.json.JSONObject
@@ -17,6 +16,7 @@ import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.VerifierInventory
+import uniffi.atem_client_ffi.WelcomeInfo
 
 internal object MobileHostVerifierInspection {
     internal class Link(val relay: MobileMemberRelay, val welcome: MobileMemberRelay.Welcome, private val client: ClientConnection) {
@@ -26,62 +26,29 @@ internal object MobileHostVerifierInspection {
         fun receive(event: ClientEvent) { reply?.invoke(event) }
         fun close() { closed?.invoke() }
 
-        private suspend fun <T> query(send: () -> String, read: (String, ClientEvent) -> T?): T {
+        /** The host's own messaging key, asked with `host_enc_key_get` on this channel. */
+        suspend fun messagingKey(): MobileHostMessagingKey {
             check(!relay.ended && reply == null)
-            val result = CompletableDeferred<T>()
-            val id = send()
+            val result = CompletableDeferred<MobileHostMessagingKey>()
+            val id = UUID.randomUUID().toString()
             closed = { result.completeExceptionally(MobileDeviceIdentityFailure("unconfirmed_hosts")) }
             reply = { event ->
                 if (event is ClientEvent.Error && event.re == id) closed?.invoke()
-                else try { read(id, event)?.let { result.complete(it) } }
-                catch (failure: Exception) { result.completeExceptionally(failure) }
-            }
-            return try { withTimeout(30_000) { result.await() } }
-            finally { reply = null; closed = null }
-        }
-
-        suspend fun messagingSetting(): String {
-            fun now() = SystemClock.elapsedRealtime().toULong()
-            if ("host.senders.status" !in welcome.info.features)
-                return if ("host.senders" in welcome.info.features) "advertised" else "unavailable"
-            return query(send = { client.hostSendersStatus(now()).let { relay.frame(it.frame); it.id } }) { id, event ->
-                (event as? ClientEvent.HostSendersStatus)?.takeIf { it.re == id }?.state?.also {
-                    require(it in setOf("enabled", "paused", "disabled"))
+                else if (event is ClientEvent.Family && event.family == "session" && event.op == "host_enc_key") {
+                    try { MobileHostMessagingKey.reply(event.json, id)?.let { result.complete(it) } }
+                    catch (failure: Exception) { result.completeExceptionally(failure) }
                 }
             }
-        }
-
-        suspend fun requireMessagingEnabled() {
-            if ("host.senders" !in welcome.info.features || messagingSetting() != "enabled")
-                throw MobileDeviceIdentityFailure("messaging_unavailable")
-        }
-
-        suspend fun messagingKey(rotationId: String? = null): MobileHostMessagingKey {
-            if (rotationId == null) requireMessagingEnabled()
-            return query(send = {
-                val now = SystemClock.elapsedRealtime().toULong()
-                if (rotationId != null) {
-                    val outgoing = client.sendHostEncKeyNew(rotationId, now)
-                    relay.frame(outgoing.frame)
-                    outgoing.id
-                } else {
-                    val id = UUID.randomUUID().toString()
-                    val data = JSONObject().put("v", 1).put("op","host_enc_key_get").put("id", id)
-                    relay.frame(client.sendJson(JSONObject().put("type","session").put("data", data).toString(), now))
-                    id
-                }
-            }) { id, event ->
-                if (event is ClientEvent.Family && event.family == "session" && event.op == "host_enc_key")
-                    MobileHostMessagingKey.reply(event.json, id, rotationId) else null
-            }
+            return try {
+                val data = JSONObject().put("v", 1).put("op", "host_enc_key_get").put("id", id)
+                relay.frame(client.sendJson(JSONObject().put("type", "session").put("data", data).toString(),
+                    SystemClock.elapsedRealtime().toULong()))
+                withTimeoutOrNull(30_000) { result.await() } ?: throw MobileDeviceIdentityFailure("unconfirmed_hosts")
+            } finally { reply = null; closed = null }
         }
     }
 
-    internal class Links(val hosts: Set<String>, private val live: Map<String, Link>, private val member: String,
-        private val current: () -> Boolean) {
-        fun authenticated(host: String, log: MembershipLog): Link? = live[host]?.takeIf {
-            current() && !it.relay.ended && matchesWelcome(it.welcome, host, member, log, SystemClock.elapsedRealtime())
-        }
+    internal class Links(private val live: Map<String, Link>, private val member: String, private val current: () -> Boolean) {
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
         }
@@ -92,16 +59,10 @@ internal object MobileHostVerifierInspection {
                     !info.features.containsAll(review.requiredFeatures)) throw MobileDeviceIdentityFailure("service_host_unsupported")
             }
         }
-        suspend fun requireMessagingEnabled(hosts: List<String>, log: MembershipLog) {
-            for (id in hosts) {
-                require(inventory(id, log) != null)
-                requireNotNull(live[id]).requireMessagingEnabled()
-                require(inventory(id, log) != null)
-            }
-        }
-        suspend fun messagingKey(host: String, log: MembershipLog, rotationId: String? = null): MobileHostMessagingKey {
-            require(inventory(host, log) != null)
-            val key = requireNotNull(live[host]).messagingKey(rotationId)
+        /** [host]'s messaging key, asked over its verified channel. */
+        suspend fun messagingKey(host: String, log: MembershipLog): MobileHostMessagingKey {
+            val link = live[host]?.takeIf { inventory(host, log) != null } ?: throw MobileDeviceIdentityFailure("unconfirmed_hosts")
+            val key = link.messagingKey()
             require(inventory(host, log) != null && key.host == host)
             return key
         }
@@ -125,7 +86,8 @@ internal object MobileHostVerifierInspection {
 
     suspend fun <T> withLinks(hosts: Map<String, Long>, log: MembershipLog, member: String, current: () -> Boolean,
         refresh: suspend () -> Unit, open: suspend (String) -> MobileMemberRelay,
-        sign: suspend (SignRequest) -> ByteArray, use: suspend (Links) -> T): T = coroutineScope {
+        welcomed: (String, WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray,
+        use: suspend (Links) -> T): T = coroutineScope {
         val live = mutableMapOf<String, Link>()
         val waiting = hosts.mapValues { CompletableDeferred<Unit>() }
         val jobs = hosts.map { (host, trust) ->
@@ -134,7 +96,7 @@ internal object MobileHostVerifierInspection {
                     open(host).use { relay ->
                         ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, member, member, null), null).use { client ->
                             try {
-                                val welcome = relay.authenticate(client, log, member, host, trust.toULong(), current, sign)
+                                val welcome = relay.authenticate(client, log, member, host, trust.toULong(), current, { welcomed(host, it) }, sign)
                                 val link = Link(relay, welcome, client)
                                 live[host] = link
                                 waiting.getValue(host).complete(Unit)
@@ -160,7 +122,7 @@ internal object MobileHostVerifierInspection {
             withTimeoutOrNull(15_000) { for (ready in waiting.values) ready.await() }
             refresh()
             check(current())
-            use(Links(hosts.keys, live, member, current))
+            use(Links(live, member, current))
         } finally { jobs.forEach { it.cancel() } }
     }
 }

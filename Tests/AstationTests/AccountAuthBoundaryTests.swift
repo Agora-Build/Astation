@@ -1,29 +1,10 @@
 @testable import AstationRemote
 import Foundation
+import Security
 import XCTest
 @testable import Menubar
 
 final class AccountAuthBoundaryTests: XCTestCase {
-    func testOutcomeResolutionOptInMatchesTheActiveDevStationAndExactHost() {
-        let dev = AccountServerEnvironment.development.stationURL
-        let prod = AccountServerEnvironment.production.stationURL
-        func permits(_ selected: String, _ configured: String, _ host: String, _ optIn: String?) -> Bool {
-            AccountServerEnvironment.permitsOutcomeTest(station: selected, configuredStation: configured,
-                                                        host: host, testHost: optIn)
-        }
-        #if DEBUG
-        XCTAssertTrue(permits(dev, dev, "host-a", "host-a"))
-        #else
-        XCTAssertFalse(permits(dev, dev, "host-a", "host-a"))
-        #endif
-        XCTAssertFalse(permits(dev, dev, "host-a", nil))
-        XCTAssertFalse(permits(dev, dev, "host-b", "host-a"))
-        XCTAssertFalse(permits(dev, dev, "", ""))
-        XCTAssertFalse(permits(prod, prod, "host-a", "host-a"))
-        XCTAssertFalse(permits(dev, prod, "host-a", "host-a"))
-        XCTAssertFalse(permits(prod, dev, "host-a", "host-a"))
-    }
-
     func testProvisionedProjectCacheIsDeviceLocalAndClearsOnlyItsOwnItem() throws {
         let storage = AccountKeychainDataStorage(service: "build.agora.astation.test-projects-\(UUID())", account: "linked-projects")
         let cache = PortalProjectCache(storage: storage)
@@ -76,6 +57,31 @@ final class AccountAuthBoundaryTests: XCTestCase {
         XCTAssertEqual(try reopened.read()?.refreshPending, true)
         try reopened.replace(pending, with: nil)
         try store.write(nil); XCTAssertNil(try store.read())
+    }
+    /// A sign-in an older Astation kept for an unlocked screen only becomes readable with it locked at the next write.
+    func testProvisionedSignInMovesToItsNewProtectionWhenItIsWrittenAgain() throws {
+        let service = "build.agora.astation.test-account-\(UUID())"
+        let before = AccountKeychainDataStorage(service: service, account: "account-session")
+        let after = AccountKeychainDataStorage(service: service, account: "account-session", whileLocked: true)
+        defer { try? before.write(nil) }
+        func protection() -> String? {
+            var item: CFTypeRef?
+            SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                kSecAttrAccount as String: "account-session", kSecUseDataProtectionKeychain as String: true,
+                kSecReturnAttributes as String: true] as CFDictionary, &item)
+            return (item as? [String: Any])?[kSecAttrAccessible as String] as? String
+        }
+        do { try before.write(Data([1])) }
+        catch {
+            if ProcessInfo.processInfo.environment["ASTATION_REQUIRE_KEYCHAIN_TESTS"] != "1" {
+                throw XCTSkip("Requires a provisioned XCTest host for Data Protection Keychain")
+            }
+            throw error
+        }
+        XCTAssertEqual(protection(), kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        try after.write(Data([2]))
+        XCTAssertEqual(protection(), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        XCTAssertEqual(try before.read(), Data([2]))
     }
     func testAccountConfigurationNeverReusesAgoraServiceConfiguration() {
         let suite = "Astation.account-boundary.\(UUID())"

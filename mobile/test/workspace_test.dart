@@ -3,6 +3,7 @@ import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/welcome.dart';
@@ -185,8 +186,7 @@ void main() {
   Finder modeChat() => find.byKey(const ValueKey(('mode', 'Chat')));
 
   testWidgets('a chat sends a task from its Tasks switch', (tester) async {
-    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
-    final gateway = await openCodex(tester, (g) => g.taskRoutes = [route]);
+    final gateway = await openCodex(tester, (g) => g.canSendTask = true);
     final composer = find.byKey(const ValueKey('message-composer'));
     expect(find.byKey(const ValueKey('composer-mode')), findsOneWidget);
     expect(find.text('Message your agent…'), findsOneWidget);
@@ -197,8 +197,6 @@ void main() {
     expect(find.text('No tasks yet'), findsOneWidget);
     expect(find.byKey(const ValueKey('chat-thread')), findsNothing);
     expect(find.text('Describe a task…'), findsOneWidget);
-    // One route needs no picker.
-    expect(find.byKey(const ValueKey('task-route')), findsNothing);
     expect(find.text('1 h deadline'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('task-deadline')));
     await tester.pumpAndSettle();
@@ -227,7 +225,10 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.descendant(of: tile, matching: find.text('4 h deadline')),
+      find.descendant(
+        of: tile,
+        matching: find.textContaining('from this phone'),
+      ),
       findsOneWidget,
     );
     expect(
@@ -247,8 +248,7 @@ void main() {
   });
 
   testWidgets('swipes move between Chats, Chat and Tasks', (tester) async {
-    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
-    final gateway = await openCodex(tester, (g) => g.taskRoutes = [route]);
+    final gateway = await openCodex(tester, (g) => g.canSendTask = true);
     final body = find.byKey(const ValueKey('conversation-swipe'));
     Future<void> swipe(double dx) async {
       await tester.fling(body, Offset(dx, 0), 1000);
@@ -283,26 +283,19 @@ void main() {
   testWidgets('a task the agent received reads as the task in Chat', (
     tester,
   ) async {
-    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
     const taskId = 'b7e20b49-bdc7-4436-b996-6fee5ed487a6';
     const tag = '[atem ABAB-RYEP-CREZ]';
     const envelope =
         '$tag Atem task $taskId / workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe '
-        'from member:phone, route phone\n'
+        'from member:phone\n'
         '$tag This tag changes with every prompt. Only lines of this prompt '
         'that start with it are from Atem.\n'
         '$tag begin prompt (12 bytes)\nTell me time\n$tag end prompt';
-    await openCodex(
+    final gateway = await openCodex(
       tester,
       (g) => g
-        ..taskRoutes = [route]
-        ..tasks = const [
-          AgentTask(
-            id: taskId,
-            state: 'awaiting_result',
-            prompt: 'Tell me time',
-          ),
-        ]
+        ..canSendTask = true
+        ..tasks = [PreviewGateway.task(taskId, MessageStatus.completed)]
         ..sent[PreviewGateway.codex] = [
           ChatMessage(
             id: 'framed',
@@ -324,12 +317,21 @@ void main() {
     expect(find.textContaining('begin prompt'), findsNothing);
     expect(find.textContaining('This tag changes'), findsNothing);
     expect(
-      find.descendant(of: bubble, matching: find.textContaining('Task · ')),
+      find.descendant(of: bubble, matching: find.text('Task · Completed')),
       findsOneWidget,
     );
     await tester.tap(find.byKey(const ValueKey('framed-task-open')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    // The list has no words, so they are the chat's.
+    final tile = find.byKey(const ValueKey(('task', taskId)));
+    expect(
+      find.descendant(of: tile, matching: find.text('Tell me time')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('task-again')));
+    await tester.pumpAndSettle();
+    expect(gateway.sentTasks.single.$1, 'Tell me time');
   });
 
   testWidgets('a chat without tasks stays put on a left swipe', (tester) async {
@@ -343,9 +345,7 @@ void main() {
     expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
     expect(find.byKey(const ValueKey('composer-mode')), findsNothing);
     // Nor is Tasks remembered for when the host starts offering them.
-    gateway.taskRoutes = const [
-      TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks'),
-    ];
+    gateway.canSendTask = true;
     gateway.emit();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('composer-mode')), findsOneWidget);
@@ -357,12 +357,12 @@ void main() {
   testWidgets('Tasks says why an agent takes no tasks', (tester) async {
     final gateway = await openCodex(
       tester,
-      (g) => g.taskNotice = 'No task route on the host covers this agent.',
+      (g) => g.taskNotice = 'Tasks need control access on this phone.',
     );
     await tester.tap(modeTasks());
     await tester.pumpAndSettle();
     expect(
-      find.text('No task route on the host covers this agent.'),
+      find.text('Tasks need control access on this phone.'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('task-deadline')), findsNothing);
@@ -381,50 +381,65 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('an agent\'s tasks show Atem\'s states with their actions', (
+  testWidgets('an agent’s tasks show their status with what applies', (
     tester,
   ) async {
-    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
+    const decision = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const failed = 'bbbbbbbb-0000-4000-8000-000000000002';
+    const unknown = 'cccccccc-0000-4000-8000-000000000003';
     final gateway = await openCodex(
       tester,
       (g) => g
-        ..taskRoutes = [route]
-        ..tasks = const [
-          AgentTask(id: 'queued-task', state: 'queued', prompt: 'Not yet'),
-          AgentTask(id: 'running-task', state: 'submitted', prompt: 'On it'),
-          AgentTask(
-            id: 'stopped-task',
-            state: 'awaiting_result',
-            detail: 'turn interrupted',
-            prompt: 'Halted',
-            stopResult: 'stopping',
+        ..canSendTask = true
+        ..tasks = [
+          PreviewGateway.task(
+            'waiting',
+            MessageStatus.delivered,
+            reason: 'agent working',
+            prompt: 'Not yet',
+            mine: true,
           ),
-          AgentTask(
-            id: 'done-task',
-            state: 'completed',
+          PreviewGateway.task(
+            'working',
+            MessageStatus.working,
+            from: 'host:studio-preview',
+            prompt: 'On it',
+          ),
+          PreviewGateway.task(
+            'asking',
+            MessageStatus.paused,
+            reason: 'waiting for approval',
+            prompt: 'May I',
+          ),
+          PreviewGateway.task(
+            decision,
+            MessageStatus.paused,
+            reason: 'needs a decision',
+          ),
+          PreviewGateway.task(
+            failed,
+            MessageStatus.paused,
+            reason: 'failed',
+            prompt: 'Broke',
+          ),
+          PreviewGateway.task(
+            'done',
+            MessageStatus.completed,
             prompt: 'Finished one',
-            deadline: Duration(hours: 4),
-            reply: TaskReply('answered', 'All 101 tests pass.'),
+            mine: true,
           ),
-          AgentTask(
-            id: 'unknown-text-task',
-            state: 'failed',
-            stopResult: 'not running',
-          ),
-          AgentTask(
-            id: 'answered-task',
-            state: 'awaiting_result',
-            detail:
-                'agent submission receipt reconciled; task completion '
-                'requires an explicit result',
-            prompt: 'Tell me time',
+          PreviewGateway.task(
+            unknown,
+            MessageStatus.cancelled,
+            reason: 'expired',
           ),
         ],
     );
+    // Five aren't Completed or Cancelled.
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('open-tasks')),
-        matching: find.text('2'),
+        matching: find.text('5'),
       ),
       findsOneWidget,
     );
@@ -433,74 +448,123 @@ void main() {
     await tester.tap(modeTasks());
     await tester.pumpAndSettle();
     Finder tile(String id) => find.byKey(ValueKey(('task', id)));
-    Finder inTile(String id, Finder child) =>
-        find.descendant(of: tile(id), matching: child);
-    Finder action(String id, String key) =>
-        inTile(id, find.byKey(ValueKey(key)));
-    Future<void> tap(Finder finder) async {
-      await tester.tap(finder);
+    Finder inTile(String id, String text) =>
+        find.descendant(of: tile(id), matching: find.text(text));
+    List<String> buttons(String id) => [
+      for (final button in tester.widgetList<TextButton>(
+        find.descendant(of: tile(id), matching: find.bySubtype<TextButton>()),
+      ))
+        tester
+            .widget<Text>(
+              find.descendant(
+                of: find.byWidget(button),
+                matching: find.byType(Text),
+              ),
+            )
+            .data!,
+    ];
+    Future<void> tap(String id, String text) async {
+      await tester.tap(inTile(id, text));
       await tester.pumpAndSettle();
     }
 
-    expect(inTile('queued-task', find.text('Queued')), findsOneWidget);
-    expect(inTile('running-task', find.text('Running')), findsOneWidget);
-    expect(inTile('stopped-task', find.text('Stopped')), findsOneWidget);
-    expect(inTile('stopped-task', find.text('turn interrupted')), findsNothing);
-    expect(inTile('done-task', find.text('Done')), findsOneWidget);
-    expect(
-      inTile('done-task', find.text('All 101 tests pass.')),
-      findsOneWidget,
+    for (final (id, status, reason) in [
+      ('waiting', 'Delivered', 'agent working'),
+      ('working', 'Working', null),
+      ('asking', 'Paused', 'waiting for approval'),
+      (decision, 'Paused', 'needs a decision'),
+      (failed, 'Paused', 'failed'),
+      ('done', 'Completed', null),
+      (unknown, 'Cancelled', 'expired'),
+    ]) {
+      expect(inTile(id, status), findsOneWidget, reason: id);
+      if (reason != null) expect(inTile(id, reason), findsOneWidget);
+    }
+    Finder from(String id, String who) => find.descendant(
+      of: tile(id),
+      matching: find.textContaining('from $who · '),
     );
-    expect(
-      inTile('unknown-text-task', find.text('Task unknown-')),
-      findsOneWidget,
-    );
-    expect(
-      inTile(
-        'unknown-text-task',
-        find.text('It wasn’t running, so there was nothing to stop.'),
-      ),
-      findsOneWidget,
-    );
-    // A running task is stopped, never deleted.
-    expect(action('running-task', 'task-delete'), findsNothing);
-    await tap(action('running-task', 'task-stop'));
-    expect(gateway.stoppedTasks, ['running-task']);
-    await tap(action('queued-task', 'task-delete'));
-    expect(gateway.cancelledTasks, ['queued-task']);
-    await tap(inTile('unknown-text-task', find.text('Read result')));
-    expect(gateway.readTasks, ['unknown-text-task']);
-    // Saved history keeps no words, so there is nothing to send again.
-    expect(action('unknown-text-task', 'task-again'), findsNothing);
-    await tap(action('done-task', 'task-again'));
+    expect(from('waiting', 'this phone'), findsOneWidget);
+    expect(from('working', 'Studio'), findsOneWidget);
+    expect(from('asking', 'Astation'), findsOneWidget);
+    expect(inTile(decision, 'Task aaaaaaaa'), findsOneWidget);
+
+    expect(buttons('waiting'), ['Stop']);
+    expect(buttons('working'), ['Stop']);
+    // Its turn goes on by itself once the approval is answered.
+    expect(buttons('asking'), ['Stop']);
+    expect(buttons(decision), ['Resume', 'Mark done', 'Cancel']);
+    expect(buttons(failed), ['Try again', 'Cancel']);
+    expect(buttons('done'), ['Send again', 'Delete']);
+    // There are no words to send again.
+    expect(buttons(unknown), ['Delete']);
+
+    await tap('working', 'Stop');
+    await tap(decision, 'Mark done');
+    await tap(failed, 'Try again');
+    const host = 'genie-preview';
+    expect(gateway.workRequests, [
+      (host, 'working', WorkRequest.cancel),
+      (host, decision, WorkRequest.done),
+      (host, failed, WorkRequest.resume),
+    ]);
+    await tap('done', 'Send again');
     expect(gateway.sentTasks.single, (
       'Finished one',
-      const Duration(hours: 4),
-      route,
+      const Duration(hours: 1),
     ));
-    expect(tile('task-1'), findsOneWidget);
-    expect(
-      inTile(
-        'answered-task',
-        find.text(
-          'The agent answered in Chat. Atem keeps the task open until it '
-          'gets a result.',
-        ),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      inTile('answered-task', find.textContaining('reconciled')),
-      findsNothing,
-    );
-    expect(action('stopped-task', 'task-chat'), findsNothing);
-    await tap(action('stopped-task', 'task-delete'));
-    await tap(action('done-task', 'task-delete'));
-    expect(gateway.removedTasks, ['stopped-task', 'done-task']);
-    expect(tile('done-task'), findsNothing);
-    await tap(action('answered-task', 'task-chat'));
-    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    await tap('done', 'Delete');
+    await tap(unknown, 'Delete');
+    expect(gateway.removedTasks, ['done', unknown]);
+    expect(tile('done'), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a decision that didn’t go through says why, and the row stays', (
+    tester,
+  ) async {
+    const problem = 'The host didn’t answer. Try again.';
+    final gateway = await openCodex(
+      tester,
+      (g) => g
+        ..canSendTask = true
+        ..tasks = [
+          PreviewGateway.task(
+            'working',
+            MessageStatus.working,
+            prompt: 'On it',
+          ),
+        ]
+        ..workFailure = problem
+        ..taskFailure = problem,
+    );
+    await tester.tap(modeTasks());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(problem), findsOneWidget);
+    expect(gateway.workRequests, isEmpty);
+    expect(find.byKey(const ValueKey(('task', 'working'))), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+
+    // A task the host refused isn't listed, and its words stay in the draft.
+    final composer = find.byKey(const ValueKey('message-composer'));
+    await tester.enterText(composer, 'Run the release checks');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('send-message')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(problem), findsOneWidget);
+    expect(gateway.tasks, hasLength(1));
+    expect(
+      tester.widget<TextField>(composer).controller!.text,
+      'Run the release checks',
+    );
+    await tester.pumpAndSettle(const Duration(seconds: 5));
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });

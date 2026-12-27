@@ -1,3 +1,4 @@
+import AstationRemote
 import AtemClient
 import CryptoKit
 import Security
@@ -81,12 +82,6 @@ final class TestAtemCryptography: AtemIdentityCryptography {
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data {
         let publicKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
         return try encryption.sharedSecretFromKeyAgreement(with: publicKey).withUnsafeBytes { Data($0) }
-    }
-
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
-            info: info, encapsulatedKey: report.encappedKey)
-        return try recipient.open(report.ciphertext, authenticating: Data())
     }
 
     func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data {
@@ -195,7 +190,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         let id = identity(storage, crypto)
         let keys = try prepare(id)
         let listed = HostInfo(hostId: deviceId, hostTrustGen: 1,
-            hostKey: PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
+            hostKey: PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation), machine: nil)
         XCTAssertThrowsError(try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil, listed: listed),
             "the reveal's channel key isn't the listed one")
@@ -280,7 +275,7 @@ final class AtemE2EIdentityTests: XCTestCase {
             transcript: Data(repeating: 10, count: 32), expectedSigningKey: keys.signPub, keys: nil)
 
         let reloaded = identity(storage, crypto)
-        let pin = try XCTUnwrap(reloaded.credentialProjectPin(account: account, deviceId: deviceId))
+        let pin = try XCTUnwrap(reloaded.hostPins(account: account)[deviceId])
         XCTAssertEqual(pin.devicePub, replacementReveal.devicePub)
         XCTAssertEqual(pin.deviceSignPub, replacementReveal.deviceSignPub)
         XCTAssertEqual(pin.unlockAuthPub, replacementReveal.unlockAuthPub)
@@ -294,7 +289,7 @@ final class AtemE2EIdentityTests: XCTestCase {
             let keys = try prepare(id)
             _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
                 transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
-            let previousPin = try id.credentialProjectPin(account: account, deviceId: deviceId)
+            let previousPin = try id.hostPins(account: account)[deviceId]
             let before = storage.data
             let replacementReveal = AtemVerifyReveal(devicePub: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
                 deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
@@ -306,7 +301,7 @@ final class AtemE2EIdentityTests: XCTestCase {
                 transcript: Data(repeating: 10, count: 32), expectedSigningKey: keys.signPub, keys: nil))
             XCTAssertEqual(storage.data, before)
             let reloaded = identity(storage, crypto)
-            XCTAssertEqual(try reloaded.credentialProjectPin(account: account, deviceId: deviceId), previousPin)
+            XCTAssertEqual(try reloaded.hostPins(account: account)[deviceId], previousPin)
         }
     }
 
@@ -364,6 +359,130 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(storage.data, before)
     }
 
+    /// The vector the Station (relay-server/src/scopes.rs), native-remote and Android assert too.
+    func testRowsRequestsAreSignedRoutinelyAndNothingElseIs() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/rows-request-v1.json")
+        let v = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        func text(_ name: String) throws -> String { try XCTUnwrap(v[name] as? String) }
+        let time = try XCTUnwrap(v["time"] as? UInt64)
+        func input(path: String) throws -> Data {
+            try RemoteRowsRequest.input(device: text("device_id"), genesis: text("genesis_hash"), method: text("method"),
+                path: path, body: Data(text("body").utf8), time: time)
+        }
+        let message = try input(path: text("path"))
+        XCTAssertEqual(message.map { String(format: "%02x", $0) }.joined(), try text("message"))
+
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let key = try id.remotePublicKeys().signing
+        var signature = Data()
+        let headers = try RemoteRowsRequest.headers(device: text("device_id"), genesis: text("genesis_hash"),
+            method: text("method"), path: text("path"), body: Data(text("body").utf8), time: time) {
+                signature = try id.signRowsRequest($0, expectedPublicKey: key)
+                return signature
+            }
+        let base64URL = signature.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        XCTAssertEqual(headers, ["Astation-Device-Time": "1798761600000", "Astation-Device-Signature": base64URL])
+        XCTAssertEqual(signature, try AtemE2ECrypto.normalizedP256Signature(signature), "low S")
+        XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: key)
+            .isValidSignature(P256.Signing.ECDSASignature(rawRepresentation: signature), for: message))
+
+        let read = try RemoteCustodyRead.input(challenge: "c", device: text("device_id"), genesis: text("genesis_hash"), host: "host-a")
+        XCTAssertThrowsError(try id.signRowsRequest(read, expectedPublicKey: key), "another label")
+        XCTAssertThrowsError(try id.signCustodyRead(message, expectedPublicKey: key), "a custody read's signer takes no rows request")
+        let room = 4096 - message.count
+        XCTAssertNoThrow(try id.signRowsRequest(input(path: text("path") + String(repeating: "a", count: room)), expectedPublicKey: key))
+        XCTAssertThrowsError(try id.signRowsRequest(input(path: text("path") + String(repeating: "a", count: room + 1)),
+            expectedPublicKey: key), "oversized")
+        XCTAssertThrowsError(try id.signRowsRequest(message, expectedPublicKey: Data(key.reversed())), "another identity's key")
+        XCTAssertEqual(crypto.signingCalls, 2, "a refused input reaches no key")
+    }
+
+    /// `hostLock` gives access back, so it needs the owner's confirmation; `hostLockRoutine` never does.
+    func testHostLockStatementsAreSignedAsTheCoreAsks() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let key = try id.remotePublicKeys().signing
+        func request(_ purpose: SigningPurpose, fresh: Bool, label: String = "atem-host-lock-v1", body: String? = nil) -> SignRequest {
+            SignRequest(keyId: "mac", purpose: purpose, freshConfirmation: fresh, label: label, input: Data("lock".utf8), bodyJson: body)
+        }
+        func sign(_ request: SignRequest, confirmed: Bool, keyID: String = "mac", key: Data) throws {
+            _ = try id.signHostLock(request, keyID: keyID, expectedPublicKey: key, confirmed: confirmed)
+        }
+        try sign(request(.hostLockRoutine, fresh: false), confirmed: false, key: key)
+        try sign(request(.hostLock, fresh: true), confirmed: true, key: key)
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: false, key: key), "not confirmed")
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: false), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLockRoutine, fresh: true), confirmed: false, key: key))
+        XCTAssertThrowsError(try sign(request(.unlockGrant, fresh: true), confirmed: true, key: key), "another purpose")
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true, label: "atem-unlock-grant-v2"), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true, body: "{}"), confirmed: true, key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: true, keyID: "other", key: key))
+        XCTAssertThrowsError(try sign(request(.hostLock, fresh: true), confirmed: true, key: Data(key.reversed())), "another identity's key")
+        XCTAssertEqual(crypto.signingCalls, 2, "a refused request reaches no key")
+
+        let report = try RemoteCustodyRead.input(label: hostUnlockedLabel(), challenge: "c", device: "mac", genesis: "g", host: "host-a")
+        XCTAssertNoThrow(try id.signCustodyRead(report, expectedPublicKey: key), "an unlock's report asks nobody")
+        XCTAssertThrowsError(try id.signCustodyRead(Data("lock".utf8), expectedPublicKey: key))
+    }
+
+    /// With the screen locked this Mac's keys serve a host's automatic lock and unlock, and nothing else.
+    func testALockedScreenLeavesOnlyAHostsAutomaticLockAndUnlock() throws {
+        let crypto = TestAtemCryptography()
+        var locked = false
+        let id = AtemE2EIdentity(storage: TestAtemStorage(), crypto: crypto, screenLocked: { locked })
+        let keys = try prepare(id), key = keys.signPub, approval = RemoteUnlockGrantApproval()
+        func request(_ purpose: SigningPurpose, _ label: String, fresh: Bool = false, body: String? = nil) -> SignRequest {
+            SignRequest(keyId: "mac", purpose: purpose, freshConfirmation: fresh, label: label, input: Data("input".utf8), bodyJson: body)
+        }
+        var channel = request(.channel, "atem-ch1-client-sig-v1")
+        channel.input = signingInput(label: .channelClient, payload: Data(repeating: 7, count: 32))
+        let read = try RemoteCustodyRead.input(challenge: "c", device: "mac", genesis: "g", host: "host-a")
+        let report = try RemoteCustodyRead.input(label: hostUnlockedLabel(), challenge: "c", device: "mac", genesis: "g", host: "host-a")
+        let rows = try RemoteRowsRequest.input(device: "mac", genesis: String(repeating: "a", count: 64), method: "GET",
+            path: "/api/remote/v1/memory", body: Data(), time: 1)
+        var sender = try HPKE.Sender(recipientKey: crypto.encryption.publicKey, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: Data())
+        let sealed = try sender.seal(Data([1])), enc = sender.encapsulatedKey
+        let grant = request(.unlockGrant, "atem-unlock-grant-v2", fresh: true, body: "{}")
+
+        let automatic: [(String, () throws -> Void)] = [
+            ("read a host's copy", { _ = try id.signCustodyRead(read, expectedPublicKey: key) }),
+            ("report an unlock", { _ = try id.signCustodyRead(report, expectedPublicKey: key) }),
+            ("open a host's copy", { _ = try id.openCustody(enc: enc, ct: sealed, info: Data(), aad: Data(), expectedEncryptionKey: keys.encPub) }),
+            ("an unlock's channel", { _ = try id.signChannel(channel, keyID: "mac", expectedPublicKey: key, forUnlock: true) }),
+            ("an automatic grant", { _ = try id.signUnlockGrant(request(.unlockGrantRoutine, "atem-unlock-grant-v2", body: "{}"),
+                approval: approval, expectedPublicKey: key) }),
+            ("a lock nobody confirms", { _ = try id.signHostLock(request(.hostLockRoutine, "atem-host-lock-v1"), keyID: "mac",
+                expectedPublicKey: key, confirmed: false) })
+        ]
+        let others: [(String, () throws -> Void)] = [
+            ("any other channel", { _ = try id.signChannel(channel, keyID: "mac", expectedPublicKey: key) }),
+            ("a grant the owner approved", {
+                try approval.approve(grant)
+                _ = try id.signUnlockGrant(grant, approval: approval, expectedPublicKey: key)
+            }),
+            ("a lock statement that gives access back", { _ = try id.signHostLock(request(.hostLock, "atem-host-lock-v1", fresh: true),
+                keyID: "mac", expectedPublicKey: key, confirmed: true) }),
+            ("a credential", { _ = try id.signCredentialStatement(request(.credentialsRoutine, "atem-cred-row-v1"), keyID: "mac",
+                expectedPublicKey: key) }),
+            ("a memory row", { _ = try id.signRowsRequest(rows, expectedPublicKey: key) }),
+            ("a host's verification", { _ = try id.completeVerification(account: self.account, deviceId: self.deviceId, reveal: self.reveal,
+                transcript: self.key.key, expectedSigningKey: key, keys: nil) })
+        ]
+        for (name, use) in automatic + others { XCTAssertNoThrow(try use(), name) }
+        locked = true
+        for (name, use) in automatic { XCTAssertNoThrow(try use(), name) }
+        let calls = crypto.signingCalls
+        for (name, use) in others {
+            XCTAssertThrowsError(try use(), name) {
+                guard case .keychain(errSecInteractionNotAllowed)? = $0 as? AtemIdentityError else { return XCTFail("\(name): \($0)") }
+            }
+        }
+        XCTAssertEqual(crypto.signingCalls, calls, "a refused use reaches no key")
+    }
+
     func testKeychainAccessibilityAndAddOnlyCreation() throws {
         let account = "atem-e2e-test-" + UUID().uuidString
         let storage = AtemIdentityKeychainStorage(astationId: account)
@@ -379,7 +498,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         attributesQuery[kSecReturnAttributes as String] = true
         var attributes: CFTypeRef?
         XCTAssertEqual(SecItemCopyMatching(attributesQuery as CFDictionary, &attributes), errSecSuccess)
-        XCTAssertEqual((attributes as? [String: Any])?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        XCTAssertEqual((attributes as? [String: Any])?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
         try storage.write(Data([3]), creating: false)
         XCTAssertEqual(try storage.read(), Data([3]))
     }
@@ -425,7 +544,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         do {
             material = try crypto.create()
         } catch let error as NSError where error.domain == NSOSStatusErrorDomain && error.code == Int(errSecInteractionNotAllowed) {
-            throw XCTSkip("Unlock this Mac to test WhenUnlocked Secure Enclave keys")
+            throw XCTSkip("Unlock this Mac to test its Secure Enclave keys")
         }
         try crypto.validate(material)
         XCTAssertNotEqual(material.signingKey.count, 32)

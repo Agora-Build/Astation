@@ -8,6 +8,9 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.displayNameCheck
 
+/** What Station says of one of the account's devices. To show only: nothing may key on it or check it. */
+internal data class MobileStationDevice(val name: String?, val online: Boolean, val lastSeen: Long?)
+
 internal object MobileManagerStation {
     // Host notifications can arrive while Station is registering this phone.
     // Discard them before the bounded queue so an occupied room can reconnect.
@@ -21,13 +24,14 @@ internal object MobileManagerStation {
         return JSONObject(canonicalJson(text))
     }
 
-    /** Station's names for the account's devices, by device ID. Labels to show only: nothing may key on a name or check one. */
-    internal fun deviceNames(devices: JSONArray, check: (String) -> String? = { displayNameCheck(it).displayName }): Map<String, String> =
+    /** Station's word on the account's devices, by device ID. */
+    internal fun accountDevices(devices: JSONArray,
+        check: (String) -> String? = { displayNameCheck(it).displayName }): Map<String, MobileStationDevice> =
         (0 until minOf(devices.length(), 256)).mapNotNull { index ->
             val device = devices.optJSONObject(index) ?: return@mapNotNull null
             val id = device.opt("astation_id") as? String ?: return@mapNotNull null
-            val name = (device.opt("label") as? String)?.let { check(it.trim()) } ?: return@mapNotNull null
-            id to name
+            id to MobileStationDevice((device.opt("label") as? String)?.let { check(it.trim()) },
+                device.opt("online") == true, (device.opt("last_seen_at") as? Number)?.toLong())
         }.toMap()
 
     suspend fun register(station: String, identity: MobileDeviceIdentity, label: String, current: () -> Boolean,
@@ -37,7 +41,7 @@ internal object MobileManagerStation {
 
     suspend fun authenticate(room: MobileStationRoom, identity: MobileDeviceIdentity, label: String,
         current: () -> Boolean, token: suspend () -> String, requireInitialEncryptionOff: Boolean = false,
-        names: (Map<String, String>) -> Unit = {}): String = withTimeout(30_000) {
+        devices: (Map<String, MobileStationDevice>) -> Unit = {}): String = withTimeout(30_000) {
         suspend fun check() {
             currentCoroutineContext().ensureActive()
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -67,8 +71,8 @@ internal object MobileManagerStation {
             .put("label", label))
         val ack = frame("relayAck")
         require(ack.getString("for") == "relayRegisterAccount" && ack.get("ok") == true)
-        val devices = frame("relayAccountState").getJSONArray("devices")
-        val own = (0 until devices.length()).map(devices::getJSONObject).single { it.getString("astation_id") == identity.deviceId }
+        val listed = frame("relayAccountState").getJSONArray("devices")
+        val own = (0 until listed.length()).map(listed::getJSONObject).single { it.getString("astation_id") == identity.deviceId }
         val account = own.getString("data_account")
         require(MobileDeviceEnrollment.id(account))
         if (requireInitialEncryptionOff) {
@@ -77,7 +81,7 @@ internal object MobileManagerStation {
             require(encryption.get("data_account") == account && encryption.get("mode") == "off" &&
                 encryption.get("kid") == JSONObject.NULL)
         }
-        names(deviceNames(devices))
+        devices(accountDevices(listed))
         account
     }
 }

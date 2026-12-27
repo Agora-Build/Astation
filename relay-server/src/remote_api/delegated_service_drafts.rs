@@ -77,9 +77,7 @@ fn batches(review: &Value) -> Result<DraftBatches<'_>, sqlx::Error> {
                 Some("revoke") => Ok(ControlAction::Revoke {
                     interrupt_running: item["interrupt_running"].as_bool().ok_or_else(invalid)?,
                 }),
-                Some("interrupt_running") => {
-                    Ok(ControlAction::InterruptRunning { revoke_seq: None })
-                }
+                Some("interrupt_running") => Ok(ControlAction::InterruptRunning),
                 _ => Err(invalid()),
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -203,25 +201,23 @@ pub(super) async fn prepare(
             let body = ControlBody {
                 account_id: log.account_id().into(),
                 genesis_hash: log.genesis_hash(),
-                feed: Some(ControlFeed {
+                feed: ControlFeed {
                     origin: binding.origin.clone(),
                     feed_id: plan.candidate_feed_id.clone(),
-                }),
-                principal: ControlPrincipal::Service(batch.service.into()),
-                principal_key: Some(batch.key),
+                },
+                principal: ControlPrincipal::service(batch.service).ok_or_else(invalid)?,
+                principal_key: batch.key,
                 signer: ControlSigner::Principal,
                 action: *action,
                 record_id,
                 issued_at,
                 about: ControlAbout {
                     by: "reconciled".into(),
-                    integration_id: Some(
-                        batch
-                            .service
-                            .strip_prefix("svc-")
-                            .ok_or_else(invalid)?
-                            .into(),
-                    ),
+                    integration_id: batch
+                        .service
+                        .strip_prefix("svc-")
+                        .ok_or_else(invalid)?
+                        .into(),
                 },
             }
             .to_json();

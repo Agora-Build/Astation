@@ -227,7 +227,6 @@ async fn protected_service_against_real_host_keeps_public_execution_closed() {
         pool.clone(),
     )));
     let state = crate::AppState {
-        sessions: crate::session_store::SessionStore::new(),
         relay,
         rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
         vault: Arc::new(crate::vault_store::PgVaultStore::new(pool.clone())),

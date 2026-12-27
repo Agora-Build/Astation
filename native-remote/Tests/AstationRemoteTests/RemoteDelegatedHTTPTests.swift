@@ -104,7 +104,7 @@ final class RemoteDelegatedHTTPTests: XCTestCase {
         let record = try buildControlRecord(provider: keys, keyId: "manager", body: ControlRecordBody(
             accountId: log.accountId(), genesisHash: hash, origin: origin, feedId: feed,
             principal: "service:service", principalKey: try serviceKeyFingerprint(authKey: keys.publicKey(keyId: "manager")),
-            signer: "member:manager", action: "revoke", interruptRunning: false, revokeSeq: nil,
+            signer: "member:manager", action: "revoke", interruptRunning: false,
             recordId: UUID().uuidString.lowercased(), issuedAt: now.wallMs,
             integrationId: "i-01234567890123456789012345", by: "owner"))
         return (log, record)

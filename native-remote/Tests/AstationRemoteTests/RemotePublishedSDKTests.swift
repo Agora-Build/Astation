@@ -36,9 +36,9 @@ final class RemotePublishedSDKTests: XCTestCase {
         return log
     }
 
-    func testPublishedClassifierChecksAll56BodiesWithoutLocalProtocolRules() throws {
+    func testPublishedClassifierChecksAll58BodiesWithoutLocalProtocolRules() throws {
         let cases = try rows(fixture("r9-vectors-required-verifier")["cases"])
-        XCTAssertEqual(cases.count, 56)
+        XCTAssertEqual(cases.count, 58)
         for vector in cases {
             let body = try XCTUnwrap(vector["body_json"] as? String)
             if vector["reject"] as? Bool == true {
@@ -153,7 +153,7 @@ final class RemotePublishedSDKTests: XCTestCase {
     func testPublishedSignerReportPlanPredicate() throws {
         let source = try fixture("r9-vectors-signer-report")
         let cases = try rows(source["plan_predicate"])
-        XCTAssertEqual(cases.count, 32)
+        XCTAssertEqual(cases.count, 30)
         for vector in cases {
             let label = try XCTUnwrap(vector["label"] as? String)
             let membership = try log(vector, reports: source)
@@ -438,7 +438,7 @@ final class RemotePublishedSDKTests: XCTestCase {
     func testResignedCopiesMatchSharedVerdicts() throws {
         let source = try fixture("r9-vectors-resigned-copy")
         let cases = try rows(source["cases"])
-        XCTAssertEqual(cases.count, 37)
+        XCTAssertEqual(cases.count, 32)
         for vector in cases {
             let membership = try log(vector, reports: source)
             let label = try XCTUnwrap(vector["label"] as? String)
@@ -472,7 +472,7 @@ final class RemotePublishedSDKTests: XCTestCase {
             (try XCTUnwrap($0["label"] as? String), try json(XCTUnwrap($0["record"])))
         })
         let cases = try rows(source["snapshots"])
-        XCTAssertEqual(cases.count, 59)
+        XCTAssertEqual(cases.count, 57)
         for vector in cases {
             let membership = try log(vector, reports: source)
             func recordSet(_ key: String) throws -> [String] {
@@ -489,7 +489,7 @@ final class RemotePublishedSDKTests: XCTestCase {
             let expected = try XCTUnwrap(vector["expect"] as? [String: Any])
             if expected["consistent"] as? Bool == true { XCTAssertEqual(result, .consistent) }
             else {
-                guard case let .inconsistent(index, code, principal, recordID, reason, effect, revokeSeq) = result else {
+                guard case let .inconsistent(index, code, principal, recordID, reason, effect) = result else {
                     XCTFail("inconsistent snapshot accepted: \(vector["label"] ?? "snapshot")"); continue
                 }
                 XCTAssertEqual(index, (expected["index"] as? NSNumber)?.uint64Value)
@@ -498,7 +498,6 @@ final class RemotePublishedSDKTests: XCTestCase {
                 XCTAssertEqual(recordID, expected["record_id"] as? String)
                 XCTAssertEqual(reason, expected["reason"] as? String)
                 XCTAssertEqual(effect, expected["effect"] as? String)
-                XCTAssertEqual(revokeSeq, (expected["revoke_seq"] as? NSNumber)?.uint64Value)
             }
         }
     }

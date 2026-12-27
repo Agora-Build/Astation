@@ -59,7 +59,6 @@ Sources/
     AstationHubManager.swift       # Business logic, Atem connections and sessions
     AstationMessage.swift          # Codable message types (encode/decode)
     AstationWebSocketServer.swift  # NIO-based WebSocket server
-    AuthGrantController.swift      # Auth request approval flow
     AstationAccountAuth.swift      # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift               # Agora RTC audio management
     HotkeyManager.swift            # Global hotkeys (Ctrl+V, Ctrl+Shift+V)
@@ -72,8 +71,7 @@ core/
   tests/session_manager_test.cpp   # Core unit tests
 relay-server/
   src/main.rs                      # Rust relay and HTTP API server
-  src/routes.rs                    # Auth routes
-  src/session_store.rs             # In-memory session storage
+  src/relay.rs                     # Pairing rooms and the Atem-Astation WebSocket
 third_party/
   agora/                           # Vendored Agora SDKs (gitignored)
 ```
@@ -92,55 +90,51 @@ Atem pairing. Sharing stops on address loss or app quit and starts off after
 relaunch. Keep UI/docs network-neutral and refer to "this Mac" and "your development
 machine". See `docs/android-device-sharing.md` for validation limits.
 
-**Atem credentials** (`CredentialsViewController.swift`, `AtemCredentialService.swift`, native-remote
-`RemoteCredential*.swift`): Settings → Credentials is a custodian manager for Atem's end-to-end
-credentials (Atem `designs/e2e-encryption.md`, "Credentials"). `RemoteCredentialCustodian` keeps the
-keystore (keys, floors, counters, a signed-but-unconfirmed commit's exact bytes), builds every statement
-through the shared core and commits to the Station's `/api/remote/v1/logs/:genesis/cred` routes. The Mac
-keeps the keystore in the data-protection Keychain (`build.agora.astation.atem-credentials-v1`, account
-`<data account>/<genesis>`), signs with its Secure Enclave key after one Touch ID per write, and keeps each
-host's verification certificate (`build.agora.astation.atem-host-ceremonies-v1`) for the Station. The
+**Atem credentials** (`CredentialPages.swift`, `CredentialStores.swift`, `AtemCredentialService.swift`, native-remote
+`RemoteCredential*.swift`): `RemoteCredentialCustodian` is a manager's client for Atem's end-to-end
+credentials (Atem `designs/credentials.md`): four scopes (global, host, project, repo), named values and
+connections, and the list of names. It keeps the keystore (keys, floors, used key ids, a
+signed-but-unconfirmed commit's exact bytes), builds every commit and grant with the shared core
+(`CredCommit`), and commits to the Station's `/api/remote/v1/logs/:genesis/cred` routes. The core says
+which confirmation a commit asks: a routine one is signed with no prompt, a fresh one after one Touch ID.
+Settings › Credentials (`AccountCredentialsView`: named values by scope, under the connections' rows) and
+Settings › Connections (`AccountConnectionsPage`: Agora Console) read and save through the stores in
+`CredentialStores.swift`; `CredentialPages` gives both their stores and what was saved for Agora Console.
+They are given no Projects and no agents' requests yet. The Mac keeps the keystore
+in the data-protection Keychain (`build.agora.astation.atem-credentials-v2`, account
+`<data account>/<genesis>`), signs with its Secure Enclave key, and keeps each host's verification
+certificate (`build.agora.astation.atem-host-ceremonies-v1`) for the Station. The
 relay's Postgres suite replays `relay-server/src/credentials/fixtures/astation-writes-v1.json`; regenerate
 it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote --filter RemoteCredentialRelayFixtureTests`.
 
 **AstationHubManager** (`AstationHubManager.swift`): Central business logic:
 - `connectedClients: [ConnectedClient]` - tracked Atem connections
-- `broadcastHandler` - sends to all clients
 - `sendHandler` - sends to specific client by ID
 - `handleMessage(_:from:)` - dispatches incoming messages
 
 **AstationMessage** (`AstationMessage.swift`): Codable enum with manual encode/decode:
-- Uses `type`/`data`/`timestamp` top-level keys
-- Each case has its own nested CodingKeys enum (e.g., `TokenRequestKeys`)
+- Uses `type`/`data` top-level keys
+- Each case has its own nested CodingKeys enum (e.g., `StatusUpdateKeys`)
 - Pattern: add case to enum + `MessageType` + encode switch + decode switch + CodingKeys
 
 Message types:
-- `projectListRequest/Response` - project management
-- `tokenRequest/Response` - Agora token generation
-- `authRequest/Response` - authentication grant flow
-- `videoToggle` - media state
-- `heartbeat/pong` - keep-alive
 - `statusUpdate` - connection status
-- `atem_instance_list` - peer broadcast
-- `credentialProjectListRequest/Response` - Git-project suggestions from a host
 - `verify*`, `deviceVerified` - host verification
 - `custodyUnlockRequest/Grant/Denied` - credential custody
 - `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
 
-Retired commands (mark tasks, voice, Claude launch, user commands, `agentInput`, the agent list) are still
-decoded so the hub can refuse them with `unsupported_version` instead of dropping the link.
+On the local and relay links a message whose type isn't in the enum is ignored.
 
 **AstationWebSocketServer** (`AstationWebSocketServer.swift`):
 - NIO-based WebSocket server with HTTP upgrade handler
 - `sendMessageToClient(_:clientId:)` - targeted send
-- `broadcastMessage(_:)` - send to all
 - Listens on configurable host/port (default: 0.0.0.0:8080)
 
 ### Dependencies
 
 - **Swift Package Manager**: WebSocketKit (Vapor), SwiftNIO
 - **C++ Core**: CMake build, links against Agora RTC SDK
-- **Rust Server**: Axum, Tokio, Serde (auth web fallback)
+- **Rust Server**: Axum, Tokio, Serde
 - **Agora SDKs**: RTC + RTM macOS frameworks (vendored in `third_party/`, gitignored)
 
 ## Offline / pre-downloaded SDK

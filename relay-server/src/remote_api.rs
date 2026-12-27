@@ -59,8 +59,13 @@ pub fn routes() -> Router<AppState> {
         .route("/logs/:genesis/custody/unlocks/:device", get(recovery::custody::unlocks))
         .route("/logs/:genesis/task-hints/:device", get(recovery::custody::tasks))
         .route("/logs/:genesis/key-hints/:device", get(recovery::custody::keys))
+        .route("/logs/:genesis/cred-request-hints/:device", get(recovery::custody::cred_requests))
+        .route("/logs/:genesis/message-hints/:device", get(recovery::custody::messages))
         .route("/logs/:genesis/binding", get(recovery::binding))
         .route("/logs/:genesis/hosts/:host/custody/:device", get(recovery::custody::read))
+        .route("/logs/:genesis/hosts/:host/custody/:device/unlocked", axum::routing::post(recovery::host_link::unlocked))
+        .route("/logs/:genesis/hosts/:host/lock", get(recovery::host_lock::get).put(recovery::host_lock::put))
+        .route("/logs/:genesis/hosts/:host/link", get(recovery::host_link::get))
         .route("/logs/:genesis/cred", get(crate::credentials::manager::read_state))
         .route("/logs/:genesis/cred/read", axum::routing::post(crate::credentials::manager::read_rows))
         .route("/logs/:genesis/cred/commit", axum::routing::post(crate::credentials::manager::commit))
@@ -90,8 +95,7 @@ async fn capabilities(State(state): State<AppState>) -> Response {
             "admission_authority": "host_signed_membership",
             "recovery_storage_durable": state.recovery.is_durable(),
             "recovery_head_probe": state.recovery.is_durable(),
-            "host_messaging_enrollment": cfg!(feature = "host-senders")
-                && state.recovery.delegated_enabled() && state.recovery.verifier_replicas().is_some(),
+            "host_messaging_enrollment": state.recovery.delegated_enabled() && state.recovery.verifier_replicas().is_some(),
             "required_session_revision": 9,
             "supported_session_revisions": [9],
             "transports": ["websocket"],

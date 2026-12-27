@@ -3,7 +3,9 @@ import Foundation
 
 public struct RemoteRelayHandshakeError: LocalizedError {
     public let statusCode: Int
-    public var errorDescription: String? { "Station declined the connection (HTTP \(statusCode))." }
+    public var errorDescription: String? {
+        statusCode == 401 ? AccountLoginError.signInAgain : "Station declined the connection (HTTP \(statusCode))."
+    }
 }
 
 /// A native/mobile/service controller's own outbound connection. No running Mac or pairing-room owner is used.
@@ -20,6 +22,8 @@ public final class RemoteRelayClient {
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
     private var operationReply: ((RemoteAgentChannel.Event) -> Void)?
+    /// Ends the socket's session when it goes, so it stays as long as this does.
+    var transport: RemoteRecoveryHTTP?
     public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
@@ -52,14 +56,30 @@ public final class RemoteRelayClient {
         }
     }
 
-    public func connect(identity: ClientIdentity, log: MembershipLog,
+    /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).
+    public func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck? = nil,
                         sign: @escaping (SignRequest) async throws -> Data) throws {
+        try connect(identity: identity, log: log, deviceCheck: deviceCheck, unlockOnly: false, sign: sign)
+    }
+
+    /// Connects with nobody asked, to answer an unlock that waits on the host and for nothing else
+    /// (`RemoteAgentChannel.unlockOnly`).
+    func connectForUnlock(identity: ClientIdentity, log: MembershipLog, signer: RemoteRoutineChannelSigner,
+                          isCurrent: @escaping () -> Bool) throws {
+        try connect(identity: identity, log: log, deviceCheck: nil, unlockOnly: true) { request in
+            try signer.signForUnlock(request, isCurrent: isCurrent)
+        }
+    }
+
+    private func connect(identity: ClientIdentity, log: MembershipLog, deviceCheck: RemoteDeviceCheck?, unlockOnly: Bool,
+                         sign: @escaping (SignRequest) async throws -> Data) throws {
         guard !started else { throw RemoteChannelError.alreadyStarted }
         started = true
         connected = true
         socket.resume()
         do {
-            channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
+            channel = try router.open(hostID: hostID, identity: identity, log: log, deviceCheck: deviceCheck, unlockOnly: unlockOnly,
+                sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
                     self.operationReply?(event)
@@ -112,47 +132,24 @@ public final class RemoteRelayClient {
         }
     }
 
-    func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
+    /// The host's welcome while it stands for `member` at `log`'s head.
+    func welcome(for member: String, in log: MembershipLog) -> WelcomeInfo? {
         guard connected else { return nil }
-        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)
+        return channel?.authenticatedWelcome(hostID: hostID, member: member, log: log)
     }
 
-    func hasAuthenticatedWelcome(member: String, log: MembershipLog) -> Bool {
-        connected && channel?.authenticatedWelcome(hostID: hostID, member: member, log: log) != nil
-    }
-
-    func messagingSetting() async throws -> String {
-        guard let reports = channel?.advertises("host.senders.status"), let sends = channel?.advertises("host.senders") else {
-            throw RemoteChannelError.staleLink
-        }
-        guard reports else { return sends ? "advertised" : "unavailable" }
-        let setting: String = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
-            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
-            guard ["enabled", "paused", "disabled"].contains(state) else { throw RemotePhoneMessagingError.unavailable }
-            return state
-        }
-        guard channel?.advertises("host.senders.status") == true else { throw RemoteChannelError.staleLink }
-        return setting
-    }
-
-    func requireMessagingEnabled() async throws {
-        guard channel?.advertises("host.senders") == true, try await messagingSetting() == "enabled" else {
-            throw RemotePhoneMessagingError.unavailable
-        }
-    }
-
-    func messagingKey(rotationID: String? = nil) async throws -> RemotePairingHostKey {
-        if rotationID == nil { try await requireMessagingEnabled() }
+    /// The host's messaging key, asked over this verified channel. A host has no messaging setting to ask about
+    /// first (designs/projects §6).
+    func messagingKey() async throws -> RemotePairingHostKey {
         let id = UUID().uuidString.lowercased()
         return try await queryMessaging(send: {
-            if let rotationID { return try perform(.newHostMessagingKey(requestID: rotationID)) }
             try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))
             return id
         }) { request, event in
             guard case .family("session", "host_enc_key", let json) = event,
                   let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   (root["data"] as? [String: Any])?["re"] as? String == request else { return nil }
-            return try RemotePairingHostKey(sessionReply: json, requestID: request, rotationID: rotationID)
+            return try RemotePairingHostKey(sessionReply: json, requestID: request)
         }
     }
 
@@ -198,5 +195,5 @@ public final class RemoteRelayClient {
 
 enum RemotePhoneMessagingError: LocalizedError {
     case unavailable
-    var errorDescription: String? { "Check that the selected Atem is online and has host messaging enabled." }
+    var errorDescription: String? { "Check that the selected Atem is online, then try again." }
 }

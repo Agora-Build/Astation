@@ -2,10 +2,33 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'account_connection.dart';
+import 'account_project.dart';
+import 'agent_request.dart';
+import 'host_lock.dart';
+import 'message_status.dart';
 import 'models.dart';
+import 'scoped_item.dart';
+import 'session_access.dart';
 
 class GatewayFailure implements Exception {
   const GatewayFailure(this.code, this.message);
+
+  /// The code of a save whose `revision` isn't the newest: what it was based
+  /// on changed meanwhile, and nothing was written.
+  static const stale = 'stale';
+
+  /// The code of a project that was saved while its credentials weren't
+  /// changed. The message says so.
+  static const credentialsUnchanged = 'credentials_unchanged';
+
+  /// The code of a read of the connections on a phone that hasn't been
+  /// allowed to use Agora.Build's Portal yet.
+  static const needsConsent = 'needs_consent';
+
+  /// The code of a read or a save of the credentials that no device can open
+  /// any more: only [AstationGateway.startCredentialsOver] helps.
+  static const credentialsLost = 'credentials_lost';
   final String code;
   final String message;
   @override
@@ -72,111 +95,8 @@ class DeviceVerifierCheck {
   final int version;
 }
 
-class StationServerReview {
-  const StationServerReview(
-    this.id,
-    this.station,
-    this.revision,
-    this.servers,
-    this.previous,
-    this.accepted, {
-    this.otherStations = const [],
-  });
-  final String id, station;
-  final int revision;
-  final List<String> servers;
-  final List<String>? previous;
-  final bool accepted;
-  final List<String> otherStations;
-}
-
-class ProcessMember {
-  const ProcessMember(this.id, this.status);
-  final String id, status;
-}
-
-class MemberProcessReview {
-  const MemberProcessReview(
-    this.id,
-    this.member,
-    this.station,
-    this.revision,
-    this.previous,
-    this.localProcess,
-    this.incidents,
-  );
-  final String id, member, station;
-  final int revision;
-  final List<String> previous, incidents;
-  final String? localProcess;
-}
-
-typedef MemberProcessReport = ({String slot, String process, bool answered});
-typedef HostSender = ({
-  String host,
-  bool revoked,
-  bool removed,
-  String? keyId,
-  List<String> projects,
-  bool hasMessagingPeer,
-  String genesis,
-  String head,
-});
-
-enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
-
-enum SavedHostAction {
-  revoke,
-  revokeAndInterrupt,
-  readmit,
-  confirmKey,
-  rotateKey,
-  rotateAndRetire,
-}
-
-typedef SavedHostChange = ({
-  String entryHash,
-  String host,
-  SavedHostAction action,
-  String? keyId,
-});
-typedef HostSendingAccess = ({
-  String genesis,
-  String head,
-  List<HostSender> rows,
-  SavedHostChange? pending,
-});
-
-enum ProjectChangeKind { create, restrict, remove }
-
-typedef MessagingProject = ({
-  String name,
-  List<String> hosts,
-  List<String> ops,
-});
-typedef ProjectChange = ({
-  ProjectChangeKind kind,
-  MessagingProject project,
-  String head,
-});
-typedef MessagingProjects = ({
-  String genesis,
-  String head,
-  String station,
-  List<String> hosts,
-  List<MessagingProject> projects,
-  ProjectChange? pending,
-});
-
-int _hostSendingOperation = 0;
-int nextHostSendingOperation() => ++_hostSendingOperation;
-
-class HostVerifierReport {
-  const HostVerifierReport(this.host, this.version, this.actions);
-  final String host;
-  final int? version;
-  final List<String> actions;
-}
+int _integrationOperation = 0;
+int nextIntegrationOperation() => ++_integrationOperation;
 
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
@@ -209,38 +129,22 @@ abstract class AstationGateway {
   /// Names this phone for Station and new device-list entries; an empty
   /// [name] restores the phone's own.
   Future<void> renameDevice(String context, String name);
-  Future<void> pairHost(String context);
 
-  /// Sends [text] as a task to [target] through [route]; answers its ID.
+  /// Pairs a host in a native screen. Answers its ID once it is on the device
+  /// list, null when the owner went back.
+  Future<String?> pairHost(String context);
+
+  /// Sends [text] as a task to [target]; answers its ID once the host took
+  /// it.
   Future<String> sendTask(
     String context,
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   });
-  Future<void> cancelTask(String context, AgentTarget target, String taskId);
-  Future<void> stopTask(String context, AgentTarget target, String taskId);
+
+  /// This phone stops showing a Completed or Cancelled task.
   Future<void> removeTask(String context, AgentTarget target, String taskId);
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  );
-  Future<HostSendingAccess> hostSenders(String context, String account);
-  Future<bool> resumeHostChange(
-    String context,
-    String account,
-    String genesis,
-    String entryHash,
-    int id,
-  );
-  Future<HostMessagingSetting> checkHostMessaging(
-    String context,
-    String account,
-    HostSender row,
-    int id,
-  );
   Future<IntegrationCleanup> readIntegrationRevocation(
     WorkspaceSnapshot state,
     PhoneIntegration removed,
@@ -251,6 +155,14 @@ abstract class AstationGateway {
     String genesis, {
     required bool authorize,
   });
+
+  /// Continue to Agora.Build: asks the owner there to let this phone use the
+  /// Portal. It does nothing on a phone that already may.
+  Future<void> authorizeIntegrations(
+    String context,
+    String account,
+    String genesis,
+  );
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,
     String integration, {
@@ -261,7 +173,188 @@ abstract class AstationGateway {
     required List<String> projects,
     required bool markTasks,
   });
-  Future<MessagingProjects> messagingProjects(String context, String account);
+
+  /// The account's projects, from the signed device list, with the
+  /// `revision` they were read at.
+  Future<AccountProjects> accountProjects(String context, String account);
+
+  /// What the shared core makes of a Git remote as the owner typed it: the
+  /// repo key, `<host>/<path>`. Null when it has none, or the key isn't a
+  /// project repo's.
+  Future<String?> repoKey(String remote);
+
+  /// `project_set`: a new project, or the live one with the same ID replaced.
+  /// One signed change, made once the device's check showing [reason] passes.
+  /// [revision] is the read the change is based on; when the projects changed
+  /// since, the save fails as [GatewayFailure.stale]. When the project was
+  /// saved but the credentials that follow it weren't changed, it fails as
+  /// [GatewayFailure.credentialsUnchanged].
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+    String revision,
+  );
+
+  /// `project_remove`, confirmed and based the same way. Its credentials go
+  /// with it. Its memory and vaults move to Global first when [moveToGlobal],
+  /// else they go too.
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+    String revision, {
+    required bool moveToGlobal,
+  });
+
+  /// The account's connections, each with what it brings and what was chosen
+  /// for it, with the `revision` they were read at.
+  Future<AccountConnections> accountConnections(String context, String account);
+
+  /// Every key row and the list of names in one write, made once the device's
+  /// check showing [reason] passes. [connections] are the choices to keep,
+  /// each item's ID finding its key; [names] is what hosts read of them, with
+  /// one row of a key for each of its scopes. A default in [names] takes the
+  /// place of a named value's for the same service. [revision] is the read
+  /// the save is based on; when the connections changed since, the save fails
+  /// as [GatewayFailure.stale].
+  Future<void> saveAccountConnections(
+    String context,
+    String account,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+    String revision,
+  );
+
+  /// Every credential, fact or vault on the account, in every scope. For
+  /// credentials, `unfinished` says a change to the hosts or projects hasn't
+  /// fully reached them.
+  Future<ScopedItemsAnswer> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
+  );
+
+  /// Finishes what `unfinished` says: new keys, and hosts' access. The
+  /// device's check may come first.
+  Future<void> finishCredentials(String context, String account);
+
+  /// Deletes the credentials that no device can open any more, and gives the
+  /// hosts new keys, once the device's check passes. Fails as
+  /// [GatewayFailure.stale] when they can be opened after all.
+  Future<void> startCredentialsOver(String context, String account);
+
+  /// One change to the scoped lists. A credential's is made once the device's
+  /// check showing [reason] passes. A fact's or a vault's has no reason and
+  /// is saved at once. A credential made its service's default takes the
+  /// place of any other, a connection's item included.
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  );
+
+  /// `activity_list {project_id, after}` on [host]'s channel: one page of
+  /// the project's messages and tasks as that host lists them. [after] is
+  /// the `seq` of the last entry read from that host, 0 at first.
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
+  );
+
+  /// `work_cancel`, `work_resume` or `work_done` for the item [id], on
+  /// [host]'s channel.
+  Future<void> sendWorkRequest(
+    String context,
+    String account,
+    String host,
+    String id,
+    WorkRequest request,
+  );
+
+  /// What agents on the account's hosts wait for, oldest first: access to a
+  /// credential or a connection by name, or something new. A request by name
+  /// carries the host's `expires_at`, as `expiresAt`.
+  Future<List<AgentRequest>> agentRequests(String context, String account);
+
+  /// The owner's answer to a request by name. An approval writes the
+  /// credential where [answer] says, once the device's check showing [reason]
+  /// passes, and then tells the host. A denial has no reason and no check.
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  );
+
+  /// A message to the chat of the agent that said what it needs.
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
+  );
+
+  /// What the running agents on the account's hosts have for their session
+  /// alone, from an approval for This session, oldest first.
+  Future<List<SessionAccess>> sessionAccesses(String context, String account);
+
+  /// Ends [access] now, as when its agent stops. No check on the device.
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
+  );
+
+  /// [host]'s lock: its own report of Locked or Unlocked, whether it is
+  /// unlocked automatically, and the unlock that waits for the owner.
+  Future<HostLock> hostLock(String context, String account, String host);
+
+  /// Lock host, with no check on the device. An offline host locks when it
+  /// is back.
+  Future<void> lockHost(String context, String account, String host);
+
+  /// Unlocks [host] once the device's check showing [reason] passes: for
+  /// every agent until it is locked, or for [session] alone, the one that
+  /// asks.
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  );
+
+  /// The unlock request [request] ends, and [host] stays locked. No check on
+  /// the device.
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  );
+
+  /// End now: [host] stops serving the sessions it was unlocked for.
+  Future<void> endHostSessions(String context, String account, String host);
+
+  /// Unlock automatically, for [host]. The device's check showing [reason]
+  /// comes first when the shared core asks for one: always to turn it on, and
+  /// rarely to turn it off.
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String reason,
+  );
   Future<void> removeRevokedIntegration(
     WorkspaceSnapshot state,
     String integration,
@@ -275,68 +368,13 @@ abstract class AstationGateway {
     int id, {
     required bool resume,
   });
-  Future<void> changeMessagingProject(
-    String context,
-    String account,
-    String genesis,
-    ProjectChange change,
-    int id,
-  );
-  Future<void> confirmHostMessagingKey(
-    String context,
-    String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  });
-  Future<void> changeHostSending(
-    String context,
-    String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  );
-  Future<void> cancelHostSendingChange(String context, int id);
+  Future<void> cancelIntegrationChange(String context, int id);
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
     String account,
   );
   Future<int> pollVerifierCheck(String context, String account, String id);
   Future<void> endVerifierCheck(String id);
-  Future<List<ProcessMember>> processMembers(String context, String account);
-  Future<List<MemberProcessReport>> checkMemberProcesses(
-    String context,
-    String account,
-    String member,
-    int id,
-  );
-  Future<void> cancelMemberProcessCheck(String context, int id);
-  Future<MemberProcessReview> reviewMemberProcesses(
-    String context,
-    String account,
-    String member,
-  );
-  Future<void> acceptMemberProcesses(
-    String context,
-    String account,
-    String id,
-    List<String> lines,
-  );
-  Future<List<HostVerifierReport>> inspectHostVerifiers(
-    String context,
-    String account,
-  );
-  Future<StationServerReview> reviewStationServers(
-    String context,
-    String account,
-  );
-  Future<void> acceptStationServers(String context, String account, String id);
-  Future<void> authorizeVerifierStation(
-    String context,
-    String account,
-    String id,
-    String station,
-  );
   Future<void> requestManagerAccess(String context, String account);
 
   /// A manager phone without the account keys reads what another manager
@@ -344,11 +382,11 @@ abstract class AstationGateway {
   Future<void> takeManagerKeys(String context, String account);
 
   /// Opens the native reviewer, where the owner checks the requesting device,
-  /// enters its code and approves or denies. [request] selects one first.
+  /// enters its code and approves or denies. It opens on [request].
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   });
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
@@ -358,13 +396,15 @@ abstract class AstationGateway {
     String genesis,
     String kid,
   );
+
+  /// Leaves [device] viewing agents, and controlling them with [control]:
+  /// one signed change, which takes manager access away.
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  );
+    TrustedDevice device, {
+    required bool control,
+  });
   Future<void> removeTrustedDevice(
     String context,
     String account,
@@ -408,10 +448,6 @@ abstract class AstationGateway {
   /// which hosts it reaches.
   Future<void> watchHostPresence(String context, bool visible);
 
-  /// The unlock prompt's answers, for the request at the front.
-  Future<void> approveUnlock(String context, String id);
-  Future<void> releaseOldKey(String context, String id);
-  Future<void> denyUnlock(String context, String id, {bool revoke = false});
   Future<void> retryHostRemoval(String context, String host);
   Future<void> cancelHostRemoval(String context, String host);
   Future<void> dismissHostRemoval(String context, String host);
@@ -421,10 +457,9 @@ abstract class AstationGateway {
   /// pass the device's check.
   Future<void> changeAccountKey(String context, String account);
 
-  /// The owner confirmed leaving the rows no host could move behind for
-  /// [kid], the current key, so the key switch finishes. False when [kid] is
-  /// no longer current.
-  Future<bool> leaveKeyRowsBehind(String context, String kid);
+  /// The owner confirmed deleting the [count] rows nobody can seal under
+  /// [kid], the current key. Fails when more are found, or some are left.
+  Future<void> deleteUnreadableRows(String context, String kid, int count);
   Future<void> openExternal(Uri uri);
   Future<void> openSignIn(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
@@ -473,6 +508,7 @@ abstract class AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   });
   Future<LaunchReceipt> queryLaunch(
     String context,
@@ -612,186 +648,367 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<MessagingProjects> messagingProjects(
+  Future<void> authorizeIntegrations(
+    String context,
+    String account,
+    String genesis,
+  ) => _invoke<void>('authorizeIntegrations', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+  });
+
+  @override
+  Future<AccountProjects> accountProjects(
     String context,
     String account,
   ) async {
-    final data = await _invoke<Map>('messagingProjects', {
+    final data = await _invoke<Map>('accountProjects', {
       'context': context,
       'account': account,
     });
     if (data == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh messaging projects.',
-      );
+      throw const GatewayFailure('context_changed', 'Open Projects again.');
     }
-    MessagingProject project(Map row) => (
-      name: row['name'] as String,
-      hosts: (row['hosts'] as List).cast<String>(),
-      ops: (row['ops'] as List).cast<String>(),
-    );
-    final pending = data['pending'] as Map?;
     return (
-      genesis: data['genesis'] as String,
-      head: data['head'] as String,
-      station: data['station'] as String,
-      hosts: (data['hosts'] as List).cast<String>(),
-      projects: (data['projects'] as List).cast<Map>().map(project).toList(),
-      pending: pending == null
-          ? null
-          : (
-              kind: ProjectChangeKind.values.byName(pending['kind'] as String),
-              project: project(pending),
-              head: pending['head'] as String,
-            ),
+      projects: [
+        for (final row in (data['projects'] as List).cast<Map>())
+          AccountProject.fromJson(Map<String, Object?>.from(row)),
+      ],
+      keys: (data['keys'] as List).cast<String>().toSet(),
+      repos: (data['repos'] as List).cast<String>(),
+      revision: data['revision'] as String,
     );
   }
 
   @override
-  Future<void> changeMessagingProject(
+  Future<String?> repoKey(String remote) =>
+      _invoke<String>('repoKey', {'remote': remote});
+
+  @override
+  Future<void> setAccountProject(
     String context,
     String account,
-    String genesis,
-    ProjectChange change,
-    int id,
-  ) => _invoke<void>('changeMessagingProject', {
+    AccountProject project,
+    String reason,
+    String revision,
+  ) => _invoke<void>('setAccountProject', {
     'context': context,
     'account': account,
-    'genesis': genesis,
-    'head': change.head,
-    'id': id,
-    'kind': change.kind.name,
-    'name': change.project.name,
-    'hosts': change.project.hosts,
-    'ops': change.project.ops,
+    'project': project.toJson(),
+    'reason': reason,
+    'revision': revision,
   });
 
   @override
-  Future<HostSendingAccess> hostSenders(String context, String account) async {
-    final list = await _invoke<Map>('hostSenders', {
+  Future<void> removeAccountProject(
+    String context,
+    String account,
+    String project,
+    String reason,
+    String revision, {
+    required bool moveToGlobal,
+  }) => _invoke<void>('removeAccountProject', {
+    'context': context,
+    'account': account,
+    'id': project,
+    'reason': reason,
+    'revision': revision,
+    'moveToGlobal': moveToGlobal,
+  });
+
+  @override
+  Future<AccountConnections> accountConnections(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('accountConnections', {
       'context': context,
       'account': account,
     });
-    final rows = list?['rows'];
-    if (list == null || rows is! List || rows.length > 8192) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh host sending access.',
-      );
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open Connections again.');
     }
-    final genesis = list['genesis'] as String;
-    final head = list['head'] as String;
-    final saved = list['pending'] as Map?;
     return (
-      genesis: genesis,
-      head: head,
-      pending: saved == null
-          ? null
-          : (
-              entryHash: saved['entryHash'] as String,
-              host: saved['host'] as String,
-              action: SavedHostAction.values.byName(saved['action'] as String),
-              keyId: saved['keyId'] as String?,
-            ),
-      rows: rows
-          .cast<Map>()
-          .map(
-            (row) => (
-              host: row['host'] as String,
-              revoked: row['revoked'] as bool,
-              removed: row['removed'] as bool,
-              keyId: row['keyId'] as String?,
-              projects: List<String>.from(row['projects'] as List),
-              hasMessagingPeer: row['hasMessagingPeer'] as bool,
-              genesis: genesis,
-              head: head,
-            ),
-          )
-          .toList(),
+      connections: [
+        for (final row in (data['connections'] as List).cast<Map>())
+          AccountConnection.fromJson(Map<String, Object?>.from(row))
+              .withHostDefaults(data['hostDefaults'] as List? ?? const []),
+      ],
+      revision: data['revision'] as String,
     );
   }
 
   @override
-  Future<bool> resumeHostChange(
+  Future<void> saveAccountConnections(
     String context,
     String account,
-    String genesis,
-    String entryHash,
-    int id,
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+    String revision,
+  ) => _invoke<void>('saveAccountConnections', {
+    'context': context,
+    'account': account,
+    'connections': [for (final connection in connections) connection.toJson()],
+    'names': names.toJson(),
+    'reason': reason,
+    'revision': revision,
+  });
+
+  @override
+  Future<ScopedItemsAnswer> scopedItems(
+    String context,
+    String account,
+    ScopedKind kind,
   ) async {
-    final result = await _invoke<bool>('resumeHostChange', {
+    final data = await _invoke<Map>('scopedItems', {
       'context': context,
       'account': account,
-      'genesis': genesis,
-      'entryHash': entryHash,
-      'id': id,
+      'kind': kind.name,
     });
-    if (result == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Refresh to check the saved change.',
-      );
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open the page again.');
     }
-    return result;
+    return (
+      items: [
+        for (final row in (data['items'] as List).cast<Map>())
+          ScopedItem.fromJson(Map<String, Object?>.from(row)),
+      ],
+      unfinished: data['unfinished'] == true,
+    );
   }
 
   @override
-  Future<HostMessagingSetting> checkHostMessaging(
+  Future<void> finishCredentials(String context, String account) =>
+      _invoke<void>('finishCredentials', {
+        'context': context,
+        'account': account,
+      });
+
+  @override
+  Future<void> startCredentialsOver(String context, String account) =>
+      _invoke<void>('startCredentialsOver', {
+        'context': context,
+        'account': account,
+      });
+
+  @override
+  Future<void> saveScopedItem(
     String context,
     String account,
-    HostSender row,
-    int id,
+    ScopedChange change,
+    String? reason,
+  ) => _invoke<void>('saveScopedItem', {
+    'context': context,
+    'account': account,
+    'change': change.toJson(),
+    'reason': ?reason,
+  });
+
+  @override
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
   ) async {
-    final setting = await _invoke<String>('checkHostMessaging', {
+    final data = await _invoke<Map>('projectActivity', {
       'context': context,
       'account': account,
-      'host': row.host,
-      'genesis': row.genesis,
-      'head': row.head,
-      'id': id,
+      'host': host,
+      'project': project,
+      'after': after,
     });
-    return HostMessagingSetting.values.byName(setting!);
+    if (data == null) {
+      throw const GatewayFailure('context_changed', 'Open the page again.');
+    }
+    return (
+      entries: [
+        for (final row in (data['entries'] as List).cast<Map>())
+          ActivityEntry.fromJson(Map<String, Object?>.from(row)),
+      ],
+      next: data['next'] as int,
+      more: data['more'] as bool,
+    );
   }
 
   @override
-  Future<void> confirmHostMessagingKey(
+  Future<void> sendWorkRequest(
     String context,
     String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  }) => _invoke<void>('confirmHostMessagingKey', {
+    String host,
+    String id,
+    WorkRequest request,
+  ) => _invoke<void>('sendWorkRequest', {
     'context': context,
     'account': account,
-    'host': row.host,
-    'genesis': row.genesis,
-    'head': row.head,
-    if (row.keyId != null) 'previousKey': row.keyId,
-    if (retirePrevious) 'retirePrevious': true,
+    'host': host,
     'id': id,
+    'request': request.name,
   });
 
   @override
-  Future<void> changeHostSending(
+  Future<List<AgentRequest>> agentRequests(
     String context,
     String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  ) => _invoke<void>('changeHostSending', {
+  ) async {
+    final data = await _invoke<Map>('agentRequests', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', AgentRequestReview.stale);
+    }
+    return [
+      for (final row in (data['requests'] as List).cast<Map>())
+        AgentRequest.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  ) async {
+    final outcome = await _invoke<String>('answerAgentRequest', {
+      'context': context,
+      'account': account,
+      'request': request.toJson(),
+      'answer': answer.name,
+      'reason': ?reason,
+    });
+    return switch (outcome) {
+      'recorded' => AgentAnswerOutcome.recorded,
+      'ended' => AgentAnswerOutcome.ended,
+      _ => throw const GatewayFailure(
+        'context_changed',
+        AgentRequestReview.stale,
+      ),
+    };
+  }
+
+  @override
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
+  ) => _invoke<void>('replyToAgentRequest', {
     'context': context,
     'account': account,
-    'host': row.host,
-    'genesis': row.genesis,
-    'head': row.head,
-    'allow': row.revoked,
-    'interrupt': interrupt,
-    'id': id,
+    'request': request.toJson(),
+    'text': text,
   });
+
   @override
-  Future<void> cancelHostSendingChange(String context, int id) =>
-      _invoke<void>('cancelHostSendingChange', {'context': context, 'id': id});
+  Future<List<SessionAccess>> sessionAccesses(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('sessionAccesses', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', SessionAccess.stale);
+    }
+    return [
+      for (final row in (data['accesses'] as List).cast<Map>())
+        SessionAccess.fromJson(Map<String, Object?>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
+  ) => _invoke<void>('removeSessionAccess', {
+    'context': context,
+    'account': account,
+    'access': access.toJson(),
+  });
+
+  @override
+  Future<HostLock> hostLock(String context, String account, String host) async {
+    final data = await _invoke<Map>('hostLock', {
+      'context': context,
+      'account': account,
+      'host': host,
+    });
+    if (data == null) {
+      throw const GatewayFailure('context_changed', HostLockPage.stale);
+    }
+    return HostLock.fromJson(Map<String, Object?>.from(data));
+  }
+
+  @override
+  Future<void> lockHost(String context, String account, String host) =>
+      _invoke<void>('lockHost', {
+        'context': context,
+        'account': account,
+        'host': host,
+      });
+
+  @override
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  ) => _invoke<void>('unlockHost', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'session': ?session,
+    'reason': reason,
+  });
+
+  @override
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  ) => _invoke<void>('denyHostUnlock', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'request': request,
+  });
+
+  @override
+  Future<void> endHostSessions(String context, String account, String host) =>
+      _invoke<void>('endHostSessions', {
+        'context': context,
+        'account': account,
+        'host': host,
+      });
+
+  @override
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String reason,
+  ) => _invoke<void>('setAutomaticUnlock', {
+    'context': context,
+    'account': account,
+    'host': host,
+    'on': on,
+    'reason': reason,
+  });
+
+  @override
+  Future<void> cancelIntegrationChange(String context, int id) =>
+      _invoke<void>('cancelIntegrationChange', {'context': context, 'id': id});
   const NativeGateway();
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');
@@ -894,15 +1111,12 @@ class NativeGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   }) async {
     final reply = await _invoke<Map<Object?, Object?>>('sendTask', {
       'context': context,
       'target': target.toJson(),
       'text': text,
       'deadline': deadline.inMilliseconds,
-      'routeId': route.id,
-      'routeRevision': route.revision,
     });
     final id = reply?['taskId'];
     if (id is! String || id.isEmpty) {
@@ -915,33 +1129,15 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<void> cancelTask(String context, AgentTarget target, String taskId) =>
-      _task('cancelTask', context, target, taskId);
-  @override
-  Future<void> stopTask(String context, AgentTarget target, String taskId) =>
-      _task('stopTask', context, target, taskId);
-  @override
   Future<void> removeTask(String context, AgentTarget target, String taskId) =>
-      _task('removeTask', context, target, taskId);
+      _invoke<void>('removeTask', {
+        'context': context,
+        'target': target.toJson(),
+        'taskId': taskId,
+      });
   @override
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) => _task('readTaskResult', context, target, taskId);
-  Future<void> _task(
-    String method,
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) => _invoke<void>(method, {
-    'context': context,
-    'target': target.toJson(),
-    'taskId': taskId,
-  });
-  @override
-  Future<void> pairHost(String context) =>
-      _invoke<void>('pairHost', {'context': context});
+  Future<String?> pairHost(String context) =>
+      _invoke<String>('pairHost', {'context': context});
   @override
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
@@ -980,180 +1176,6 @@ class NativeGateway implements AstationGateway {
   Future<void> endVerifierCheck(String id) =>
       _invoke<void>('endVerifierCheck', {'id': id});
   @override
-  Future<List<ProcessMember>> processMembers(
-    String context,
-    String account,
-  ) async {
-    final rows = await _invoke<List>('processMembers', {
-      'context': context,
-      'account': account,
-    });
-    if (rows == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Reopen the device process review.',
-      );
-    }
-    return rows
-        .cast<Map>()
-        .map(
-          (row) =>
-              ProcessMember(row['member'] as String, row['status'] as String),
-        )
-        .toList();
-  }
-
-  @override
-  Future<List<MemberProcessReport>> checkMemberProcesses(
-    String context,
-    String account,
-    String member,
-    int id,
-  ) async {
-    final rows = await _invoke<List>('checkMemberProcesses', {
-      'context': context,
-      'account': account,
-      'member': member,
-      'id': id,
-    });
-    if (rows == null || rows.isEmpty) {
-      throw const GatewayFailure(
-        'check_unavailable',
-        'Reopen the device process review.',
-      );
-    }
-    return rows
-        .cast<Map>()
-        .map(
-          (row) => (
-            slot: row['slot'] as String,
-            process: row['process'] as String,
-            answered: row['answered'] as bool,
-          ),
-        )
-        .toList();
-  }
-
-  @override
-  Future<void> cancelMemberProcessCheck(String context, int id) =>
-      _invoke<void>('cancelMemberProcessCheck', {'context': context, 'id': id});
-
-  @override
-  Future<MemberProcessReview> reviewMemberProcesses(
-    String context,
-    String account,
-    String member,
-  ) async {
-    final row = await _invoke<Map>('reviewMemberProcesses', {
-      'context': context,
-      'account': account,
-      'member': member,
-    });
-    if (row == null || row['member'] != member) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Reopen the device process review.',
-      );
-    }
-    return MemberProcessReview(
-      row['id'] as String,
-      member,
-      row['station'] as String,
-      row['revision'] as int,
-      List<String>.from(row['previous'] as List),
-      row['localProcess'] as String?,
-      List<String>.from(row['incidents'] as List),
-    );
-  }
-
-  @override
-  Future<void> acceptMemberProcesses(
-    String context,
-    String account,
-    String id,
-    List<String> lines,
-  ) => _invoke<void>('acceptMemberProcesses', {
-    'context': context,
-    'account': account,
-    'id': id,
-    'lines': lines,
-  });
-
-  @override
-  Future<List<HostVerifierReport>> inspectHostVerifiers(
-    String context,
-    String account,
-  ) async {
-    final rows = await _invoke<List>('inspectHostVerifiers', {
-      'context': context,
-      'account': account,
-    });
-    if (rows == null) {
-      throw const GatewayFailure('host_check', 'Reopen the paired host check.');
-    }
-    return rows
-        .cast<Map>()
-        .map(
-          (row) => HostVerifierReport(
-            row['host'] as String,
-            row['version'] as int?,
-            List<String>.from(row['actions'] as List),
-          ),
-        )
-        .toList();
-  }
-
-  @override
-  Future<StationServerReview> reviewStationServers(
-    String context,
-    String account,
-  ) async {
-    final row = await _invoke<Map>('reviewStationServers', {
-      'context': context,
-      'account': account,
-    });
-    if (row == null) {
-      throw const GatewayFailure(
-        'context_changed',
-        'Reopen the Station server review.',
-      );
-    }
-    return StationServerReview(
-      row['id'] as String,
-      row['station'] as String,
-      row['revision'] as int,
-      List<String>.from(row['servers'] as List),
-      (row['previous'] as List?)?.cast<String>(),
-      row['accepted'] as bool,
-      otherStations: List<String>.from(
-        row['otherStations'] as List? ?? const [],
-      ),
-    );
-  }
-
-  @override
-  Future<void> acceptStationServers(
-    String context,
-    String account,
-    String id,
-  ) => _invoke<void>('acceptStationServers', {
-    'context': context,
-    'account': account,
-    'id': id,
-  });
-  @override
-  Future<void> authorizeVerifierStation(
-    String context,
-    String account,
-    String id,
-    String station,
-  ) => _invoke<void>('authorizeVerifierStation', {
-    'context': context,
-    'account': account,
-    'id': id,
-    'station': station,
-  });
-  @override
   Future<void> requestManagerAccess(String context, String account) =>
       _invoke<void>('requestManagerAccess', {
         'context': context,
@@ -1169,11 +1191,11 @@ class NativeGateway implements AstationGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) => _invoke<void>('reviewManagerRequests', {
     'context': context,
     'account': account,
-    'request': ?request,
+    'request': request,
   });
 
   @override
@@ -1205,17 +1227,15 @@ class NativeGateway implements AstationGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) => _invoke<void>('changeDeviceRole', {
+    TrustedDevice device, {
+    required bool control,
+  }) => _invoke<void>('changeDeviceRole', {
     'context': context,
     'account': account,
     'genesis': device.genesis,
     'head': device.head,
     'device': device.device,
-    'role': role.name,
-    'allow': allow,
+    'allow': control,
   });
   @override
   Future<ManagerOfferProgress> offerManagerAccess(
@@ -1304,19 +1324,6 @@ class NativeGateway implements AstationGateway {
     'allow': allow,
   });
   @override
-  Future<void> approveUnlock(String context, String id) =>
-      _invoke<void>('approveUnlock', {'context': context, 'id': id});
-  @override
-  Future<void> releaseOldKey(String context, String id) =>
-      _invoke<void>('releaseOldKey', {'context': context, 'id': id});
-  @override
-  Future<void> denyUnlock(String context, String id, {bool revoke = false}) =>
-      _invoke<void>('denyUnlock', {
-        'context': context,
-        'id': id,
-        'revoke': revoke,
-      });
-  @override
   Future<void> retryHostRemoval(String context, String host) =>
       _invoke<void>('retryHostRemoval', {'context': context, 'host': host});
   @override
@@ -1329,12 +1336,12 @@ class NativeGateway implements AstationGateway {
         'account': account,
       });
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async =>
-      await _invoke<bool>('leaveKeyRowsBehind', {
+  Future<void> deleteUnreadableRows(String context, String kid, int count) =>
+      _invoke<void>('deleteUnreadableRows', {
         'context': context,
         'kid': kid,
-      }) ==
-      true;
+        'count': count,
+      });
   @override
   Future<void> dismissHostRemoval(String context, String host) =>
       _invoke<void>('dismissHostRemoval', {'context': context, 'host': host});
@@ -1499,6 +1506,7 @@ class NativeGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   }) => _launchReceipt('launchAgent', {
     'context': scope.context,
     'host': scope.host,
@@ -1510,6 +1518,7 @@ class NativeGateway implements AstationGateway {
     'workspace': workspace.selection,
     'auth': ?auth,
     'model': ?model,
+    'project': ?project,
   });
   Map<String, Object?> _launch(
     String context,

@@ -24,6 +24,20 @@ internal enum class MobileHostStatus(val wire: String) {
     }
 }
 
+/** Who paired a host: the manager device that signed its newest `add_host`, and the kind of the machine proof the
+ * host gave then, null for none. */
+internal data class MobileAddedHost(val by: String, val machine: String?) {
+    companion object {
+        /** By host, from the device list's entry bodies, oldest first. */
+        fun read(entries: List<JSONObject>): Map<String, MobileAddedHost> =
+            entries.filter { it.opt("action") == "add_host" }.associate { entry ->
+                val host = entry.getJSONObject("host")
+                host.getString("host_id") to
+                    MobileAddedHost(entry.getString("signer"), host.optJSONObject("machine")?.getString("kind"))
+            }
+    }
+}
+
 /**
  * Station's answer to which listed hosts a channel would reach now, polled every 15 s while the app shows a host
  * list in front. A failed poll keeps the last answer for 60 s from when it was asked; after that, or after a failed
@@ -81,14 +95,21 @@ internal class MobileHostPresence(private val read: suspend () -> Set<String>, p
         changed()
     }
 
+    /** [copies]: hosts the Station saw a second link claim to be, until the owner next unlocks them. */
+    data class Answer(val connected: Set<String>, val copies: Set<String>)
+
     companion object {
         const val POLL_MS = 15_000L
         const val ANSWER_MS = 60_000L
 
-        /** A 200 body: exactly `{"connected":[...]}`, sorted by UTF-8 bytes without duplicates. */
-        fun parse(body: JSONObject): Set<String> {
-            require(body.length() == 1 && body.has("connected"))
-            val rows = body.get("connected") as JSONArray
+        /** A 200 body: exactly `{"connected":[...],"copies":[...]}`, each sorted by UTF-8 bytes without duplicates. */
+        fun parse(body: JSONObject): Answer {
+            require(body.keys().asSequence().toSet() == setOf("connected", "copies"))
+            return Answer(hosts(body, "connected"), hosts(body, "copies"))
+        }
+
+        private fun hosts(body: JSONObject, name: String): Set<String> {
+            val rows = body.get(name) as JSONArray
             val hosts = (0 until rows.length()).map { rows.get(it) as String }
             require(hosts.all { it.toByteArray(Charsets.UTF_8).size in 1..128 })
             require(hosts.zipWithNext().all { (a, b) -> before(a, b) })

@@ -128,8 +128,8 @@ final class ManagerRequestWatcher {
         for (center, observer) in observers { center.removeObserver(observer) }
     }
 
-    /// The session's state at launch, before any lock or switch notification arrives.
-    static var sessionPauses: Set<Pause> {
+    /// The session's state now, which at launch no lock or switch notification has told yet.
+    nonisolated static var sessionPauses: Set<Pause> {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return [] }
         var pauses: Set<Pause> = []
         if session["CGSSessionScreenIsLocked"] as? Bool == true { pauses.insert(.locked) }
@@ -385,7 +385,7 @@ enum ManagerRequestNotification {
     static func isManagerRequest(_ userInfo: [AnyHashable: Any]) -> Bool { userInfo["kind"] as? String == kind }
 }
 
-/// Local notifications, or without permission to alert a floating banner. Both only open Review Manager Requests.
+/// Local notifications, or without permission to alert a floating banner. Both only open the manager window.
 @MainActor
 final class ManagerRequestNotices: ManagerRequestNotifying {
     private let open: () -> Void

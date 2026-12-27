@@ -66,6 +66,7 @@ final class AtemSessionClient {
         var confirmationIncomplete = false
     }
     private(set) var phase: Phase = .offline
+    static let viewing = "Viewing. Select a session and take control explicitly."
     private(set) var status = "Connect a verified Atem to use sessions."
     private(set) var context: AtemSessionContext?
     private(set) var welcome: AtemSessionMessage?
@@ -137,6 +138,12 @@ final class AtemSessionClient {
     var canReviewApprovals: Bool {
         hasRegistrySnapshot && context == currentContext() && now() < authorizationDeadline
             && welcome?.permissions?.contains("control") == true
+    }
+
+    /// The host takes a task from this device for this running agent. That needs no lease, unlike a prompt.
+    func canSendTask(_ target: AtemSessionTarget) -> Bool {
+        canReviewApprovals && features.contains("host.work") && registry[target.session_id]?.state == "running"
+            && self.target(sessionId: target.session_id, process: target.process_gen) == target
     }
 
     init(context: @escaping () -> AtemSessionContext?,
@@ -550,6 +557,7 @@ final class AtemSessionClient {
         return chat.snapshot(target, maximumMessages: 500, maximumBytes: 8_388_608)
     }
 
+    /// The iPhone's chat shows these.
     func activityRequests(_ target: AtemSessionTarget) -> [AtemSessionRequestRecord] {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen) else { return [] }
         return journal.snapshot.requests.filter { $0.target == target }.reversed()
@@ -824,7 +832,7 @@ final class AtemSessionClient {
         resyncing = true
         latestReceipt = nil
         phase = .ready
-        status = "Viewing. Select a session and take control explicitly."
+        status = Self.viewing
         refresh()
         queryUnresolvedReceipts()
     }

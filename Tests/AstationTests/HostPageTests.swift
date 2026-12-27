@@ -19,12 +19,12 @@ final class HostPageTests: XCTestCase {
     func testAnAvailableHostOffersConnectAndAnOfflineOneNoButton() throws {
         let available = try XCTUnwrap(notice(.available, opened: false, station: true))
         XCTAssertEqual(available.title, "Online, and not open on this Mac")
-        XCTAssertEqual(available.text, "Connect to see its agents and terminals.")
+        XCTAssertEqual(available.text, "Connect to see its agents.")
         XCTAssertEqual(available.action?.rawValue, "Connect")
 
         let offline = try XCTUnwrap(notice(.offline, opened: false, station: true, stationNotice: "An old refusal."))
         XCTAssertEqual(offline.title, "Station can’t reach this host")
-        XCTAssertEqual(offline.text, "Check that the machine is on and connected.")
+        XCTAssertEqual(offline.text, "Check that the machine is on and connected. Messages wait for it at Relayed.")
         XCTAssertNil(offline.action)
 
         let unknown = try XCTUnwrap(notice(nil, opened: false, station: true))
@@ -34,7 +34,7 @@ final class HostPageTests: XCTestCase {
     func testADisconnectedHostGivesTheReasonAndTryAgain() throws {
         let failed = try XCTUnwrap(notice(.disconnected, session: session(.failed, message: "The channel closed.", canReconnect: true)))
         XCTAssertEqual(failed.title, "The connection failed")
-        XCTAssertEqual(failed.text, "The channel closed. The host is online.")
+        XCTAssertEqual(failed.text, "The channel closed. The host is online, so messages between hosts still reach it.")
         XCTAssertEqual(failed.action?.rawValue, "Try Again")
         XCTAssertNil(notice(.disconnected, session: session(.failed, message: "The journal didn't load."))?.action,
             "no button when trying again can't help")
@@ -46,7 +46,7 @@ final class HostPageTests: XCTestCase {
         let away = try XCTUnwrap(notice(.offline, session: session(.failed, message: "The channel closed.", canReconnect: true),
             station: true))
         XCTAssertEqual(away.title, "Station can’t reach this host")
-        XCTAssertEqual(away.text, "The channel closed. Check that the machine is on and connected.")
+        XCTAssertEqual(away.text, "The channel closed. Check that the machine is on and connected. Messages wait for it at Relayed.")
         XCTAssertNil(away.action)
     }
 
@@ -74,8 +74,36 @@ final class HostPageTests: XCTestCase {
 
     func testTheRevokeQuestionSaysWhatItDoes() {
         XCTAssertEqual(HostRevoke.title("Genie"), "Revoke Genie from your account?")
-        for part in ["lost, sold", "all your devices", "account key is replaced", "pair it again"] {
+        for part in ["lost, sold", "leaves every project", "credentials, memory and vaults are deleted", "account key is replaced", "locks at once", "pair it again"] {
             XCTAssertTrue(HostRevoke.text.contains(part), part)
         }
+    }
+
+    func testTheRevokeQuestionNamesTheAgoraProjectsTheHostCouldUse() {
+        let change = "If someone you don’t trust may have used this host while it was unlocked, also change the certificate in Agora Console."
+        XCTAssertEqual(HostRevoke.text(connections: ["Agora:Astation dev", "Agora:Playground"]),
+            HostRevoke.text + "\n\nIt could use Agora: Astation dev and Agora: Playground. " + change)
+        XCTAssertEqual(HostRevoke.text(connections: []), HostRevoke.text, "it held no certificate")
+        XCTAssertEqual(HostRevoke.text(connections: nil),
+            HostRevoke.text + "\n\nAstation couldn’t check which Agora projects it could use. " + change)
+    }
+
+    @MainActor
+    func testTheRevokeQuestionWaitsOnlySoLongForTheAgoraProjects() async throws {
+        let inTime = await HostRevoke.connections(within: .seconds(30)) { ["Agora:Astation dev"] }
+        XCTAssertEqual(inTime, ["Agora:Astation dev"])
+
+        var late: CheckedContinuation<[String]?, Never>?
+        var cancelled: Bool?
+        let none = await HostRevoke.connections(within: .milliseconds(20)) {
+            let answer = await withCheckedContinuation { late = $0 }
+            cancelled = Task.isCancelled
+            return answer
+        }
+        XCTAssertNil(none)
+        XCTAssertNil(cancelled, "it still waits")
+        try XCTUnwrap(late).resume(returning: ["Agora:Astation dev"])
+        while cancelled == nil { await Task.yield() }
+        XCTAssertEqual(cancelled, true, "a read cut short gives up the account lock before the removal needs it")
     }
 }

@@ -233,13 +233,15 @@ async fn served_grants(
         .collect())
 }
 
-/// `GET device`'s body: the newest directory and this host's grants at its current kids.
+/// `GET device`'s body: the newest directory, this host's grants at its current
+/// kids, and its newest lock statement (host-lock-station.md, section 1).
 async fn device_answer(conn: &mut PgConnection, caller: &Caller, log: &Membership) -> Result<Value, Refusal> {
+    let lock = crate::remote_api::recovery::host_lock::stored(conn, &caller.genesis, &caller.host).await.map_err(db)?;
     let Some(stored) = store::directory(conn, &caller.genesis).await? else {
-        return Ok(json!({"v": VERSION, "directory": null, "grants": []}));
+        return Ok(json!({"v": VERSION, "directory": null, "grants": [], "lock": lock}));
     };
     let grants: Vec<_> = served_grants(conn, caller, log, &stored.directory).await?.iter().map(|g| g.wire()).collect();
-    Ok(json!({"v": VERSION, "directory": stored.signed.wire(), "grants": grants}))
+    Ok(json!({"v": VERSION, "directory": stored.signed.wire(), "grants": grants, "lock": lock}))
 }
 
 /// Why a read's transaction ended without an answer.

@@ -51,6 +51,8 @@ final class RemotePhoneHostAuthority {
     /// K rotation v2's items for a new host at the committed list after its `add_host`.
     private let keyItems: (MembershipLog, KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire])
     private let canSignMembership: (MembershipLog) throws -> Void
+    /// A host verified: its certificate and ceremony values, for the credentials Station, and the owner's confirmation.
+    private let verified: (_ host: String, RemoteCredentialCertificate, _ confirmed: HostClock) -> Void
     private var publishing = false
 
     init(identity: RemoteAppleDeviceIdentity, account: String, genesis: String,
@@ -59,7 +61,8 @@ final class RemotePhoneHostAuthority {
         keyItems: @escaping (MembershipLog, KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire]) = { _, _ in (nil, []) },
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
         localMembership: @escaping () throws -> MembershipLog,
-        refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
+        refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog,
+        verified: @escaping (String, RemoteCredentialCertificate, HostClock) -> Void = { _, _, _ in }) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
@@ -71,6 +74,7 @@ final class RemotePhoneHostAuthority {
         self.refresh = refresh
         self.keyItems = keyItems
         self.canSignMembership = canSignMembership
+        self.verified = verified
     }
 
     private func load() throws -> Saved {
@@ -90,6 +94,25 @@ final class RemotePhoneHostAuthority {
             genesisHash: genesis, now: now(), persist: { _ in })
         guard log.entries().starts(with: publication.entries) else { throw RemoteRecoveryError.requiresReview }
         return try !publication.requiresRefresh && publication.outstanding()?.expected == log.head()
+    }
+
+    /// Sends the entry of a pairing the owner confirmed earlier that never arrived, if it is still `log`'s next one:
+    /// nothing else can be signed before it. Returns its hash. One the list went past, or can't take any more, is dropped.
+    func sendSaved(in log: MembershipLog) async throws -> String? {
+        guard !publishing else { throw RemoteRecoveryError.busy }
+        guard let bytes = try load().publication else { return nil }
+        var sent: String?
+        let publication = try RemoteMembershipPublication(checkpoint: bytes, accountID: account,
+            genesisHash: genesis, now: now(), persist: { bytes in try self.update { $0.publication = bytes } })
+        if !publication.requiresRefresh, let entry = try publication.outstanding(), entry.expected == log.head(),
+           try log.snapshot().extend(entries: [entry.entryJson], now: now()).appended == 1 {
+            publishing = true
+            defer { publishing = false }
+            _ = try await append(genesis, entry)
+            sent = entry.entryHash
+        }
+        try update { $0.publication = nil }
+        return sent
     }
 
     private func update(_ change: (inout Saved) throws -> Void) throws {
@@ -232,7 +255,7 @@ final class RemotePhoneHostAuthority {
             body = try signedObjectInfo(json: entry.entryJson).bodyJcs
         } else {
             body = try publication.prepareHost(commit: commit, hostChannelKey: PublicKeyData(alg: .ed25519,
-                raw: reveal.hostChannelPublicKey), signer: id, signedAt: now().wallMs)
+                raw: reveal.hostChannelPublicKey), machine: reveal.machine, signer: id, signedAt: now().wallMs)
         }
         let add = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: id)
         _ = try RemotePairingMembershipReview(addHost: add, commit: commit, keys: keys, reveal: reveal)
@@ -287,7 +310,7 @@ final class RemotePhoneHostAuthority {
         guard state.epoch < UInt64.max else { throw RemoteRecoveryError.invalidCheckpoint }
         let epoch = state.epoch + 1
         let items = try keyItems(committed, KeyHost(deviceId: review.commit.context.hostID, devicePub: review.reveal.devicePublicKey))
-        let wire = try identity.pairingCertificate(commit: review.commit, keys: review.keys, reveal: review.reveal,
+        let paired = try identity.pairingCertificate(commit: review.commit, keys: review.keys, reveal: review.reveal,
             entries: entries, epoch: epoch, state: items.state, grants: items.grants)
         try check()
         try update {
@@ -297,7 +320,10 @@ final class RemotePhoneHostAuthority {
                 unlockKey: review.reveal.unlockAuthPublicKey, channelKey: review.reveal.hostChannelPublicKey)
             if review.publication != nil { $0.publication = nil }
         }
-        return wire
+        let time = now()
+        verified(review.commit.context.hostID, paired.certificate,
+            HostClock(wallMs: time.wallMs, monoMs: confirmedAt, bootId: time.bootId))
+        return paired.wire
     }
 
     private func verifiedPin(in membership: MembershipLog, host: String) throws -> Pin {

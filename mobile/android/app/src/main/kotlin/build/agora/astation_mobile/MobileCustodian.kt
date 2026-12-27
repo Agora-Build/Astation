@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AppKeyProvider
 import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.AutoUnlock
 import uniffi.atem_client_ffi.CheckedUnlockRequest
 import uniffi.atem_client_ffi.CustodianClock
 import uniffi.atem_client_ffi.CustodyBodyInfo
@@ -15,6 +16,7 @@ import uniffi.atem_client_ffi.PushHintBook
 import uniffi.atem_client_ffi.PushVerifier
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.SigningPurpose
+import uniffi.atem_client_ffi.UnlockAsk
 import uniffi.atem_client_ffi.UnlockDenied
 import uniffi.atem_client_ffi.UnlockHintStateInfo
 import uniffi.atem_client_ffi.UnlockMode
@@ -27,8 +29,10 @@ import uniffi.atem_client_ffi.custodyCheckBridge
 import uniffi.atem_client_ffi.custodyFloorRaise
 import uniffi.atem_client_ffi.custodyParse
 import uniffi.atem_client_ffi.custodyReadCopy
+import uniffi.atem_client_ffi.hostLockParse
 import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.unlockCheckRequest
+import uniffi.atem_client_ffi.unlockCheckRequestAuto
 import uniffi.atem_client_ffi.unlockReleaseAlarm
 import uniffi.atem_client_ffi.unlockReleased
 import uniffi.atem_client_ffi.verifyUnlockHint
@@ -81,9 +85,11 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
     class KeyStoreUnavailable : Exception("This phone's key store is unavailable.")
     class StorageUncertain : Exception("This phone could not save its custody record.")
 
-    /** [bridged] names the handing manager when [copy] came in its handoff (sealed to it, not to this device). */
+    /** [bridged] names the handing manager when [copy] came in its handoff (sealed to it, not to this device).
+     * [lockCounter] is the highest of the host's lock statements this phone has seen. */
     private data class Host(val floor: CustodyFloor? = null, val copy: String? = null,
-        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList(), val bridged: String? = null)
+        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList(), val bridged: String? = null,
+        val lockCounter: ULong = 0uL)
 
     private var highWater = 0uL
     private var hosts = mapOf<String, Host>()
@@ -295,6 +301,21 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         }
     }
 
+    /**
+     * Atem's five conditions of an automatic unlock, for a request this phone's own channel to [host] gave, with what the
+     * Station just said of it. Null for a refusal, which [check] gives too.
+     */
+    fun checkAutomatic(host: String, statement: ByteArray, signature: ByteArray, held: Held?, ask: UnlockAsk, link: MobileHostLink,
+        log: MembershipLog): AutoUnlock? {
+        val checked = try {
+            unlockCheckRequestAuto(log, device, held?.copy, statement, signature, now(), ask, link.evidence(lockCounter(host)))
+        } catch (_: AtemException.Custody) { return null }
+        // From the third condition on, the lock statement checked: its counter is saved before a release rests on it.
+        if (link.lock != null && (checked is AutoUnlock.Release || (checked as? AutoUnlock.AskPerson)?.condition?.toInt()?.let { it > 2 } == true))
+            sawLock(host, hostLockParse(link.lock.statement).counter)
+        return checked
+    }
+
     // The release log
 
     /** Logs a release from `held` before the grant leaves. Throws when it can't be stored: send nothing. */
@@ -308,6 +329,16 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
     @Synchronized fun lastRelease(host: String): ULong? = hosts[host]?.releases?.lastOrNull()?.releasedAt
 
     @Synchronized fun floor(host: String): CustodyFloor? = hosts[host]?.floor
+
+    // The host lock
+
+    @Synchronized fun lockCounter(host: String): ULong = hosts[host]?.lockCounter ?: 0uL
+
+    /** A lock statement of [host] that checked: its counter only rises, and is stored before the caller uses it. */
+    @Synchronized fun sawLock(host: String, counter: ULong) {
+        val saved = hosts[host] ?: Host()
+        if (counter > saved.lockCounter) save(changed = mapOf(host to saved.copy(lockCounter = counter)))
+    }
 
     private fun save(highWater: ULong = this.highWater, changed: Map<String, Host> = emptyMap()) {
         if (storageUncertain) throw StorageUncertain()
@@ -328,6 +359,7 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
             .put("body_hash", it.bodyHash)) }
         host.copy?.let { row.put("copy", it) }
         host.bridged?.let { row.put("bridged", it) }
+        if (host.lockCounter > 0uL) row.put("lock_counter", host.lockCounter.toLong())
         row.put("releases", JSONArray(host.releases.map {
             JSONObject().put("host_trust_gen", it.hostTrustGen.toLong()).put("epoch", it.epoch.toLong()).put("storage_kid", it.storageKid)
                 .put("created_at", it.createdAt.toLong()).put("released_at", it.releasedAt.toLong())
@@ -348,7 +380,8 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         val alarmed = row.getJSONArray("alarmed").let { list -> (0 until list.length()).map(list::getString) }
         if (releases.size > MAXIMUM_RELEASES || alarmed.size > MAXIMUM_RELEASES) throw StorageUncertain()
         return Host(floor, row.optString("copy").takeIf { row.has("copy") }, releases, alarmed,
-            row.optString("bridged").takeIf { row.has("bridged") })
+            row.optString("bridged").takeIf { row.has("bridged") },
+            if (row.has("lock_counter")) row.getLong("lock_counter").toULong() else 0uL)
     }
 
     companion object {
@@ -362,8 +395,9 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
     }
 }
 
-/** The owner's approval of one exact unlock grant (its statement and `body_json`), given in the prompt and
- * spent by the first signature within 30 s. A request without `body_json` is never signed. */
+/** The approval of one exact unlock grant (its statement and `body_json`), given in the owner's prompt, or for an
+ * automatic unlock by the core's routine request, and spent by the first signature within 30 s. A request without
+ * `body_json` is never signed. */
 internal class MobileUnlockGrantApproval(private val clock: () -> Long = android.os.SystemClock::elapsedRealtime) {
     private var approved: Pair<SignRequest, Long>? = null
 
@@ -387,7 +421,8 @@ internal class MobileUnlockGrantApproval(private val clock: () -> Long = android
 
     companion object {
         fun check(request: SignRequest) {
-            require(request.purpose == SigningPurpose.UNLOCK_GRANT && request.freshConfirmation && request.label == "atem-unlock-grant-v2" &&
+            require((if (request.freshConfirmation) SigningPurpose.UNLOCK_GRANT else SigningPurpose.UNLOCK_GRANT_ROUTINE) == request.purpose &&
+                request.label == "atem-unlock-grant-v2" &&
                 !request.bodyJson.isNullOrEmpty() && request.input.isNotEmpty())
         }
     }

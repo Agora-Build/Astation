@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'gateway.dart';
+import 'host_lock.dart';
+import 'message_status.dart';
 import 'models.dart';
 
 enum WorkspaceTab { chats, agents, account }
@@ -28,11 +30,6 @@ enum OpenTarget {
   account('account', WorkspaceTab.account),
   trustedDevices('trusted-devices', WorkspaceTab.account, SecurityTab.devices),
   pairedHosts('paired-hosts', WorkspaceTab.account),
-  deviceCompatibility(
-    'device-compatibility',
-    WorkspaceTab.account,
-    SecurityTab.thisPhone,
-  ),
   managerSetup('manager-setup', WorkspaceTab.account, SecurityTab.devices),
   custody('custody', WorkspaceTab.chats);
 
@@ -83,6 +80,8 @@ class WorkspaceController extends ChangeNotifier {
   bool foreground = true;
   int _keysWait = 0;
   bool _takingKeys = false;
+  // The context and account whose certificates were last updated, and when.
+  (String, String, DateTime)? _certificates;
   bool _disposed = false;
   int _generation = 0;
   int _revision = -1;
@@ -94,9 +93,12 @@ class WorkspaceController extends ChangeNotifier {
   // The composer sends a task instead of a chat message, with these choices.
   final Set<AgentTarget> _taskMode = {};
   final Map<AgentTarget, Duration> _taskDeadline = {};
-  final Map<AgentTarget, TaskRoute> _taskRoute = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
+
+  /// Each host's lock as it last reported it in this run. Only for its
+  /// sheet's line: nothing says what an offline host's lock is now.
+  final Map<String, HostLock> reportedLocks = {};
   String? _lastOnline;
   // A launch or return owes one reconnect, retried as state arrives until
   // the sign-in and saved chats are there to choose a host.
@@ -107,6 +109,13 @@ class WorkspaceController extends ChangeNotifier {
   Timer? _expiry;
   int _hostLists = 0;
   (String, bool)? _presenceWatch;
+  // The context and account whose device checks are answered now, and the
+  // native run answering them once it opens.
+  (String, String)? _deviceChecks;
+  String? _deviceCheckRun;
+  Timer? _deviceCheckTimer;
+  // Bumped whenever the answering stops, so its late replies are dropped.
+  int _deviceCheckAttempt = 0;
 
   List<AgentSummary> get recentAgents => [...?snapshot?.agents]
     ..sort((a, b) {
@@ -209,6 +218,7 @@ class WorkspaceController extends ChangeNotifier {
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       _takeManagerKeys();
+      _updateCertificates();
       if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
@@ -248,6 +258,7 @@ class WorkspaceController extends ChangeNotifier {
       selected = null;
       selectedHost = null;
       if (changedAccount) {
+        reportedLocks.clear();
         tab = WorkspaceTab.chats;
         securityTab = null;
       }
@@ -317,6 +328,7 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !saved.contains(target)),
     );
+    _answerDeviceChecks();
     notifyListeners();
   }
 
@@ -402,6 +414,7 @@ class WorkspaceController extends ChangeNotifier {
     _drafts.clear();
     _clearTaskChoices();
     _previews.clear();
+    reportedLocks.clear();
     _lastOnline = null;
     _reopenChat = false;
     _watchGeneration++;
@@ -409,6 +422,7 @@ class WorkspaceController extends ChangeNotifier {
     selectedHost = null;
     securityTab = null;
     snapshot = null;
+    _answerDeviceChecks();
     notifyListeners();
     await operation();
     _accept(await gateway.readState());
@@ -440,11 +454,13 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  static const notNow = 'Try again in a moment.';
+
   /// Names this phone; an empty [name] restores the phone's own. Answers
   /// the reason when the name was refused, for the rename dialog alone.
   Future<String?> renameDevice(String name) async {
     final state = snapshot;
-    if (!foreground || busy || state == null) return 'Try again in a moment.';
+    if (!foreground || busy || state == null) return notNow;
     try {
       await gateway.renameDevice(state.context, name);
       _accept(await gateway.readState());
@@ -454,7 +470,8 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> pairHost() async {
+  /// The paired host's ID, or null when none was paired.
+  Future<String?> pairHost() async {
     final state = snapshot;
     if (!foreground ||
         busy ||
@@ -462,9 +479,11 @@ class WorkspaceController extends ChangeNotifier {
         state.account == null ||
         !state.enrolled ||
         !state.hostPairingAvailable) {
-      return;
+      return null;
     }
-    await _perform(() => gateway.pairHost(state.context));
+    String? host;
+    await _perform(() async => host = await gateway.pairHost(state.context));
+    return host;
   }
 
   Future<void> showRecoveryKit(WorkspaceSnapshot reviewed) async {
@@ -540,9 +559,38 @@ class WorkspaceController extends ChangeNotifier {
     }());
   }
 
+  /// The certificates that connections brought are updated when the app opens
+  /// and every hour while it is in front, by the read the Connections page
+  /// makes. It shows nothing, and one that fails waits for the next hour.
+  void _updateCertificates() {
+    final state = snapshot, account = state?.account?.id, at = now();
+    if (state == null ||
+        account == null ||
+        !foreground ||
+        busy ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        state.managerSetupPending ||
+        state.nativeScreen) {
+      return;
+    }
+    if (_certificates case (final context, final owner, final last)?
+        when context == state.context &&
+            owner == account &&
+            at.difference(last) < const Duration(hours: 1)) {
+      return;
+    }
+    _certificates = (state.context, account, at);
+    unawaited(() async {
+      try {
+        await gateway.accountConnections(state.context, account);
+      } catch (_) {}
+    }());
+  }
+
   Future<void> reviewManagerRequests(
     WorkspaceSnapshot reviewed, {
-    String? request,
+    required String request,
   }) async {
     final state = snapshot;
     final owner = reviewed.account?.id;
@@ -555,8 +603,7 @@ class WorkspaceController extends ChangeNotifier {
         state.deviceId != reviewed.deviceId ||
         !state.enrolled ||
         !state.managesDeviceList ||
-        (request != null &&
-            !state.managerRequests.any((row) => row.id == request))) {
+        !state.managerRequests.any((row) => row.id == request)) {
       return;
     }
     await _perform(
@@ -581,26 +628,21 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.inviteDevice(state.context, owner));
   }
 
-  Future<void> changeDeviceRole(
+  /// Null once changed, else why not. Manager access is offered instead
+  /// (ManagerOfferScreen); the device accepts.
+  Future<String?> changeDeviceRole(
     WorkspaceSnapshot reviewed,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) async {
-    // Manager access is offered instead (ManagerOfferScreen); the device accepts.
-    if (device.roles.contains(role.name) == allow ||
-        (role == TrustedDeviceRole.manage && allow)) {
-      return;
-    }
-    await _changeTrustedDevice(
-      reviewed,
-      device,
-      (context, account) =>
-          gateway.changeDeviceRole(context, account, device, role, allow),
-    );
-  }
+    TrustedDevice device, {
+    required bool control,
+  }) => _changeTrustedDevice(
+    reviewed,
+    device,
+    (context, account) =>
+        gateway.changeDeviceRole(context, account, device, control: control),
+  );
 
-  Future<void> removeTrustedDevice(
+  /// Null once removed, else why not.
+  Future<String?> removeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
   ) => _changeTrustedDevice(
@@ -628,38 +670,44 @@ class WorkspaceController extends ChangeNotifier {
         host(machine.id)?.trustGeneration == machine.trustGeneration;
   }
 
-  Future<void> removeHost(
+  /// Null once removed, else why not. The host can be gone from the list all
+  /// the same, when the change its removal calls for didn't finish.
+  Future<String?> removeHost(
     WorkspaceSnapshot reviewed,
     HostSummary machine,
   ) async {
-    if (busy || !canReviewPairedHost(reviewed, machine)) return;
+    if (busy || !canReviewPairedHost(reviewed, machine)) return notNow;
+    String? problem;
     await _perform(() async {
-      await gateway.removeHost(
-        reviewed.context,
-        reviewed.account!.id,
-        reviewed.deviceListGenesis!,
-        reviewed.deviceListHead!,
-        machine.id,
-        machine.trustGeneration!,
-      );
-      _accept(await gateway.readState());
-    });
+      try {
+        await gateway.removeHost(
+          reviewed.context,
+          reviewed.account!.id,
+          reviewed.deviceListGenesis!,
+          reviewed.deviceListHead!,
+          machine.id,
+          machine.trustGeneration!,
+        );
+      } finally {
+        _accept(await gateway.readState());
+      }
+    }, onFailure: (message) => problem = message);
+    return problem;
   }
 
   /// Whether [device] can be offered manager access from [reviewed] now: the
   /// row is current, the device doesn't manage, and no offer is open.
-  bool canOfferManagerAccess(WorkspaceSnapshot reviewed, TrustedDevice device) {
-    final state = snapshot;
-    return !busy &&
-        !device.roles.contains(TrustedDeviceRole.manage.name) &&
-        _trustedDeviceCurrent(state, reviewed, device);
-  }
-
-  bool _trustedDeviceCurrent(
-    WorkspaceSnapshot? state,
+  bool canOfferManagerAccess(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
-  ) {
+  ) =>
+      !busy &&
+      !device.roles.contains('manage') &&
+      trustedDeviceCurrent(reviewed, device);
+
+  /// Whether [device] is still what [reviewed] showed, and no offer is open.
+  bool trustedDeviceCurrent(WorkspaceSnapshot reviewed, TrustedDevice device) {
+    final state = snapshot;
     final account = reviewed.account?.id;
     return foreground &&
         account != null &&
@@ -684,22 +732,18 @@ class WorkspaceController extends ChangeNotifier {
         );
   }
 
-  Future<void> _changeTrustedDevice(
+  Future<String?> _changeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
     Future<void> Function(String, String) change,
   ) async {
-    final state = snapshot;
-    final account = reviewed.account?.id;
-    if (busy ||
-        account == null ||
-        !_trustedDeviceCurrent(state, reviewed, device)) {
-      return;
-    }
+    if (busy || !trustedDeviceCurrent(reviewed, device)) return notNow;
+    String? problem;
     await _perform(() async {
-      await change(state!.context, account);
+      await change(reviewed.context, reviewed.account!.id);
       _accept(await gateway.readState());
-    });
+    }, onFailure: (message) => problem = message);
+    return problem;
   }
 
   /// Switches to the open target's tab once signed in; a new context resets
@@ -756,8 +800,17 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Account opens Credentials with Add open, for an agent that needs one.
+  bool addingCredential = false;
+
+  void addCredential() {
+    selectTab(WorkspaceTab.account);
+    addingCredential = true;
+  }
+
   void selectTab(WorkspaceTab value) {
     _dropOpenTarget();
+    addingCredential = false;
     tab = value;
     securityTab = null;
     if (value == WorkspaceTab.agents) selectedHost = null;
@@ -815,18 +868,19 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
-  /// Leaves the rows no host could move behind for the key the owner
-  /// reviewed, once they confirmed; the status then reads again.
-  Future<void> leaveKeyRowsBehind(WorkspaceSnapshot reviewed) async {
-    final kid = reviewed.keyStatus?.kid;
-    if (kid == null) return;
+  /// Deletes the rows nobody can seal under the key the owner reviewed, once
+  /// they confirmed that many; the status then reads again.
+  Future<void> deleteUnreadableRows(WorkspaceSnapshot reviewed) async {
+    final key = reviewed.keyStatus;
+    final kid = key?.kid;
+    if (key == null || kid == null || key.rowsLeft == 0) return;
     await _custody(
       reviewed,
       (state) =>
           state.managesDeviceList &&
           state.keyStatus?.kid == kid &&
-          state.keyStatus?.canLeaveRows == true,
-      (context) => gateway.leaveKeyRowsBehind(context, kid),
+          state.keyStatus?.rowsLeft == key.rowsLeft,
+      (context) => gateway.deleteUnreadableRows(context, kid, key.rowsLeft),
     );
   }
 
@@ -913,43 +967,6 @@ class WorkspaceController extends ChangeNotifier {
       _accept(await gateway.readState());
     });
   }
-
-  bool _atFront(WorkspaceSnapshot state, UnlockRequest request) {
-    final front = state.unlockRequests.firstOrNull;
-    return front != null &&
-        front.id == request.id &&
-        front.stage == request.stage &&
-        !front.authenticating;
-  }
-
-  Future<void> approveUnlock(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request,
-  ) => _custody(
-    reviewed,
-    (state) => request.stage == UnlockStage.review && _atFront(state, request),
-    (context) => gateway.approveUnlock(context, request.id),
-  );
-
-  Future<void> releaseOldKey(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request,
-  ) => _custody(
-    reviewed,
-    (state) =>
-        request.stage == UnlockStage.releaseOldKey && _atFront(state, request),
-    (context) => gateway.releaseOldKey(context, request.id),
-  );
-
-  Future<void> denyUnlock(
-    WorkspaceSnapshot reviewed,
-    UnlockRequest request, {
-    bool revoke = false,
-  }) => _custody(
-    reviewed,
-    (state) => state.unlockRequests.any((row) => row.id == request.id),
-    (context) => gateway.denyUnlock(context, request.id, revoke: revoke),
-  );
 
   bool _removalShown(WorkspaceSnapshot state, HostRemovalOffer removal) =>
       state.hostRemovals.any(
@@ -1235,36 +1252,23 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The route chosen for [target]'s tasks, else the first the host offers.
-  TaskRoute? taskRoute(AgentTarget target) {
-    final routes = conversation(target)?.taskRoutes ?? const <TaskRoute>[];
-    final chosen = _taskRoute[target];
-    return chosen != null && routes.contains(chosen)
-        ? chosen
-        : routes.firstOrNull;
-  }
-
-  void setTaskRoute(AgentTarget target, TaskRoute route) {
-    if (!(conversation(target)?.taskRoutes.contains(route) ?? false)) return;
-    _taskRoute[target] = route;
-    notifyListeners();
-  }
-
   void _clearTaskChoices() {
     _taskMode.clear();
     _taskDeadline.clear();
-    _taskRoute.clear();
   }
 
-  // A task goes through the host's route, not the chat's control lease.
+  // A task needs no control lease, unlike the chat.
   bool canSendTask(AgentTarget target) =>
-      selected == target && canReview(target) && taskRoute(target) != null;
+      selected == target &&
+      canReview(target) &&
+      (conversation(target)?.canSendTask ?? false);
 
   /// Sends the draft as a task; answers its ID once the host has it.
   Future<String?> sendTask(AgentTarget target) async {
     if (!canSendTask(target)) return null;
     final text = draft(target).trim();
-    if (text.isEmpty || utf8.encode(text).length > 32768) {
+    // Atem's limit on a task's text, about half a prompt's.
+    if (text.isEmpty || utf8.encode(text).length > 17 * 1024) {
       error = text.isEmpty
           ? 'Describe the task first.'
           : 'This task is too large. Shorten it and try again.';
@@ -1279,95 +1283,64 @@ class WorkspaceController extends ChangeNotifier {
     return id;
   }
 
-  /// Sends a task's words again as a new task, with its deadline.
-  Future<String?> sendTaskAgain(AgentTarget target, AgentTask task) async {
-    final prompt = _task(target, task)?.prompt;
-    if (prompt == null || !canSendTask(target)) return null;
-    final deadline = taskDeadlines.contains(task.deadline)
-        ? task.deadline!
-        : taskDeadline(target);
-    return _sendTask(target, prompt, deadline);
-  }
+  /// Sends a finished task's [words] as a new task, with the deadline chosen
+  /// now.
+  Future<String?> sendTaskAgain(AgentTarget target, String words) async =>
+      canSendTask(target)
+      ? _sendTask(target, words, taskDeadline(target))
+      : null;
 
   Future<String?> _sendTask(
     AgentTarget target,
     String text,
     Duration deadline,
   ) async {
-    final route = taskRoute(target)!;
     final generation = _generation;
     final id = await _result(
-      () => gateway.sendTask(
-        snapshot!.context,
-        target,
-        text,
-        deadline: deadline,
-        route: route,
-      ),
+      () =>
+          gateway.sendTask(snapshot!.context, target, text, deadline: deadline),
     );
     return _generation == generation ? id : null;
   }
 
-  AgentTask? _task(AgentTarget target, AgentTask task) =>
+  ActivityEntry? _task(AgentTarget target, String id) =>
       conversation(target)?.tasks
-          .where((item) => item.id == task.id)
-          .firstOrNull;
+          .where((task) => task.id == id)
+          .firstOrNull
+          ?.entry;
 
-  /// Withdraws a task its agent hasn't started.
-  Future<void> cancelTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
+  /// One decision on an agent's task, or its Stop, which is a cancel. Its
+  /// host answers with the task's status.
+  Future<void> decideTask(
+    AgentTarget target,
+    String id,
+    MessageAction action,
+  ) async {
     if (selected != target ||
         !canReview(target) ||
-        current == null ||
-        !current.notStarted ||
-        current.cancelling) {
+        _task(target, id)?.actions.contains(action) != true) {
       return;
     }
     await _perform(
-      () => gateway.cancelTask(snapshot!.context, target, task.id),
+      () => gateway.sendWorkRequest(
+        snapshot!.context,
+        target.account,
+        target.host,
+        id,
+        action.request,
+      ),
     );
   }
 
-  /// Stops a task's running turn once.
-  Future<void> stopTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
-    if (selected != target ||
-        !canReview(target) ||
-        current == null ||
-        !current.isRunning ||
-        current.stopping) {
-      return;
-    }
-    await _perform(() => gateway.stopTask(snapshot!.context, target, task.id));
-  }
-
-  /// Forgets a task whose turn ended.
-  Future<void> removeTask(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
+  /// This phone stops showing a finished task.
+  Future<void> removeTask(AgentTarget target, String id) async {
     if (selected != target ||
         !foreground ||
         busy ||
-        current == null ||
-        !current.isRemovable) {
+        _task(target, id)?.isFinal != true) {
       return;
     }
-    await _perform(
-      () => gateway.removeTask(snapshot!.context, target, task.id),
-    );
-  }
-
-  Future<void> readTaskResult(AgentTarget target, AgentTask task) async {
-    final current = _task(target, task);
-    if (selected != target ||
-        !canReview(target) ||
-        current == null ||
-        !current.hasResult ||
-        current.reply?.state == 'reading') {
-      return;
-    }
-    await _perform(
-      () => gateway.readTaskResult(snapshot!.context, target, task.id),
-    );
+    await _perform(() => gateway.removeTask(snapshot!.context, target, id));
   }
 
   Future<bool?> requestControl(AgentTarget target, String attachment) async {
@@ -1701,12 +1674,15 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
+  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace,
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1735,6 +1711,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
+        project: project,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
@@ -1911,6 +1888,7 @@ class WorkspaceController extends ChangeNotifier {
     _reconnectWaits = false;
     if (!value) _generation++;
     _watchHostPresence();
+    _answerDeviceChecks();
     notifyListeners();
     try {
       await gateway.setForeground(value);
@@ -2021,6 +1999,61 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  /// Other devices ask whether this phone can read a change. It answers
+  /// from anywhere in the app while it is in front and enrolled, and shows
+  /// nothing: a failed call is tried again at the next tick.
+  void _answerDeviceChecks() {
+    final state = snapshot;
+    final account = state?.account?.id;
+    final checks =
+        !_disposed &&
+            foreground &&
+            state != null &&
+            account != null &&
+            state.enrolled
+        ? (state.context, account)
+        : null;
+    if (checks == _deviceChecks) return;
+    _deviceChecks = checks;
+    _deviceCheckAttempt++;
+    _deviceCheckTimer?.cancel();
+    if (_deviceCheckRun case final id?) {
+      _deviceCheckRun = null;
+      unawaited(gateway.endVerifierCheck(id).catchError((Object _) {}));
+    }
+    if (checks != null) {
+      unawaited(_deviceCheckTick(checks, _deviceCheckAttempt));
+    }
+  }
+
+  Future<void> _deviceCheckTick((String, String) checks, int mine) async {
+    final (context, account) = checks;
+    try {
+      var id = _deviceCheckRun;
+      if (id == null) {
+        id = (await gateway.beginVerifierCheck(context, account)).id;
+        if (mine != _deviceCheckAttempt) {
+          unawaited(gateway.endVerifierCheck(id).catchError((Object _) {}));
+          return;
+        }
+        _deviceCheckRun = id;
+      }
+      await gateway.pollVerifierCheck(context, account, id);
+    } catch (failure) {
+      // The native run ended with its device list; the next tick opens one.
+      if (mine == _deviceCheckAttempt &&
+          failure is GatewayFailure &&
+          failure.code == 'context_changed') {
+        _deviceCheckRun = null;
+      }
+    }
+    if (mine != _deviceCheckAttempt) return;
+    _deviceCheckTimer = Timer(
+      const Duration(seconds: 4),
+      () => unawaited(_deviceCheckTick(checks, mine)),
+    );
+  }
+
   Future<T?> _result<T>(Future<T> Function() operation) async {
     final generation = _generation;
     T? result;
@@ -2030,9 +2063,11 @@ class WorkspaceController extends ChangeNotifier {
     return generation == _generation ? result : null;
   }
 
+  /// A failure shows on the page as [error], unless [onFailure] takes it.
   Future<void> _perform(
     Future<void> Function() operation, {
     bool supersede = false,
+    void Function(String message)? onFailure,
   }) async {
     if ((busy && !supersede) || _disposed) return;
     final ticket = ++_operation;
@@ -2042,7 +2077,11 @@ class WorkspaceController extends ChangeNotifier {
     try {
       await operation();
     } catch (failure) {
-      if (!_disposed && ticket == _operation) error = _message(failure);
+      if (onFailure != null) {
+        onFailure(_message(failure));
+      } else if (!_disposed && ticket == _operation) {
+        error = _message(failure);
+      }
     } finally {
       if (!_disposed && ticket == _operation) {
         busy = false;
@@ -2058,6 +2097,7 @@ class WorkspaceController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    _answerDeviceChecks();
     _expiry?.cancel();
     _settleRetry?.cancel();
     _openTargetExpiry?.cancel();

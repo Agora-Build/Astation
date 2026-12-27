@@ -22,6 +22,16 @@ class MobilePromotedManagerTest {
         assertFalse(MobileManagerAuthority.promoted(JSONObject()))
     }
 
+    @Test fun aHomePhoneAndARestoredOneThatTookNoHandoffKeepNone() {
+        val restored = { JSONObject().put("restore_kit", "kit").put("recovery_active", true) }
+        assertTrue("home", MobileManagerAuthority.keepsNoHandoff(JSONObject().put("kit_saved", true).put("secret", "s")))
+        assertTrue(MobileManagerAuthority.keepsNoHandoff(restored()))
+        assertFalse("took one since", MobileManagerAuthority.keepsNoHandoff(restored().put(MobileManagerAuthority.KEY, JSONObject())))
+        // A joined phone waits for its first handoff, which the owner confirms where manager access is taken.
+        assertFalse(MobileManagerAuthority.keepsNoHandoff(JSONObject().put("joined", true)))
+        assertFalse(MobileManagerAuthority.keepsNoHandoff(JSONObject().put("joined", true).put(MobileManagerAuthority.KEY, JSONObject())))
+    }
+
     @Test fun currentKeysAreTheNewestBackupsInItsOrderOrNone() {
         fun key(byte: Int) = ByteArray(32) { byte.toByte() }.let { AccountKey(MobileKeyRotation.kid(it), it) }
         val (a, b, c) = listOf(key(1), key(2), key(3))

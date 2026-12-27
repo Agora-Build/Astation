@@ -7,6 +7,12 @@ import 'gateway.dart';
 import 'models.dart';
 import 'reveal.dart';
 
+/// What a page says while this phone hasn't been allowed to use
+/// Agora.Build's Portal, over its [continueToPortal] button.
+const portalConsent =
+    'Allow Astation to read and approve your integrations, to read your Agora projects and their certificates in Agora.Build Portal, and to connect to this Station.';
+const continueToPortal = 'Continue to Agora.Build';
+
 class IntegrationsPage extends StatefulWidget {
   const IntegrationsPage({
     super.key,
@@ -66,7 +72,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     final id = removalOperation;
     if (id != null) {
       unawaited(
-        widget.controller.gateway.cancelHostSendingChange(
+        widget.controller.gateway.cancelIntegrationChange(
           widget.reviewed.context,
           id,
         ),
@@ -197,7 +203,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       }
       return;
     }
-    final id = nextHostSendingOperation();
+    final id = nextIntegrationOperation();
     setState(() {
       busy = true;
       error = null;
@@ -328,13 +334,11 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                   else ...[
                     if (error != null) Text(error!),
                     if (needsConsent) ...[
-                      const Text(
-                        'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.',
-                      ),
+                      const Text(portalConsent),
                       const SizedBox(height: 16),
                       FilledButton(
                         onPressed: () => load(authorize: true),
-                        child: const Text('Continue to Agora.Build'),
+                        child: const Text(continueToPortal),
                       ),
                     ] else if (error != null)
                       TextButton(
@@ -625,7 +629,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     final id = approvalOperation;
     if (id != null) {
       unawaited(
-        widget.controller.gateway.cancelHostSendingChange(
+        widget.controller.gateway.cancelIntegrationChange(
           widget.reviewed.context,
           id,
         ),
@@ -640,7 +644,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
 
   Future<void> approve(String approval, {required bool resume}) async {
     if (!current || busy || retired) return;
-    final id = nextHostSendingOperation();
+    final id = nextIntegrationOperation();
     setState(() {
       busy = true;
       error = null;
@@ -882,7 +886,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                       autocorrect: false,
                       enableSuggestions: false,
                       decoration: const InputDecoration(
-                        labelText: 'Allowed project hashes',
+                        labelText: 'Allowed project IDs',
                         helperText: 'Leave empty for all projects on the selected hosts.',
                       ),
                     ),

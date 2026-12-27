@@ -3,8 +3,7 @@ import AstationRemote
 import Foundation
 
 /// r9 channels this Mac opens through Station to listed hosts it holds no other channel to, such as hosts
-/// paired from a phone (#334). Station only routes; each host authorizes this Mac by its signed device list,
-/// and the verifier gate reads their welcomes exactly as it reads this Mac's other channels.
+/// paired from a phone (#334). Station only routes; each host authorizes this Mac by its signed device list.
 @MainActor
 final class StationHostChannels {
     /// A socket factory for one signed list's genesis, authorized once for every host it opens.
@@ -56,10 +55,12 @@ final class StationHostChannels {
         self.identity = identity
     }
 
-    var connections: [AstationR9Connection] { channels.values.map(\.connection) }
     var hosts: [String] { channels.keys.sorted() }
 
-    /// Channels stay open while any signing or check holds a lease.
+    /// How long a change waits for a host's welcome.
+    nonisolated static let patience: Duration = .seconds(15)
+
+    /// Channels stay open while any signing holds a lease.
     func retain() { leases += 1 }
 
     func release() {
@@ -67,34 +68,54 @@ final class StationHostChannels {
         if leases == 0 { closeAll() }
     }
 
-    /// Opens a channel to each host on `log` that this Mac has no channel to, then waits until each is
-    /// welcomed or closed. `live` bounds the channels themselves; `current` bounds this call.
-    func open(_ log: MembershipLog, account: String, linked: Set<String>, live: @escaping () -> Bool,
-              current: @escaping () -> Bool, timeout: Duration = .seconds(15)) async throws {
+    /// Opens a channel to each of `hosts` on `log` that this Mac has no channel to, then waits until each is
+    /// welcomed or closed; `deviceCheck` remembers the welcomes. `confirm` asks the owner in place of the signer's
+    /// own prompt, and declining throws `CancellationError`. `live` bounds the channels themselves; `current` bounds this call.
+    func open(_ hosts: Set<String>, in log: MembershipLog, account: String, linked: Set<String>, deviceCheck: RemoteDeviceCheck,
+              confirm: (() async -> Bool)? = nil, live: @escaping () -> Bool,
+              current: @escaping () -> Bool, timeout: Duration = patience) async throws {
         guard leases > 0 else { return }
         let held = channels.mapValues { Held(account: $0.connection.context.account, head: $0.connection.membershipHead) }
-        let plan = Self.plan(listed: try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id),
+        var plan = Self.plan(listed: try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id),
             logAccount: log.accountId(), account: account, head: log.head(), linked: linked, held: held)
         plan.close.forEach(close)
+        plan.open.removeAll { !hosts.contains($0) }
         guard !plan.open.isEmpty else { return }
         let active = { current() && live() }
-        let signer = try self.signer()
         // Station drops a channel socket that doesn't open within 10 s, so the owner confirms first.
-        do { try await signer.prepare(isCurrent: active) }
-        catch let error as RemoteOwnerAuthenticationError {
-            switch error {
-            case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
-            default: throw AccountLoginError.changed
-            }
-        }
+        let signer = try await confirmed(confirm, current: active)
         guard active(), leases > 0 else { throw AccountLoginError.changed }
         let makeSocket = try await connector(log.genesisHash(), active)
         guard active(), leases > 0 else { throw AccountLoginError.changed }
         for host in plan.open where channels[host] == nil {
-            do { try start(host, log: log, socket: makeSocket(host), signer: signer, live: live) }
+            do { try start(host, log: log, socket: makeSocket(host), signer: signer, deviceCheck: deviceCheck, live: live) }
             catch { Log.warn("[R9] No Station channel to \(host): \(error.localizedDescription)") }
         }
-        await settle(Set(plan.open), timeout: timeout, current: active)
+        await settle(timeout: timeout, current: active) { plan.open.allSatisfy { self.channels[$0]?.welcomed != false } }
+    }
+
+    /// Waits until a host just paired welcomes the link this Mac opens to it itself, for as long as `open` waits.
+    /// `confirm` covers that link too when it hasn't asked the owner yet.
+    func firstWelcome(_ welcomed: @escaping () -> Bool, confirm: @escaping () async -> Bool, current: @escaping () -> Bool,
+                      timeout: Duration = patience) async throws {
+        _ = try await confirmed(confirm, current: current)
+        await settle(timeout: timeout, current: current, until: welcomed)
+    }
+
+    /// One of this Mac's own links was welcomed.
+    func linkWelcomed() { changed() }
+
+    private func confirmed(_ confirm: (() async -> Bool)?, current: @escaping () -> Bool) async throws -> AstationChannelSigner {
+        let signer = try self.signer()
+        do { try await signer.prepare(isCurrent: current, confirm: confirm) }
+        catch let error as RemoteOwnerAuthenticationError {
+            switch error {
+            case .denied where confirm != nil: throw CancellationError()
+            case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
+            default: throw AccountLoginError.changed
+            }
+        }
+        return signer
     }
 
     func membershipCommitted(_ head: LogHead) {
@@ -106,7 +127,7 @@ final class StationHostChannels {
     }
 
     private func start(_ host: String, log: MembershipLog, socket: IdentityRelaySocket,
-                       signer: AstationChannelSigner, live: @escaping () -> Bool) throws {
+                       signer: AstationChannelSigner, deviceCheck: RemoteDeviceCheck, live: @escaping () -> Bool) throws {
         let generation = UUID()
         let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: StationHostSessions.clientID(host),
             connectionId: generation.uuidString), account: log.accountId(), device: host, pairingSession: "")
@@ -125,7 +146,7 @@ final class StationHostChannels {
             failed: { [weak self] message, _ in self?.failed(host, generation: generation, message: message) },
             refreshMembership: { _ in }, transport: .relay, generation: generation)
         channels[host] = Channel(connection: connection, socket: transport)
-        do { try connection.start(identity: identity(), log: log, signer: signer) }
+        do { try connection.start(identity: identity(), log: log, signer: signer, deviceCheck: deviceCheck) }
         catch { close(host); throw error }
     }
 
@@ -155,7 +176,7 @@ final class StationHostChannels {
         for waiter in waiters.values { waiter.yield() }
     }
 
-    private func settle(_ hosts: Set<String>, timeout: Duration, current: @escaping () -> Bool) async {
+    private func settle(timeout: Duration, current: @escaping () -> Bool, until done: () -> Bool) async {
         let id = UUID()
         let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         waiters[id] = continuation
@@ -171,7 +192,7 @@ final class StationHostChannels {
         continuation.yield()
         for await _ in events {
             guard !Task.isCancelled, current() else { return }
-            if hosts.allSatisfy({ channels[$0]?.welcomed != false }) { return }
+            if done() { return }
         }
     }
 }

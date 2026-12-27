@@ -37,7 +37,7 @@ private struct FileBackend: RecoveryCheckpointBackend {
     func write(_ data: Data, creating: Bool) throws { try data.write(to: path, options: .atomic) }
 }
 
-private func bodyData(_ request: URLRequest) -> Data {
+func bodyData(_ request: URLRequest) -> Data {
     if let body = request.httpBody { return body }
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open(); defer { stream.close() }
@@ -51,7 +51,7 @@ private func bodyData(_ request: URLRequest) -> Data {
 }
 
 /// A Station that keeps the signed list and its backups, accepting appends at its head.
-private final class ListStation: @unchecked Sendable {
+final class ListStation: @unchecked Sendable {
     var entries: [String] = []
     var envelopes: [UInt64: String] = [:]
     var uploadFails = false
@@ -115,6 +115,8 @@ private final class ListStation: @unchecked Sendable {
         case ("PUT", "manager-handoffs", let target):
             handoffs.append(target)
             return (200, Data("{}".utf8))
+        case ("GET", _, "capabilities"):
+            return (200, Data(#"{"api":"atem-remote","host_messaging_enrollment":true}"#.utf8))
         default:
             XCTFail("Unexpected \(request.httpMethod ?? "") \(url.path)")
             return (500, Data())
@@ -124,7 +126,7 @@ private final class ListStation: @unchecked Sendable {
 
 /// A manager phone restored from the Recovery Kit, the account's other manager `manager-a`, and a Station.
 @MainActor
-private final class RotatingPhoneFixture {
+final class RotatingPhoneFixture {
     let device = DeviceIdentityFixture()
     let identity: RemoteAppleDeviceIdentity
     let list: HandoffFixture
@@ -175,6 +177,15 @@ private final class RotatingPhoneFixture {
         try? FileManager.default.removeItem(at: stores)
     }
 
+    /// Waits until no more keys are handed to the other managers in the background.
+    func settle() async throws {
+        var sent = -1
+        while sent != station.handoffs.count {
+            sent = station.handoffs.count
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
     func phone() -> RemotePhoneEnrollment {
         RemotePhoneEnrollment(issuer: "https://auth.dev.agora.build", owner: "account-a", station: origin, transport: http,
             identity: identity, read: { [unowned self] in checkpoint }, write: { [unowned self] in checkpoint = $0 },
@@ -196,6 +207,18 @@ private final class RotatingPhoneFixture {
 }
 
 final class RemotePhoneKeyRotationTests: XCTestCase {
+    /// Reads the phone makes by itself don't fail the owner's.
+    @MainActor
+    func testReadsOfTheListWaitForEachOther() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let reads = (0..<3).map { _ in Task { @MainActor in try await phone.enrolledHosts(current: { true }).count } }
+        for read in reads { _ = try await read.value }
+        try await f.settle()
+    }
+
     /// A removal after the newest `k_backup`: the phone signs the next one routinely, keeping the listed kid. Its keys,
     /// the Station's backup and its key book all follow, and nothing more is due.
     @MainActor
@@ -250,6 +273,48 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
         XCTAssertEqual(try f.book(phone)?.committed, kids.first)
         XCTAssertEqual(phone.currentKeyID(), kids.first)
         XCTAssertEqual(f.station.handoffs, ["manager-a"], "the other manager gets the new keys")
+    }
+
+    /// A manager's access is lowered to either choice by one confirmation and one entry; then the account key changes.
+    @MainActor
+    func testLoweringAManagerIsOneConfirmedEntryAndChangesTheKey() async throws {
+        for control in [true, false] {
+            let f = try RotatingPhoneFixture()
+            defer { f.close() }
+            let phone = f.phone()
+            _ = try await phone.activateManager(current: { true }) { _ in true }
+            _ = try await phone.rotateKey(on: [], current: { true })
+            let row = try XCTUnwrap(phone.trustedDevices()?.first { $0.device == "manager-a" })
+            XCTAssertEqual(row.roles, ["control", "manage", "view"])
+
+            var asked = 0
+            do {
+                try await phone.changeDeviceRole(on: row, control: control, current: { true }) { asked += 1; return false }
+                XCTFail("declined")
+            } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+            XCTAssertEqual(f.station.appended.count, 1, "nothing is signed without the owner")
+
+            // The answer is lost once the Station has stored the entry: the same choice finishes it, and asks no more.
+            f.station.loseAppendReply = true
+            do {
+                try await phone.changeDeviceRole(on: row, control: control, current: { true }) { asked += 1; return true }
+                XCTFail("the answer was lost")
+            } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+            try await phone.changeDeviceRole(on: row, control: control, current: { true }) { asked += 1; return true }
+            XCTAssertEqual(asked, 2)
+            XCTAssertEqual(f.station.appended.count, 3, "the key change before it, the roles, and the key change after")
+            let log = try f.station.log()
+            XCTAssertEqual(log.member(deviceId: "manager-a")?.roles.sorted(), control ? ["control", "view"] : ["view"])
+            XCTAssertEqual(log.kBackup()?.kids.count, 3)
+            XCTAssertFalse(RemoteKeyRotation.due(log, now: f.list.now))
+
+            let lowered = try XCTUnwrap(phone.trustedDevices()?.first { $0.device == "manager-a" })
+            do {
+                try await phone.changeDeviceRole(on: lowered, control: control, current: { true }) { asked += 1; return true }
+                XCTFail("unchanged")
+            } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+            XCTAssertEqual(asked, 2)
+        }
     }
 
     /// The owner says no: no key is made or saved, and nothing is signed.

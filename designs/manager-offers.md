@@ -12,10 +12,10 @@ publishes `set_roles`, then the sealed handoff
 
 Any current native manager can make an offer. On the Mac, open **Settings →
 Devices and Security → Devices** and choose **Make Manager…** in the device's
-menu. The window lists the active native members of the signed list that don't
-hold `manage`, with that device selected. On a manager iPhone or Android phone, open
-**Account → Devices and Security**, tap the device and turn on **Manage devices and account access**. The switch no longer grants `manage` directly. Turning it off
-still removes `manage` after the owner confirms. A same-account device that isn't
+menu. The window asks about that device, by name. Any active native member of the
+signed list that doesn't hold `manage` can be offered. On a manager iPhone or Android phone, open
+**Account → Devices and Security**, tap the device, choose **Manager** and tap **Save access**. That never grants `manage` directly. Saving another choice
+for a manager removes `manage` after the owner confirms. A same-account device that isn't
 on the list yet has no keys to bind. It first completes device verification
 through **Add Phone or Tablet…** or **Add a device** (QR scan and safety
 code), and then a manager offers to it.
@@ -119,6 +119,6 @@ closes whatever else is open.
 ## Not built yet
 
 - Push notices for an offer. The target sees one only while the app is in front.
-- A manager phone finishes its accepted offer only from the offer screen.
-  **Review Manager Requests** doesn't do it, as the Mac's manager window does.
+- A manager phone finishes its accepted offer only from the offer screen. The
+  Mac's manager window does it too.
 - Physical runs on Truck with Wraith and an Android phone.

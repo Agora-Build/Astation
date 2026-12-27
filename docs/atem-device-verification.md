@@ -12,7 +12,7 @@ Atem `main` at `b73add8a11eb1bac3946787646f5337ef87055be` (PR #41),
 byte for byte. Live tests need an Atem with K rotation v2, including its
 running key agent.
 
-For the current pairing and project-picker steps, use the
+For the current pairing and credential steps, use the
 [credentials guide](credentials.md). Its Atem commands also work from another
 machine; Touch ID or Mac-password approval remains on the home Astation Mac.
 
@@ -51,10 +51,10 @@ generation, the data account, and a fresh 32-byte nonce. Attempts expire
 after three minutes. The revealed keys must match the original commitment
 before the Mac displays a safety code. Approval requires matching codes
 and fresh device-owner authentication. One window displays the safety code and
-the embedded system Touch ID control. After comparing both codes, click **Codes Match**, then use
-Touch ID in that window. The code remains visible; Codes Match alone cannot
+the embedded system Touch ID control. After comparing both codes, click **Pair with Touch ID**, then use
+Touch ID in that window. The code remains visible; the click alone cannot
 approve the device, and biometrics do not start before confirmation. There is
-an explicit **Use Mac Password...** button after Codes Match. It opens macOS's
+an explicit **Use Mac Password...** button after that click. It opens macOS's
 authentication dialog using a separate context. macOS asks for the Mac login
 password when Touch ID is unavailable; if it offers Touch ID first, choose its
 Use Password option. Astation never receives or stores that password. The first
@@ -107,23 +107,27 @@ with an `unlock_id`. Any other host is found through the Station's signed
 `unlock_requested` hints, which Astation polls every few seconds while it
 runs (backing off to once a minute while the Station fails) and checks when a
 push arrives. The request is then fetched with
-`unlock_get` on that host's encrypted channel. Astation can fetch only from
-hosts it has a channel to; a hint for another host waits until one opens.
+`unlock_get` on that host's encrypted channel. Without one, Astation
+opens a channel for that unlock and signs its handshake without asking (this
+Mac awake, and no other user's session in front). That channel carries only `unlock_get`, `unlock_answer` and their
+replies, never counts as a confirmation, and closes when the unlock ends or
+needs a person; approving or denying then uses an ordinary channel.
 A host advertises this with `host.unlock`.
 
-Each `unlock_id` gets its own window, and several can be open at once; they
-are shown one at a time. The window shows the host, the request time, when
-the key was made, the last release by this Mac and the boot ID. **Approve**,
-then Touch ID or **Use Mac Password...**, is the owner's fresh confirmation for
-this exact grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
-than 7 days also needs **Release Old Key** after the warning text. The grant
-goes out only after the release is logged. **Deny** answers `owner_denied`.
-**Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
-host from the account (`remove_host`) after its own confirmation; the removal
-is the revocation, since other custodians release only to listed hosts.
-**Revoke Host from Account…**, on a host's page in the Agents window, publishes
-the same removal for a host the owner picks, at the generation the committed
-list holds. Host
+Each `unlock_id` is one request, and several can be open at once. A new one
+brings up the Agents window with its sheet, one at a time; closing the sheet
+leaves the request open, and **Review Request…** on the host's page shows it
+again. **Approve with Touch ID** (or the Mac password) is the owner's fresh
+confirmation for this exact grant (`atem-unlock-grant-v2`, signed only with its
+`body_json`). A copy older than 7 days also needs **Release Old Key** after the
+warning text. If the host was locked by hand, the same confirmation signs the
+lock statement that clears it, and the Station must store that before the grant
+is signed. The grant goes out only after the release is logged. **Deny** answers
+`owner_denied`, and the host stays locked.
+**Revoke Host from Account…**, in that sheet and on a host's page in the Agents
+window, removes the host from the account (`remove_host`) after its own
+confirmation, at the generation the committed list holds; the removal is the
+revocation, since other custodians release only to listed hosts. Host
 pins on this Mac follow the committed device list rather than any one removal:
 after each committed list and account operation, and when Astation starts, a
 pin whose host the list no longer holds goes, whoever removed it and however
@@ -137,9 +141,9 @@ the next pass. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
 Removal**; it is offered again when Astation next starts custody, and from
-**Finish Removing *host*...** in Settings > Devices and Security > This Mac.
+**Finish Removing *host*…** in Settings > Devices and Security > This Mac.
 Until then, pairing a host, changing
-an integration or removing a device names it instead of replacing its draft. A
+an integration or removing a device says so instead of replacing its draft. A
 removal the Station stored but whose reply was lost is finished by the next
 read of the device list; one never stored is sent again
 without asking. A signed draft that already had an answer is never signed
@@ -152,13 +156,14 @@ request's `unlock_id`. If a later copy shows that this Mac released an older
 key after a newer one was made, Astation warns to reset the host and rotate
 its key.
 
-Touch ID starts only after **Approve**, so touching the sensor as the window
-opens releases nothing. After Approve, **Use Mac Password...** opens macOS's
-authentication dialog instead, and the window explains unavailable Touch ID, so a closed lid with an external display
-or a remote desktop session still works. Switching methods cancels the
-previous attempt; stale replies, a dismissed window or an unlock that ended
-elsewhere cannot approve. See [the unlock UI design](../designs/atem-unlock-ui.md)
-for the embedded-authentication invariants.
+A host says itself whether it is locked (`cred` in its channel's welcome, then
+`cred_changed`); its page shows only that. **Lock Host…**, **End Now** and
+turning **Unlock Automatically** off sign the host's lock statement
+(`atem-host-lock-v1`) with no confirmation, and turning it on asks Touch ID.
+Each statement goes to the Station, then to the host over an open channel; a
+host without one reads it when it is back. Astation also locks a host by itself
+when the Station says a second copy of it is connected, and after an
+`atem cred lock` in a terminal. An approved pairing clears a lock its host had.
 
 When this Mac hands manager access to another device, the handoff also
 carries this Mac's copy of each host and the key it opened (the bridge), so
@@ -199,7 +204,12 @@ the 72-hour recovery signing-key rotation belong to later build steps;
 the legacy ID-only restore refuses a kit containing R.
 
 Identity storage uses the Data Protection Keychain with
-`WhenUnlockedThisDeviceOnly`. It requires a provisioned app with authorized
+`AfterFirstUnlockThisDeviceOnly`, so this Mac can unlock a host while its own
+screen is locked. The device list, the custody record and the Station and
+Agora.Build sign-ins, which that also reads, have the same class. With the
+screen locked `AtemE2EIdentity` signs and opens only what a host's automatic
+lock and unlock need; every other use is refused as if the keys were locked.
+Identity storage requires a provisioned app with authorized
 Keychain entitlements. Unsigned/ad hoc processes cannot access this storage
 (`errSecMissingEntitlement`, -34018); there is no weaker storage fallback.
 The separate login Keychain does not enforce this accessibility class.
@@ -238,8 +248,7 @@ is usable for provisioning. Keep the same team and bundle identity; renewing
 the profile does not require resetting app identities, pairings or Keychain
 items, or switching to an organization account.
 The command executes only the probe, bundled-resource check, and tests;
-it does not start Astation's UI or a relay connection. The local app does
-not register the production `astation` SSO callback URL scheme.
+it does not start Astation's UI or a relay connection.
 
 After rebuilding, quit an older development app before opening the exact
 `.build/Astation Local.app` produced by the command. Copies such as

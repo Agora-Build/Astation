@@ -103,12 +103,8 @@ cp -p "$build_dir/astation" "$staged_executable"
 cp "$repo_dir/Config/Info.plist" "$app_bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$app_bundle/Contents/Info.plist"
 python3 "$repo_dir/scripts/stamp-app-build.py" "$app_bundle/Contents/Info.plist"
-if [[ "$bundle_id" != build.agora.astation ]]; then
-    # An isolated local build must not claim the production SSO callback scheme.
-    /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$app_bundle/Contents/Info.plist"
-    if [[ "$sandboxed" == 1 ]]; then
-        /usr/libexec/PlistBuddy -c 'Add :AstationIsolatedTestManager bool true' "$app_bundle/Contents/Info.plist"
-    fi
+if [[ "$bundle_id" != build.agora.astation && "$sandboxed" == 1 ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :AstationIsolatedTestManager bool true' "$app_bundle/Contents/Info.plist"
 fi
 if [[ -n "$profile" ]]; then
     cp "$profile" "$app_bundle/Contents/embedded.provisionprofile"

@@ -145,7 +145,7 @@ final class DirectConnectionTests: XCTestCase {
         XCTAssertEqual(result, "error:Local authentication failed")
     }
 
-    func testUnauthenticatedSessionVerificationIsRejected() throws {
+    func testUnauthenticatedStatusUpdateIsRejected() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -156,10 +156,7 @@ final class DirectConnectionTests: XCTestCase {
             fixture: fixture,
             group: group,
             authMessage: { _ in
-                .statusUpdate(status: "session_verify_request", data: [
-                    "session_id": UUID().uuidString,
-                    "request_id": UUID().uuidString
-                ])
+                .statusUpdate(status: "hello", data: ["hostname": "test-mac"])
             }
         )
 
@@ -262,46 +259,7 @@ final class DirectConnectionTests: XCTestCase {
         _ = socket.close()
     }
 
-    func testUnauthenticatedClientDoesNotReceiveApplicationBroadcast() throws {
-        let fixture = try DirectServerFixture(host: "127.0.0.1")
-        defer { fixture.shutdown() }
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { try? group.syncShutdownGracefully() }
-
-        let result = group.next().makePromise(of: (Bool, WebSocket).self)
-        var challengeReceived = false
-        var broadcastReceived = false
-        let connection = WebSocket.connect(
-            to: "ws://127.0.0.1:\(fixture.port)/ws",
-            on: group
-        ) { socket in
-            socket.onText { socket, text in
-                guard let data = text.data(using: .utf8),
-                      let message = try? JSONDecoder().decode(AstationMessage.self, from: data) else {
-                    return
-                }
-                switch message {
-                case .statusUpdate(let status, _) where status == "auth_required" && !challengeReceived:
-                    challengeReceived = true
-                    fixture.server.broadcastMessage(.videoToggle(active: true))
-                    socket.eventLoop.scheduleTask(in: .milliseconds(100)) {
-                        result.succeed((broadcastReceived, socket))
-                    }
-                case .videoToggle:
-                    broadcastReceived = true
-                default:
-                    break
-                }
-            }
-        }
-        connection.cascadeFailure(to: result)
-
-        let (received, socket) = try result.futureResult.wait()
-        XCTAssertFalse(received)
-        _ = socket.close()
-    }
-
-    func testAuthenticatedDirectSocketRefusesLegacyMarkAndNeverSendsRawAgentFrames() throws {
+    func testAuthenticatedDirectSocketNeverSendsRawAgentFrames() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -313,7 +271,6 @@ final class DirectConnectionTests: XCTestCase {
             return auth(fields)
         }).wait()
         defer { _ = socket.close() }
-        let refused = expectation(description: "Received the fixed version refusal")
         let sent = expectation(description: "Link management still works after discarded writes")
         try socket.eventLoop.submit {
             socket.onText { _, text in
@@ -321,25 +278,16 @@ final class DirectConnectionTests: XCTestCase {
                     return XCTFail("Unexpected frame on the authenticated socket")
                 }
                 switch message {
-                case .session(let reply):
-                    XCTAssertEqual(reply.op, "error")
-                    XCTAssertEqual(reply.code, "unsupported_version")
-                    XCTAssertNil(reply.detail)
-                    refused.fulfill()
-                case .pong:
+                case .verifyAbort:
                     sent.fulfill()
                 default:
                     XCTFail("Unexpected application message on the outer socket")
                 }
             }
         }.wait()
-        let mark = AstationMessage.markTaskNotify(taskId: "old", status: "pending", description: "old mark")
-        socket.send(String(decoding: try JSONEncoder().encode(mark), as: UTF8.self))
-        wait(for: [refused], timeout: 3)
         fixture.server.sendMessageToClient(.terminal(.list), clientId: clientID)
-        fixture.server.sendMessageToClient(.markTaskAssignment(taskId: "old", receivedAtMs: 1), clientId: clientID)
-        fixture.server.broadcastMessage(.agentListRequest)
-        fixture.server.sendMessageToClient(.pong(timestamp: Date()), clientId: clientID)
+        fixture.server.sendMessageToClient(.session(AtemSessionMessage(op: "hello")), clientId: clientID)
+        fixture.server.sendMessageToClient(.verifyAbort(reason: "done"), clientId: clientID)
         wait(for: [sent], timeout: 3)
     }
 

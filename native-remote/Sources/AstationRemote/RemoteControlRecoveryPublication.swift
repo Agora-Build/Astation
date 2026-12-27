@@ -286,7 +286,7 @@ public final class RemoteControlRecoveryPublication {
         let body = ControlRecordBody(accountId: old.accountId, genesisHash: old.genesisHash,
             origin: old.origin, feedId: old.feedId,
             principal: old.principal, principalKey: old.principalKey, signer: "member:" + managerID,
-            action: old.action, interruptRunning: old.interruptRunning, revokeSeq: old.revokeSeq,
+            action: old.action, interruptRunning: old.interruptRunning,
             recordId: UUID().uuidString.lowercased(), issuedAt: issuedAt, integrationId: old.integrationId, by: old.by)
         let capture = RecoveryRequestCapture(keyID: managerID, key: key)
         do { _ = try buildControlRecord(provider: capture, keyId: managerID, body: body) }
@@ -405,7 +405,7 @@ public final class RemoteControlRecoveryPublication {
     private func original(_ record: String, log: MembershipLog) throws -> ControlRecordBody {
         let body = try parseControlRecord(recordJson: record)
         guard body.accountId == saved.accountID, body.genesisHash == saved.genesisHash,
-              body.signer.hasPrefix("member:"), body.origin == nil || body.origin == saved.stationOrigin,
+              body.signer.hasPrefix("member:"), body.origin == saved.stationOrigin,
               let key = log.member(deviceId: String(body.signer.dropFirst(7)))?.authKey else {
             throw RemoteControlPublicationError.requiresReview
         }
@@ -444,14 +444,14 @@ public final class RemoteControlRecoveryPublication {
         let context = operation.context
         guard context.accountID == saved.accountID, context.genesisHash == saved.genesisHash,
               context.stationOrigin == saved.stationOrigin, old.accountId == saved.accountID,
-              old.genesisHash == saved.genesisHash, old.origin == nil || old.origin == saved.stationOrigin,
+              old.genesisHash == saved.genesisHash, old.origin == saved.stationOrigin,
               old.signer.hasPrefix("member:"), body.signer.hasPrefix("member:"),
               body.accountId == old.accountId, body.genesisHash == old.genesisHash, body.origin == old.origin,
               body.principal == old.principal, body.principalKey == old.principalKey,
-              body.action == old.action, body.interruptRunning == old.interruptRunning, body.revokeSeq == old.revokeSeq,
+              body.action == old.action, body.interruptRunning == old.interruptRunning,
               body.integrationId == old.integrationId, body.by == old.by, body.recordId != old.recordId,
               body.issuedAt > old.issuedAt,
-              body.feedId == old.feedId || (old.feedId != nil && body.feedId == context.candidateFeedID),
+              body.feedId == old.feedId || body.feedId == context.candidateFeedID,
               try canonicalJson(json: operation.bodyJSON) == operation.bodyJSON else {
             throw RemoteControlPublicationError.invalidCheckpoint
         }

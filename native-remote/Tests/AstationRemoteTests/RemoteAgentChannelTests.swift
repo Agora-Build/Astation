@@ -17,6 +17,7 @@ private final class FakeCore: RemoteChannelCore {
     var closeOnOperationError = false
     var receiveError: Error?
     var authorization: UInt64 = 1_000
+    var welcomeInfo: WelcomeInfo?
 
     func start(now: UInt64) throws -> Data { Data("init".utf8) }
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest {
@@ -27,11 +28,11 @@ private final class FakeCore: RemoteChannelCore {
         return Data("finish".utf8)
     }
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo {
-        WelcomeInfo(principal: "device-a", clientKind: "native", permissions: ["view", "control"], revision: 9,
+        welcomeInfo ?? WelcomeInfo(principal: "device-a", clientKind: "native", permissions: ["view", "control"], revision: 9,
                     features: welcomeFeatures ?? [], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
                     attachmentGen: "attachment-a", controllerSession: "controller-a", runtimeGen: "runtime-a",
                     authorizationMsLeft: authorization, serverTime: 0, head: LogHead(seq: 1, hash: "head"),
-            pendingRecovery: [], channelId: "channel-a", scopeJson: nil, verifier: nil, displayName: nil, json: "{}")
+            pendingRecovery: [], channelId: "channel-a", scopeJson: nil, verifier: nil, displayName: nil, cred: nil, json: "{}")
     }
     func receive(_ frame: Data, now: UInt64) throws -> [ClientEvent] {
         received += 1
@@ -58,8 +59,10 @@ private final class Harness {
     var sendError: Error?
     var onPhase: ((RemoteAgentChannel.Phase) -> Void)?
     var signing: ((SignRequest) async throws -> Data)?
-    lazy var channel = RemoteAgentChannel(route: route, core: core, clock: { [unowned self] in now },
-        automaticTimer: false, sign: { [unowned self] request in
+    var welcomed: ((WelcomeInfo) -> Void)?
+    var unlockOnly = false
+    lazy var channel = RemoteAgentChannel(route: route, core: core, unlockOnly: unlockOnly, clock: { [unowned self] in now },
+        automaticTimer: false, welcomed: { [unowned self] in welcomed?($0) }, sign: { [unowned self] request in
             if let signing { return try await signing(request) }
             return Data("signature".utf8)
         }, send: { [unowned self] target, frame in
@@ -110,7 +113,11 @@ final class RemoteAgentChannelTests: XCTestCase {
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
-            .hostSendersStatus
+            .activityList(project: "project", after: 41),
+            .workResume(task: "task", request: "decision"),
+            .workDone(task: "task", request: "decision"),
+            .workCancel(item: "item"),
+            .workQuery(task: "task")
         ]
         for (index, operation) in operations.enumerated() {
             XCTAssertEqual(try h.channel.perform(operation), "request-\(index + 1)")
@@ -120,6 +127,60 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertThrowsError(try h.channel.perform(.list))
         XCTAssertThrowsError(try h.channel.start())
         XCTAssertEqual(h.core.operations, operations)
+    }
+
+    /// The channel opened with nobody asked: it reads and answers an unlock, and nothing else goes out or comes in.
+    @MainActor
+    func testAChannelForAnUnlockCarriesOnlyTheUnlock() async throws {
+        let h = Harness(), f = try ControlPublicationFixture()
+        try f.addHost()
+        h.core.welcomeInfo = DeviceCheckTestSupport.welcome("host", in: f.log)
+        h.unlockOnly = true
+        var welcomes = 0
+        h.welcomed = { _ in welcomes += 1 }
+        try await h.welcome()
+        XCTAssertEqual(h.readyCount, 1)
+        XCTAssertEqual(welcomes, 0, "what the host reads isn't learned from it")
+        XCTAssertNil(h.channel.authenticatedWelcome(hostID: "host", member: "manager", log: f.log))
+
+        let denied = UnlockAnswerBody.denied(denied: UnlockDenied(code: .ownerDenied, reason: "", revoked: nil, held: nil))
+        let refused: [RemoteAgentOperation] = [
+            .message("{}"), .membership([]), .list, .chatOpen(session: "s", conversation: "c"), .terminalSubscribe(session: "s"),
+            .acquire(session: "s", takeover: true), .renew(session: "s"), .release(session: "s"),
+            .prompt(session: "s", request: "r", text: "t"), .model(session: "s", request: "r", model: "m"),
+            .interrupt(session: "s", request: "r"), .stop(session: "s", request: "r"),
+            .approval(session: "s", request: "r", approval: "a", decision: .deny, rule: nil, message: nil),
+            .revokeRule(session: "s", request: "r", rule: "u"), .approvalSeen(session: "s", approval: "a"),
+            .receipts(session: "s", requests: ["r"]), .unlockBegin, .hostLock(.init(statement: Data(), signature: Data())),
+            .credRequests, .credAnswer(request: "r", answer: .global), .keyGet, .keyPut(state: nil, grants: []),
+            .activityList(project: nil, after: 0), .workResume(task: "t", request: "r"), .workDone(task: "t", request: "r"),
+            .workCancel(item: "i"), .workQuery(task: "t"), .messageQuery(id: "m")]
+        for operation in refused {
+            XCTAssertThrowsError(try h.channel.perform(operation), "\(operation)") {
+                XCTAssertEqual($0 as? RemoteChannelError, .unlockOnly)
+            }
+        }
+        XCTAssertTrue(h.core.operations.isEmpty)
+        XCTAssertEqual(h.channel.phase, .ready)
+        let sent = h.sent.count
+        XCTAssertEqual(try h.channel.perform(.unlockGet(unlockID: "u", hinted: UnlockPlain(requestHash: "hash"))), "request-1")
+        XCTAssertEqual(try h.channel.perform(.unlockAnswer(unlockID: "u", body: denied)), "request-2")
+        XCTAssertEqual(h.sent.count, sent + 2)
+
+        let taken: [ClientEvent] = [.family(family: "session", op: "unlock_pending", json: "{}"),
+            .family(family: "session", op: "unlock_result", json: "{}"),
+            .error(code: "busy", re: "request-1", detail: nil, json: "{}")]
+        h.core.events = [.registry(outcome: "changed"), .session(op: "event", id: "i", re: nil, json: "{}"), .outgoing(frame: Data("out".utf8)),
+            .family(family: "session", op: "activity_changed", json: "{}"), .family(family: "cred", op: "unlock_pending", json: "{}"),
+            .family(family: "session", op: nil, json: "{}"), .error(code: "busy", re: nil, detail: nil, json: "{}")] + taken
+        h.channel.receive(Data(), from: h.route)
+        XCTAssertEqual(h.updates, taken)
+        XCTAssertEqual(h.sent.count, sent + 2, "nothing the host starts is answered")
+        XCTAssertTrue(h.channel.sessions.isEmpty)
+
+        h.core.events = [.fenced(code: "revoked", detail: nil, json: "{}")]
+        h.channel.receive(Data(), from: h.route)
+        XCTAssertEqual(h.channel.phase, .closed)
     }
 
     @MainActor
@@ -137,6 +198,39 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(replacement.channel.advertises("host.senders"), false)
         replacement.channel.disconnect()
         XCTAssertNil(replacement.channel.advertises("host.senders"))
+    }
+
+    @MainActor
+    func testAVerifiedWelcomeIsRememberedBeforeTheChannelIsReadyAndStandsAtItsHeadOnly() async throws {
+        let f = try ControlPublicationFixture(), h = Harness()
+        try f.addHost()
+        h.core.welcomeInfo = DeviceCheckTestSupport.welcome("host", in: f.log)
+        var stored: Data?
+        let check = RemoteDeviceCheck(account: f.log.accountId(), genesis: f.log.genesisHash(), read: { stored }, write: { stored = $0 })
+        h.welcomed = {
+            XCTAssertEqual(h.readyCount, 0)
+            check.remember($0, in: f.log)
+        }
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("host")])
+        try await h.welcome()
+        XCTAssertEqual(h.readyCount, 1)
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [])
+
+        func stands(_ member: String = "manager", host: String = "host") -> Bool {
+            h.channel.authenticatedWelcome(hostID: host, member: member, log: f.log) != nil
+        }
+        XCTAssertTrue(stands())
+        XCTAssertFalse(stands("tablet"))
+        XCTAssertFalse(stands(host: "peer"))
+        h.now += 100_000
+        XCTAssertFalse(stands(), "its authorization ran out")
+        h.now -= 1
+        XCTAssertTrue(stands())
+        try f.append(["action": "add_host", "host": ["host_id": "peer", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Data(repeating: 9, count: 32))]]])
+        XCTAssertFalse(stands(), "the list moved on")
+        XCTAssertEqual(try check.blockers(DeviceCheckTestSupport.projectChange, in: f.log, device: "manager"), [.hostSilent("peer")],
+            "the answer stays")
     }
 
     @MainActor
@@ -318,6 +412,29 @@ final class RemoteHostRecoveryWaitTests: XCTestCase {
         }
         XCTAssertNil(RemoteHostRecoveryWait.message(for: nil))
         XCTAssertNil(RemoteHostRecoveryWait.message(for: RemoteChannelError.staleLink))
+    }
+
+    /// A held host refuses `busy` with the entry it is held at; the same error reaches a channel that was open.
+    func testAHostHeldAtAChangeItsAtemDoesntKnowAsksForAnAtemUpdateByName() throws {
+        func error(_ code: String, _ fields: String) -> String {
+            #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
+                + #""re":"11111111-1111-4111-8111-111111111111","code":"\#(code)"\#(fields)}}"#
+        }
+        let held = error("busy", #","unknown_action":{"seq":7,"action":"project_archive"}"#)
+        let next = try refusedNextStep(errorJson: held)
+        XCTAssertEqual(next, .hostNeedsUpdate(seq: 7, action: "project_archive"))
+        let sentence = "truck-1 can't read the latest change on your device list. Update Atem on it, then reconnect."
+        XCTAssertEqual(RemoteHostNeedsUpdate.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: held, next: next),
+            host: "truck-1"), sentence)
+        XCTAssertEqual(RemoteHostNeedsUpdate.message(errorJSON: held, host: "truck-1"), sentence)
+        XCTAssertNil(RemoteHostRecoveryWait.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: held, next: next)))
+        let busy = error("busy", "")
+        XCTAssertNil(RemoteHostNeedsUpdate.message(errorJSON: busy, host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(errorJSON: "{}", host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: AtemError.Refused(code: "busy", detail: nil, errorJson: busy,
+            next: try refusedNextStep(errorJson: busy)), host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: nil, host: "truck-1"))
+        XCTAssertNil(RemoteHostNeedsUpdate.message(for: RemoteChannelError.staleLink, host: "truck-1"))
     }
 
     func testTheWaitShowsWhenTheHostBecomesUsableInLocalTime() {

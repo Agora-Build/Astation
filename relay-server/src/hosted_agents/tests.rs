@@ -13,7 +13,7 @@ use atem_client::{
     session::{
         new_id,
         r9::{Hello, Welcome, R9_FEATURES},
-        revision::KNOWN_FEATURES,
+        revision::FEATURES,
     },
     KeyId, SignedObject,
 };
@@ -205,6 +205,30 @@ async fn controlled_host(base: String, f: Arc<Fixture>, log: atem_client::member
     controlled_host_attachments(base, f, log, 1).await;
 }
 
+/// A host takes channels once its route is published, a moment after its binding is stored.
+async fn host_ready(
+    runtime: &crate::station_integrations::StationIntegrations,
+    genesis: &str,
+) -> crate::cluster::ConnRef {
+    use crate::cluster::local::SocketRole;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let target =
+                crate::remote_api::recovery::host_target(&runtime.app, genesis, PRINCIPAL, "host-a")
+                    .await;
+            if let Ok((_, target, Some(_), _)) = target {
+                let role = runtime.app.relay.local().role(&target.conn);
+                if matches!(role, Some(SocketRole::Atem { .. })) {
+                    return target;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("host route was not published")
+}
+
 async fn controlled_host_attachments(
     base: String,
     f: Arc<Fixture>,
@@ -222,10 +246,11 @@ struct HostScenario {
     lose_submit_reply: bool,
     handles: Option<tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Receiver<()>)>>,
     host_work: bool,
-    unresolved_tasks: Vec<String>,
+    /// Tasks the host already runs for the integration.
+    tasks: Vec<String>,
     mark_png: Option<Vec<u8>>,
     mark_hold: bool,
-    mark_drop_publish: bool,
+    mark_drop_enqueue: bool,
 }
 
 async fn controlled_host_scenario(
@@ -244,16 +269,17 @@ async fn controlled_host_scenario(
     let mut receipts = std::collections::BTreeMap::new();
     let mut launches: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     let mut messages: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
-    let mut tasks: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
-    for task_id in &scenario.unresolved_tasks {
-        tasks.insert(task_id.clone(), json!({"task_id":task_id, "receipt_id":new_id(),
-            "state":"outcome_unknown", "detail":"interrupted observation", "result":null}));
-    }
+    let item = |id: &str, kind: &str, status: &str, reason: Option<&str>, n: u64| {
+        let mut item = json!({"id":id,"kind":kind,"status":status,"n":n,"at":1_793_620_800_000_u64});
+        if let Some(reason) = reason {
+            item["reason"] = json!(reason);
+        }
+        json!({"kind":"item","item":item})
+    };
     let mut agent_reply = Value::Null;
     let approval_created_at = chrono::Utc::now().timestamp_millis() as u64;
     let mut uploaded = Vec::new();
-    let mut published: Option<atem_client::session::messages::Message> = None;
-    let receipt_id = new_id();
+    let mut enqueued: Option<atem_client::session::host_work::WorkTask> = None;
     let mut work_queries = 0;
     for attachment in 0..attachments {
         let open = loop {
@@ -324,6 +350,7 @@ async fn controlled_host_scenario(
         let welcome = Welcome {
             verifier: None,
             display_name: None,
+            cred: None,
             id: new_id(),
             re: hello.id,
             account_id: log.account_id().into(),
@@ -337,13 +364,12 @@ async fn controlled_host_scenario(
             authorization_ms_left: 60_000,
             server_time: clock.wall_ms,
             revision: 9,
-            features: KNOWN_FEATURES
+            features: FEATURES
                 .iter()
                 .chain(R9_FEATURES)
                 .chain(if scenario.host_work { &["host.launch", "host.work", "host.workspaces", "host.messages", "host.reply"][..] } else { &[] })
-                .chain(if scenario.unresolved_tasks.is_empty() { &[][..] } else { &["host.delegated", "host.task_hints"] })
                 .chain(if scenario.mark_png.is_some() {
-                    ["host.work", "host.messages", "host.attachments"].as_slice()
+                    ["host.work", "host.attachments"].as_slice()
                 } else {
                     &[]
                 })
@@ -450,71 +476,41 @@ async fn controlled_host_scenario(
                         },
                     )
                 }
-                "message_publish" | "work_query" if scenario.mark_png.is_some() => {
+                "work_enqueue" | "work_query" if scenario.mark_png.is_some() => {
                     use atem_client::session::{
-                        host_work::{self, Request, ResultBody, WorkState, WorkStatus},
-                        messages::{Delivery, MessageReceipt, RecipientReceipt, WorkProgress},
+                        host_work::{self, Request, ResultBody},
+                        items::{Aim, Item, Kind, Reason, Status},
                     };
                     let request = Request::from_data(data).unwrap();
-                    let work = WorkStatus {
-                        resolved: None,
-                        task_id: match &request {
-                            Request::Publish { message, .. } => {
-                                message.recipients[0].recipient_id.clone()
-                            }
-                            Request::WorkQuery { task_id, .. } => task_id.clone(),
-                            _ => unreachable!(),
-                        },
-                        receipt_id: receipt_id.clone(),
-                        state: if work_queries < 2 || scenario.mark_hold {
-                            WorkState::Queued
-                        } else {
-                            WorkState::AwaitingResult
-                        },
-                        detail: "controlled host online mark".into(),
-                        result: None,
-                    };
-                    let body = if let Request::Publish { message, host, .. } = &request {
+                    if let Request::Enqueue { task, host, .. } = &request {
                         assert_eq!(uploaded, *scenario.mark_png.as_ref().unwrap());
-                        assert_eq!(message.sender, format!("service:svc-{ID}"));
-                        assert!(message.mark.is_some());
-                        assert!(published.is_none(), "no automatic publish replay");
-                        let atem_client::session::messages::Destination::Agent { target, .. } =
-                            &message.recipients[0].destination
-                        else {
-                            panic!("mark agent recipient")
-                        };
-                        assert!(host.contains(target));
-                        published = Some(message.clone());
-                        if scenario.mark_drop_publish {
+                        assert!(task.valid(host) && task.prompt.is_empty() && task.mark.is_some());
+                        assert!(matches!(task.target.aim(), Aim::Session { session_id, .. }
+                            if session_id == "ses-aaaaaaaaaaaa"));
+                        assert!(enqueued.is_none(), "no automatic enqueue replay");
+                        enqueued = Some(task.clone());
+                        if scenario.mark_drop_enqueue {
                             send_json(&mut socket, json!({"type":"channel","event":"close","channel":handle,"reason":"closed"})).await;
                             break;
                         }
-                        ResultBody::Message {
-                            message: MessageReceipt {
-                                message_id: message.message_id.clone(),
-                                digest: message.digest(),
-                                sender: message.sender.clone(),
-                                recipients: vec![RecipientReceipt {
-                                    recipient_id: work.task_id.clone(),
-                                    delivery: Delivery::Work {
-                                        work: WorkProgress::from(&work),
-                                    },
-                                }],
-                            },
-                        }
                     } else {
-                        assert!(published.is_some());
                         work_queries += 1;
-                        ResultBody::Work { work }
+                    }
+                    let task = enqueued.as_ref().expect("a task is enqueued before it is asked about");
+                    let (status, reason, n) = match work_queries {
+                        0 | 1 => (Status::Delivered, Some(Reason::AgentWorking), 1),
+                        _ if scenario.mark_hold => (Status::Delivered, Some(Reason::AgentWorking), 1),
+                        2 => (Status::Working, None, 2),
+                        _ => (Status::Completed, None, 3),
                     };
+                    let item = Item::new(&task.task_id, Kind::Task, status, reason, n, clock.wall_ms).unwrap();
                     host_work::result(
                         &new_id(),
                         request.id(),
                         request.host(),
                         &welcome.attachment_gen,
                         &welcome.channel_id,
-                        body,
+                        ResultBody::Item { item },
                     )
                 }
                 "open" => {
@@ -575,60 +571,36 @@ async fn controlled_host_scenario(
                 "receipts":data["request_ids"].as_array().unwrap().iter().filter_map(|v|receipts.get(v.as_str().unwrap()).cloned()).collect::<Vec<_>>()}})
                 }
                 "host_profiles" | "host_launch" | "host_launch_query" | "message_publish" | "message_query" | "work_query" | "reply_query"
-                | "work_interrupt" | "work_resolve" if scenario.host_work => {
-                    use atem_client::session::host_work::{digest, result_id, Request, Resolution, Response};
+                | "work_interrupt" if scenario.host_work => {
+                    use atem_client::session::{
+                        host_work::{digest, result_id, Request, Response},
+                        items::Request as ItemRequest,
+                    };
                     let request = Request::decode(&serde_json::to_vec(&plain).unwrap()).unwrap();
                     let result = match &request {
                         Request::Profiles { .. } => json!({"kind":"profiles","profiles":[{"id":"backend","revision":2,"label":"Backend","provider":"codex"}]}),
-                        Request::Launch { request_id, .. } => launches.entry(request_id.clone()).or_insert_with(||
-                            json!({"kind":"launch","launch":{"request_id":request_id,"session_id":"ses-aaaaaaaaaaaa",
-                                "process_gen":"11111111-1111-4111-8111-111111111111","state":"started"}})).clone(),
+                        Request::Launch { request_id, project_id, .. } => {
+                            assert!(project_id.is_some());
+                            launches.entry(request_id.clone()).or_insert_with(||
+                                json!({"kind":"launch","launch":{"request_id":request_id,"session_id":"ses-aaaaaaaaaaaa",
+                                    "process_gen":"11111111-1111-4111-8111-111111111111","state":"started"}})).clone()
+                        },
                         Request::LaunchQuery { request_id, .. } => launches[request_id].clone(),
-                        Request::Publish { message, host, .. } => messages.entry(message.message_id.clone()).or_insert_with(|| {
-                            let recipients: Vec<Value> = message.recipients.iter().filter(|r| &r.host == host).map(|r| {
-                                let delivery = if matches!(r.destination, atem_client::session::messages::Destination::Agent { .. }) {
-                                    let work = json!({"task_id":r.recipient_id,"receipt_id":new_id(),"state":"awaiting_result","detail":"turn finished","result":null});
-                                    tasks.insert(r.recipient_id.clone(), work.clone());
-                                    json!({"state":"work","work":work})
-                                } else { json!({"state":"stored"}) };
-                                json!({"recipient_id":r.recipient_id,"delivery":delivery})
-                            }).collect();
-                            json!({"kind":"message","message":{"message_id":message.message_id,"digest":message.digest(),
-                                "sender":message.sender,"recipients":recipients}})
-                        }).clone(),
-                        Request::MessageQuery { message_id, .. } => messages[message_id].clone(),
-                        Request::WorkQuery { task_id, .. } => {
-                            let mut work = tasks[task_id].clone();
-                            work["state"] = json!("completed");
-                            work["result"] = json!({"kind":"memory","id":"result-a","version":1,
-                                "text":"Isolated task result", "digest":atem_client::session::host_work::digest(b"Isolated task result")});
+                        Request::Item(ItemRequest::MessagePublish { message, .. }) => messages
+                            .entry(message.message_id.clone())
+                            .or_insert_with(|| item(&message.message_id, "message", "delivered", Some("agent working"), 1))
+                            .clone(),
+                        Request::Item(ItemRequest::MessageQuery { message_id, .. }) => messages[message_id].clone(),
+                        Request::Item(ItemRequest::WorkQuery { task_id, .. }) => {
                             let text = "Reply from the test agent";
                             agent_reply = json!({"result_id":result_id(task_id), "state":"submitted",
                                 "text":text, "digest":digest(text.as_bytes()), "context":[],
                                 "submitted_at":approval_created_at, "dropped":false});
-                            json!({"kind":"work","work":work})
+                            item(task_id, "task", "completed", None, 5)
                         },
                         Request::ReplyQuery { .. } => json!({"kind":"reply","reply":agent_reply}),
-                        Request::WorkInterrupt { task_id, .. } => {
-                            let mut work = tasks[task_id].clone();
-                            work["detail"] = json!("not running");
-                            json!({"kind":"work","work":work})
-                        },
-                        Request::WorkResolve { task_id, resolution, .. } => {
-                            let work = tasks.get_mut(task_id).unwrap();
-                            assert_eq!(work["state"], "outcome_unknown");
-                            match resolution {
-                                Resolution::Failed { detail } => {
-                                    work["state"] = json!("failed");
-                                    work["detail"] = json!(detail);
-                                }
-                                Resolution::Done { result } => {
-                                    work["state"] = json!("completed");
-                                    work["result"] = json!(result);
-                                }
-                            }
-                            work["resolved"] = json!({"by":welcome.principal, "at":approval_created_at});
-                            json!({"kind":"work","work":work})
+                        Request::Item(ItemRequest::WorkInterrupt { task_id, rollback: None, .. }) => {
+                            item(task_id, "task", "paused", Some("interrupted"), 6)
                         },
                         _ => unreachable!(),
                     };
@@ -636,7 +608,7 @@ async fn controlled_host_scenario(
                         "host":request.host(),"attachment_gen":welcome.attachment_gen,"channel_id":welcome.channel_id,"result":result}});
                     // Asking this one-task fixture for another task deliberately
                     // crosses the replies on an otherwise valid encrypted channel.
-                    let crossed = matches!(&request, Request::ReplyQuery { task_id, .. } if !tasks.contains_key(task_id));
+                    let crossed = matches!(&request, Request::ReplyQuery { task_id, .. } if !scenario.tasks.contains(task_id));
                     assert_eq!(Response::from_data(&reply["data"]).unwrap().answers(&request), !crossed);
                     reply
                 }
@@ -746,21 +718,7 @@ async fn postgres_registry_includes_approval_catchup_after_snapshot() {
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let connection = client::HostedConnection::open(&runtime, &context, &fingerprint, "host-a")
         .await
         .unwrap();
@@ -809,21 +767,7 @@ async fn postgres_service_registry_without_mac_and_membership_policy_fences() {
     let (base, server) = spawn_relay(app).await;
     let f = Arc::new(f);
     let host = tokio::spawn(controlled_host(base, f.clone(), log));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let mut connection = client::HostedConnection::open(&runtime, &context, &fingerprint, "host-a")
         .await
         .unwrap();
@@ -961,21 +905,7 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
     ));
     let (base, relay) = spawn_relay(app).await;
     let host = tokio::spawn(controlled_host_attachments(base, Arc::new(f), log, 2));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     // Test-only attachment route isolates the event adapter; production Auth
     // and its closed admission gate are covered separately, not bypassed live.
     let api = Router::new().route(
@@ -1088,14 +1018,11 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     app.accounts = Arc::new(crate::account_store::InMemoryAccountStore::with_verifier(app.knowledge.clone(), app.vault.clone(),
         Arc::new(crate::remote_api::recovery::tests::TestAccountVerifier)));
     let (base, relay) = spawn_relay(app).await;
-    let unresolved = [new_id(), new_id()];
-    let host = tokio::spawn(controlled_host_scenario(base, Arc::new(f), log, 16, HostScenario {
-        host_work: true, unresolved_tasks: unresolved.to_vec(), ..Default::default()
+    let task_id = new_id();
+    let host = tokio::spawn(controlled_host_scenario(base, Arc::new(f), log, 13, HostScenario {
+        host_work: true, tasks: vec![task_id.clone()], ..Default::default()
     }));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(&runtime.app, &context.genesis, PRINCIPAL, "host-a").await
-            .is_ok_and(|(_, _, binding, _)| binding.is_some()) { tokio::task::yield_now().await; }
-    }).await.unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let router = operation_routes().with_state(IntegrationState(Some(runtime.clone())));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1115,7 +1042,7 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     let target = json!({"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1});
     let request_id = new_id();
     let launch = json!({"host":target,"request_id":request_id,"profile_id":"backend","profile_revision":2,
-        "workspace":{"root":"/projects","path":"backend"},"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
+        "workspace":{"root":"/projects","path":"backend"},"project_id":new_id(),"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
     let result = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;
     let recovered = http_json(http.post(format!("{prefix}/launches/{request_id}")).bearer_auth(&token).json(&json!({"host":target})).send().await.unwrap(), StatusCode::OK).await;
     let retried = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;
@@ -1123,22 +1050,20 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     let message_id = new_id();
     let message = json!({"message_id":message_id,"workflow_id":new_id(),"sender":format!("service:{}",context.service_id),
         "created_at":chrono::Utc::now().timestamp_millis(),"expires_at":chrono::Utc::now().timestamp_millis()+60_000,
-        "text":"Harmless test notice","context":[],"recipients":[{"recipient_id":new_id(),"host":target,"destination":{"kind":"host"}}]});
+        "text":"Harmless test notice","context":[],"target":{"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1,
+            "session_id":"ses-aaaaaaaaaaaa","process_gen":"11111111-1111-4111-8111-111111111111"}});
     let published = http_json(http.post(format!("{prefix}/messages")).bearer_auth(&token).json(&json!({"host":target,"message":message})).send().await.unwrap(), StatusCode::OK).await;
+    assert_eq!(published["result"]["kind"], "item");
+    assert_eq!(published["result"]["item"]["id"], message_id);
+    assert_eq!(published["result"]["item"]["status"], "delivered");
     let queried = http_json(http.post(format!("{prefix}/messages/{message_id}")).bearer_auth(&token).json(&json!({"host":target})).send().await.unwrap(), StatusCode::OK).await;
     assert_eq!(published["result"], queried["result"]);
     let mut wrong_sender = message.clone(); wrong_sender["sender"] = json!("member:manager");
     assert_eq!(http.post(format!("{prefix}/messages")).bearer_auth(&token).json(&json!({"host":target,"message":wrong_sender})).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    let mut executing = message.clone(); executing["recipients"][0]["destination"] = json!({"kind":"agent","route_id":"marks","route_revision":1,
-        "target":{"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1,"session_id":"ses-aaaaaaaaaaaa","process_gen":"11111111-1111-4111-8111-111111111111"}});
-    let mut notice_only = claims.clone(); notice_only["scope"] = json!("agent.view agent.message");
-    assert_eq!(http.post(format!("{prefix}/messages")).bearer_auth(auth.token(auth.header(), notice_only)).json(&json!({"host":target,"message":executing})).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    for scopes in ["agent.view agent.message agent.notify", "agent.view agent.message agent.prompt"] {
+    for scopes in ["agent.view agent.message", "agent.view agent.message agent.notify", "agent.view agent.message agent.prompt"] {
         let mut limited = claims.clone(); limited["scope"] = json!(scopes);
-        assert_eq!(http.post(format!("{prefix}/messages")).bearer_auth(auth.token(auth.header(), limited)).json(&json!({"host":target,"message":executing})).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(http.post(format!("{prefix}/messages")).bearer_auth(auth.token(auth.header(), limited)).json(&json!({"host":target,"message":message})).send().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
-    executing["message_id"] = json!(new_id());
-    let task_id = executing["recipients"][0]["recipient_id"].as_str().unwrap();
     for scopes in ["agent.view agent.message agent.prompt", "agent.view agent.notify", "agent.view agent.notify agent.message", "agent.view agent.notify agent.prompt"] {
         let mut limited = claims.clone(); limited["scope"] = json!(scopes);
         let limited_token = auth.token(auth.header(), limited);
@@ -1147,20 +1072,17 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
                 .json(&json!({"host":target})).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         }
     }
-    let accepted = http_json(http.post(format!("{prefix}/messages")).bearer_auth(&token).json(&json!({"host":target,"message":executing})).send().await.unwrap(), StatusCode::OK).await;
-    assert_eq!(accepted["result"]["message"]["recipients"][0]["delivery"]["work"]["state"], "awaiting_result");
     let reply_url = format!("{prefix}/tasks/{task_id}/reply");
     let query_reply = |bearer: &str| http.post(&reply_url).bearer_auth(bearer).json(&json!({"host":target})).send();
     let pending = http_json(query_reply(&token).await.unwrap(), StatusCode::OK).await;
     assert_eq!(pending["result"], json!({"kind":"reply","reply":null}));
     let completed = http_json(http.post(format!("{prefix}/tasks/{task_id}")).bearer_auth(&token).json(&json!({"host":target})).send().await.unwrap(), StatusCode::OK).await;
-    assert_eq!(completed["result"]["work"]["task_id"], task_id);
-    assert_eq!(completed["result"]["work"]["state"], "completed");
-    assert_eq!(completed["result"]["work"]["result"]["text"], "Isolated task result");
+    assert_eq!(completed["result"]["item"]["id"], task_id);
+    assert_eq!(completed["result"]["item"]["status"], "completed");
     let reply = http_json(query_reply(&token).await.unwrap(), StatusCode::OK).await;
-    assert_eq!(reply["result"]["reply"]["result_id"], atem_client::session::host_work::result_id(task_id));
+    assert_eq!(reply["result"]["reply"]["result_id"], atem_client::session::host_work::result_id(&task_id));
     assert_eq!(reply["result"]["reply"]["text"], "Reply from the test agent");
-    let interrupt_url = format!("{prefix}/tasks/{}/interrupt", unresolved[0]);
+    let interrupt_url = format!("{prefix}/tasks/{task_id}/interrupt");
     let interrupt = |bearer: &str| http.post(&interrupt_url).bearer_auth(bearer).json(&json!({"host":target})).send();
     assert_eq!(interrupt(&token).await.unwrap().status(), StatusCode::FORBIDDEN);
     let mut limited = claims.clone();
@@ -1171,30 +1093,9 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     with_interrupt["scope"] = json!("agent.view agent.notify agent.message agent.prompt agent.interrupt");
     let interrupt_token = auth.token(auth.header(), with_interrupt);
     let interrupted = http_json(interrupt(&interrupt_token).await.unwrap(), StatusCode::OK).await;
-    assert_eq!(interrupted["result"]["work"]["task_id"], unresolved[0]);
-    assert_eq!(interrupted["result"]["work"]["detail"], "not running");
-
-    let snapshot = json!({"kind":"memory","id":"result-b","version":1,"text":"Reviewed",
-        "digest":atem_client::session::host_work::digest(b"Reviewed")});
-    let invalid_resolution = json!({"host":target,"resolution":{"kind":"failed","detail":" "}});
-    assert_eq!(http.post(format!("{prefix}/tasks/{}/resolve", unresolved[0])).bearer_auth(&token)
-        .json(&invalid_resolution).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
-    for (task, resolution, expected) in [
-        (&unresolved[0], json!({"kind":"failed","detail":"Agent exited"}), "failed"),
-        (&unresolved[1], json!({"kind":"done","result":snapshot}), "completed"),
-    ] {
-        let url = format!("{prefix}/tasks/{task}/resolve");
-        let body = json!({"host":target, "resolution":resolution});
-        assert_eq!(http.post(&url).bearer_auth(&limited_token).json(&body).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-        let response = http_json(http.post(&url).bearer_auth(&token).json(&body).send().await.unwrap(), StatusCode::OK).await;
-        let work = &response["result"]["work"];
-        assert_eq!(work["task_id"], *task);
-        assert_eq!(work["state"], expected);
-        assert_eq!(work["resolved"]["by"], format!("service:{}", context.service_id));
-        if expected == "completed" {
-            assert_eq!(work["result"], snapshot);
-        }
-    }
+    assert_eq!(interrupted["result"]["item"]["id"], task_id);
+    assert_eq!(interrupted["result"]["item"]["status"], "paused");
+    assert_eq!(interrupted["result"]["item"]["reason"], "interrupted");
     let ready = runtime.policies.load(&runtime.binding).await.unwrap();
     let mut expired = ready.clone();
     expired.revision += 1;
@@ -1255,21 +1156,7 @@ async fn postgres_dispatch_failure_preserves_mutation_recovery_without_replaying
             ..Default::default()
         },
     ));
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    let route = loop {
-        if let Ok((_, route, Some(_), _)) = crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        {
-            break route;
-        }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    };
+    let route = host_ready(&runtime, &context.genesis).await;
     for (operation, fields, scope) in [
         (
             operations::Operation::Prompt,
@@ -1398,21 +1285,7 @@ async fn postgres_http_lost_mutation_replies_recover_on_new_attachments_without_
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
     let router = http_test_routes().with_state(crate::station_integrations::IntegrationState(
         Some(runtime.clone()),
     ));
@@ -1544,21 +1417,7 @@ async fn postgres_http_api_authentication_operations_reconnect_and_revocation_wi
             ..Default::default()
         },
     ));
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !crate::remote_api::recovery::host_target(
-            &runtime.app,
-            &context.genesis,
-            PRINCIPAL,
-            "host-a",
-        )
-        .await
-        .is_ok_and(|(_, _, binding, _)| binding.is_some())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    host_ready(&runtime, &context.genesis).await;
 
     // Approved builds exercise the public routes; closed builds use a private
     // listener to test the same JWT, policy and encrypted R9 admission.

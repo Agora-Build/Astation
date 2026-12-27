@@ -30,16 +30,33 @@ class MobileHostPresenceTest {
         assertEquals(listOf("connected", "connecting", "disconnected", "available", "offline"), MobileHostStatus.entries.map { it.wire })
     }
 
+    @Test fun whoAddedAHostIsItsNewestAddHosts() {
+        fun paired(host: String, by: String, machine: String?) = JSONObject().put("action", "add_host").put("signer", by)
+            .put("host", JSONObject().put("host_id", host).apply { machine?.let { put("machine", JSONObject().put("kind", it)) } })
+        val removed = JSONObject().put("action", "remove_host").put("signer", "dev-mac").put("host_id", "atem-truck")
+        assertEquals(mapOf("atem-truck" to MobileAddedHost("dev-phone", "secure_enclave"), "atem-genie" to MobileAddedHost("dev-mac", null)),
+            MobileAddedHost.read(listOf(paired("atem-truck", "dev-mac", "fingerprint"), paired("atem-genie", "dev-mac", null), removed,
+                paired("atem-truck", "dev-phone", "secure_enclave"))))
+    }
+
     @Test fun parseAcceptsOnlyTheExactSortedReply() {
-        assertEquals(emptySet<String>(), MobileHostPresence.parse(JSONObject("""{"connected":[]}""")))
-        assertEquals(setOf("Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"), MobileHostPresence.parse(
-            JSONObject("""{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]}""")))
-        assertEquals(setOf("A", "B", "a"), MobileHostPresence.parse(JSONObject("""{"connected":["A","B","a"]}""")))
+        fun answer(connected: String, copies: String) =
+            MobileHostPresence.parse(JSONObject("""{"connected":$connected,"copies":$copies}"""))
+        fun parse(connected: String, copies: String = "[]") = answer(connected, copies).connected
+        assertEquals(emptySet<String>(), parse("[]"))
+        assertEquals(setOf("Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"),
+            parse("""["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]""", """["Genie-0fed436-b744b8c3"]"""))
+        assertEquals(setOf("A", "B", "a"), parse("""["A","B","a"]"""))
+        assertEquals("a second copy isn't a connection", MobileHostPresence.Answer(emptySet(), setOf("Genie-0fed436-b744b8c3")),
+            answer("[]", """["Genie-0fed436-b744b8c3"]"""))
         val long = "a".repeat(129)
-        for (body in listOf("""{"connected":["b","a"]}""", """{"connected":["a","a"]}""", """{"connected":["B","a","A"]}""",
-            """{"connected":["a",1]}""", """{"connected":[null]}""", """{"connected":[""]}""", """{"connected":[["a"]]}""",
-            """{"connected":"a"}""", """{"connected":null}""", """{"connected":{}}""", """{"connected":[],"live":[]}""",
-            """{}""", """{"connected":["$long"]}""")) {
+        for (list in listOf("""["b","a"]""", """["a","a"]""", """["B","a","A"]""", """["a",1]""", "[null]", """[""]""",
+            """[["a"]]""", "\"a\"", "null", "{}", """["$long"]""")) {
+            for ((connected, copies) in listOf(list to "[]", "[]" to list)) {
+                try { parse(connected, copies); fail("accepted $connected, $copies") } catch (_: Exception) {}
+            }
+        }
+        for (body in listOf("""{"connected":[]}""", """{"copies":[]}""", """{"connected":[],"copies":[],"live":[]}""", "{}")) {
             try { MobileHostPresence.parse(JSONObject(body)); fail("accepted $body") } catch (_: Exception) {}
         }
     }

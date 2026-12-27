@@ -406,7 +406,8 @@ mod delegated {
     fn signature(secret: &[u8; 32], genesis: &str, host: &str, device: &str, challenge: &str) -> String {
         use p256::ecdsa::{signature::Signer, Signature, SigningKey};
         let read = Read { host: host.into(), device: device.into(), challenge: challenge.into(), signature: [0; 64] };
-        let sig: Signature = SigningKey::from_slice(secret).unwrap().sign(&read.message(genesis).unwrap());
+        let sig: Signature =
+            SigningKey::from_slice(secret).unwrap().sign(&read.message(genesis, ASTATION_CUSTODY_READ).unwrap());
         // Low S, as `RemoteP256Signature.normalize` sends it.
         b64u(&sig.normalize_s().unwrap_or(sig).to_bytes())
     }

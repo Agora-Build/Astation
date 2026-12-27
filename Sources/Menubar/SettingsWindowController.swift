@@ -2,6 +2,8 @@ import Cocoa
 import Combine
 import Foundation
 import AstationRemote
+import AtemClient
+import SwiftUI
 
 class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
     static let astationRelayUrlKey = "AstationRelayUrl"
@@ -31,12 +33,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let recordingController: AudioRecordingViewController
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
-    private lazy var credentialsController = CredentialsViewController(
-        backend: { [weak hubManager] in MainActor.assumeIsolated { hubManager?.atemCredentials } },
-        reportedProjects: { [weak self] in self?.hubManager.credentialProjectSuggestions ?? [] },
-        requestProjects: { [weak self] in self?.hubManager.requestCredentialProjects() },
-        projectUpdates: hubManager.$credentialProjectSuggestions.eraseToAnyPublisher()
-    )
+    private lazy var credentialPages = MainActor.assumeIsolated { CredentialPages(hub: hubManager) }
+    /// Opens the Agents window for the Projects page, on one host's page when it is named.
+    var showAgents: ((String?) -> Void)?
     private var portalUrlField = NSTextField()
     private var accountServerStatus = NSTextField(wrappingLabelWithString: "")
     private var stationUrlField: NSTextField!
@@ -63,21 +62,27 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var deviceMessage: (text: String, isError: Bool)?
     private var finishingDeviceRemoval = false
     private var finishHostRemovalButton: NSButton?
-    private var hostSenderAccessWindow: HostSenderAccessWindowController?
-    private var controlActivityWindow: ControlActivityWindowController?
     private var thisMacNameLabel: NSTextField?
     private var relayIdentityKeyStatusLabel: NSTextField?
+    private var relayIdentityVerifiedState: NSView?
+    private var deviceChecksRow: NSView?
+    private var deviceChecksState: NSStackView?
     private var relayIdentityKeyRetryButton: NSButton?
     private var relayIdentityKeyRepairButton: NSButton?
     private var relayIdentityTrustResetButton: NSButton?
     private var relayIdentityKeyReconnectButton: NSButton?
     private var relayIdentityKeyAuthorizationPending = false
     private var relayIdentityKeyActionMessage: String?
-    private var encryptionStatusLabel: NSTextField?
+    private var encryptionDetailLabel: NSTextField?
+    private var encryptionMessageLabel: NSTextField?
+    private var encryptionOnState: NSView?
+    private var encryptionChangingState: NSView?
     private var encryptionChangeButton: NSButton?
     private var encryptionShowButton: NSButton?
     private var recoveryKeyDetailLabel: NSTextField?
-    private var encryptionLeaveRowsButton: NSButton?
+    private var recoveryKitSavedState: NSView?
+    private var recoveryKeySavedState: NSView?
+    private var encryptionDeleteButton: NSButton?
     private var pendingEncryptionRecoveryKey: String?
     /// The last key action's progress or error, under the key status.
     private var encryptionMessage: String?
@@ -116,7 +121,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func showWindow() {
         if let existingWindow = window {
             shortcutsController.refresh()
-            if tabView?.selectedTabViewItem?.identifier as? String == "credentials" { credentialsController.refreshForDisplay() }
             if tabView?.selectedTabViewItem?.identifier as? String == "integrations" {
                 MainActor.assumeIsolated { integrationController.refreshForDisplay() }
             }
@@ -155,13 +159,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.label = "Account"
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
+        let (projects, connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
+            projects: MainActor.assumeIsolated { hubManager.accountProjects }, showAgents: { [weak self] in self?.showAgents?($0) })
+        tabs.addTabViewItem(projects)
+        tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
         integrations.viewController = integrationController
         tabs.addTabViewItem(integrations)
-        let credentials = NSTabViewItem(identifier: "credentials")
-        credentials.label = "Credentials"
-        credentials.viewController = credentialsController
         tabs.addTabViewItem(credentials)
         let shortcuts = NSTabViewItem(identifier: "shortcuts")
         shortcuts.label = "Keyboard Shortcuts"
@@ -532,9 +537,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             container.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
-            header.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            header.widthAnchor.constraint(equalToConstant: 410)
+            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 20),
+            header.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -24)
         ] + securityPanes.flatMap { pane in [
             pane.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             pane.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -554,17 +559,13 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return container
     }
 
-    /// One tab's scrolling column, as wide as the other pages' text.
+    /// One tab's scrolling column, with the other pages' margins.
     private func securityColumn() -> (pane: NSView, content: NSStackView) {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         let document = FlippedSettingsView()
-        let content = NSStackView()
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 10
-        content.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 24, right: 20)
+        let content = column(spacing: 12)
         document.addSubview(content)
         scroll.documentView = document
         for view in [document, content] { view.translatesAutoresizingMaskIntoConstraints = false }
@@ -573,14 +574,78 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor),
-            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
-            content.topAnchor.constraint(equalTo: document.topAnchor),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-            content.widthAnchor.constraint(equalToConstant: 450)
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
         ])
         return (scroll, content)
+    }
+
+    private func column(spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        return stack
+    }
+
+    /// Adds each view across the whole width.
+    private func add(_ views: NSView..., to stack: NSStackView) {
+        for view in views {
+            stack.addArrangedSubview(view)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    /// Puts `rows` in a group in place of the ones it has, with a line between them.
+    func setRows(_ rows: [NSView], in stack: NSStackView) {
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let line = NSBox()
+                line.boxType = .separator
+                add(line, to: stack)
+            }
+            add(row, to: stack)
+        }
+    }
+
+    /// Rows in one box, as the other pages group theirs.
+    private func group(_ rows: [NSView] = []) -> (box: NSBox, rows: NSStackView) {
+        let stack = column(spacing: 0)
+        setRows(rows, in: stack)
+        return (boxed(stack, in: NSBox()), stack)
+    }
+
+    private func tinted(_ view: NSView, _ color: NSColor, radius: CGFloat, across: CGFloat = 0, down: CGFloat = 0) -> NSBox {
+        let box = NSBox()
+        box.boxType = .custom
+        box.borderWidth = 0
+        box.fillColor = color
+        box.cornerRadius = radius
+        return boxed(view, in: box, across: across, down: down)
+    }
+
+    private func boxed(_ view: NSView, in box: NSBox, across: CGFloat = 0, down: CGFloat = 0) -> NSBox {
+        box.titlePosition = .noTitle
+        box.contentView?.addSubview(view)
+        pin(view, to: box, across: across, down: down)
+        return box
+    }
+
+    private func pin(_ view: NSView, to outer: NSView, across: CGFloat, down: CGFloat) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: outer.leadingAnchor, constant: across),
+            view.trailingAnchor.constraint(equalTo: outer.trailingAnchor, constant: -across),
+            view.topAnchor.constraint(equalTo: outer.topAnchor, constant: down),
+            view.bottomAnchor.constraint(equalTo: outer.bottomAnchor, constant: -down)
+        ])
     }
 
     @objc private func securityTabChosen(_ sender: NSSegmentedControl) {
@@ -602,7 +667,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// Devices keeps itself current while it shows: Station is asked again every few seconds, and a removal or
     /// access change Station never answered is finished without asking.
     private func securityShown() {
-        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval() }
+        MainActor.assumeIsolated { renderRecoverySetup(); renderHostRemoval(); renderDeviceChecks() }
         guard shownSecurityTab == .devices else { return }
         hubManager.requestRelayAccountState()
         renderDevices()
@@ -627,15 +692,24 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return label
     }
 
-    /// A title over a detail line, with its action at the trailing edge.
-    private func actionRow(title: NSTextField, detail: NSTextField, trailing: [NSView]) -> NSView {
-        title.font = .systemFont(ofSize: 13)
+    private func rowTitle(_ text: String) -> NSTextField {
+        let title = NSTextField(labelWithString: text)
+        title.font = .systemFont(ofSize: 13, weight: .medium)
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let text = NSStackView(views: [title, detail])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 2
+        return title
+    }
+
+    private func groupTitle(_ text: String) -> NSTextField {
+        let title = NSTextField(labelWithString: text)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        return title
+    }
+
+    /// A title over a detail line, with its state and action at the trailing edge.
+    private func actionRow(title: NSTextField, detail: NSTextField? = nil, trailing: [NSView] = []) -> NSView {
+        let text = column(spacing: 2)
+        for label in [title, detail].compactMap({ $0 }) { text.addArrangedSubview(label) }
         text.setContentHuggingPriority(.defaultLow, for: .horizontal)
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for view in trailing {
@@ -647,10 +721,43 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         row.alignment = .centerY
         row.distribution = .fill
         row.spacing = 10
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        return row
+        let padded = NSView()
+        padded.addSubview(row)
+        pin(row, to: padded, across: 12, down: 8)
+        return padded
     }
+
+    /// A dot and a word, as the host lists show a status.
+    private func state(_ text: String, dot: NSColor = .systemGreen) -> NSStackView {
+        let circle = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))!)
+        circle.contentTintColor = dot
+        return stated(circle, text)
+    }
+
+    private func stated(_ mark: NSView, _ text: String) -> NSStackView {
+        let state = NSStackView(views: [mark, labelled(text, size: 12, color: .labelColor)])
+        state.spacing = 5
+        state.setHuggingPriority(.required, for: .horizontal)
+        return state
+    }
+
+    private func pill(_ text: String, _ color: NSColor) -> NSView {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = color
+        return tinted(label, color.withAlphaComponent(0.16), radius: 9, across: 6, down: 2)
+    }
+
+    /// Lines `view` up with the same column of the other rows.
+    private func cell(_ view: NSView?, width: CGFloat) -> NSView {
+        let cell = NSStackView(views: [view].compactMap { $0 })
+        cell.orientation = .horizontal
+        cell.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return cell
+    }
+
+    private func lead(_ text: String) -> NSTextField { labelled(text, size: 13) }
 
     private func roundedButton(_ title: String, _ action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
@@ -663,30 +770,19 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func makeDevicesPane() -> NSView {
         let (pane, content) = securityColumn()
-        let requests = NSStackView()
-        requests.orientation = .vertical
-        requests.alignment = .leading
-        requests.spacing = 8
+        let requests = column(spacing: 8)
         requests.isHidden = true
         managerRequestStack = requests
-        content.addArrangedSubview(requests)
-        content.addArrangedSubview(wrappingInfo(
-            "Macs, phones and tablets on your account. A manager can pair hosts, add or remove devices and unlock credentials."
-        ))
-        content.addArrangedSubview(roundedButton("Add Phone or Tablet…", #selector(showDeviceEnrollment)))
-        let devices = NSStackView()
-        devices.orientation = .vertical
-        devices.alignment = .leading
-        devices.spacing = 8
-        devices.translatesAutoresizingMaskIntoConstraints = false
-        devices.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        deviceStack = devices
-        content.addArrangedSubview(devices)
+        let addDevice = roundedButton("Add Phone or Tablet…", #selector(showDeviceEnrollment))
+        addDevice.bezelColor = .controlAccentColor
+        let actions = NSStackView()
+        actions.setViews([addDevice], in: .trailing)
+        let devices = group()
+        deviceStack = devices.rows
         let status = labelled("")
-        status.translatesAutoresizingMaskIntoConstraints = false
-        status.widthAnchor.constraint(equalToConstant: 410).isActive = true
         devicesStatusLabel = status
-        content.addArrangedSubview(status)
+        add(requests, lead("Macs, phones and tablets on your account. A manager can pair hosts, add or remove devices, "
+            + "change projects and unlock credentials."), actions, devices.box, status, to: content)
         return pane
     }
 
@@ -694,27 +790,29 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func makeEncryptionPane() -> NSView {
         let (pane, content) = securityColumn()
-        content.addArrangedSubview(wrappingInfo(
-            "Memory, vaults and skills are encrypted before they leave your devices. Station can’t read them. "
-                + "Only your devices, your paired hosts and your encryption recovery key can open them."
-        ))
-        content.addArrangedSubview(sectionTitle("Account Key"))
-        let status = NSTextField(wrappingLabelWithString: AtemKeyStatus.unavailable.text)
-        status.font = .systemFont(ofSize: 12, weight: .medium)
-        status.translatesAutoresizingMaskIntoConstraints = false
-        status.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        content.addArrangedSubview(status)
-        encryptionStatusLabel = status
-        content.addArrangedSubview(wrappingInfo("The key changes by itself when you remove a device or host."))
+        let detail = labelled("")
+        encryptionDetailLabel = detail
+        let on = state("On")
+        encryptionOnState = on
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        spinner.startAnimation(nil)
+        let changing = stated(spinner, "Changing…")
+        encryptionChangingState = changing
         let change = roundedButton("Change Key…", #selector(rotateEncryptionKey))
         encryptionChangeButton = change
-        let leaveRows = roundedButton("Leave Rows Behind…", #selector(leaveEncryptionRowsBehind))
-        leaveRows.isHidden = true
-        encryptionLeaveRowsButton = leaveRows
-        let actions = NSStackView(views: [change, leaveRows])
-        actions.orientation = .horizontal
-        actions.spacing = 8
-        content.addArrangedSubview(actions)
+        let delete = roundedButton("Delete Unreadable Items…", #selector(deleteUnreadableItems))
+        delete.isHidden = true
+        encryptionDeleteButton = delete
+        let message = labelled("")
+        encryptionMessageLabel = message
+        add(lead("Memory, vaults and skills are encrypted before they leave your devices. Station can’t read them."),
+            group([
+                actionRow(title: rowTitle("Account key"), detail: detail, trailing: [on, changing]),
+                actionRow(title: rowTitle("Change the key"),
+                    detail: labelled("This happens by itself when you remove a device or host."), trailing: [change, delete])
+            ]).box, message, to: content)
         return pane
     }
 
@@ -722,35 +820,36 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func makeRecoveryPane() -> NSView {
         let (pane, content) = securityColumn()
-        content.addArrangedSubview(wrappingInfo(
-            "For when you lose your devices. Keep both of these somewhere other than this Mac."
-        ))
-        content.addArrangedSubview(sectionTitle("Save Now"))
-        let kitDetail = labelled("Gets your account back if every manager is lost.")
+        let kitSaved = state("Saved"), keySaved = state("Saved")
+        recoveryKitSavedState = kitSaved
+        recoveryKeySavedState = keySaved
         let kit = roundedButton("Set Up Account Security…", #selector(showRecoveryKit))
         recoverySetupButton = kit
-        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Recovery Kit"), detail: kitDetail, trailing: [kit]))
         let keyDetail = labelled("")
         recoveryKeyDetailLabel = keyDetail
-        let showKey = roundedButton("Show Recovery Key…", #selector(showEncryptionRecoveryKey))
+        let showKey = roundedButton("Show…", #selector(showEncryptionRecoveryKey))
+        showKey.setAccessibilityLabel("Show Encryption Recovery Key")
         encryptionShowButton = showKey
-        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Encryption recovery key"), detail: keyDetail,
-            trailing: [showKey]))
-        content.addArrangedSubview(separator())
-        content.addArrangedSubview(sectionTitle("Restore"))
-        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Restore an account"), detail: labelled(
-            "On a new Mac, with your Recovery Kit. Sign in to the same account first. A paired host confirms the device "
-                + "list; then another manager approves this Mac, or the waiting period passes."),
-            trailing: [roundedButton("Restore Account…", #selector(restoreAccount))]))
-        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Restore the encryption key"), detail: labelled(
-            "With your encryption recovery key. It starts with AEK1 and is not the Recovery Kit."),
-            trailing: [roundedButton("Restore Encryption Key…", #selector(restoreEncryptionKey))]))
-        let status = NSTextField(wrappingLabelWithString: "")
-        status.font = NSFont.systemFont(ofSize: 11)
-        status.translatesAutoresizingMaskIntoConstraints = false
-        status.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        content.addArrangedSubview(status)
+        let restoreAccount = roundedButton("Restore…", #selector(restoreAccount))
+        restoreAccount.setAccessibilityLabel("Restore an Account")
+        let restoreKey = roundedButton("Restore…", #selector(restoreEncryptionKey))
+        restoreKey.setAccessibilityLabel("Restore the Encryption Key")
+        let saved = group([
+            actionRow(title: rowTitle("Recovery Kit"), detail: labelled("Gets your account back if every manager is lost"),
+                trailing: [kitSaved, kit]),
+            actionRow(title: rowTitle("Encryption recovery key"), detail: keyDetail, trailing: [keySaved, showKey])
+        ]).box
+        let status = labelled("")
         recoveryStatusLabel = status
+        add(lead("For when you lose your devices. Keep both of these somewhere other than this Mac."),
+            groupTitle("Save now"), saved, groupTitle("Restore"), group([
+                actionRow(title: rowTitle("Restore an account"), detail: labelled("On a new Mac, with your Recovery Kit"),
+                    trailing: [restoreAccount]),
+                actionRow(title: rowTitle("Restore the encryption key"), detail: labelled("With your encryption recovery key"),
+                    trailing: [restoreKey])
+            ]).box, status, to: content)
+        for title in content.arrangedSubviews.filter({ $0 is NSTextField }).dropFirst() { content.setCustomSpacing(6, after: title) }
+        content.setCustomSpacing(20, after: saved)
         return pane
     }
 
@@ -758,18 +857,31 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func makeThisMacPane() -> NSView {
         let (pane, content) = securityColumn()
-        content.addArrangedSubview(wrappingInfo(
-            "This Mac’s name, and the checks it does by itself. A repair button appears here only when something is wrong."
-        ))
-        let name = NSTextField(labelWithString: "")
+        let name = rowTitle("")
         thisMacNameLabel = name
         let rename = roundedButton("Rename…", #selector(renameThisMac))
         rename.setAccessibilityLabel("Rename This Mac")
-        content.addArrangedSubview(actionRow(title: name,
-            detail: labelled("This Mac’s name, as your phones and other Macs show it."), trailing: [rename]))
         let keyStatus = labelled("")
         relayIdentityKeyStatusLabel = keyStatus
-        content.addArrangedSubview(actionRow(title: NSTextField(labelWithString: "Station"), detail: keyStatus, trailing: []))
+        let verified = state("Verified")
+        relayIdentityVerifiedState = verified
+        let checks = NSStackView(), checksRow = column(spacing: 0), line = NSBox()
+        line.boxType = .separator
+        checks.setHuggingPriority(.required, for: .horizontal)
+        add(line, actionRow(title: rowTitle("Device checks"),
+            detail: labelled("Before a change is saved, Astation checks that your devices can read it"), trailing: [checks]), to: checksRow)
+        deviceChecksState = checks
+        deviceChecksRow = checksRow
+        let (box, rows) = group([
+            actionRow(title: name, detail: labelled("This Mac’s name, as your phones and other Macs show it"), trailing: [rename]),
+            actionRow(title: rowTitle("Station"), detail: keyStatus, trailing: [verified]),
+            actionRow(title: rowTitle("Touch ID for account changes"),
+                detail: labelled("Pairing, projects, messaging, credentials and removing devices"),
+                trailing: [pill("Always", .systemGreen)])
+        ])
+        add(checksRow, to: rows)
+        add(lead("This Mac’s name, and the checks it does by itself. A repair button appears here only when something is wrong."),
+            box, to: content)
         let retryKey = roundedButton("Retry Key Access", #selector(retryRelayIdentityKey))
         let repairKey = roundedButton("Repair Device Key…", #selector(repairRelayIdentityKey))
         let resetTrust = roundedButton("Recover Relay Trust…", #selector(resetRelayIdentityTrust))
@@ -787,13 +899,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         idLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         idLabel.textColor = .secondaryLabelColor
         content.addArrangedSubview(idLabel)
-        content.addArrangedSubview(separator())
-
-        // Goes when Projects ships.
-        content.addArrangedSubview(sectionTitle("Host Sending Access"))
-        content.addArrangedSubview(wrappingInfo("Review which Atem hosts can send agent work to each other, and revoke or readmit a sender."))
-        content.addArrangedSubview(roundedButton("Manage Host Senders…", #selector(showHostSenderAccess)))
-        content.addArrangedSubview(roundedButton("Review Control Activity…", #selector(showControlActivity)))
         return pane
     }
 
@@ -802,11 +907,27 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         renderRelayIdentityKeyState()
     }
 
+    /// "3 devices ready", or "2 of 3 devices ready" while one hasn't said what it reads.
+    static func devicesReady(_ ready: Int, of all: Int) -> String {
+        (ready < all ? "\(ready) of " : "") + AccountProject.counted(all, "device") + " ready"
+    }
+
+    /// Off the device list there are no devices to check, and no row.
+    @MainActor private func renderDeviceChecks() {
+        guard let deviceChecksRow else { return }
+        let count = (try? hubManager.recoveryCoordinator())?.devicesReady
+        deviceChecksRow.isHidden = count == nil
+        guard let (ready, all) = count else { return }
+        deviceChecksState?.setViews([state(Self.devicesReady(ready, of: all), dot: ready < all ? .systemGray : .systemGreen)], in: .leading)
+    }
+
     private func renderRelayIdentityKeyState() {
+        MainActor.assumeIsolated { renderDeviceChecks() }
         thisMacNameLabel?.stringValue = hubManager.thisMacName ?? "This Mac"
         let problem = relayIdentityKeyActionMessage ?? hubManager.relayIdentityStatusMessage
         relayIdentityKeyStatusLabel?.stringValue = problem
-            ?? (hubManager.identityRelayVerified ? "This Mac’s device key is verified." : "Waiting for Station to verify this Mac.")
+            ?? (hubManager.identityRelayVerified ? "This Mac’s device key is verified" : "Waiting for Station to verify this Mac")
+        relayIdentityVerifiedState?.isHidden = problem != nil || !hubManager.identityRelayVerified
         relayIdentityKeyStatusLabel?.textColor = problem == nil ? .secondaryLabelColor : .systemOrange
         let busy = relayIdentityKeyAuthorizationPending || hubManager.relayIdentityKeyIsBusy
         // A repair shows only while it is needed.
@@ -921,63 +1042,71 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return label
     }
 
-    private func separator() -> NSBox {
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        separator.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        return separator
-    }
-
     @objc private func relayEncryptionChanged() {
         DispatchQueue.main.async { [weak self] in self?.renderEncryptionState() }
     }
 
     private func renderEncryptionState() {
-        guard let label = encryptionStatusLabel else { return }
+        guard let detail = encryptionDetailLabel else { return }
         let (status, hosts) = MainActor.assumeIsolated { hubManager.accountKeyReading() }
-        label.stringValue = status.line(hosts: hosts)
-        if let message = encryptionMessage ?? hubManager.relayEncryptionStatusMessage {
-            label.stringValue += "\n\(message)"
-        }
+        detail.stringValue = status.detail(hosts: hosts)
+        encryptionMessageLabel?.stringValue = encryptionMessage ?? hubManager.relayEncryptionStatusMessage ?? ""
         let hasKey: Bool
         switch status {
         case .unavailable, .noKey: hasKey = false
         default: hasKey = true
         }
+        encryptionOnState?.isHidden = status.changing || status.kid == nil
+        encryptionChangingState?.isHidden = !status.changing
+        encryptionChangeButton?.isHidden = status.changing
         encryptionChangeButton?.isEnabled = hasKey && !rotatingKey
         encryptionShowButton?.isEnabled = hasKey
-        encryptionLeaveRowsButton?.isHidden = Self.rowsToLeave(status) == nil
+        if case .rotating(_, _, _, let unreadable) = status, unreadable > 0 {
+            encryptionDeleteButton?.isHidden = false
+        } else {
+            encryptionDeleteButton?.isHidden = true
+        }
         let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
         recoveryKeyDetailLabel?.stringValue = stale ? AtemKeyStatus.staleRecoveryKeyText
-            : "Opens your encrypted memory, vaults and skills."
+            : "Opens your encrypted memory, vaults and skills"
         recoveryKeyDetailLabel?.textColor = stale ? .systemOrange : .secondaryLabelColor
+        recoveryKeySavedState?.isHidden = !MainActor.assumeIsolated { recoveryKeySaved(kid: status.kid) }
     }
 
-    /// The kid and row count the owner can choose to leave behind: a rotation whose hosts report rows they can't move.
-    private static func rowsToLeave(_ status: AtemKeyStatus) -> (kid: String, rows: UInt64)? {
-        guard case let .rotating(kid, _, _, rows, leaving) = status, rows > 0, !leaving else { return nil }
-        return (kid, rows)
+    /// The recovery key counts as saved once it was shown, as `encryptionRecoveryKeyStale` takes it.
+    @MainActor private func recoveryKeySaved(kid: String?) -> Bool {
+        guard let kid, let account = try? hubManager.recoveryCoordinator().accountID else { return false }
+        return UserDefaults.standard.string(forKey: AstationHubManager.shownRecoveryKidKey + account) == kid
     }
 
-    @objc private func leaveEncryptionRowsBehind() {
-        guard let (kid, rows) = Self.rowsToLeave(MainActor.assumeIsolated({ hubManager.accountKeyStatus() })) else {
+    @objc private func deleteUnreadableItems() {
+        guard case let .rotating(kid, _, _, count) = MainActor.assumeIsolated({ hubManager.accountKeyStatus() }), count > 0 else {
             renderEncryptionState()
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Leave \(rows) \(rows == 1 ? "row" : "rows") behind?"
-        alert.informativeText = "No host knows the project these rows belong to, so they can't move to the new key. "
-            + "They stay on Station, but no device or host can read them again. The key switch then finishes."
-        // Cancel is the default: leaving rows behind can't be undone.
+        alert.messageText = "Delete \(AtemKeyStatus.items(count))?"
+        alert.informativeText = "These are memories, skill versions and vaults that don’t open, or whose repo nobody can name. "
+            + "If a host is off, turn it on first: it may still know the name. This Mac can’t show which ones. "
+            + "A vault is deleted whole, even when only one of its entries doesn’t open. You can’t undo this."
+        // Cancel is the default: a delete can't be undone.
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Leave Behind").hasDestructiveAction = true
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        let left = MainActor.assumeIsolated { hubManager.leaveKeyRowsBehind(kid: kid) }
-        encryptionMessage = left ? nil : "The key changed or its record is unavailable. Try again."
+        encryptionDeleteButton?.isEnabled = false
+        encryptionMessage = "Deleting \(AtemKeyStatus.items(count))…"
         renderEncryptionState()
+        Task { @MainActor in
+            do {
+                try await hubManager.deleteUnreadable(kid: kid, count: count)
+                encryptionMessage = nil
+            } catch {
+                encryptionMessage = error.localizedDescription
+            }
+            encryptionDeleteButton?.isEnabled = true
+            renderEncryptionState()
+        }
     }
 
     /// The same change a removal starts.
@@ -1014,7 +1143,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 self.encryptionMessage = nil
                 self.renderEncryptionState()
                 let alert = NSAlert()
-                alert.messageText = "Encryption Recovery Key"
+                alert.messageText = "Encryption recovery key"
                 alert.informativeText = recovery
                 alert.addButton(withTitle: "Copy")
                 alert.addButton(withTitle: "Done")
@@ -1022,10 +1151,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     self.copyPendingEncryptionRecoveryKey()
                 }
                 self.pendingEncryptionRecoveryKey = nil
-            } catch {
-                self.encryptionMessage = error.localizedDescription
-                self.renderEncryptionState()
-            }
+            } catch { self.setRecoveryStatus(error.localizedDescription, isError: true) }
         }
     }
 
@@ -1033,8 +1159,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         DeviceOwnerAuth.authenticate(reason: "restore your encryption key") { [weak self] ok in
             guard let self, ok else { return }
             let alert = NSAlert()
-            alert.messageText = "Restore Encryption Key"
-            alert.informativeText = "Paste the separate AEK1 encryption recovery key. This is not the Astation Account Recovery Kit."
+            alert.messageText = "Restore the encryption key"
+            alert.informativeText = "Paste your encryption recovery key. It starts with AEK1 and isn’t the Recovery Kit."
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 430, height: 48))
             field.placeholderString = "AEK1-…"
             alert.accessoryView = field
@@ -1042,17 +1168,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             let text = field.stringValue
-            self.encryptionMessage = "Saving the encrypted recovery backup..."
+            self.setRecoveryStatus("Saving the encrypted recovery backup...", isError: false)
             Task { @MainActor in
                 do {
                     try await self.hubManager.restoreEncryptionKey(text)
-                    self.encryptionMessage = "Encryption key restored."
-                } catch {
-                    self.encryptionMessage = error.localizedDescription
-                }
+                    self.setRecoveryStatus("Encryption key restored.", isError: false)
+                } catch { self.setRecoveryStatus(error.localizedDescription, isError: true) }
                 self.renderEncryptionState()
             }
-            self.renderEncryptionState()
         }
     }
 
@@ -1062,28 +1185,18 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func renderDevices() {
         guard let stack = deviceStack else { return }
-        for view in stack.arrangedSubviews {
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        let rows = MainActor.assumeIsolated { hubManager.accountDeviceRows(lastSeen: relativeTime) }
-        if rows.isEmpty {
-            stack.addArrangedSubview(wrappingInfo(
+        let devices = MainActor.assumeIsolated { hubManager.accountDeviceRows(lastSeen: relativeTime) }
+        var rows = devices.map(deviceRowView)
+        if devices.isEmpty {
+            rows.insert(actionRow(title: lead(
                 hubManager.accountAuth.configuration == nil
                     ? "Relay account access is not configured in this build. Device management and online recovery are unavailable."
                     : hubManager.signedInAccount == nil
                     ? "Sign in to Agora.Build in Account to register this Mac."
                     : "Waiting for Station to register this Mac…"
-            ))
+            )), at: 0)
         }
-        for row in rows {
-            stack.addArrangedSubview(separator())
-            stack.addArrangedSubview(deviceRowView(row))
-        }
-        for request in hubManager.relayMergeRequests {
-            stack.addArrangedSubview(separator())
-            stack.addArrangedSubview(mergeRequestRow(request))
-        }
+        setRows(rows, in: stack)
         devicesStatusLabel?.stringValue = deviceMessage?.text ?? hubManager.relayAccountStatusMessage ?? ""
         devicesStatusLabel?.textColor = deviceMessage?.isError == true ? .systemRed : .secondaryLabelColor
         renderRelayIdentityKeyState()
@@ -1103,35 +1216,42 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             view.removeFromSuperview()
         }
         for request in requests {
-            let title = NSTextField(labelWithString: "\(request.name) asks to be a manager.")
+            let line = NSMutableAttributedString(string: "\(request.name) asks to be a manager.",
+                attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+            line.append(NSAttributedString(string: " Enter the code it shows to approve it.",
+                attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+            let title = lead("")
+            title.attributedStringValue = line
+            title.textColor = .labelColor
             title.toolTip = request.device
             let review = roundedButton("Review…", #selector(showManagerRequests))
             review.setAccessibilityLabel("Review \(request.name)’s manager request")
-            stack.addArrangedSubview(actionRow(title: title,
-                detail: labelled("Enter the code it shows to approve it."), trailing: [review]))
+            add(tinted(actionRow(title: title, trailing: [review]), .systemOrange.withAlphaComponent(0.14), radius: 9), to: stack)
         }
         stack.isHidden = requests.isEmpty
     }
 
     func deviceRowView(_ row: AccountDeviceRow) -> NSView {
-        let name = NSTextField(labelWithString: row.name)
+        let name = rowTitle(row.name)
         name.toolTip = row.name + "\n" + RecoveryKit.masked(row.id)
-        let detail = labelled([row.presence, row.note ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
-            color: row.note == nil ? .secondaryLabelColor : .systemOrange)
-        var trailing: [NSView] = []
-        if let role = row.role {
-            trailing.append(labelled(role.label))
-        }
+        let detail = [row.thisMac ? "This Mac" : nil, row.note].compactMap { $0 }.joined(separator: " · ")
+        let role = row.role.map { pill($0.label, $0 == .manager ? .controlAccentColor : .secondaryLabelColor) }
+        let presence = row.presence.isEmpty ? nil : state(row.presence, dot: row.online ? .systemGreen : .tertiaryLabelColor)
+        var menu: NSView?
         if !row.actions.isEmpty {
             let more = SettingsActionButton(title: "", target: self, action: #selector(showDeviceMenu(_:)))
-            more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+            more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
             more.imagePosition = .imageOnly
+            more.imageScaling = .scaleNone
             more.isBordered = false
             more.payload = row.id
             more.setAccessibilityLabel("More for \(row.name)")
-            trailing.append(more)
+            menu = more
         }
-        return actionRow(title: name, detail: detail, trailing: trailing)
+        return actionRow(title: name, detail: detail.isEmpty ? nil
+            : labelled(detail, color: row.note == nil ? .secondaryLabelColor : .systemOrange),
+            trailing: [cell(role, width: 128), cell(presence, width: 150), cell(menu, width: 20)])
     }
 
     private struct DeviceChoice {
@@ -1162,10 +1282,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         MainActor.assumeIsolated {
             switch choice.action {
             case .rename: renameThisMac()
-            case .leaveGroup: leaveRelayGroup()
             case .makeManager: showManagerOffer(for: choice.device)
             case .changeAccess: changeAccess(choice.device)
-            case .merge: mergeRelayAstation(choice.device)
             case .remove: removeDevice(choice.device)
             }
         }
@@ -1187,9 +1305,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     static func renameAlert(name: String, computerName: String?, refused: Bool) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Rename This Mac"
+        alert.messageText = "Rename this Mac"
         alert.informativeText = (refused ? MacDeviceName.refusal + "\n\n" : "")
-            + "Your phones and other Macs show this name, also on the hosts paired from this Mac. "
+            + "Your phones and other Macs show this name, and so do the hosts you pair here. "
             + "Leave it empty to use the computer’s own name."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         field.stringValue = name
@@ -1202,84 +1320,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return alert
     }
 
-    private func mergeRequestRow(_ request: RelayMergeRequest) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        let detail: String
-        if let readyAt = request.readyAt {
-            detail = "Delayed merge pending until \(Date(timeIntervalSince1970: TimeInterval(readyAt)).formatted(date: .abbreviated, time: .shortened))"
-        } else {
-            detail = "Waiting for approval on the other Mac"
-        }
-        let label = NSTextField(wrappingLabelWithString: detail)
-        label.font = .systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        row.addArrangedSubview(label)
-        let cancel = SettingsActionButton(title: "Cancel", target: self, action: #selector(cancelRelayMerge(_:)))
-        cancel.bezelStyle = .rounded
-        cancel.payload = request.requestId
-        row.addArrangedSubview(cancel)
-        return row
-    }
-
     private func relativeTime(_ seconds: Int64) -> String {
         let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
+        formatter.unitsStyle = .full
         return formatter.localizedString(for: Date(timeIntervalSince1970: TimeInterval(seconds)), relativeTo: Date())
-    }
-
-    private func mergeRelayAstation(_ id: String) {
-        guard let device = hubManager.relayAccountDevices.first(where: { $0.astationId == id }) else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Merge memories, skills and vaults?"
-        alert.informativeText = device.online
-            ? "\(device.label) will be asked to approve. After approval, both Macs use one shared data account."
-            : "\(device.label) is offline. Continue with a fresh agora.build sign-in; all registered Macs are notified, and the merge waits 24 hours so any of them can cancel."
-        alert.addButton(withTitle: device.online ? "Request Approval" : "Sign In and Start Wait")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if device.online {
-            hubManager.requestRelayMerge(targetAstationId: id)
-            return
-        }
-        Task { @MainActor in
-            do {
-                try await hubManager.accountAuth.signIn(fresh: true)
-                guard let record = try await hubManager.accountAuth.current(),
-                      record.session.authenticatedAt != nil else { throw AccountLoginError.freshProofUnavailable }
-                hubManager.accountSessionChanged()
-                hubManager.requestRelayMerge(
-                    targetAstationId: id,
-                    freshAccessToken: record.session.accessToken
-                )
-            } catch {
-                setDevicesStatus(error as? AccountLoginError == .freshProofUnavailable
-                    ? "The account service didn't provide the sign-in proof an offline merge needs. Approve the merge on the other Mac instead."
-                    : error.localizedDescription, isError: true)
-            }
-        }
-    }
-
-    @objc private func cancelRelayMerge(_ sender: SettingsActionButton) {
-        guard let id = sender.payload else { return }
-        hubManager.cancelRelayMerge(requestId: id)
-    }
-
-    private func leaveRelayGroup() {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Leave the shared data group?"
-        alert.informativeText = "This Mac starts with an empty personal data account. The group's existing data stays with the other Macs."
-        alert.addButton(withTitle: "Leave Group")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        hubManager.leaveRelayAccountGroup()
     }
 
     private func setRecoveryStatus(_ message: String, isError: Bool) {
@@ -1305,7 +1349,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     @MainActor private func renderRecoverySetup() {
         let complete = (try? hubManager.recoveryCoordinator().securitySetupComplete) == true
-        recoverySetupButton?.title = complete ? "Show Recovery Kit…" : "Set Up Account Security…"
+        recoverySetupButton?.title = complete ? "Show…" : "Set Up Account Security…"
+        recoverySetupButton?.setAccessibilityLabel(complete ? "Show Recovery Kit" : "Set Up Account Security")
+        recoveryKitSavedState?.isHidden = !complete
     }
 
     @MainActor @objc private func showDeviceEnrollment() {
@@ -1318,10 +1364,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         managerAccessWindow?.showWindow(nil)
     }
 
-    /// Make Manager… on a device's row: the offer window, with that device chosen.
+    /// Make Manager… on a device's row.
     @MainActor private func showManagerOffer(for device: String) {
         if managerOfferWindow == nil { managerOfferWindow = ManagerOfferWindowController(hub: hubManager) }
-        managerOfferWindow?.preferred = device
+        managerOfferWindow?.device = device
         managerOfferWindow?.showWindow(nil)
     }
 
@@ -1450,7 +1496,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 let current = { [weak self] in
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
-                let coordinator = try hubManager.recoveryCoordinator()
+                let coordinator = try hubManager.recoveryCoordinator(), list = try? coordinator.custodyMembership()
                 try await coordinator.changeDeviceAccess(device, control: chosen == .control, current: current) {
                     guard current() else { throw AccountLoginError.changed }
                     let authenticated = await withCheckedContinuation { continuation in
@@ -1460,10 +1506,17 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     }
                     guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
                 }
-                guard current() else { return }
-                setDevicesStatus("\(name): \(chosen.label)", isError: false)
+                await setDevicesStatus("\(name): \(chosen.label)", changedSince: list, current: current)
             } catch { setDevicesStatus(error.localizedDescription, isError: true) }
         }
+    }
+
+    /// `done`, and that the credentials' keys weren't changed with it if an entry signed after `list` missed that.
+    @MainActor private func setDevicesStatus(_ done: String, changedSince list: MembershipLog?, current: () -> Bool) async {
+        var updated = true
+        if let list { updated = await hubManager.atemCredentials.followed(since: list) }
+        guard current() else { return }
+        setDevicesStatus(updated ? done : done + (done.hasSuffix(".") ? " " : ". ") + AtemCredentialService.keysNotChanged, isError: !updated)
     }
 
     static func removalResult(name: String, removed: Bool) -> String {
@@ -1473,24 +1526,28 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// The owner's explicit choice for one device. A device on the device list is removed with a manager's
     /// signature; one only Station knows is dropped from Station.
-    static func removalAlert(name: String, listed: Bool) -> NSAlert {
+    /// `pairedHosts`: a manager that hosts were paired on. They follow what it signed, so its removal stops their updates.
+    static func removalAlert(name: String, listed: Bool, pairedHosts: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "Remove \(name)?"
         alert.informativeText = listed
             ? "Use this when it’s lost, sold or no longer yours. You don’t need the device.\n\n"
-                + "It can no longer reach your agents or approve changes, and hosts refuse it as soon as they see the "
-                + "updated list. Your account key changes by itself. To use the device again, add it again."
+                + "• It can no longer reach your agents or approve changes\n• Your account key changes by itself\n"
+                + "• To use it again, add it again"
+                + (pairedHosts ? "\n• Hosts paired on it get no updates until you pair them again" : "")
             : "Station revokes this device’s key and disconnects it. Its copy of already-downloaded data is not erased."
-        alert.addButton(withTitle: "Remove Device")
+        alert.addButton(withTitle: listed ? "Remove with Touch ID" : "Remove Device").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         return alert
     }
 
     @MainActor private func removeDevice(_ device: String) {
         let name = hubManager.accountDeviceName(device)
-        let listed = hubManager.accountDeviceMembers().contains { $0.id == device }
-        guard Self.removalAlert(name: name, listed: listed).runModal() == .alertFirstButtonReturn else { return }
+        let member = hubManager.accountDeviceMembers().first { $0.id == device }, listed = member != nil
+        let pairedHosts = member?.roles.contains("manage") == true && hubManager.hostPairingSigners.values.contains(device)
+        guard Self.removalAlert(name: name, listed: listed, pairedHosts: pairedHosts).runModal() == .alertFirstButtonReturn
+        else { return }
         guard listed else {
             hubManager.removeRelayAstation(astationId: device)
             return
@@ -1505,7 +1562,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 let current = { [weak self] in
                     self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
                 }
-                let coordinator = try hubManager.recoveryCoordinator()
+                let coordinator = try hubManager.recoveryCoordinator(), list = try? coordinator.custodyMembership()
                 // An earlier removal still waiting is finished first.
                 let removable = try await coordinator.removableDevices(current: current)
                 guard current() else { throw AccountLoginError.changed }
@@ -1515,7 +1572,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                         setDevicesStatus(note + " " + unavailable.localizedDescription, isError: true)
                         return
                     }
-                    guard finished.device != device else { setDevicesStatus(note, isError: !finished.removed); return }
+                    guard finished.device != device else {
+                        if finished.removed { await setDevicesStatus(note, changedSince: list, current: current) }
+                        else { setDevicesStatus(note, isError: true) }
+                        return
+                    }
                 } else if let unavailable = removable.unavailable {
                     // An access change was finished first, and this Mac can't manage the list any more.
                     setDevicesStatus(unavailable.localizedDescription, isError: true)
@@ -1534,8 +1595,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     }
                     guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
                 }
-                guard current() else { return }
-                setDevicesStatus(Self.removalResult(name: name, removed: true), isError: false)
+                await setDevicesStatus(Self.removalResult(name: name, removed: true), changedSince: list, current: current)
             } catch {
                 // A pending removal answered without taking effect is set aside, so the next try starts over.
                 if let pending, error as? RemoteRecoveryError == .requiresReview,
@@ -1549,27 +1609,13 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     /// Shown only while a Deny and Revoke removal waits; it blocks other list changes until retried or cancelled.
     @MainActor private func renderHostRemoval() {
         let pending = try? hubManager.recoveryCoordinator().pendingHostRemoval()
-        finishHostRemovalButton?.title = pending.map { "Finish Removing \($0.hostID)..." } ?? ""
+        finishHostRemovalButton?.title = pending.map { "Finish Removing \(hubManager.lockHost($0.hostID).name)…" } ?? ""
         finishHostRemovalButton?.isHidden = pending == nil
     }
 
     @MainActor @objc private func finishHostRemoval() {
         hubManager.offerPendingHostRemoval()
         renderHostRemoval()
-    }
-
-    @MainActor @objc private func showHostSenderAccess() {
-        if hostSenderAccessWindow == nil {
-            let window = HostSenderAccessWindowController(hub: hubManager)
-            window.openIntegration = { [weak self] id in self?.showIntegration(id) }
-            hostSenderAccessWindow = window
-        }
-        hostSenderAccessWindow?.showWindow(nil)
-    }
-
-    @MainActor @objc private func showControlActivity() {
-        if controlActivityWindow == nil { controlActivityWindow = ControlActivityWindowController(hub: hubManager) }
-        controlActivityWindow?.showWindow(nil)
     }
 
     @objc private func showRecoveryKit() {
@@ -1642,8 +1688,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 return
             }
             let input = NSAlert()
-            input.messageText = "Restore Account"
-            input.informativeText = "Paste your complete Recovery Kit v2."
+            input.messageText = "Restore an account"
+            input.informativeText = "Paste your Recovery Kit. Sign in to the same account first. A paired host confirms the device "
+                + "list; then another manager approves this Mac, or you wait 24 hours."
             let (box, textView) = Self.textBox("", editable: true)
             input.accessoryView = box
             input.addButton(withTitle: "Continue")
@@ -1712,6 +1759,30 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     // MARK: - NSWindowDelegate
 
+    /// Settings › Projects, Connections and Credentials, on the same projects. Each has a way to the ones it names.
+    static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages, projects: AccountProjects,
+        showAgents: @escaping (String?) -> Void = { _ in }) -> (projects: NSTabViewItem, connections: NSTabViewItem, credentials: NSTabViewItem) {
+        let projectsItem = NSTabViewItem(identifier: "projects")
+        let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
+        projectsItem.label = "Projects"
+        connections.label = "Connections"
+        credentials.label = "Credentials"
+        func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
+        projectsItem.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: ProjectsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showAgents: showAgents, showConnections: show(connections)))
+        }
+        connections.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showCredentials: show(credentials)))
+        }
+        credentials.viewController = MainActor.assumeIsolated {
+            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, projects: projects,
+                showConnections: show(connections)))
+        }
+        return (projectsItem, connections, credentials)
+    }
+
     static func audioTabItems(recording: AudioRecordingViewController, transcription: TranscriptionViewController) -> [NSTabViewItem] {
         let audio = NSTabViewItem(identifier: "recording")
         audio.label = "Audio & Recording"
@@ -1733,6 +1804,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         selectSecurityTab(tab)
     }
 
+    /// Connections or Credentials, with agents' requests on top.
+    func showRequests(_ page: AgentRequests.Page) {
+        showWindow()
+        tabView?.selectTabViewItem(withIdentifier: page.rawValue)
+    }
+
     @MainActor func showIntegration(_ integrationID: String) {
         showWindow()
         tabView?.selectTabViewItem(withIdentifier: "integrations")
@@ -1747,8 +1824,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     func windowWillClose(_ notification: Notification) {
         integrationController.cancelPending()
-        credentialsController.cancelPending()
         recordingController.setPageVisible(false)
+        MainActor.assumeIsolated { hubManager.hostListVisible(false, in: "settings") }
         shortcutsController.cancelRecording()
         devicesTimer?.invalidate()
         devicesTimer = nil
@@ -1761,18 +1838,17 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         if tabViewItem?.identifier as? String != "integrations" { integrationController.cancelPending() }
-        if tabViewItem?.identifier as? String != "credentials" { credentialsController.cancelPending() }
         shortcutsController.cancelRecording()
         shortcutsController.refresh()
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let tabViewItem else { return }
-        if tabViewItem.identifier as? String == "credentials" { credentialsController.refreshForDisplay() }
         if tabViewItem.identifier as? String == "integrations" {
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
         if tabViewItem.identifier as? String == "security" { securityShown() }
+        MainActor.assumeIsolated { hubManager.hostListVisible(tabViewItem.identifier as? String == "projects", in: "settings") }
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)
         if sidebarTable?.selectedRow != index {
@@ -1791,25 +1867,30 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         if tabs.selectedTabViewItem !== selected { tabs.selectTabViewItem(selected) }
     }
 
+    static func sidebarSymbol(_ pane: String?) -> String {
+        switch pane {
+        case "general": return "gearshape"
+        case "account": return "person.crop.circle"
+        case "projects": return "folder"
+        case "connections": return "powerplug"
+        case "integrations": return "point.3.connected.trianglepath.dotted"
+        case "about": return "info.circle"
+        case "security": return "lock.shield"
+        case "credentials": return "key"
+        case "recording": return "waveform"
+        case "transcription": return "captions.bubble"
+        case "dictation": return "mic.badge.plus"
+        default: return "keyboard"
+        }
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tabs = tabView, row >= 0, row < tabs.numberOfTabViewItems else { return nil }
         let item = tabs.tabViewItem(at: row)
         let cell = NSTableCellView()
         let label = NSTextField(labelWithString: item.label)
         label.font = .systemFont(ofSize: 13)
-        let symbol: String
-        switch item.identifier as? String {
-        case "general": symbol = "gearshape"
-        case "account": symbol = "person.crop.circle"
-        case "integrations": symbol = "point.3.connected.trianglepath.dotted"
-        case "about": symbol = "info.circle"
-        case "security": symbol = "lock.shield"
-        case "credentials": symbol = "key"
-        case "recording": symbol = "waveform"
-        case "transcription": symbol = "captions.bubble"
-        case "dictation": symbol = "mic.badge.plus"
-        default: symbol = "keyboard"
-        }
+        let symbol = Self.sidebarSymbol(item.identifier as? String)
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
         icon.contentTintColor = .secondaryLabelColor
         for child in [icon, label] as [NSView] {
@@ -1827,7 +1908,25 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -6)
         ])
+        if let page = Self.requestsPage(item.identifier as? String) {
+            let count = NSHostingView(rootView: AgentRequestCount(requests: hubManager.agentRequests, page: page))
+            count.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(count)
+            NSLayoutConstraint.activate([
+                count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                count.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
         return cell
+    }
+
+    /// The panes that show agents' requests, with their count in the sidebar.
+    static func requestsPage(_ pane: String?) -> AgentRequests.Page? {
+        switch pane {
+        case "connections": return .connections
+        case "credentials": return .credentials
+        default: return nil
+        }
     }
 }
 

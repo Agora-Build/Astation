@@ -2,8 +2,8 @@
 
 Secure relay and session management server for Astation ecosystem.
 
-**Services:** Auth Sessions, WebSocket Relay (Atem ↔ Astation), RTC Sessions (web screen sharing)
-**Security:** Rate limiting, input validation, CORS, XSS protection
+**Services:** WebSocket Relay (Atem ↔ Astation), RTC Sessions (web screen sharing)
+**Security:** Rate limiting, input validation, CORS
 **Status:** ✅ Production Ready | Test suite passing
 
 `GET /health` returns `200` when the relay and its configured Vault store are ready,
@@ -120,13 +120,6 @@ until the joint live release gate passes. See the
 [lifecycle](../designs/protocol/station-integration-lifecycle.md) and
 [operator setup](../DEPLOY.md#station-integrations).
 
-### Auth Sessions
-Deep link authentication for Astation app.
-
-- `POST /api/sessions {hostname}` → `{id, otp}` - Create auth session (5min expiry)
-- `GET /api/sessions/:id/status` → `{status, token?}` - Poll for grant/deny
-- `POST /api/sessions/:id/grant {otp}` → `{token}` - User grants access (60 req/min limit)
-
 ### WebSocket Relay (Pairing and Reconnect)
 Atem <-> Astation message relay via pairing codes and persistent identity rooms.
 
@@ -139,14 +132,22 @@ authenticator. Astation sends a v2 challenge, verifies the Atem HMAC proof, and
 only then returns `authenticated`. The relay does not derive bindings from that
 traffic. See [`SECURITY.md`](SECURITY.md) for the security status.
 
+A host the device list doesn't name as current gets `host_route_refused` with
+`unknown_host`. When the shared core says the proof is a removed host's, its
+link stays open for 60 seconds and answers `membership_fetch` up to and
+including the entry that removed the host; every other frame is ignored. The
+link is no route: rooms, presence and the host's recorded network know nothing
+of it, and a room whose Astation is connected drops it at the refusal. It counts
+toward `RELAY_WS_MAX_PER_IP`. Every other refusal is silent while the room's
+Astation is connected, because that Astation may be pairing the host.
+
 ### Astation relay identity + session bindings
 Exact spec: [`docs/knowledge-sync-plan.md`](../docs/knowledge-sync-plan.md),
 "Extension: Astation proof-of-possession + durable pairing". All frames are
 raw JSON text on the `role=astation` socket; the relay handles them itself and
 never forwards them to Atems.
 
-1. Relay → Astation, first frame on every `role=astation` socket (old
-   Astations ignore it):
+1. Relay → Astation, first frame on every `role=astation` socket:
    `{"type":"relayAuthChallenge","protocol":"relay-auth-1","challenge":"<64 lowercase hex>"}`
 2. Astation → relay, within 10 s:
    `{"type":"relayAuth","astation_id":"<room code>","public_key":"<hex>","signature":"<hex>"}`
@@ -186,8 +187,8 @@ is authoritative); its proof is then checked against the database. Registered ke
 through on registration): connects do no database I/O and a cached key
 verifies even while the database is down; a different key forces a re-read
 (admin reset) before rejection. Bindings live in Postgres (`astation_keys`, `session_bindings`) and are
-the only thing `resolve_caller` (vault + Atem Memory) accepts; they expire
-after 7 days without use.
+the only sessions a host's calls accept (memory, skills, vaults, repos documents
+and credentials); they expire after 7 days without use.
 
 ### RTC Sessions
 Web screen sharing with up to 8 participants.
@@ -201,35 +202,216 @@ See the [Vault storage design](../docs/vault-storage.md) for versioning,
 transaction boundaries, and the exact current access predicates.
 
 Durable, append-only, versioned shared context store for collaborating atems.
-Backed by Postgres (`DATABASE_URL`). All requests require
-`Authorization: session <session_id>` and `?id=<client_id>`. The session must
-be bound by a verified Astation (see above): `401` otherwise, `503` if the
-identity store is unavailable.
+Backed by Postgres (`DATABASE_URL`). Callers and scopes are described under
+[Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) below.
 
-- `POST /api/vault {summary}` → `{vault_id}` - Create a vault
-- `GET /api/vault` → `[{vault_id, summary}]` - List readable vaults
+- `POST /api/vault {summary, scope, host, project, repo}` → `{vault_id}` - Create a vault in a scope
+- `GET /api/vault` → `[{vault_id, summary, scope, host, project, repo, entries, last_writer, last_written_at}]` - List the vaults the caller is sent, oldest first. `entries` counts its entries, and the last two are `null` while it has none
 - `GET /api/vault/:id [?since=<seq>&history=true]` → `[VaultEntry]` - Read (current view or history)
 - `POST /api/vault/:id {text, entry_id?}` → `{entry_no, version, seq}` - Append (no `entry_id`) or override (with `entry_id`)
 - `POST /api/vault/:id/summary {text}` → `{}` - Update summary
+- `POST /api/vault/:id/scope {scope, host, project, repo}` → `{}` - Move the vault to another scope. It keeps its id, entries and history
+- `DELETE /api/vault/:id` → `{}` - Delete the vault with its entries and history. Only a manager's app
+- `POST /api/vault/:id/encryption {summary?, repo?, entries}` → `{}` - Seal listed rows again under a new account key. `repo` is the new hash of a vault whose scope is `repo`
 
-Authz: in-session callers (same `work_session_id` = bound astation_id) can read and
-write content. Past content writers from another work session can read and update
-the summary, but cannot write content. Others are denied (403).
+A vault of another account is `403`. One the caller isn't sent is `404`, on every call.
+
+### Scopes on memory, skills and vaults (Atem v0.20.0)
+Atem's `scopes.md` is the contract. Migration 0066 adds the fields and starts
+the memory, skill and vault tables empty.
+
+**Who calls.** A current host or a manager's app, nobody else:
+
+- A host: `Authorization: session <session_id>` and `?id=<atem_id>`. The id
+  must be the host the session is bound to, and that host must be current in
+  the session's device list.
+- A manager's app: `Authorization: Bearer <access token>`,
+  `?id=<device id>&genesis=<its device list>` and its device's signature
+  (below). The login must own that list, and the list must name the device as
+  a manager in effect.
+- `401` without a bound session or a login, `400` without `?id=` (or an app's
+  `genesis`), `403` otherwise. No row is read or written before this passes.
+  The id is recorded as a vault's `created_by` and an entry's `writer_id`.
+
+**Calls from an app** carry its device's signature: every memory, skill and
+vault call, reads and writes alike, and `PUT /api/project-repos/:repos_hash`.
+
+- `Astation-Device-Time: <milliseconds since the Unix epoch>`, in decimal digits.
+- `Astation-Device-Signature: <signature>`: its 64 bytes in base64url without
+  padding, as the custody read's `Astation-Custody-Signature` (P-256: `r || s`,
+  low S).
+
+The device signs with the `auth_key` the device list holds for it at the
+Station's head, over
+`enc(["astation-rows-request-v1", jcs({"body_sha256", "device_id", "genesis_hash", "method", "path", "time"})])`,
+with the shared core's `enc` and `jcs`, as the custody read:
+
+| Field | Value |
+|---|---|
+| `body_sha256` | Lowercase hex of the SHA-256 of the body as sent; of the empty string for a `GET` or a `DELETE` |
+| `device_id` | `?id=` |
+| `genesis_hash` | `?genesis=` |
+| `method` | Upper case: `GET`, `POST`, `PUT` or `DELETE` |
+| `path` | The request's path with its query string, exactly as sent: `/api/memory?id=…&genesis=…&since=0` |
+| `time` | The header's number |
+
+One answer, `403` `this request isn't signed by a device of this login's device list`,
+covers a missing or malformed header, a time more than 120 seconds from the
+Station's clock, a list that isn't the login's, a device the list doesn't name
+and a signature that doesn't verify. A device that signs and that the list
+names without `manage` is `403` as before.
+
+**The scope fields** are on a memory row, a skill row and a vault: `scope`
+(`global`, `host`, `project` or `repo`) with `host`, `project` and `repo`, each
+`""` unless its scope uses it. A skill is named by the four fields and `name`, in
+the `delete`, `purge` and `rewrite` ops and in the history queries. A set that
+doesn't fit is `invalid memory`, `invalid skill`, or `400` for a vault.
+
+**What is sent**, judged at the device list's head at each call: `global` and
+`repo` rows to every current host, `host` rows to that host, `project` rows to
+the hosts of that project, and every row to a manager. A pull leaves the other
+rows out before it applies `limit`. A skill or vault the caller isn't sent is
+answered as one that doesn't exist.
+
+**Writes** outside what the caller is sent, or into the scope of a host or
+project that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
+`add` or a skill `push`, and `403 out of scope` for `POST /api/vault` and
+`POST /api/vault/:id/scope`. A `delete`, `invalidate`, `purge`, `rewrite` or
+vault write naming a row the caller isn't sent changes nothing.
+
+**Each write judges again**, in its own transaction and under the device
+list's lock (the one a list change and its erase hold): the caller is still
+the current host or manager it was, and a new row's host is still live.
+A caller the list stopped naming is `403`
+`the device list no longer names this caller` and that write stores nothing;
+in a batch, the ops before it were stored while the list still named it. So
+is a `PUT /api/project-repos/:repos_hash`. Reads take no lock.
+
+**Erase.** When the Station stores a `remove_host` or a `project_remove`, it
+deletes every row in that host's or project's scope, history included, and
+leaves no deletion rows.
+
+**Account key change.** A memory `rewrite` op carries the row's new `repo`
+hash; a skill `rewrite` names its skill by the scope fields, with `old_repo`
+for the stored hash and `repo` for the new one. `repo` hashes count toward the
+fields that must be under the new key before `on`. A memory that a live row
+already equals under the new key is deleted instead, and its op is `ok`. A skill
+version whose number the new key already has stays, the older row is dropped, and
+the op is `ok` with the `seq` of the one that stays. A row deleted or purged since
+it was read stays deleted and empty, and only its `repo` moves to the new key.
+`POST /api/vault/:id/encryption` keeps each entry's `seq`. When the vault's `repo`
+is already another hash under the new key, or its scope isn't `repo` any more, the
+answer is `409` and nothing changes: read the vault again.
+
+### Project repos documents (Atem v0.20.0)
+One sealed copy per data account and SHA-256 digest (migration 0065). The
+Station can't read or check the text, and doesn't delete copies yet.
+
+- `PUT /api/project-repos/:repos_hash` (body: the `e1.` text, at most 128 KiB) → `204` - Store the copy, or replace the one stored for that digest. Only a manager's app
+- `GET /api/project-repos/:repos_hash` → `200` with the text, or `404` - Any current host or app device of the account
+
+A host calls with `Authorization: session <session_id>` and `?id=<atem_id>`, an
+app with `Authorization: Bearer <access token>` and
+`?id=<device id>&genesis=<its device list>`. Both are judged against the device
+list at the Station's head: `403` when it doesn't name the caller. A `PUT`
+also carries the device's signature
+([Calls from an app](#scopes-on-memory-skills-and-vaults-atem-v0200)); a `GET`
+asks for none.
+
+### Host lock (Atem v0.20.0)
+[`host-lock-station.md`](../designs/projects/host-lock-station.md) is the contract
+(migration 0067). Under `/api/remote/v1`, with `Authorization: Bearer <access token>`
+of the login that owns the list; errors are `{"error":{"code":"<code>"}}`.
+
+- `PUT /logs/:genesis/hosts/:host/lock {statement, signature}` → `{counter}` - Store a host's `atem-host-lock-v1` statement, signed by a current P-256 manager, with a counter one above the stored one (or 1). The stored bytes sent again are `200` too
+- `GET /logs/:genesis/hosts/:host/lock` → `{lock}` - The newest statement as it was given, or `null`
+- `POST /logs/:genesis/hosts/:host/custody/:device/unlocked` → `204` - A custodian reports an unlock the host accepted. No body; the custody read's two headers, signed under `astation-host-unlocked-v1`. Station records the network of the host's link
+- `GET /logs/:genesis/hosts/:host/link` → `{connected, network, copies, lock}` - `network` is `same`, `changed` or `unknown` against the network recorded at the last reported unlock
+
+`400 invalid_lock`, `403 lock_refused`, `404 host_not_found`, `409 lock_conflict`
+(the reply carries the stored `lock`) and `503 lock_unavailable`. A removed host
+keeps its statement and takes no new one until its id is a current host again.
+The host reads the same `lock` member in `GET /api/cred/v1/device`.
+
+The statement is checked by the shared core's `verify_host_lock`, with the
+counter Station holds for the host.
+
+The report answers `400 invalid_custody_request`, `403 custody_read_refused`,
+`404 host_not_found`, `409 host_not_connected` (no link now, or Station can't
+tell its address; nothing is recorded) and `503 link_unavailable`. The link read
+answers `404 host_not_found` and `503 link_unavailable`.
+
+A network is the public IPv4 address, or the IPv6 /64, a host's link comes from
+(`CF-Connecting-IP`, as the connection limits read it). A private or loopback
+address names no network. Station keeps an HMAC-SHA256 of it and never the
+address: of each host's link when it proves, and of the link at its last
+reported unlock. The key is 32 random bytes in `station_link_key`, made on
+first use and read by both replicas.
+
+A second copy: when a link proves to be a host, the replica that holds the
+proved link it replaces pings that link once before evicting it. If the pong
+comes within 2 s, Station marks the host: `copies` is `true` in the link read,
+and `GET /hosts/presence` lists the host in `"copies":[…]` beside `connected`.
+An ordinary reconnect leaves the earlier link gone or silent, so it marks
+nothing. The mark ends when a statement with `locked` clear is stored after one
+that had it set.
+
+### Messages to Astation (Atem v0.20.0)
+Atem's `messages.md` (section 4.3) is the contract: a host sends one sealed
+`astation_message` push hint per manager device when a message to `astation`
+is recorded. Station carries it as it carries a `task_status` hint: `push_hint`
+on the host's link, checked by the shared core's `AstationMessageHint` as the
+relay, kept in the list's push state (no migration) and acknowledged in
+`push_ack` with a task hint's eight fields under `"kind":"astation_message"`.
+A message has one hint per `hint_id` and device: the same bytes again are
+`idempotent`, any other hint for that pair is a `duplicate` and the first stays.
+
+- `GET /logs/:genesis/message-hints/:device` → `{"hints": ["<signed hint JSON text>", …]}` - The accepted hints addressed to `device`, until each one's `expires_at` + 300 s, oldest `created_at` first
+
+Under `/api/remote/v1`, beside `task-hints` and with its caller rules:
+`Authorization: Bearer <access token>` of the login that owns the list.
+`400 invalid_custody_request`, `401 account_login_required`,
+`403 insufficient_scope`, `404 recovery_record_not_found` and
+`503 message_hints_unavailable`. The app checks each text with the shared core
+as the client and opens it to `{message_id, from_session?, text}`. As for a
+task hint, Station sends no provider push: the app reads the route while it runs.
+
+### One device list per account (Atem v0.20.0)
+A list starts with its first entry: `POST /logs/:genesis/entries` with `seq` 1
+and the empty head as `expected`. Station stores one list per login and per data
+account, and answers any other valid first entry with `409`:
+
+- `device_list_ended` - This list has ended, by migration 0068 or an operator
+  ([Starting over](../DEPLOY.md#starting-over-every-device-and-the-recovery-kit-lost))
+- `account_has_device_list` - The login or the entry's data account already has another list
+
+The first is answered when both hold. The stored list's own first entry, sent
+again, is still `200`. These bodies are `{"error":{"code"}}`; a `409` for an entry
+at an older head carries the log page instead.
+
+### Fresh start (Atem v0.20.0)
+Migration 0068 ends every earlier device list with all that hung on one or was
+sealed under its account key ([the design](../designs/projects/README.md),
+section 8). Nothing is converted, and only the ended lists' hashes are kept, in
+`ended_device_lists`: every device and host pairs once more. Sign-in
+registrations, relay identity keys, push addresses, the Station's own keys and
+Portal's policy stay. An app asking for an earlier list gets
+`404 recovery_record_not_found`; a host of one gets `host_route_refused` with
+`unknown_host` on its relay link and `401` on its session calls.
 
 ### Knowledge sync (Atem Memory)
 Durable sync store for Atem's shared memories and skills across an astation's
 paired atem instances. Backed by Postgres (`DATABASE_URL`, same pool as
-Vault). All requests require `Authorization: session <session_id>` and
-`?id=<client_id>`; account = the caller's `work_session_id` (the paired
-astation_id) — atems paired to different astations never see each other's
-memories or skills.
+Vault). Callers and scopes are described under
+[Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) above. Accounts never
+see each other's memories or skills.
 
 - `POST /api/memory/batch {ops: [...]}` → `{"results": [OpResult]}` - Batch add/delete/invalidate memory ops (body limit 2 MB, at most 64 ops)
 - `GET /api/memory [?since=<seq>&limit=<n>]` → `{"memories": [MemoryRow]}` - Pull memories (default `since=0`, `limit=200`, capped at 500). There is no `next_since`: the next cursor is the highest `seq` in the page.
 - `POST /api/skills/batch {ops: [...]}` → `{"results": [OpResult]}` - Batch push/delete/purge skill ops (body limit 16 MB, at most 16 ops)
 - `GET /api/skills [?since=<seq>&limit=<n>]` → `{"skills": [SkillRow]}` - Pull skills (default `since=0`, `limit=200`, capped at 500; no `next_since`)
-- `GET /api/skills/versions?scope=&project=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
-- `GET /api/skills/version?scope=&project=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
+- `GET /api/skills/versions?scope=&host=&project=&repo=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
+- `GET /api/skills/version?scope=&host=&project=&repo=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
 
 Memory ops and validity (Atem Memory 1.1, migration 0004):
 
@@ -247,6 +429,7 @@ unauthenticated client can't make the relay buffer a large body), then:
 |-----------|----------|
 | Missing/invalid/unbound session | 401 (body never read) |
 | Missing `?id=` | 400 |
+| A caller the device list doesn't admit | 403 |
 | Body over the byte limit | 413 |
 | Over the op cap | 413 `{"error":"too many ops"}` |
 | Malformed body or an unknown `op` | 400 for the whole batch (the atem client never sends unknown ops) |
@@ -254,28 +437,31 @@ unauthenticated client can't make the relay buffer a large body), then:
 | Per-op input problem | 200, that op's result is `{ok:false,error:"..."}`; the rest still apply |
 
 A 503 is transient: atem keeps every op queued and retries, which is safe
-(add is idempotent by id, delete/invalidate/purge are idempotent, a retried skill push
-appends a harmless duplicate version). Per-op refusals are permanent (atem
-acks them), so they are only ever input problems:
+(add is idempotent by id, delete/invalidate/purge are idempotent, a skill push
+that was stored is `version_conflict` when it is sent again). Per-op refusals
+are permanent (atem acks them), so they are only ever input problems:
 
 - a credential-shaped value (`knowledge_secrets::find_secrets`/`check_bytes`)
   → `possible credential: ...`; the reserved `atem:memory:` token →
   `reserved token` (memories) / `possible credential: <path>: reserved token`
   (skill files);
-- an invalid scope, or a NUL (`\u0000`, which Postgres can't store) in any
+- scope fields that don't fit their scope, or a NUL (`\u0000`, which Postgres can't store) in any
   memory string field, an invalidate `id`/`superseded_by`, an `invalid_at`
   or `valid_at` that isn't positive → `invalid memory`; in a skill's
-  name/project/source/hash or a file relpath → `invalid skill`;
+  name/scope fields/source/hash or a file relpath → `invalid skill`;
+- a scope the caller isn't sent, or whose host or project isn't live → `out of scope`;
 - skill file bytes that aren't canonical standard base64 → `invalid base64`;
-- a memory id owned by another account → `id conflict`.
+- a memory id owned by another account, or held by a row the caller isn't
+  sent → `id conflict`. Nothing is stored under it.
 
 Skill files are sent base64-encoded in the request body and decoded
 server-side (no `base64` crate — a small hand-rolled RFC 4648 decoder in
 `knowledge_routes.rs`). Dedup, tombstones, and purge semantics are
 implemented by `KnowledgeStore` (`knowledge_store.rs`).
 
-Production nginx (`webapp/nginx.conf`) raises its 1 MB body cap to 16 MB for
-`/api/skills/batch` and 2 MB for `/api/memory/batch` only.
+Production nginx (`webapp/nginx.conf`) raises its 1 MB body cap to 2 MB for
+`/api/memory/batch`, and to 16 MB for `/api/skills/batch`,
+`/api/vault/:id/encryption` and a list's `/cred/commit` and `/cred/grants`.
 The skill-history GETs need no nginx change: they fall under `location /api/`, and the body cap applies to requests only.
 
 Rollback: after migration 0004 the `memories.deleted` column is gone, so a
@@ -286,9 +472,8 @@ single-instance swap (no old and new relay running against one database).
 ## Astation Integration
 
 The Astation macOS app uses this relay server for:
-1. **Auth Sessions** - `AstationHubManager.swift` handles deep link auth flow
-2. **Pairing** - `AtemPairingManager.swift` connects WebSocket for Atem pairing
-3. **RTC Sessions** - `SessionLinkManager.swift` creates shareable screen sharing links
+1. **Pairing** - `AtemPairingManager.swift` connects WebSocket for Atem pairing
+2. **RTC Sessions** - `SessionLinkManager.swift` creates shareable screen sharing links
 
 Atem stores the relay base URL in `astation_relay_url` and the direct
 WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
@@ -303,7 +488,7 @@ WebSocket URL in `astation_ws`, in `~/.config/atem/config.toml`.
 | `PUBLIC_BASE_URL` | _(unset)_ | Public base URL used for generated session links (recommended in production) |
 | `PORT` | `3000` | Server port |
 | `RUST_LOG` | `info` | Log level (error, warn, info, debug, trace) |
-| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, pairing/OTP and RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
+| `REDIS_URL` | _(unset)_ | Redis/Valkey for shared relay state: rooms, RTC sessions, shared rate-limit counters, replica-to-replica delivery. Required to run more than one replica. Unset: in-memory, one replica only. At startup Redis is tried 10 times, 3 s apart (about 27 s if refused, up to about 57 s if it doesn't answer), then the relay exits 1; a malformed URL or wrong password exits 1 at once. The URL (and its password) is never logged. |
 | `RELAY_WS_MAX_PER_IP` | `200` | Concurrent `/ws` connections allowed per client IP on each replica; over it the upgrade gets `429`. Raise it for load tests that open many sockets from one machine. Blank means unset (default `200`); any other value that isn't a positive integer exits 1 at startup. |
 | `RELAY_REPLICAS_EXPECTED` | `1` | How many relay replicas the deployment runs. Above 1 without `REDIS_URL`, the relay refuses to start (exit 1); a value that isn't a positive integer also exits 1. |
 | `DATABASE_URL` | _(unset)_ | Postgres connection string shared by **vault**, **knowledge sync (Atem Memory)**, **relay identity**, and optional Agora account grouping (e.g. `postgres://vault:vault@localhost:5432/vault`), one pool for all. When unset, all fall back to **in-memory** (non-durable: bindings, registered keys, and account groups are lost on restart) and log a warning. Migrations in `migrations/` run automatically at startup. |
@@ -334,9 +519,6 @@ identity rows/data are preserved; no accounts are relabeled or merged.
 `custom_station_required`. A custom origin returns `station_ai_unavailable`
 until authenticated provisioning/native approval/runtime work is delivered.
 An origin-control proof alone does not enable the module.
-The legacy `/api/llm/chat` and `/api/voice-sessions` routes are refused; the
-voice bridge behind them has been removed. The new assistant must use its scoped active-session contract;
-there is no unauthenticated bridge fallback. RTC sharing routes are unchanged.
 
 **Production:**
 ```bash
@@ -478,10 +660,9 @@ rerun it before raising any limit.
 **See `SECURITY.md` for comprehensive security analysis.**
 
 **Key Points:**
-- ✅ Rate limiting (60/min for OTP, 600/min general)
+- ✅ Rate limiting (600/min per IP)
 - ✅ Input validation (max lengths enforced)
 - ✅ CORS policy (configurable whitelist)
-- ✅ XSS protection (HTML escaping)
 - ✅ Session expiry (auto-cleanup)
 - ✅ Production ready with Cloudflare Tunnel
 
@@ -513,7 +694,7 @@ disconnect that Astation's verified socket at once (runbook: `../DEPLOY.md`,
 ## Troubleshooting
 
 - **CORS errors**: Set `CORS_ORIGIN` env var to match your domain
-- **429 Rate limit**: Normal - client exceeded 60/600 req/min limit
+- **429 Rate limit**: Normal - client exceeded 600 requests a minute
 - **429 on `/ws` "Too many WebSocket connections from this address"**: that IP already has `RELAY_WS_MAX_PER_IP` (200) sockets open on the replica; raise it for load tests
 - **404 Session not found**: Session expired, or the relay restarted in in-memory mode (or Valkey restarted)
 - **503 "Relay state unavailable"**: the relay can't reach Redis (`REDIS_URL`); `/health` shows `"redis":"unavailable"`

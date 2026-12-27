@@ -65,13 +65,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var verifierCheck: RemotePhoneVerifierCheck?
   private var verifierGeneration = UUID()
   private var integrationReview: (PortalIntegrationRecord, RemoteServiceApproval)?
-  private var stationServerReview: RemotePhoneStationServers?
-  private var stationReviewGeneration = UUID()
-  private var processReview: RemotePhoneProcessReview?
-  private var processReviewGeneration = UUID()
-  private var processInspection: (id: Int, task: Task<Void, Never>)?
-  private var hostInspection: Task<Void, Never>?
-  private var hostSendingAction: (id: Int, task: Task<Void, Never>)?
+  private var integrationAction: (id: Int, task: Task<Void, Never>)?
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -80,8 +74,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeLink = UUID()
   /// Hosts the running home link has authenticated (`homeSettled`).
   private var homeHosts: Set<String> = []
-  /// Station's names for the account's devices, by device ID, from the last home link. Shown only.
-  private var deviceNames: [String: String] = [:]
+  /// Station's word on the account's devices, by device ID, from the last home link. Shown only.
+  private var stationDevices: [String: RemoteStationDevice] = [:]
+  /// Who paired each host, by the device list whose head this is.
+  private var hostSigners: (head: String, by: [String: String])?
   private var custody: RemotePhoneCustody?
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
   /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
@@ -96,6 +92,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var managerKeys: (owner: String, applicant: RemotePhoneEnrollment)?
   private var managerKeysAsked = false
   private var agents: PhoneAgentWorkspace?
+  /// Each host's tasks since the app started, for this context.
+  private var agentTasks: [RemoteWorkHost: RemoteAgentTasks] = [:]
   private var recentChatStore: PhoneRecentChats?
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
@@ -104,9 +102,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var hostListShown = false
   private var presence: (login: MobileAccountLogin, owner: String, genesis: String, poller: RemoteHostPresence)?
 
-  private var enrollmentAvailable: Bool {
-    developmentBuild && environment == "development" && accountLogin?.subject != nil
-  }
+  /// False when an earlier list's state would not go: no list is then read or set up.
+  private var listEraBegun = false
+  private var enrollmentAvailable: Bool { listEraBegun && accountLogin?.subject != nil }
 
   init(messenger: FlutterBinaryMessenger) {
     #if DEBUG || ASTATION_DEV_PHONE_MANAGER
@@ -118,14 +116,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     environment = "production"
     #endif
     super.init()
+    // Before anything reads what is stored of a device list. A locked phone can't tell what is there.
+    if UIApplication.shared.isProtectedDataAvailable, (try? RemotePhoneFreshStart.app().run()) != nil { listEraBegun = true }
+    else { notice = "Astation could not finish updating. Close it, then open it again." }
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(forgetManagerKeysAnswer), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
     let station = savedStation(for: environment)
-    do { accountLogin = try MobileAccountLogin(development: environment == "development", station: station) }
-    catch { notice = "Choose a valid registered Station to sign in." }
+    do {
+      let login = try MobileAccountLogin(development: environment == "development", station: station)
+      confirmCredentialChanges(login)
+      accountLogin = login
+    } catch { notice = "Choose a valid registered Station to sign in." }
     uniffiEnsureAtemClientFfiInitialized()
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
@@ -152,6 +156,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       return
     }
     if selected == environment && station == accountLogin?.configuration.resource { reply(nil); return }
+    confirmCredentialChanges(next)
     changingServer = true
     suspendHome()
     enrollment?.accountChanged()
@@ -226,7 +231,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           canInvite = try device.canInviteDevice()
           trustedDevices = try device.trustedDevices()?.map {
             var row: [String: Any] = ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
-            row["name"] = deviceNames[$0.device]
+            let said = stationDevices[$0.device]
+            row["name"] = said?.name
+            row["online"] = said?.online
+            row["lastSeen"] = said?.lastSeen
             return row
           }
           recoveries = try device.recoveryRequests().map {
@@ -270,6 +278,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           present = hostPresence(login: login, owner: owner, genesis: membership.genesisHash())
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
+          let head = membership.head().hash
+          if hostSigners?.head != head { hostSigners = (head, HostPairing.signers(entries: membership.entries())) }
           let hostNames = HostNameCache()
           hosts = roster.map { host in
             if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
@@ -282,9 +292,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               row["status"] = status.rawValue
             }
             if let name = hostNames.name(for: host.atem_device_id) { row["hostName"] = name }
+            if let signer = hostSigners?.by[host.atem_device_id] {
+              row["pairedOn"] = signer == localDeviceID ? "this phone" : stationDevices[signer]?.name
+            }
+            row["machineProof"] = membership.host(hostId: host.atem_device_id)?.machine?.kind
             if let live = session {
               if live.online {
                 row["attachment"] = live.welcome?.attachmentGen
+                row["activityChanges"] = live.activityChanges
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["lastLaunch"] = live.lastLaunch
               }
@@ -335,6 +350,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
+     "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? NSNull(),
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { subject -> [String: Any] in
@@ -352,7 +368,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
      "managerOffer": managerOffer as Any? ?? NSNull(), "managerOfferReceived": managerOfferReceived,
      "managerSetup": managerSetup as Any? ?? NSNull(),
-     "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
@@ -373,7 +388,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     presence?.poller.stop()
     presence = nil
-    guard let poller = try? login.hostPresence(genesis: genesis, changed: { [weak self] in
+    guard let poller = try? login.hostPresence(genesis: genesis, copied: { [weak self] hosts in
+      guard let self, let custody, custodyApplicant() != nil else { return }
+      Task { await custody.secondCopies(hosts, genesis: genesis) }
+    }, changed: { [weak self] in
       guard let self else { return }
       revision += 1
       sink?(snapshot())
@@ -393,7 +411,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func custodyPresentation() -> [String: Any] {
-    guard let custody, custodyApplicant() != nil else { return ["unlockRequests": [], "hostRemovals": [], "custodyNotices": []] }
+    guard let custody, custodyApplicant() != nil else { return ["lockRevision": 0, "hostRemovals": [], "custodyNotices": []] }
     return custody.presentation()
   }
 
@@ -402,10 +420,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       suspendHome()
       homeApplicant = nil
       homeOwner = nil
-      deviceNames = [:]
+      stationDevices = [:]
       custodySigner = nil
       custody?.reset()
       contextID = UUID().uuidString
+      agentTasks = [:]
       hostListShown = false
     }
     resumeHome()
@@ -418,16 +437,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     for applicant in [homeApplicant, agentApplicant, enrollment?.applicant] { applicant?.endChannelConfirmation() }
     recentChatStore = nil
     integrationReview = nil
-    hostSendingAction?.task.cancel()
-    hostSendingAction = nil
-    processInspection?.task.cancel()
-    processInspection = nil
-    hostInspection?.cancel()
-    hostInspection = nil
-    stationServerReview = nil
-    stationReviewGeneration = UUID()
-    processReview = nil
-    processReviewGeneration = UUID()
+    integrationAction?.task.cancel()
+    integrationAction = nil
     verifierGeneration = UUID()
     verifierCheck = nil
     if agents != nil {
@@ -493,9 +504,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // A new home link challenges every host again.
           self?.homeHosts = []
           do {
-            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, deviceNames: { names in
-              guard current(), self?.deviceNames != names else { return }
-              self?.deviceNames = names
+            try await applicant.serveHome(label: PhoneDeviceName.current, current: current, accountDevices: { devices in
+              guard current(), self?.stationDevices != devices else { return }
+              self?.stationDevices = devices
               self?.publish()
             }, hostAuthenticated: { [weak self] host in
               if current() { self?.homeHosts.insert(host) }
@@ -504,6 +515,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             guard current(), !Task.isCancelled else { return }
             if let reason = error as? RemoteDeviceEnrollmentError, [.wrongContext, .removed].contains(reason) {
               if reason == .removed { self?.stopRemovedDevice(); self?.publish() }
+              return
+            }
+            // The list stays held at a change this build doesn't know until the app is updated.
+            if error as? RemoteRecoveryError == .appNeedsUpdate {
+              self?.notice = error.localizedDescription
+              self?.publish()
               return
             }
           }
@@ -599,10 +616,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             && UIApplication.shared.isProtectedDataAvailable
         }, quietly: true, observe: events)
       },
+      connectForUnlock: { [weak self] host, events in
+        let applicant = try Self.custodyApplicant(self)
+        guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let generation = homeGeneration
+        return try await applicant.openForUnlock(host: host, signer: custodySigner(applicant), current: { [weak self] in
+          self?.homeGeneration == generation && UIApplication.shared.applicationState == .active
+            && UIApplication.shared.isProtectedDataAvailable
+        }, observe: events)
+      },
       accountKeys: { [weak self] scope in try Self.custodyApplicant(self).custodyAccountKeys(scope) },
       keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
       keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
       keyStation: { [weak self] _ in try Self.custodyApplicant(self).custodyKeyStation() },
+      reseal: { [weak self] scope, log, kid, retired, count in
+        try await Self.custodyApplicant(self).custodyReseal(scope, in: log, under: kid, retired: retired, deleting: count)
+      },
       rotateIfDue: { [weak self] in
         guard let self, let applicant = custodyApplicant() else { return }
         let generation = homeGeneration
@@ -611,7 +640,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         })
       },
       hostName: { [weak self] host in
-        guard let agents = self?.agents, agents.host.atem_device_id == host else { return nil }
+        guard let agents = self?.agents, agents.host.atem_device_id == host else { return HostNameCache().name(for: host) }
         return agents.welcome?.displayName
       },
       bridge: { [weak self] log in try Self.custodyApplicant(self).custodyBridge(in: log) },
@@ -619,15 +648,30 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       authenticate: { [weak self] reason in
         guard let self else { return false }
         let generation = homeGeneration
-        return await confirmManagerAction(reason.prefix(1).uppercased() + reason.dropFirst() + ".",
-          current: { [weak self] in self?.homeGeneration == generation })
+        return await confirmManagerAction(reason, current: { [weak self] in self?.homeGeneration == generation })
       },
+      releaseOldKey: { [weak self] host, stale in await self?.confirmOldKey(host, stale) ?? false },
+      inFront: { UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable },
+      sendLock: { [weak self] host, lock in
+        if let agents = self?.agents, agents.host.atem_device_id == host { agents.sendHostLock(lock) }
+      },
+      requests: .init(
+        items: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.requestItems : nil } },
+        agents: { [weak self] host in self?.agents.flatMap { $0.host.atem_device_id == host ? $0.sessionAgents : nil } },
+        store: { [weak self] in RemoteCredentialStore(try Self.custodyApplicant(self).credentials()) },
+        connections: { [weak self] in try await Self.agoraPage(self).connections },
+        key: { [weak self] id in try await Self.agoraPage(self).key(id) }),
       revoke: { [weak self] host, trust in
         let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
         let current = { [weak self] in self?.homeGeneration == generation }
-        return try await applicant.revokeHost(host, generation: trust, current: current, confirm: { [weak self] in
-          await self?.confirmManagerAction("Remove " + host + " from your account.", current: current) ?? false
+        let credentials = RemotePhoneCredentialFollow(current: current)
+        let removed = try await applicant.revokeHost(host, generation: trust, current: current, credentials: credentials, confirm: { [weak self] in
+          guard let self else { return false }
+          return await confirmManagerAction(removeQuestion(host), current: current)
         })
+        // The custodian publishes once this ends.
+        if credentials.missed { self?.notice = "The host was removed. " + RemotePhoneCredentialFollow.unchanged }
+        return removed
       },
       pendingRemoval: { [weak self] in self?.custodyApplicant()?.pendingHostRemoval() },
       cancelRemoval: { [weak self] host in try Self.custodyApplicant(self).cancelHostRemoval(host) },
@@ -646,6 +690,165 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return applicant
   }
 
+  /// Agora Console through Agora.Build's Portal, which this phone must have been allowed to use.
+  private static func agoraPage(_ bridge: MobileWorkspaceBridge?) async throws -> RemotePhoneConnectionPage {
+    guard let login = bridge?.accountLogin, let owner = login.subject else { throw AccountLoginError.changed }
+    guard try await login.hasIntegrationAccess(for: owner) else {
+      throw PhoneAgentRequestError.refused(RemotePhoneConnectionPage.needsConsent.message)
+    }
+    return try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
+  }
+
+  /// The owner's check during one thing they asked for: one that opened a channel for it covers the rest of it too.
+  @MainActor
+  private final class OwnerCheck {
+    @TaskLocal static var running: OwnerCheck?
+    /// The page's words, for a channel opened for it.
+    let reason: String?
+    private var confirmed: ContinuousClock.Instant?
+    init(reason: String?) { self.reason = reason }
+    var covers: Bool { confirmed.map { ContinuousClock.now - $0 < .seconds(25) } ?? false }
+    func allowed() { confirmed = .now }
+  }
+
+  /// Only the alert's buttons hold it, so an alert that goes without a choice answers no.
+  private final class AlertAnswer {
+    private var answer: CheckedContinuation<Bool, Never>?
+    init(_ answer: CheckedContinuation<Bool, Never>) { self.answer = answer }
+    func give(_ yes: Bool) {
+      answer?.resume(returning: yes)
+      answer = nil
+    }
+    deinit { answer?.resume(returning: false) }
+  }
+
+  /// The separate confirmation of a key copy older than 7 days, after the owner's check.
+  private func confirmOldKey(_ host: String, _ stale: UnlockStaleKey) async -> Bool {
+    let generation = homeGeneration, deadline = ContinuousClock.now + .seconds(2)
+    // The app is in front again a moment after the system's own check goes.
+    while foregroundPresenter() == nil, homeGeneration == generation, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    guard homeGeneration == generation, let presenter = foregroundPresenter() else { return false }
+    let released = await withCheckedContinuation { continuation in
+      let alert = UIAlertController(title: "Unlock \(host)?", message: stale.text, preferredStyle: .alert)
+      let answer = AlertAnswer(continuation)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.give(false) })
+      alert.addAction(UIAlertAction(title: "Release Old Key", style: .default) { _ in answer.give(true) })
+      presenter.present(alert, animated: true)
+    }
+    return released && homeGeneration == generation
+  }
+
+  /// A host's lock, on its page.
+  private func hostLock(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
+          let custody, let applicant = custodyApplicant(), (try? applicant.trustedDevices()) != nil,
+          let host = args["host"] as? String, let log = try? applicant.localMembership(), log.host(hostId: host) != nil,
+          UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable else {
+      reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+    }
+    let generation = homeGeneration
+    Task {
+      do {
+        switch method {
+        case "hostLock": reply(try await custody.hostLock(host)); return
+        // End Now is a lock by hand: no call ends one session's unlock alone.
+        case "lockHost", "endHostSessions": try await custody.lockHost(host)
+        case "unlockHost":
+          guard let reason = args["reason"] as? String else { throw RemoteChannelError.invalidInput }
+          try await OwnerCheck.$running.withValue(OwnerCheck(reason: reason)) {
+            try await custody.unlockHost(host, session: args["session"] as? String, reason: reason)
+          }
+        case "denyHostUnlock": try await custody.denyHostUnlock(host, args["request"] as? String ?? "")
+        default:
+          try await custody.setAutomaticUnlock(host, args["on"] as? Bool == true) { [weak self] in
+            guard let self, let reason = args["reason"] as? String else { return false }
+            return await confirmManagerAction(reason, current: { [weak self] in self?.homeGeneration == generation })
+          }
+        }
+        reply(nil)
+      } catch {
+        let refused = error as? RemotePhoneCustody.LockRefused
+        reply(FlutterError(code: refused?.rawValue ?? "lock_unchanged",
+          message: refused?.errorDescription ?? "The lock wasn’t changed. Try again.", details: nil))
+      }
+    }
+  }
+
+  /// What agents ask the owner for, the owner's answers, and what agents have for one session.
+  private func agentRequests(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    guard args["context"] as? String == contextID, let login = accountLogin, let owner = login.subject,
+          args["account"] as? String == owner, let custody, let applicant = custodyApplicant(),
+          (try? applicant.trustedDevices()) != nil, UIApplication.shared.applicationState != .background,
+          UIApplication.shared.isProtectedDataAvailable else {
+      reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+    }
+    let epoch = contextID
+    let current = { [weak self, weak login] () -> Bool in
+      guard let self, let login else { return false }
+      return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+        && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+    }
+    let id = ((args["request"] ?? args["access"]) as? [String: Any])?["id"] as? String ?? ""
+    Task {
+      do {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: args["reason"] as? String)) {
+          switch method {
+          case "agentRequests": return ["requests": custody.agentRequests]
+          case "answerAgentRequest":
+            guard let answer = args["answer"] as? String else { throw RemoteChannelError.invalidInput }
+            // A denial needs no credentials.
+            guard answer != "denied" else { return try await custody.answerAgentRequest(id, answer) }
+            return try await applicant.withCredentials(current: current) { _ in try await custody.answerAgentRequest(id, answer) }
+          case "replyToAgentRequest":
+            guard let text = args["text"] as? String else { throw RemoteChannelError.invalidInput }
+            try await custody.replyToAgentRequest(id, text)
+          case "sessionAccesses":
+            return ["accesses": try await applicant.withCredentials(current: current) { _ in try await custody.sessionAccesses() }]
+          default:
+            try await applicant.withCredentials(current: current) { _ in try await custody.removeSessionAccess(id) }
+          }
+          return nil
+        }
+        guard current() else { throw AccountLoginError.changed }
+        reply(answer)
+      } catch {
+        let failure = RemotePhoneCustody.requestFailure(error, replying: method == "replyToAgentRequest")
+        reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+      }
+    }
+  }
+
+  /// A page of a project's Activity, or a decision on one of its items, on a host whose agents this phone isn't showing:
+  /// over a channel the owner confirms, as an agent's request opens one.
+  private func otherHostActivity(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
+    func failed(_ error: Error) {
+      let failure = RemotePhoneCustody.activityFailure(error)
+      reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+    }
+    guard let custody, let applicant = custodyApplicant(), (try? applicant.trustedDevices()) != nil,
+          let host = args["host"] as? String, (try? applicant.localMembership())?.host(hostId: host) != nil else {
+      failed(RemoteHostReadError.unavailable); return
+    }
+    Task {
+      do {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this project's activity")) {
+          if method == "projectActivity" {
+            guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+              throw RemoteHostReadError.unavailable
+            }
+            return try await custody.projectActivity(host: host, project: project, after: after).presentation
+          }
+          guard let id = args["id"] as? String, let request = args["request"] as? String else { throw RemoteHostReadError.unavailable }
+          try await custody.sendWorkRequest(request, id: id, host: host)
+          return nil
+        }
+        reply(answer)
+      } catch { failed(error) }
+    }
+  }
+
   /// One routine owner confirmation covers this phone's unlock and agent channels for five minutes.
   private func custodySigner(_ applicant: RemotePhoneEnrollment) -> RemoteRoutineChannelSigner {
     if let custodySigner, custodySigner.applicant == ObjectIdentifier(applicant) { return custodySigner.signer }
@@ -654,7 +857,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }, confirm: { [weak self] in
       guard let self else { return false }
       let generation = homeGeneration
-      let answer = await askOwner("Check your hosts' unlock requests.", current: { [weak self] in
+      let answer = await askOwner(OwnerCheck.running?.reason ?? "Connect to your Atem hosts.", current: { [weak self] in
         self?.homeGeneration == generation
       })
       custodyOwnerUnavailable = answer == .unavailable
@@ -678,11 +881,33 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     await askOwner(reason, current: current) == .allowed
   }
 
+  /// A change to Atem credentials is signed after the owner's check, which shows what changes.
+  private func confirmCredentialChanges(_ login: MobileAccountLogin) {
+    login.confirmCredentialChange = { [weak self, weak login] summary in
+      guard let self, let login else { return false }
+      let epoch = self.contextID
+      return await self.confirmManagerAction(summary, current: { [weak self, weak login] in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && UIApplication.shared.isProtectedDataAvailable
+      })
+    }
+    login.pairedWithoutCredentials = { [weak self, weak login] host in
+      guard let self, let login, accountLogin === login else { return }
+      notice = "Verification sent to " + host + ". Finish confirmation in Atem. " + RemotePhoneCredentialFollow.unchanged
+      publish()
+    }
+  }
+
+  private func removeQuestion(_ host: String) -> String {
+    "Remove " + (HostNameCache().name(for: host).map(HostDisplayName.isolated) ?? host) + "?"
+  }
+
   private enum OwnerAnswer { case allowed, denied, unavailable }
 
   /// The owner's Face ID, Touch ID or passcode. `unavailable` when they couldn't be asked: another prompt is open,
   /// the app isn't in front, or the system ended the prompt.
   private func askOwner(_ reason: String, current: () -> Bool) async -> OwnerAnswer {
+    if OwnerCheck.running?.covers == true { return current() ? .allowed : .unavailable }
     guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return .unavailable }
     let context = LAContext()
     managerPrompt = context
@@ -696,7 +921,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       } catch {
         return .unavailable
       }
-      return current() && !Task.isCancelled ? .allowed : .unavailable
+      guard current(), !Task.isCancelled else { return .unavailable }
+      OwnerCheck.running?.allowed()
+      return .allowed
     } onCancel: { context.invalidate() }
   }
 
@@ -706,21 +933,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
     while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
     return top
-  }
-
-  private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
-    guard current(), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-      .first(where: { $0.activationState == .foregroundActive }),
-      let presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
-      presenter.presentedViewController == nil else { return false }
-    let alert = UIAlertController(title: "Review participating verifiers", message: rows.joined(separator: "\n\n"), preferredStyle: .alert)
-    let (answers, response) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in response.yield(false); response.finish() })
-    alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in response.yield(true); response.finish() })
-    presenter.present(alert, animated: true)
-    defer { response.finish(); if alert.presentingViewController != nil { alert.dismiss(animated: false) } }
-    for await accepted in answers { return accepted && current() && !Task.isCancelled }
-    return false
   }
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
@@ -817,7 +1029,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let signing = removing || call.method == "approveIntegrationAccess"
       let reviewingAccess = call.method == "reviewIntegrationAccess"
       let actionID = args["id"] as? Int
-      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && hostSendingAction == nil),
+      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && integrationAction == nil),
             let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
@@ -825,7 +1037,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       let generation = homeGeneration
       let task = accountOperation(reply: reply) { selected in
-        defer { if signing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        defer { if signing, self.integrationAction?.id == actionID { self.integrationAction = nil } }
         let current = {
           !Task.isCancelled && (!(signing || reviewingAccess) || self.homeGeneration == generation) &&
             self.accountLogin === login && selected === login && login.subject == owner &&
@@ -864,7 +1076,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           try await device.approveIntegration(id, operation: operation, genesis: genesis,
             reviewed: resume ? nil : self.integrationReview, enrollmentStation: enrollmentStation, current: current,
             confirmConnections: { await self.confirmManagerAction("Connect to your paired Atem hosts to check this integration.", current: current) },
-            reviewParticipants: { await self.reviewServiceParticipants($0, current: current) },
             confirm: { await self.confirmManagerAction($0, current: current) })
           self.integrationReview = nil
           return nil
@@ -926,7 +1137,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           return row
         }]
       }
-      if signing, let actionID, let task { hostSendingAction = (actionID, task) }
+      if signing, let actionID, let task { integrationAction = (actionID, task) }
     case "signIn", "switchAccount":
       let choosing = call.method == "switchAccount"
       if choosing {
@@ -1039,244 +1250,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
       }
-    case "inspectHostVerifiers":
-      guard enrollmentAvailable, enrollment == nil, hostInspection == nil, let login = accountLogin,
-            let owner = login.subject, owner == args["account"] as? String, let epoch = args["context"] as? String,
-            contextID == epoch, UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the paired host check.", details: nil)); return
-      }
-      let generation = homeGeneration
-      hostInspection = Task { @MainActor in
-        defer { if homeGeneration == generation { hostInspection = nil } }
-        let current = {
-          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.enrollment == nil &&
-            self.accountLogin === login && login.subject == owner && UIApplication.shared.isProtectedDataAvailable &&
-            UIApplication.shared.applicationState != .background
-        }
-        do {
-          guard current() else { throw AccountLoginError.changed }
-          let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-          let rows = try await device.inspectHostVerifiers(current: current) {
-            await self.confirmManagerAction("Connect to your paired Atem hosts to check compatibility.", current: current)
-          }
-          guard current() else { throw AccountLoginError.changed }
-          reply(rows.map { row in
-            ["host": row.host, "version": row.inventory.map { Int($0.version) } as Any? ?? NSNull(),
-             "actions": row.inventory?.actions ?? []] as [String: Any]
-          })
-        } catch {
-          reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
-        }
-      }
-    case "cancelHostSendingChange":
-      if args["context"] as? String == contextID, let id = args["id"] as? Int, hostSendingAction?.id == id {
-        hostSendingAction?.task.cancel()
+    case "cancelIntegrationChange":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, integrationAction?.id == id {
+        integrationAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
-      let cancellable = call.method != "hostSenders" && call.method != "messagingProjects"
-      let actionID = args["id"] as? Int
-      guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
-            !cancellable || actionID != nil, let login = accountLogin, let owner = login.subject,
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
-      }
-      let generation = homeGeneration
-      let task = accountOperation(reply: reply) { selected in
-        defer { if cancellable, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
-        let current = {
-          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
-            selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
-            UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        if call.method == "messagingProjects" {
-          let snapshot = try await device.messagingProjects(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let pending = snapshot.pending.map { row in
-            ["kind": row.change.kind.rawValue, "name": row.change.name, "hosts": row.change.hosts,
-             "ops": row.change.operations, "head": row.head] as [String: Any]
-          }
-          return ["genesis": snapshot.genesis, "head": snapshot.head, "station": snapshot.station, "hosts": snapshot.hosts,
-                  "projects": snapshot.projects.map { ["name": $0.name, "hosts": $0.members, "ops": $0.ops] as [String: Any] },
-                  "pending": pending as Any? ?? NSNull()] as [String: Any]
-        }
-        if call.method == "hostSenders" {
-          let list = try await device.hostSenders(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let rows = list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
-            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
-          let pending = list.pending.map { ["entryHash": $0.entryHash, "action": $0.action, "host": $0.host,
-            "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
-          return ["rows": rows, "genesis": list.genesis, "head": list.head, "pending": pending as Any? ?? NSNull()] as [String: Any]
-        }
-        if call.method == "resumeHostChange" {
-          guard let genesis = args["genesis"] as? String, let hash = args["entryHash"] as? String else { throw RemoteRecoveryError.requiresReview }
-          return try await device.resumeHostChange(genesis: genesis, entryHash: hash, current: current)
-        }
-        guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
-          throw RemoteRecoveryError.requiresReview
-        }
-        let confirmConnections = { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) }
-        if call.method == "changeMessagingProject" {
-          guard let kind = (args["kind"] as? String).flatMap(RemoteMessagingProjectChange.Kind.init(rawValue:)),
-                let name = args["name"] as? String, let hosts = args["hosts"] as? [String], let ops = args["ops"] as? [String]
-          else { throw RemoteRecoveryError.requiresReview }
-          let change = try RemoteMessagingProjectChange(kind: kind, name: name, hosts: hosts, operations: ops)
-          try await device.changeMessagingProject(change, genesis: genesis, head: head, current: current,
-            confirmConnections: confirmConnections, confirmChange: { await self.confirmManagerAction($0, current: current) })
-          return nil
-        }
-        guard let host = args["host"] as? String else { throw RemoteRecoveryError.requiresReview }
-        if call.method == "checkHostMessaging" {
-          return try await device.checkHostMessaging(host: host, genesis: genesis, head: head, current: current) {
-            await self.confirmManagerAction("Connect to " + host + " to check its messaging setting.", current: current)
-          }
-        }
-        if call.method == "confirmHostMessagingKey" {
-          let previous = args["previousKey"] as? String
-          try await device.changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: previous,
-            retirePrevious: args["retirePrevious"] as? Bool ?? false, current: current,
-            confirmConnections: {
-              guard previous != nil else { return await confirmConnections() }
-              return await self.confirmManagerAction("Request a replacement messaging key from " + host + " and connect to your hosts to check compatibility?", current: current)
-            }, confirmKey: { _, question in
-              await self.confirmManagerAction(question, current: current)
-            })
-          return nil
-        }
-        guard let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
-              !allow || !interrupt else { throw RemoteRecoveryError.requiresReview }
-        let change: RemoteHostSenderReview.Operation = allow ? .readmit : .revoke(interruptRunning: interrupt)
-        try await device.changeHostSending(host, operation: change, genesis: genesis, head: head, current: current,
-          confirmConnections: confirmConnections,
-          confirmChange: {
-            let reason = allow ? "Readmit " + host + " to send messages to agents?" :
-              "Revoke agent messaging from " + host + (interrupt ? " and interrupt running work?" : " and let running work finish?")
-            return await self.confirmManagerAction(reason, current: current)
-          })
-        return nil
-      }
-      if cancellable, let actionID, let task { hostSendingAction = (actionID, task) }
-    case "cancelMemberProcessCheck":
-      if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
-        processInspection?.task.cancel()
-      }
-      reply(nil)
-    case "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses":
-      let checkID = args["id"] as? Int
-      let checking = call.method == "checkMemberProcesses"
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
-            !checking || (checkID != nil && processInspection == nil),
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the device process review.", details: nil)); return
-      }
-      let reviewed = processReview
-      processReview = nil
-      let generation = UUID()
-      processReviewGeneration = generation
-      let task = accountOperation(reply: reply) { selected in
-        defer { if checking, self.processInspection?.id == checkID { self.processInspection = nil } }
-        let current = {
-          !Task.isCancelled && self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
-            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
-            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        switch call.method {
-        case "processMembers":
-          let rows = try await device.processMembers(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          return rows.map { ["member": $0.member, "status": $0.status] }
-        case "checkMemberProcesses":
-          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
-          let rows = try await device.checkMemberProcesses(member, current: current)
-          guard current() else { throw AccountLoginError.changed }
-          return rows.map { ["slot": $0.slot, "process": $0.process, "answered": $0.answered] as [String: Any] }
-        case "reviewMemberProcesses":
-          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
-          let review = try await device.reviewMemberProcesses(member, current: current)
-          guard current() else { throw AccountLoginError.changed }
-          self.processReview = review
-          let incidents = review.incidents.sorted { $0.key < $1.key }.map { slot, incident in
-            var details = [slot]
-            if incident.legacy { details.append("An earlier report recorded a conflict without process IDs.") }
-            for challenge in incident.challenges {
-              details.append("Challenge " + challenge.nonce + "\nExpected " + challenge.expectedProcess +
-                "\nReported " + challenge.observedProcesses.joined(separator: ", "))
-            }
-            return details.joined(separator: "\n")
-          }
-          return ["id": review.id, "member": review.member, "station": review.station, "revision": Int(review.head.seq),
-                  "previous": review.previous?.lines ?? [], "localProcess": review.localProcess as Any? ?? NSNull(),
-                  "incidents": incidents] as [String: Any]
-        default:
-          guard let reviewed, args["id"] as? String == reviewed.id, let lines = args["lines"] as? [String]
-          else { throw RemoteRecoveryError.requiresReview }
-          try await device.acceptMemberProcesses(reviewed, lines: lines, current: current) {
-            await self.confirmManagerAction("Approve the reviewed processes for " + reviewed.member + "?", current: current)
-          }
-          return nil
-        }
-      }
-      if checking, let checkID, let task { processInspection = (checkID, task) }
-    case "reviewStationServers", "acceptStationServers", "authorizeVerifierStation":
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Reopen the Station server review.", details: nil)); return
-      }
-      let starting = call.method == "reviewStationServers"
-      let authorizing = call.method == "authorizeVerifierStation"
-      let reviewed = stationServerReview
-      guard starting || (reviewed != nil && args["id"] as? String == reviewed?.id) else {
-        reply(FlutterError(code: "context_changed", message: "Review the current Station servers again.", details: nil)); return
-      }
-      stationServerReview = nil
-      let generation = UUID()
-      stationReviewGeneration = generation
-      accountOperation(reply: reply) { selected in
-        let current = {
-          self.stationReviewGeneration == generation && self.accountLogin === login && selected === login &&
-            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
-            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
-        if starting {
-          let review = try await device.reviewStationServers(current: current)
-          guard current() else { throw AccountLoginError.changed }
-          let others = try device.otherVerifierStations(in: device.localMembership())
-          self.stationServerReview = review
-          return ["id": review.id, "station": review.candidate.origin, "revision": Int(review.candidate.generation),
-                  "servers": review.candidate.replicas, "previous": review.previous?.replicas as Any? ?? NSNull(),
-                  "otherStations": others, "accepted": review.previous == review.candidate] as [String: Any]
-        }
-        guard let reviewed else { throw RemoteRecoveryError.requiresReview }
-        if authorizing {
-          guard let origin = args["station"] as? String, try device.otherVerifierStations(in: device.localMembership()).contains(origin)
-          else { throw RemoteRecoveryError.requiresReview }
-          // The system browser may background Astation and retire the original UI review.
-          // Recheck the account, signed head, manager and retained origin on return.
-          let sameAccount = {
-            !Task.isCancelled && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
-              self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-          }
-          try await login.authorizeVerifierStation(origin, owner: owner) {
-            guard sameAccount() else { throw AccountLoginError.changed }
-            try await device.checkVerifierStation(origin, review: reviewed, current: sameAccount)
-          }
-          return nil
-        }
-        try await device.acceptStationServers(reviewed, current: current) {
-          await self.confirmManagerAction("Approve the reviewed servers for " + reviewed.candidate.origin + "?", current: current)
-        }
-        return nil
-      }
     case "endVerifierCheck":
       if let run = verifierCheck, args["id"] as? String == run.id {
         verifierCheck = nil
@@ -1331,17 +1309,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               : away ? "Paused while Astation is in the background." : Self.verifierFailureText(error), details: nil))
         }
       }
-    case "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice":
+    case "hostLock", "lockHost", "unlockHost", "denyHostUnlock", "endHostSessions", "setAutomaticUnlock":
+      hostLock(call.method, args, reply: reply)
+    case "agentRequests", "answerAgentRequest", "replyToAgentRequest", "sessionAccesses", "removeSessionAccess":
+      agentRequests(call.method, args, reply: reply)
+    case "dismissCustodyNotice":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
             let id = args["id"] as? String, id.utf8.count <= 64 else {
         reply(FlutterError(code: "context_changed", message: "This request has ended.", details: nil)); return
       }
-      switch call.method {
-      case "approveUnlock": Task { await custody.approve(id); reply(nil) }; return
-      case "releaseOldKey": custody.releaseOldKey(id)
-      case "denyUnlock": custody.deny(id, revoke: args["revoke"] as? Bool == true)
-      default: custody.dismissNotice(id)
-      }
+      custody.dismissNotice(id)
       reply(nil)
     case "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
@@ -1355,12 +1332,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     // The owner confirmed in the app; no biometric prompt.
-    case "leaveKeyRowsBehind":
+    case "deleteUnreadableRows":
       guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
-            let kid = args["kid"] as? String, kid.utf8.count <= 64 else {
+            let kid = args["kid"] as? String, kid.utf8.count <= 64, let count = args["count"] as? Int, count > 0 else {
         reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
       }
-      reply(custody.keys.leaveRowsBehind(kid: kid))
+      Task { @MainActor in
+        do {
+          try await custody.keys.deleteUnreadable(kid: kid, count: count)
+          reply(nil)
+        } catch {
+          let failure = RemotePhoneCredentialPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     // The owner's own key change: the rotation a removal starts, once they confirm.
     case "changeAccountKey":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
@@ -1449,44 +1434,42 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let credentials = RemotePhoneCredentialFollow(current: current)
         if call.method == "removeHost" {
           guard let id = args["host"] as? String, let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
             throw RemoteRecoveryError.requiresReview
           }
-          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current) {
-            await self.confirmManagerAction("Remove " + id + " from this device list and all its messaging projects?", current: current)
+          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current, credentials: credentials) {
+            await self.confirmManagerAction(self.removeQuestion(id), current: current)
           }
         } else if removing {
           guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) == true else { throw RemoteRecoveryError.requiresReview }
-          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
+          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current, credentials: credentials) {
             await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
           }
         } else if call.method == "changeDeviceRole" {
-          // Manage is granted only through an offer the device accepts.
-          guard let roleName = args["role"] as? String, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
-                role != .manage || !allow,
-                let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
+          guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) else { throw RemoteRecoveryError.requiresReview }
-          try await device.changeDeviceRole(role, on: row, allow: allow, current: current) {
-            let reason: String
-            switch role {
-            case .manage: reason = "Remove manager access from \(id)?"
-            case .control: reason = allow ? "Allow \(id) to control agents and answer their approval requests?"
+          try await device.changeDeviceRole(on: row, control: allow, current: current, credentials: credentials) {
+            let reason = row.roles.contains("manage") ? "Remove manager access from \(id) and let it "
+              + (allow ? "control agents and answer their approval requests?" : "only view agents?")
+              : allow ? "Allow \(id) to control agents and answer their approval requests?"
               : "Remove \(id)'s permission to control agents and answer their approval requests?"
-            }
             return await self.confirmManagerAction(reason, current: current)
           }
         } else {
           guard let target = args["target"] as? String else { throw RemoteRecoveryError.requiresReview }
-          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
+          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current,
+            credentials: credentials) { row in
             let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
               : "Decline recovery for \(row.device)?"
             return await self.confirmManagerAction(reason, current: current)
           }
         }
+        try credentials.check("The device list was changed.")
         return nil
       }
     case "pairHost":
@@ -1509,13 +1492,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             args["context"] as? String == contextID else { reply(nil); return }
       takeManagerKeys(login: login, owner: owner, reply: reply)
     case "reviewManagerRequests":
-      let request = args["request"]
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
-            args["context"] as? String == contextID, request == nil || request is NSNull || request is String else {
+            args["context"] as? String == contextID, let request = args["request"] as? String else {
         reply(FlutterError(code: "context_changed", message: "Reopen manager requests for this account.", details: nil))
         return
       }
-      presentEnrollment(reply, destination: .managerRequests(request as? String))
+      presentEnrollment(reply, destination: .managerRequests(request))
     case "inviteDevice":
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
             args["context"] as? String == contextID else {
@@ -1563,7 +1545,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let launchScope = hashFields(fields: ["astation-phone-launches-v1", login.configuration.issuer, owner,
           login.configuration.resource, membership.accountId(), membership.genesisHash(), applicant.deviceID,
           host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
-        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
+        let tasks = agentTasks[host] ?? RemoteAgentTasks(host: host)
+        agentTasks[host] = tasks
+        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID, tasks: tasks,
           membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
           openLink: { [weak self] current, confirm, observe in
@@ -1573,6 +1557,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
         }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
+        workspace.credReported = { [weak self] cred in self?.custody?.credReported(cred, host: host.atem_device_id) }
+        workspace.channelReady = { [weak self] in self?.custody?.channelReady(host.atem_device_id) }
+        workspace.activityChanged = { [weak self] entry in self?.custody?.activity(entry, host: host.atem_device_id) }
+        workspace.agentsChanged = { [weak self] in self?.custody?.agentsChanged(host.atem_device_id) }
         agents = workspace
         agentApplicant = applicant
         publish()
@@ -1628,8 +1616,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
               args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
+              args["project"] == nil || args["project"] is String,
               let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
-                auth: args["auth"] as? String, model: args["model"] as? String) else {
+                auth: args["auth"] as? String, model: args["model"] as? String, project: args["project"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
@@ -1686,7 +1675,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-         "setModel", "sendTask", "cancelTask", "stopTask", "removeTask", "readTaskResult":
+         "setModel", "sendTask", "removeTask":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1714,18 +1703,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           } else if call.method == "setModel", let model = args["model"] as? String {
             reply(try await agents.setModel(target, model: model))
           } else if call.method == "sendTask", let text = args["text"] as? String,
-                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]),
-                    let route = args["routeId"] as? String,
-                    let revision = PhoneAgentWorkspace.counter(args["routeRevision"]) {
-            reply(try agents.sendTask(target, text: text, deadline: deadline, routeID: route, revision: revision))
-          } else if let task = args["taskId"] as? String,
-                    ["cancelTask", "stopTask", "removeTask", "readTaskResult"].contains(call.method) {
-            switch call.method {
-            case "cancelTask": try agents.cancelTask(target, taskID: task)
-            case "stopTask": try agents.stopTask(target, taskID: task)
-            case "removeTask": try agents.removeTask(target, taskID: task)
-            default: try agents.readTaskResult(target, taskID: task)
-            }
+                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]) {
+            reply(try await agents.sendTask(target, text: text, deadline: deadline))
+          } else if call.method == "removeTask", let task = args["taskId"] as? String {
+            try agents.removeTask(target, taskID: task)
             reply(nil)
           } else { throw RemoteChannelError.invalidInput }
         } catch {
@@ -1735,13 +1716,177 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }
+    case "repoKey":
+      reply((args["remote"] as? String).flatMap(RemoteProjectRepo.key))
+    case "projectActivity", "sendWorkRequest":
+      guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let failed = { (error: RemoteHostReadError) in
+        let failure = RemoteHostItems.failure(error)
+        reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+      }
+      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id else {
+        otherHostActivity(call.method, args, reply: reply); return
+      }
+      if call.method == "projectActivity" {
+        guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+          failed(.unavailable); return
+        }
+        agents.projectActivity(project: project, after: after) { answer in
+          switch answer {
+          case .success(let page): reply(page.presentation)
+          case .failure(let error): failed(error)
+          }
+        }
+      } else {
+        guard let id = args["id"] as? String, let request = args["request"] as? String else { failed(.unavailable); return }
+        agents.sendWorkRequest(request, id: id) { answer in
+          if case .failure(let error) = answer { failed(error) } else { reply(nil) }
+        }
+      }
+    case "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver":
+      guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          func work(_ store: some RemoteScopedStore) async throws -> [String: Any]? {
+            if call.method == "scopedItems" { return try await RemotePhoneCredentialPage.items(args["kind"], in: store) }
+            try await RemotePhoneCredentialPage.save(args["change"], in: store)
+            return nil
+          }
+          if call.method == "finishCredentials" || call.method == "startCredentialsOver" {
+            if call.method == "finishCredentials" { try await device.finishCredentials(current: current) }
+            else { try await device.startCredentialsOver(current: current) }
+            guard current() else { throw AccountLoginError.changed }
+            reply(nil)
+            return
+          }
+          let kind = args["kind"] ?? ((args["change"] as? [String: Any])?["item"] as? [String: Any])?["kind"]
+          let answer: [String: Any]?
+          if kind as? String == "credential" {
+            // A host paired here whose certificate the Station lacks gets it before the list is read.
+            if call.method == "scopedItems" { await device.offerHostCertificates() }
+            // The signer shows its own summary of the change, so the page's `reason` isn't used.
+            answer = try await device.withCredentials(current: current) { try await work($0) }
+          } else {
+            answer = try await work(device.rows(current: current, name: { self.name(of: $0) }))
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneCredentialPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
+    case "accountProjects", "setAccountProject", "removeAccountProject":
+      let saving = call.method != "accountProjects"
+      guard enrollmentAvailable, enrollment == nil, args["context"] as? String == contextID, let login = accountLogin,
+            let owner = login.subject, args["account"] as? String == owner,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID, generation = homeGeneration
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
+          && login.subject == owner && self.enrollment == nil
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          var answer: [String: Any]?
+          if saving {
+            guard let reason = args["reason"] as? String, let revision = args["revision"] as? String else {
+              throw RemoteChannelError.invalidInput
+            }
+            // Signing moves the list's head, also when the save then stops: the other pages read it again.
+            defer { if self.accountLogin === login { self.publish() } }
+            let credentials = RemotePhoneCredentialFollow(current: current)
+            let confirm = { await self.confirmManagerAction(reason, current: current) }
+            if call.method == "removeAccountProject" {
+              guard let id = args["id"] as? String, let moveToGlobal = args["moveToGlobal"] as? Bool else {
+                throw RemoteChannelError.invalidInput
+              }
+              try await device.removeAccountProject(id, revision: revision, moveToGlobal: moveToGlobal, current: current,
+                credentials: credentials, confirm: confirm)
+              try credentials.check("The project was deleted.")
+            } else {
+              try await device.setAccountProject(args["project"], revision: revision, current: current,
+                credentials: credentials, confirm: confirm)
+              try credentials.check("The project was saved.")
+            }
+          } else {
+            answer = try await device.accountProjects(current: current)
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneProjectPage.failure(self?.named(error) ?? error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
+    case "accountConnections", "saveAccountConnections":
+      guard args["context"] as? String == contextID, listEraBegun, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
+      }
+      let epoch = contextID
+      let current = { [weak self, weak login] () -> Bool in
+        guard let self, let login else { return false }
+        return self.contextID == epoch && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+      }
+      Task { [weak self] in
+        do {
+          guard let self else { throw AccountLoginError.changed }
+          // Agora Console is read through Agora.Build's Portal, which this phone must have been allowed to use.
+          guard try await login.hasIntegrationAccess(for: owner) else {
+            let failure = RemotePhoneConnectionPage.needsConsent
+            reply(FlutterError(code: failure.code, message: failure.message, details: nil)); return
+          }
+          let page = try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
+          guard current() else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          // The signer shows its own summary of the change, so the page's `reason` isn't used.
+          let answer: [String: Any]? = try await device.withCredentials(current: current) { store in
+            if call.method == "accountConnections" {
+              var answer = try await page.read(in: store)
+              answer["hostDefaults"] = self.custody?.hostDefaults
+              return answer
+            }
+            try await page.save(args["connections"], names: args["names"], revision: args["revision"], in: store)
+            return nil
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(answer)
+        } catch {
+          let failure = RemotePhoneConnectionPage.failure(error)
+          reply(FlutterError(code: failure.code, message: failure.message, details: nil))
+        }
+      }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
   }
 
   private enum Destination: Equatable {
-    case setup, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, String?)
+    case setup, pairHost, inviteDevice, managerAccess, managerRequests(String), recoveryKit(String, String?)
   }
 
   /// A short reason for a check that the screen retries; never the raw error.
@@ -1852,16 +1997,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
       let navigation = PhoneSetupNavigationController(rootViewController: screen)
+      let pairing = destination == .pairHost ? PhoneHostPairingViewController(applicant: applicant, current: current) : nil
       if destination != .setup {
         guard try applicant.hasEnrollmentCheckpoint() else {
           publish()
           throw RemoteRecoveryError.notCommitted
         }
-        if destination == .pairHost {
+        if let pairing {
           guard try applicant.canPairHost() else { throw RemoteRecoveryError.requiresReview }
           suspendHome()
           pairingVisible = true
-          navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+          navigation.setViewControllers([screen, pairing], animated: false)
         } else if case .recoveryKit(let genesis, let kid) = destination {
           let log = try applicant.localMembership()
           guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }
@@ -1904,6 +2050,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       navigation.delegate = navigation
       navigation.onClose = { [weak self, weak screen] in
+        // Pairing answers once its screen is gone: with the host it paired, or none.
+        defer { if let pairing { reply(current() ? pairing.pairedHost : nil) } }
         guard let self, self.enrollment === screen else { return }
         self.enrollment = nil
         self.pairingVisible = false
@@ -1915,7 +2063,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       root.present(navigation, animated: true) {
         if case .recoveryKit = destination { screen.showSavedKit() }
-        reply(nil)
+        if pairing == nil { reply(nil) }
       }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
@@ -1953,6 +2101,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  /// A device check's refusal (designs/projects §5.2), with the names this phone shows in place of the ids.
+  private func named(_ error: Error) -> Error {
+    guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
+    return blocker.named { self.name(of: $0) }
+  }
+
+  /// The name this phone shows for a host or a device; nil when it has none.
+  private func name(of id: String) -> String? {
+    HostNameCache().name(for: id).map(HostDisplayName.isolated) ?? stationDevices[id]?.name
+  }
+
   @discardableResult
   private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false, accountSelection: Bool = false,
                                 operation: @escaping (MobileAccountLogin) async throws -> Any?) -> Task<Void, Never>? {
@@ -1969,6 +2128,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if accountSelection, accountLogin === login, error as? AccountLoginError == .cancelled {
           notice = nil; publish(); reply(nil); return
         }
+        let error = named(error)
         if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
         let code = error as? AccountLoginError == .integrationAccessUnavailable ? "integration_access_unavailable" : "account_error"
         reply(FlutterError(code: code, message: error.localizedDescription, details: nil))

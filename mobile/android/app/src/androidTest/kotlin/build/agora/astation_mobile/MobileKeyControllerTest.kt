@@ -25,17 +25,16 @@ class MobileKeyControllerTest {
         val others = mutableMapOf<String, KeySignedState>()
         var outcome: MobileKeyStateStore = MobileKeyStateStore.Stored
         var fails = false
+        /** A signer whose states can't be read. */
+        var unread: String? = null
         val reads = mutableListOf<String>()
         override suspend fun keyStates(genesis: String, signer: String): List<KeySignedState> {
             reads += signer
+            if (signer == unread) throw java.io.IOException("unavailable")
             if (signer == "dev-mac") return stored.takeLast(1)
             return listOfNotNull(others[signer])
         }
-        /** The `leaveObsolete` flag of each store, in order. */
-        val leaving = mutableListOf<Boolean>()
-        override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String, leaveObsolete: Boolean):
-            MobileKeyStateStore {
-            leaving += leaveObsolete
+        override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String): MobileKeyStateStore {
             if (fails) throw java.io.IOException("unavailable")
             if (outcome == MobileKeyStateStore.Stored) stored += state
             return outcome
@@ -57,6 +56,12 @@ class MobileKeyControllerTest {
     private val station = FakeStation()
     private val sent = mutableListOf<Triple<String, String, MobileKeyController.Operation>>()
     private var ready = listOf("host-a")
+    /** Each reseal's kid, with the signatures made before it. */
+    private val resealed = mutableListOf<Pair<String, Int>>()
+    private var reseals = true
+    /** The kids and the most rows to delete of each look at the account's rows, and the rows nobody can seal. */
+    private val rowPasses = mutableListOf<Pair<List<String>, Int>>()
+    private var rowsLeft = 0
     private val reached = mutableListOf<String>()
     private val held by lazy { v.keys }
     private val scope = MobileCustody.Scope("owner", v.genesis, "dev-mac", "https://station.invalid")
@@ -83,6 +88,15 @@ class MobileKeyControllerTest {
             override fun readBook(scope: MobileCustody.Scope) = book?.copy()
             override fun writeBook(scope: MobileCustody.Scope, book: MobileKeyBook) { this@MobileKeyControllerTest.book = book.copy() }
             override suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T) = block(signer())
+            override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
+                if (!reseals) throw MobileProjectReposFailure("unavailable")
+                resealed += kid to signatures
+            }
+            override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
+                rowPasses += kids to delete
+                if (rowsLeft <= delete) rowsLeft = 0
+                return rowsLeft
+            }
             override fun station(scope: MobileCustody.Scope) = station
             override suspend fun hintKeys(scope: MobileCustody.Scope): AppKeyProvider = hintProvider
             override suspend fun <T> withHintKeys(keys: AppKeyProvider, block: () -> T) = block()
@@ -219,51 +233,110 @@ class MobileKeyControllerTest {
         assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
     }
 
-    @Test fun aReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() = runBlocking<Unit> {
+    @Test fun noOnIsSignedBeforeTheProjectsReposAreSealedAgain() = runBlocking<Unit> {
         committedEnabling()
+        assertTrue("an enabling needs none", resealed.isEmpty())
+        val keys = controller(this)
+        reseals = false
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        val signed = signatures
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
+            KeyNeedKind.ON, report("R1"))))
+        assertFalse(lastIsPut)
+        assertEquals("no on was signed", signed, signatures)
+        assertEquals(1, station.stored.size)
+
+        // Asked again after a minute, with the Station back.
+        reseals = true
+        wall += MobileKeyController.RETRY_DELAY
+        sent.clear()
+        keys.poll(emptyList())
+        settle { lastGet != null }
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
+            KeyNeedKind.ON, report("R1"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
+        assertEquals("sealed again before the on was signed", listOf(kid2 to signed), resealed)
+    }
+
+    /** host-a's `key_info` with a migration report that checks and left nothing. */
+    private suspend fun reportsNoneLeft(keys: MobileKeyController) = reply(keys, MobileKeyCustodian.Reply.Info(
+        info(requireNotNull(lastGet), listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), KeyNeedKind.ON, report("R1"))))
+
+    @Test fun rowsNobodyCanSealHoldBackOnUntilTheOwnerDeletesThem() = runBlocking<Unit> {
+        committedEnabling()
+        assertTrue("an enabling needs none sealed", rowPasses.isEmpty())
+        rowsLeft = 3
         val keys = controller(this)
         keys.channelReady("host-a")
         settle { lastGet != null }
-        var get = requireNotNull(lastGet)
         val signs = signatures
+        // The host's own rows are done. These are ones it isn't sent.
+        reportsNoneLeft(keys)
+        assertEquals("no on was signed", signs, signatures)
+        assertEquals(listOf(listOf(kid2, kid1) to 0), rowPasses)
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 3), keys.status(log(), listOf("host-a"), false))
 
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
-        drain()
-        assertEquals("37 rows left: no on signed", signs, signatures)
-        assertEquals(0, puts)
-        assertEquals("no on for the Station", 1, station.stored.size)
+        wall += MobileKeyController.RETRY_DELAY
+        keys.poll(emptyList())
+        settle { lastGet != null }
+        reportsNoneLeft(keys)
+        assertEquals("the account isn't read again every minute", 1, rowPasses.size)
 
-        keys.channelReady("host-a")
-        get = requireNotNull(lastGet)
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
-            KeyNeedKind.ON, report("R1"))))
+        assertFalse("only the current kid", keys.deleteUnreadableRows(kid1, 3))
+        assertFalse("more than the owner agreed to", keys.deleteUnreadableRows(kid2, 2))
+        assertEquals(listOf(0, 2), rowPasses.map { it.second })
+        assertTrue(keys.deleteUnreadableRows(kid2, 3))
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1), keys.status(log(), listOf("host-a"), false))
+        assertNotNull("every ready host is asked again", lastGet)
+        reportsNoneLeft(keys)
         settle { lastIsPut }
         assertEquals(KeyModeKind.ON, lastPut().second?.mode)
     }
 
-    @Test fun theOwnersChoiceSendsOnPastRowsLeftAndTheStationLeavesThemBehind() = runBlocking<Unit> {
+    @Test fun aHostThatLeftRowsHasThisPhoneSealWhatItCan() = runBlocking<Unit> {
+        committedEnabling()
+        rowsLeft = 37
+        val keys = controller(this)
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null,
+            report("R3"))))
+        assertEquals(1, rowPasses.size)
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37), keys.status(log(), listOf("host-a"), false))
+
+        assertTrue(keys.deleteUnreadableRows(kid2, 37))
+        settle { lastGet != null }
+        // Its own older report still names them. They are gone by now.
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null,
+            report("R3"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
+    }
+
+    @Test fun noKeyAnotherManagersOnRetiredSealsRowsAgain() = runBlocking<Unit> {
         committedEnabling()
         val keys = controller(this)
         keys.channelReady("host-a")
         settle { lastGet != null }
-        var get = requireNotNull(lastGet)
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
-        assertFalse(lastIsPut)
-        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37uL), keys.status(log(), listOf("host-a"), false))
+        // Its states may retire a key this phone still holds.
+        station.unread = "dev-laptop"
+        val signs = signatures
+        reportsNoneLeft(keys)
+        assertTrue("no row is touched while they can't be read", rowPasses.isEmpty())
+        assertEquals(signs, signatures)
 
-        assertFalse("only the current kid", keys.leaveRowsBehind(kid1))
-        assertTrue(keys.leaveRowsBehind(kid2))
-        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 1, rowsLeft = 37uL, leavingRows = true), keys.status(log(), listOf("host-a"), false))
-        val again = requireNotNull(lastGet)
-        assertNotEquals("every ready host is asked again", get, again)
-        get = again
-        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
+        // Retired by an `on` this phone checked before the list named another key.
+        station.unread = null
+        book = book!!.copy().apply { retired = setOf(kid1) }
+        wall += MobileKeyController.RETRY_DELAY
+        keys.poll(emptyList())
+        settle { lastGet != null }
+        reportsNoneLeft(keys)
         settle { lastIsPut }
-        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
-        assertEquals("only the on asks the Station to leave fields behind", listOf(false, true), station.leaving)
-        reply(keys, MobileKeyCustodian.Reply.Result(result(lastPut().first, KeyItemOutcome.APPLIED, emptyList())))
-        assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
-        assertTrue(book?.retired?.contains(kid1) == true)
+        assertEquals("though the newest k_backup still lists it", listOf(listOf(kid2) to 0), rowPasses)
+        assertEquals(listOf(kid2, kid1), keyListedKids(log()))
     }
 
     @Test fun aPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() = runBlocking<Unit> {

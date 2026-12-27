@@ -351,6 +351,22 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(input, material: material))
     }
 
+    static let credentialLabels: Set<String> = ["atem-cred-row-v1", "atem-cred-manifest-v1", "atem-scope-directory-v1",
+        "atem-cred-grant-v1"]
+
+    /// A statement of a write to Atem's credentials the shared core built, by this device as a current manager of
+    /// `log`. `credentials`: the caller has just confirmed the write with the owner. `credentialsRoutine`: a commit
+    /// the core says needs no confirmation, never a grant; it never prompts.
+    func signCredentialStatement(_ request: SignRequest, log: MembershipLog) throws -> Data {
+        let fresh = request.purpose == .credentials && request.freshConfirmation
+        let routine = request.purpose == .credentialsRoutine && !request.freshConfirmation && request.label != "atem-cred-grant-v1"
+        guard fresh || routine, request.keyId == publicIdentity.deviceID, Self.credentialLabels.contains(request.label),
+              request.bodyJson == nil else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try requireManager(log)
+        return try RemoteP256Signature.normalize(fresh ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material))
+    }
+
     /// The routine signature of a manager presence or seen report (`RemoteManagerReport` inputs only). Never prompts.
     func signManagerReport(_ input: Data) throws -> Data {
         guard RemoteManagerReport.isReportInput(input) else { throw RemoteChannelError.invalidInput }
@@ -515,7 +531,7 @@ public final class RemoteAppleDeviceIdentity {
     @MainActor
     func signMemberDecision(_ decision: RemotePhoneMemberDecision, signedAt: UInt64, confirmed: HostClock,
         now: () -> HostClock, log: MembershipLog, expected: String,
-        authorize: RemoteHostMembershipEvidence.Check?, check: () throws -> Void) throws -> AppKeyProvider {
+        authorize: ((MembershipLog) throws -> Void)?, check: () throws -> Void) throws -> AppKeyProvider {
         try checkStorage()
         let manager = publicIdentity
         let body = try decision.body(in: log, manager: manager.deviceID, signedAt: signedAt, now: now())
@@ -524,7 +540,7 @@ public final class RemoteAppleDeviceIdentity {
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager.deviceID)
         if try membershipRequiredVersion(bodyJson: body) != nil {
             guard let authorize else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-            try authorize(request, log)
+            try authorize(log)
         }
         try check()
         let time = now()
@@ -539,8 +555,11 @@ public final class RemoteAppleDeviceIdentity {
         return AtemSignedWire(statement: bytes, signature: signature)
     }
 
+    /// The `deviceVerified` message for the host, and its certificate with the ceremony's values as the
+    /// credentials Station takes them.
     func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
-        entries: [String], epoch: UInt64, state: KeySignedState?, grants: [KeyGrantWire]) throws -> Data {
+        entries: [String], epoch: UInt64, state: KeySignedState?, grants: [KeyGrantWire]) throws
+        -> (wire: Data, certificate: RemoteCredentialCertificate) {
         try checkStorage()
         try reveal.verifyHostKey(commit: commit, keys: keys)
         guard epoch < UInt64.max, keys.signingPublicKey == publicIdentity.authKey.raw,
@@ -548,16 +567,19 @@ public final class RemoteAppleDeviceIdentity {
         let certificate = try RemotePairingStatements.deviceVerified(account: keys.accountID, device: commit.context.hostID,
             deviceKey: reveal.devicePublicKey, signingKey: reveal.deviceSigningPublicKey, unlockKey: reveal.unlockAuthPublicKey,
             transcript: reveal.transcript(keys: keys), epoch: epoch)
+        let signed = try signedStatement(certificate)
         // Embed the SDK-verified entries verbatim. Foundation object keys can normalize Unicode.
         let encoder = JSONEncoder()
-        let cert = try String(decoding: encoder.encode(signedStatement(certificate)), as: UTF8.self)
+        let cert = try String(decoding: encoder.encode(signed), as: UTF8.self)
         // K rotation v2's items as the core writes them; `account_state` only when there is one (R-19).
         let signedState = try state.map { #","account_state":"# + (try keyStateToJson(state: $0)) } ?? ""
         let keyGrants = try grants.map { try keyGrantToJson(grant: $0) }.joined(separator: ",")
         let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert + signedState +
             #","grants":["# + keyGrants + #"],"membership":{"entries":["# + entries.joined(separator: ",") + "]}}}").utf8)
         try checkStorage()
-        return result
+        return (result, RemoteCredentialCertificate(hostTrustGen: commit.hostTrustGeneration,
+            certificate: RemoteCredentialSigned(statement: signed.statement, signature: signed.signature),
+            hostChannelPub: reveal.hostChannelPublicKey, nonceA: reveal.nonce, nonceS: keys.nonce))
     }
 
     func validateEnrollmentContext(_ invitation: RemoteDeviceEnrollmentInvitation, now: HostClock) throws {
@@ -567,7 +589,9 @@ public final class RemoteAppleDeviceIdentity {
 
     public func open(enc: Data, ciphertext: Data, info: Data, aad: Data) throws -> Data {
         try checkStorage()
-        guard enc.count == 32, (16...262_144).contains(ciphertext.count), info.count <= 65_536, aad.count <= 65_536 else {
+        // The largest thing sealed to this device: a manager handoff's sealed part.
+        guard enc.count == 32, (16...RemoteManagerHandoff.maximumPayloadBytes + 16).contains(ciphertext.count),
+              info.count <= 65_536, aad.count <= 65_536 else {
             throw RemoteChannelError.invalidInput
         }
         return try crypto.open(enc: enc, ct: ciphertext, info: info, aad: aad, material: material)
@@ -580,23 +604,46 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: material)
     }
 
-    static let custodyReadPrefix: Data = {
-        let label = Data(custodyReadLabel().utf8)
+    static let custodyCallPrefixes: [Data] = [custodyReadLabel(), hostUnlockedLabel()].map {
+        let label = Data($0.utf8)
         return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
-    }()
+    }
 
-    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    /// The routine signature of a custody read or of an unlock's report (`astation-custody-read-v1` and
+    /// `astation-host-unlocked-v1` inputs only).
     func signCustodyRead(_ input: Data) throws -> Data {
-        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw RemoteChannelError.invalidInput }
+        guard input.count <= 4096, Self.custodyCallPrefixes.contains(where: input.starts(with:)) else { throw RemoteChannelError.invalidInput }
         try checkStorage()
         return try crypto.sign(input, material: material)
     }
 
-    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    /// A host lock statement the shared core built. `hostLock`, which gives access back, only when the caller has just
+    /// confirmed this change with the owner; `hostLockRoutine` asks nobody.
+    func signHostLock(_ request: SignRequest, keyID: String, confirmed: Bool) throws -> Data {
+        let fresh = request.purpose == .hostLock && request.freshConfirmation && confirmed
+        let routine = request.purpose == .hostLockRoutine && !request.freshConfirmation
+        guard fresh || routine, request.keyId == keyID, request.label == "atem-host-lock-v1", request.bodyJson == nil else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(fresh ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material))
+    }
+
+    /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).
+    func signRowsRequest(_ input: Data) throws -> Data {
+        guard RemoteRowsRequest.isInput(input) else { throw RemoteChannelError.invalidInput }
+        try checkStorage()
+        return try crypto.sign(input, material: material)
+    }
+
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. The
+    /// routine grant of an automatic unlock asks nobody.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval) throws -> Data {
         try approval.consume(request)
         try checkStorage()
-        return try crypto.sign(request.input, material: material)
+        return try request.freshConfirmation ? crypto.sign(request.input, material: material)
+            : crypto.signWithoutInteraction(request.input, material: material)
     }
 
     func recoveryMember() throws -> String {

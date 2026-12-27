@@ -62,7 +62,7 @@ public final class RemoteControlReminders {
         guard PortalIntegrationRecord.validOrigin(stationOrigin), activity.count <= 256,
               Set(activity.map { $0.body.recordId }).count == activity.count,
               activity.allSatisfy({ $0.body.accountId == saved.account && $0.body.genesisHash == saved.genesis &&
-                  Self.validRecordID($0.body.recordId) && ($0.body.origin == nil || $0.body.origin == stationOrigin) }) else {
+                  Self.validRecordID($0.body.recordId) && $0.body.origin == stationOrigin }) else {
             throw RemoteChannelError.invalidInput
         }
         let ids = Self.reviewIDs(activity)

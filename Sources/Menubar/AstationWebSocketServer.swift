@@ -177,12 +177,6 @@ class AstationWebSocketServer {
             return
         }
 
-        if case .statusUpdate(let status, let messageData) = message, status == "session_verify_request" {
-            // This legacy control message is deliberately protected by v2 authentication.
-            handleSessionVerifyRequest(messageData, from: clientId)
-            return
-        }
-
         // Client is authenticated - refresh session activity
         if case .statusUpdate(let status, let messageData) = message {
             if status == "auth", let sessionId = messageData["session_id"] {
@@ -338,49 +332,6 @@ class AstationWebSocketServer {
         sessionStore.refresh(sessionId: sessionId)
     }
 
-    private func handleSessionVerifyRequest(_ data: [String: String], from clientId: String) {
-        guard let sessionId = data["session_id"],
-              let requestId = data["request_id"],
-              DeviceAuthentication.isValidSessionId(sessionId),
-              DeviceAuthentication.isValidRequestId(requestId) else {
-            Log.warn("⚠️  Session verify request missing required fields")
-            return
-        }
-
-        Log.info("🔍 Session verification request from \(clientId.prefix(8)): session=\(sessionId.prefix(12))")
-
-        // Check if session is valid in our SessionStore
-        let isValid = sessionStore.validate(sessionId: sessionId)
-
-        // Get astation_id if session is valid
-        var astationId: String? = nil
-        if isValid, sessionStore.get(sessionId: sessionId) != nil {
-            astationId = AstationIdentity.shared.id
-            // Refresh the session since it's being used
-            sessionStore.refresh(sessionId: sessionId)
-        }
-
-        // Send verification response back to relay
-        var responseData: [String: String] = [
-            "session_id": sessionId,
-            "request_id": requestId,
-            "valid": isValid ? "true" : "false"
-        ]
-
-        if let astationId = astationId {
-            responseData["astation_id"] = astationId
-        }
-
-        let response = AstationMessage.statusUpdate(
-            status: "session_verify_response",
-            data: responseData
-        )
-
-        sendMessage(response, to: clientId)
-
-        Log.info("✅ Session verification response sent: valid=\(isValid)")
-    }
-
     private func showPairingDialog(
         code: String,
         hostname: String,
@@ -501,27 +452,6 @@ class AstationWebSocketServer {
         executeOnStateEventLoop {
             guard self.authenticatedClients.contains(clientId) else { return }
             _ = self.connectedClients[clientId]?.close(code: .goingAway)
-        }
-    }
-
-    func broadcastMessage(_ message: AstationMessage) {
-        executeOnStateEventLoop {
-            self.broadcastMessageOnEventLoop(message)
-        }
-    }
-
-    private func broadcastMessageOnEventLoop(_ message: AstationMessage) {
-        guard !message.isPrivateAgentTraffic, let message = message.outerSocketMessage else { return }
-        guard let data = try? JSONEncoder().encode(message),
-              let text = String(data: data, encoding: .utf8) else {
-            Log.error("Failed to encode broadcast message")
-            return
-        }
-        
-        for clientId in authenticatedClients {
-            guard let ws = connectedClients[clientId] else { continue }
-            ws.send(text)
-            NetworkDebugLogger.logWebSocket(direction: "send", context: "local \(clientId)", message: text)
         }
     }
 

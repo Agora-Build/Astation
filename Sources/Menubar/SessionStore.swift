@@ -19,11 +19,6 @@ struct SessionInfo: Codable {
         let age = Date().timeIntervalSince(lastActivity)
         return age < 7 * 24 * 60 * 60  // 7 days in seconds
     }
-
-    /// Get age in seconds since last activity.
-    var ageSeconds: TimeInterval {
-        return Date().timeIntervalSince(lastActivity)
-    }
 }
 
 /// Manages pairing sessions for Atem devices.
@@ -61,22 +56,6 @@ class SessionStore {
         cleanupExpired()
 
         Log.info("📦 SessionStore initialized at \(storePath.path)")
-    }
-
-    /// Validate a session ID. Returns true if session exists and is not expired.
-    func validate(sessionId: String) -> Bool {
-        return queue.sync {
-            guard let session = sessions[sessionId] else {
-                Log.debug("❌ Session validation failed: not found (\(sessionId.prefix(8)))")
-                return false
-            }
-
-            let valid = session.isValid
-            if !valid {
-                Log.debug("❌ Session validation failed: expired (\(sessionId.prefix(8)), age: \(Int(session.ageSeconds))s)")
-            }
-            return valid
-        }
     }
 
     /// Refresh session activity timestamp.

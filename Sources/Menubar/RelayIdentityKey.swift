@@ -331,9 +331,8 @@ enum RelayControlFrame: Equatable {
     case authChallenge(challenge: String)
     case authResult(status: String, message: String?)
     case ack(forType: String, ok: Bool, message: String?)
-    case accountState(devices: [RelayAccountDevice], requests: [RelayMergeRequest])
-    case mergeApproval(RelayMergeApproval)
-    case accountChanged(reason: String, requestId: String?)
+    case accountState(devices: [RelayAccountDevice])
+    case accountChanged
     case encryptionState(RelayEncryptionState)
     case encryptionChanged(mode: String, kid: String?)
 }
@@ -377,40 +376,6 @@ struct RelayAccountDevice: Codable, Equatable {
     }
 }
 
-struct RelayMergeRequest: Codable, Equatable {
-    let requestId: String
-    let requesterAstationId: String
-    let targetAstationId: String
-    let mode: String
-    let createdAt: Int64
-    let readyAt: Int64?
-    let expiresAt: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case requestId = "request_id"
-        case requesterAstationId = "requester_astation_id"
-        case targetAstationId = "target_astation_id"
-        case mode
-        case createdAt = "created_at"
-        case readyAt = "ready_at"
-        case expiresAt = "expires_at"
-    }
-}
-
-struct RelayMergeApproval: Codable, Equatable {
-    let requestId: String
-    let requesterAstationId: String
-    let requesterLabel: String
-    let expiresAt: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case requestId = "request_id"
-        case requesterAstationId = "requester_astation_id"
-        case requesterLabel = "requester_label"
-        case expiresAt = "expires_at"
-    }
-}
-
 enum RelayIdentityProtocol {
     static let protocolVersion = "relay-auth-1"
     static let statusRegistered = "registered"
@@ -447,17 +412,10 @@ enum RelayIdentityProtocol {
             }
             return .ack(forType: forType, ok: ok, message: object["message"] as? String)
         case "relayAccountState":
-            guard let devices = decode([RelayAccountDevice].self, from: object["devices"]),
-                  let requests = decode([RelayMergeRequest].self, from: object["requests"]) else {
-                return nil
-            }
-            return .accountState(devices: devices, requests: requests)
-        case "relayMergeApproval":
-            guard let approval = decode(RelayMergeApproval.self, from: object) else { return nil }
-            return .mergeApproval(approval)
+            guard let devices = decode([RelayAccountDevice].self, from: object["devices"]) else { return nil }
+            return .accountState(devices: devices)
         case "relayAccountChanged":
-            guard let reason = object["reason"] as? String else { return nil }
-            return .accountChanged(reason: reason, requestId: object["request_id"] as? String)
+            return .accountChanged
         case "relayEncryptionState":
             guard let state = decode(RelayEncryptionState.self, from: object) else { return nil }
             return .encryptionState(state)
@@ -511,29 +469,6 @@ enum RelayIdentityProtocol {
 
     static func accountListMessage() -> String? {
         encode(["type": "relayAccountList"])
-    }
-
-    static func mergeRequestMessage(targetAstationId: String, freshAccessToken: String?) -> String? {
-        var object = [
-            "type": "relayMergeRequest",
-            "target_astation_id": targetAstationId
-        ]
-        if let freshAccessToken {
-            object["fresh_sso_access_token"] = freshAccessToken
-        }
-        return encode(object)
-    }
-
-    static func mergeApprovalMessage(requestId: String) -> String? {
-        encode(["type": "relayMergeApprove", "request_id": requestId])
-    }
-
-    static func mergeCancelMessage(requestId: String) -> String? {
-        encode(["type": "relayMergeCancel", "request_id": requestId])
-    }
-
-    static func leaveGroupMessage() -> String? {
-        encode(["type": "relayLeaveGroup"])
     }
 
     static func removeAstationMessage(astationId: String) -> String? {

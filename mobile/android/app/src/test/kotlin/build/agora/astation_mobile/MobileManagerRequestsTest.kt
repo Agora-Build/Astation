@@ -610,6 +610,24 @@ class MobileManagerRequestsTest {
         assertFalse("a saved entry that drops control", promotion.matches(entry("manage", "view"), true))
     }
 
+    @Test fun anAccessChangeSetsEveryRoleAtOnceAndNeverManage() {
+        fun entry(vararg roles: String, device: String = "tablet") =
+            JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(roles.toList()))
+        fun row(vararg roles: String) = MobileTrustedDevice(genesis, head, "tablet", roles.toList())
+        for (manager in listOf(row("control", "manage", "view"), row("manage", "view"))) {
+            assertTrue(manager.matches(entry("view"), false))
+            assertTrue(manager.matches(entry("control", "view"), true))
+            assertFalse(manager.matches(entry("control", "view"), false))
+            for (allow in listOf(true, false)) for (roles in listOf(arrayOf("control", "manage", "view"), arrayOf("manage", "view")))
+                assertFalse("manage stays only by leaving the device alone", manager.matches(entry(*roles), allow))
+        }
+        assertTrue(row("control", "view").matches(entry("view"), false))
+        assertTrue(row("view").matches(entry("control", "view"), true))
+        assertFalse("nothing changes", row("control", "view").matches(entry("control", "view"), true))
+        assertFalse("nothing changes", row("view").matches(entry("view"), false))
+        assertFalse(row("control", "view").matches(entry("view", device = "laptop"), false))
+    }
+
     private val pendingId = requestId(0x5a)
     private val pending = MobileManagerPendingPromotion(pendingId, "phone-a", "Ana's Phone")
 
@@ -774,13 +792,13 @@ class MobileManagerRequestsTest {
         val missing = Review(MobileManagerReviewFlow.Owed.BACK).apply { handing = { MobileHandoffOutcome.NO_KEYS } }
         missing.run()
         assertEquals("Manager added: Hai's Tablet is now a manager, but this phone doesn't hold the current account keys. " +
-            "Open Review Manager Requests on another manager to send them.", missing.events[2])
+            "They arrive by themselves once Astation is open on another manager.", missing.events[2])
         val failed = Review(MobileManagerReviewFlow.Owed.BACK).apply {
             handing = { throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE) }
         }
         failed.run()
-        assertEquals("Manager added: Hai's Tablet is now a manager, but its account keys weren't sent. Open Review Manager " +
-            "Requests again to send them.", failed.events[2])
+        assertEquals("Manager added: Hai's Tablet is now a manager, but its account keys weren't sent yet. This " +
+            "phone sends them by itself.", failed.events[2])
         val denied = Review(MobileManagerReviewFlow.Owed.BACK).apply {
             answer = MobileManagerReviewFlow.Answer.Deny
             outcome = { MobileManagerResolution.DENIED }

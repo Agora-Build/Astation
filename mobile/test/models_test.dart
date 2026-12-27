@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -138,61 +139,116 @@ void main() {
     }
   });
 
-  test('a chat carries its task routes and tasks in Atem\'s states', () {
+  test('a chat carries its tasks as the host lists them', () {
+    const mine = '7d1c2b3a-4f5e-4d6c-8b7a-9f8e7d6c5b4a';
+    const framed = 'b7e20b49-bdc7-4436-b996-6fee5ed487a6';
+    const tag = '[atem ABAB-RYEP-CREZ]';
     final chat = Conversation.fromJson({
       'target': target(),
-      'messages': [],
+      'messages': [
+        {
+          'id': 'framed',
+          'role': 'user',
+          'markdown':
+              '$tag Atem task $framed / workflow w from host:truck\n'
+              '$tag begin prompt (8 bytes)\nTell me\n$tag end prompt',
+          'createdAt': '2026-12-25T06:00:00Z',
+          'tools': [],
+        },
+      ],
       'loading': false,
       'canLoadEarlier': false,
-      'taskRoutes': [
-        {'id': 'phone', 'revision': 2, 'label': 'Phone tasks'},
-      ],
+      'canSendTask': true,
       'tasks': [
         {
-          'id': 'task-a',
-          'state': 'blocked',
-          'detail': 'paused',
+          'id': mine,
+          'kind': 'task',
+          'from': 'member:phone',
+          'host': 'host',
+          'status': 'paused',
+          'reason': 'needs a decision',
+          'n': 4,
+          'createdAt': 1793264005000,
           'prompt': 'Run the suite',
-          'sentAt': '2026-11-03T12:00:00Z',
-          'deadline': 14400000,
+          'mine': true,
         },
         {
-          'id': 'task-b',
-          'state': 'completed',
-          'reply': {'state': 'answered', 'text': 'All green'},
+          'id': framed,
+          'kind': 'task',
+          'from': 'host:truck',
+          'host': 'host',
+          'project': 'p1',
+          'status': 'completed',
+          'n': 5,
+          'createdAt': 1793264004000,
         },
-        {'id': 'task-c', 'state': 'cancelled', 'cancelRefusal': 'busy'},
+        {
+          'id': 'fc116ea5-0000-4000-8000-000000000001',
+          'kind': 'task',
+          'from': 'member:mac',
+          'host': 'host',
+          'status': 'cancelled',
+          'reason': 'expired',
+          'n': 0,
+          'createdAt': 1793264003000,
+        },
       ],
     });
-    expect(chat.taskRoutes.single.revision, 2);
+    expect(chat.canSendTask, isTrue);
     expect(chat.taskNotice, isNull);
-    final [paused, done, deleted] = chat.tasks;
-    expect(paused.label, 'Paused');
-    expect(paused.notStarted, isTrue);
-    expect(paused.deadline, const Duration(hours: 4));
-    expect(paused.prompt, 'Run the suite');
-    expect(done.label, 'Done');
-    expect(done.hasResult, isTrue);
-    expect(done.reply?.text, 'All green');
-    expect(deleted.label, 'Deleted');
-    expect(deleted.isFinished, isTrue);
-    expect(deleted.cancelRefusal, 'busy');
+    final [own, other, expired] = chat.tasks;
+    expect(own.entry.status, MessageStatus.paused);
+    expect(own.entry.needsDecision, isTrue);
+    expect(own.entry.actions, [
+      MessageAction.resume,
+      MessageAction.markDone,
+      MessageAction.cancel,
+    ]);
+    expect(own.prompt, 'Run the suite');
+    expect(own.sender(const {}), 'from this phone');
+    expect(other.entry.isFinal, isTrue);
+    expect(other.prompt, isNull);
+    expect(other.mine, isFalse);
+    expect(other.sender(const {'truck': 'Truck'}), 'from Truck');
+    expect(other.sender(const {}), 'from truck');
+    expect(expired.entry.reason, 'expired');
+    expect(expired.sender(const {}), 'from Astation');
+    // The chat has the words of a task this phone didn't send.
+    expect(chat.framedTasks, {framed: 'Tell me'});
 
     final plain = Conversation.fromJson({
       'target': target(),
       'messages': [],
       'loading': false,
       'canLoadEarlier': false,
-      'taskNotice': 'No task route on the host covers this agent.',
+      'taskNotice': 'Tasks need control access on this phone.',
     });
-    expect(plain.taskRoutes, isEmpty);
+    expect(plain.canSendTask, isFalse);
     expect(plain.tasks, isEmpty);
-    expect(plain.taskNotice, contains('No task route'));
-    expect(const AgentTask(id: 'x', state: 'submitted').label, 'Running');
-    expect(const AgentTask(id: 'x', state: 'blocked').label, 'Waiting');
+    expect(plain.taskNotice, contains('control access'));
+  });
+
+  test('a chat refuses a task in one of the old states', () {
     expect(
-      const AgentTask(id: 'x', state: 'awaiting_result').notStarted,
-      isFalse,
+      () => Conversation.fromJson({
+        'target': target(),
+        'messages': [],
+        'loading': false,
+        'canLoadEarlier': false,
+        'tasks': [
+          {'id': 'task-a', 'state': 'queued'},
+        ],
+      }),
+      throwsFormatException,
+    );
+  });
+
+  test('the app\'s version is optional', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).appVersion, isNull);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['appVersion'] = '0.20.0')
+          .appVersion,
+      '0.20.0',
     );
   });
 
@@ -475,9 +531,8 @@ void main() {
         {'state': 'rotationDue', 'reason': 'A host was removed.'},
         {'state': 'waitingForKeys', 'reason': 'Keys missing.'},
         {'state': 'waitingForKeys', 'hostsOn': 0, 'hosts': 1},
-        // Rows left only while rotating, as a count and a flag.
+        // Rows left only while rotating, as a count.
         {'state': 'on', 'kid': '0a1b2c3d', 'rowsLeft': 37},
-        {'state': 'rotationDue', 'leavingRows': true},
         {
           'state': 'rotating',
           'kid': 'ffee0011',
@@ -492,44 +547,21 @@ void main() {
           'hosts': 1,
           'rowsLeft': '37',
         },
-        {
-          'state': 'rotating',
-          'kid': 'ffee0011',
-          'hostsOn': 0,
-          'hosts': 1,
-          'leavingRows': 1,
-        },
       ]) {
         expect(() => status(json), throwsFormatException, reason: '$json');
       }
     });
 
-    test('rows left and the owner\'s choice read only while rotating', () {
+    test('rows left read only while rotating', () {
       final rotating = {
         'state': 'rotating',
         'kid': 'ffee0011',
         'hostsOn': 0,
         'hosts': 1,
       };
-      final plain = status(rotating)!;
-      expect((plain.rowsLeft, plain.leavingRows), (0, false));
-      expect(plain.canLeaveRows, isFalse);
-      final left = status({...rotating, 'rowsLeft': 37})!;
-      expect((left.rowsLeft, left.leavingRows), (37, false));
-      expect(left.canLeaveRows, isTrue);
-      final leaving = status({
-        ...rotating,
-        'rowsLeft': 37,
-        'leavingRows': true,
-      })!;
-      expect((leaving.rowsLeft, leaving.leavingRows), (37, true));
-      expect(leaving.canLeaveRows, isFalse);
-      final absent = status({
-        ...rotating,
-        'rowsLeft': null,
-        'leavingRows': null,
-      })!;
-      expect((absent.rowsLeft, absent.leavingRows), (0, false));
+      expect(status(rotating)!.rowsLeft, 0);
+      expect(status({...rotating, 'rowsLeft': 37})!.rowsLeft, 37);
+      expect(status({...rotating, 'rowsLeft': null})!.rowsLeft, 0);
     });
 
     test('each state reads as a plain sentence', () {
@@ -549,7 +581,7 @@ void main() {
             hostsOn: 2,
             hosts: 3,
           ),
-          'Rotating to key ffee0011. 2 of 3 hosts are on it.',
+          'Changing to key ffee0011. 2 of 3 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -558,7 +590,7 @@ void main() {
             hostsOn: 1,
             hosts: 2,
           ),
-          'Rotating to key ffee0011. 1 of 2 hosts are on it.',
+          'Changing to key ffee0011. 1 of 2 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -567,7 +599,7 @@ void main() {
             hostsOn: 1,
             hosts: 1,
           ),
-          'Rotating to key ffee0011. 1 of 1 host is on it.',
+          'Changing to key ffee0011. 1 of 1 host uses it so far.',
         ),
         (
           const KeyStatus(
@@ -576,7 +608,7 @@ void main() {
             hostsOn: 0,
             hosts: 1,
           ),
-          'Rotating to key ffee0011. 0 of 1 host is on it.',
+          'Changing to key ffee0011. 0 of 1 host uses it so far.',
         ),
         (
           const KeyStatus(
@@ -585,7 +617,7 @@ void main() {
             hostsOn: 0,
             hosts: 0,
           ),
-          'Rotating to key ffee0011. 0 of 0 hosts are on it.',
+          'Changing to key ffee0011. 0 of 0 hosts use it so far.',
         ),
         (
           const KeyStatus(
@@ -595,7 +627,7 @@ void main() {
             hosts: 1,
             rowsLeft: 37,
           ),
-          "Rotating to key ffee0011. 0 of 1 host is on it. 37 rows can't move to the new key: no host knows their project.",
+          "Changing to key ffee0011. 0 of 1 host uses it so far. 37 unreadable items can't move to the new key.",
         ),
         (
           const KeyStatus(
@@ -605,37 +637,26 @@ void main() {
             hosts: 2,
             rowsLeft: 1,
           ),
-          "Rotating to key ffee0011. 1 of 2 hosts are on it. 1 row can't move to the new key: no host knows their project.",
-        ),
-        (
-          const KeyStatus(
-            KeyStatusState.rotating,
-            kid: 'ffee0011',
-            hostsOn: 0,
-            hosts: 1,
-            rowsLeft: 37,
-            leavingRows: true,
-          ),
-          'Rotating to key ffee0011. 0 of 1 host is on it. The rows no host could move are being left behind.',
+          "Changing to key ffee0011. 1 of 2 hosts use it so far. 1 unreadable item can't move to the new key.",
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue),
-          'Rotation due. A device or host was removed, so the key needs to change.',
+          'A device or host was removed, so the key needs to change. Astation does it by itself.',
         ),
         (
           const KeyStatus(KeyStatusState.rotationDue, kid: '0a1b2c3d'),
-          'Rotation due. A device or host was removed, so the key needs to change.',
+          'A device or host was removed, so the key needs to change. Astation does it by itself.',
         ),
         (
           const KeyStatus(KeyStatusState.waitingForKeys, kid: '0a1b2c3d'),
-          'Rotation waits for this phone to receive every account key.',
+          'The key change waits for this phone to receive every account key.',
         ),
         (
           const KeyStatus(
             KeyStatusState.failed,
             reason: 'This phone doesn\'t have every account key.',
           ),
-          'Rotation failed. This phone doesn\'t have every account key. Astation tries again.',
+          'The key change failed. This phone doesn\'t have every account key. Astation tries again.',
         ),
         (
           const KeyStatus(KeyStatusState.unavailable),
@@ -643,7 +664,15 @@ void main() {
         ),
       ]) {
         expect(status.text, text);
+        if (status.state != KeyStatusState.on) expect(status.line(2), text);
       }
+    });
+
+    test('a settled key says how many hosts use it', () {
+      const key = KeyStatus(KeyStatusState.on, kid: '0a1b2c3d');
+      expect(key.line(0), 'On. Key 0a1b2c3d. No hosts are paired yet.');
+      expect(key.line(1), 'On. Key 0a1b2c3d, used by your host.');
+      expect(key.line(5), 'On. Key 0a1b2c3d, used by all 5 hosts.');
     });
 
     test('a stale recovery key is said only when native says so', () {
@@ -970,7 +999,7 @@ void main() {
   });
   group('a task Atem framed for the agent', () {
     // Atem's published host-work prompt framing v1 vector, SDK release asset
-    // host-work-prompt-framing-v1.json (sha256 fc6ed81a…).
+    // host-work-prompt-framing-v1.json (sha256 69858f60…).
     final vector = jsonDecode(
       File('test/fixtures/host-work-prompt-framing-v1.json').readAsStringSync(),
     ) as Map<String, Object?>;
@@ -1000,13 +1029,13 @@ void main() {
           reason: case_['name'] as String,
         );
       }
-      expect(tasks, 7);
+      expect(tasks, 8);
     });
 
     test('drops only the bar Atem added before a tag-like line', () {
       const head =
           '[atem 7QK2-M9XD-4TPA] Atem task 3f2a6c1e-8b7d-4c2a-9e1f-0a1b2c3d4e5f '
-          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local, route r\n'
+          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local\n'
           '[atem 7QK2-M9XD-4TPA] begin prompt (1 bytes)\n';
       const tail = '\n[atem 7QK2-M9XD-4TPA] end prompt';
       final cases = (vector['escape'] as List).cast<Map<String, Object?>>();
@@ -1039,7 +1068,7 @@ void main() {
       expect(
         FramedTask.parse(
           '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
-          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time',
         ),
         isNull,
@@ -1047,7 +1076,7 @@ void main() {
       expect(
         FramedTask.parse(
           'Look: [atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
-          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a\n'
           '[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n'
           '[atem ABAB-RYEP-CREZ] end prompt',
         ),

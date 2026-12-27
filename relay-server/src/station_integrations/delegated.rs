@@ -444,8 +444,8 @@ mod tests {
         local.portal = portal.client();
         local.app.recovery.configure_delegated("https://station-dev.agora.build", 1).await.unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let a = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
-        let b = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
+        let a = pending_report(&runtime.app.recovery, "alice").await.log.genesis_hash().to_hex();
+        let b = pending_report(&runtime.app.recovery, "bob").await.log.genesis_hash().to_hex();
         portal.set_status(403);
         runtime.deliver_delegated_reports(&a, "alice").await;
         let old_reports = portal.shared.reports.lock().await.clone();
@@ -458,7 +458,7 @@ mod tests {
         portal.set_status(200);
         assert!(runtime.initialize_report_control(Some(&uuid::Uuid::new_v4().to_string())).await.is_err());
         runtime.deliver_delegated_reports(&a, "alice").await;
-        runtime.deliver_delegated_reports(&b, "alice").await;
+        runtime.deliver_delegated_reports(&b, "bob").await;
         assert_eq!(*portal.shared.reports.lock().await, old_reports);
         let after: Vec<(String, Value)> = sqlx::query_as("SELECT genesis_hash,state FROM remote_recovery_roots ORDER BY genesis_hash")
             .fetch_all(&database.pool).await.unwrap();
@@ -481,8 +481,8 @@ mod tests {
         runtime.app.recovery.configure_delegated(origin, 1).await.unwrap();
         let resume = uuid::Uuid::new_v4().to_string();
         runtime.initialize_report_control(Some(&resume)).await.unwrap();
-        let a = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
-        let b = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
+        let a = pending_report(&runtime.app.recovery, "alice").await.log.genesis_hash().to_hex();
+        let b = pending_report(&runtime.app.recovery, "bob").await.log.genesis_hash().to_hex();
         assert_ne!(a, b);
         let key = runtime.binding.report_control_binding();
         let claim = uuid::Uuid::new_v4().to_string();
@@ -559,7 +559,7 @@ mod tests {
         let origin = "https://station-dev.agora.build";
         let (db, runtime, _) = super::super::tests::fixture_at_station("https://auth.example", None, origin).await;
         runtime.app.recovery.configure_delegated(origin, 1).await.unwrap();
-        let genesis = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
+        let genesis = pending_report(&runtime.app.recovery, "alice").await.log.genesis_hash().to_hex();
         let key = runtime.binding.report_control_binding();
         let consumed = uuid::Uuid::new_v4().to_string();
         runtime.initialize_report_control(Some(&consumed)).await.unwrap();
@@ -629,7 +629,7 @@ mod tests {
         let origin = "https://station-dev.agora.build";
         let (db, runtime, _) = super::super::tests::fixture_at_station("https://auth.example", None, origin).await;
         runtime.app.recovery.configure_delegated(origin, 1).await.unwrap();
-        let genesis = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
+        let genesis = pending_report(&runtime.app.recovery, "alice").await.log.genesis_hash().to_hex();
         let portal = &runtime.binding;
         let key = portal.report_control_binding();
         let resume = uuid::Uuid::new_v4().to_string();
@@ -697,8 +697,8 @@ mod tests {
         local.portal = portal.client();
         local.app.recovery.configure_delegated("https://station-dev.agora.build", 1).await.unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let a = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
-        let b = pending_report(&runtime.app.recovery).await.log.genesis_hash().to_hex();
+        let a = pending_report(&runtime.app.recovery, "alice").await.log.genesis_hash().to_hex();
+        let b = pending_report(&runtime.app.recovery, "bob").await.log.genesis_hash().to_hex();
         let hold = Arc::new(tokio::sync::Semaphore::new(0));
         *portal.shared.report_hold.lock().await = Some(hold.clone());
         let delivery = {
@@ -716,7 +716,7 @@ mod tests {
         hold.add_permits(1);
         tokio::time::timeout(Duration::from_secs(3), delivery).await.unwrap().unwrap();
         assert!(!fence.await.unwrap().ready);
-        runtime.deliver_delegated_reports(&b, "alice").await;
+        runtime.deliver_delegated_reports(&b, "bob").await;
         assert_eq!(portal.shared.reports.lock().await.len(), 1);
         let marker: Option<String> = sqlx::query_scalar("SELECT in_flight FROM station_delegated_reporting")
             .fetch_one(&database.pool).await.unwrap();
@@ -1373,15 +1373,15 @@ mod tests {
             &ControlBody {
                 account_id: log.account_id().into(),
                 genesis_hash: log.genesis_hash(),
-                feed: Some(ControlFeed {
+                feed: ControlFeed {
                     origin: runtime.binding.station_origin.clone(),
                     feed_id: state["delegated"][&runtime.binding.station_origin]["feed_id"]
                         .as_str()
                         .unwrap()
                         .into(),
-                }),
-                principal: ControlPrincipal::Service(format!("svc-{ID}")),
-                principal_key: Some(atem_client::Hash32::from_hex(fingerprint).unwrap()),
+                },
+                principal: ControlPrincipal::service(&format!("svc-{ID}")).unwrap(),
+                principal_key: atem_client::Hash32::from_hex(fingerprint).unwrap(),
                 signer: ControlSigner::Member("phone".into()),
                 action: ControlAction::Revoke {
                     interrupt_running: false,
@@ -1389,7 +1389,7 @@ mod tests {
                 record_id: uuid::Uuid::new_v4().to_string(),
                 issued_at: chrono::Utc::now().timestamp_millis() as u64,
                 about: ControlAbout {
-                    integration_id: Some(ID.into()),
+                    integration_id: ID.into(),
                     by: "owner".into(),
                 },
             },
@@ -1446,7 +1446,7 @@ mod tests {
             .configure_delegated("https://station-dev.agora.build", 1).await
             .unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let f = pending_report(&runtime.app.recovery).await;
+        let f = pending_report(&runtime.app.recovery, "alice").await;
         let genesis = f.log.genesis_hash().to_hex();
         portal.set_status(503);
         runtime.deliver_delegated_reports(&genesis, "alice").await;
@@ -1482,12 +1482,12 @@ mod tests {
             .configure_delegated("https://station-dev.agora.build", 1).await
             .unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let a = pending_report(&runtime.app.recovery)
+        let a = pending_report(&runtime.app.recovery, "alice")
             .await
             .log
             .genesis_hash()
             .to_hex();
-        let b = pending_report(&runtime.app.recovery)
+        let b = pending_report(&runtime.app.recovery, "bob")
             .await
             .log
             .genesis_hash()
@@ -1495,7 +1495,7 @@ mod tests {
         portal.set_status(403);
         runtime.deliver_delegated_reports(&a, "alice").await;
         portal.set_status(200);
-        runtime.deliver_delegated_reports(&b, "alice").await;
+        runtime.deliver_delegated_reports(&b, "bob").await;
         runtime.initialize_report_control(None).await.unwrap();
         runtime.deliver_delegated_reports(&a, "alice").await;
         assert_eq!(
@@ -1509,25 +1509,25 @@ mod tests {
             .await
             .unwrap();
         runtime.deliver_delegated_reports(&a, "alice").await;
-        runtime.deliver_delegated_reports(&b, "alice").await;
+        runtime.deliver_delegated_reports(&b, "bob").await;
         let reports = portal.shared.reports.lock().await.clone();
         assert_eq!(reports.len(), 3);
         assert_eq!(
             reports[0], reports[1],
             "same client resumes the original report ID and body"
         );
-        let c = pending_report(&runtime.app.recovery)
+        let c = pending_report(&runtime.app.recovery, "carol")
             .await
             .log
             .genesis_hash()
             .to_hex();
         portal.set_status(403);
-        runtime.deliver_delegated_reports(&c, "alice").await;
+        runtime.deliver_delegated_reports(&c, "carol").await;
         runtime
             .initialize_report_control(Some(&resume))
             .await
             .unwrap();
-        runtime.deliver_delegated_reports(&c, "alice").await;
+        runtime.deliver_delegated_reports(&c, "carol").await;
         assert_eq!(
             portal.shared.reports.lock().await.len(),
             4,
@@ -1551,12 +1551,12 @@ mod tests {
             .configure_delegated("https://station-dev.agora.build", 1).await
             .unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let a = pending_report(&runtime.app.recovery)
+        let a = pending_report(&runtime.app.recovery, "alice")
             .await
             .log
             .genesis_hash()
             .to_hex();
-        let b = pending_report(&runtime.app.recovery)
+        let b = pending_report(&runtime.app.recovery, "bob")
             .await
             .log
             .genesis_hash()
@@ -1583,7 +1583,7 @@ mod tests {
         runtime.initialize_report_control(None).await.unwrap();
         let (one, two) = tokio::join!(
             runtime.deliver_delegated_reports(&a, "alice"),
-            runtime.deliver_delegated_reports(&b, "alice")
+            runtime.deliver_delegated_reports(&b, "bob")
         );
         assert_eq!((one, two), ((), ()));
         assert_eq!(portal.shared.reports.lock().await.len(), 1);
@@ -1596,7 +1596,7 @@ mod tests {
             .await
             .unwrap();
         runtime.deliver_delegated_reports(&a, "alice").await;
-        runtime.deliver_delegated_reports(&b, "alice").await;
+        runtime.deliver_delegated_reports(&b, "bob").await;
         assert_eq!(portal.shared.reports.lock().await.len(), 3);
         pool.close().await;
         drop(runtime);
@@ -1618,7 +1618,7 @@ mod tests {
             .configure_delegated("https://station-dev.agora.build", 1).await
             .unwrap();
         runtime.initialize_report_control(None).await.unwrap();
-        let genesis = pending_report(&runtime.app.recovery)
+        let genesis = pending_report(&runtime.app.recovery, "alice")
             .await
             .log
             .genesis_hash()

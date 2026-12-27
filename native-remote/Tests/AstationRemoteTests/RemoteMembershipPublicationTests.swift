@@ -322,15 +322,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         fields["state"] = "ready"; fields["r9Svc"] = String(repeating: "0", count: 64)
         XCTAssertThrowsError(try review.checkExistingGrant(record: record(), now: f.clock.wallMs))
         fields["r9Svc"] = initial.fingerprint
-        let request = try review.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
-        let roster = try RemoteStationVerifierRoster(origin: initial.stationOrigin, generation: 1, replicas: ["a"])
-        let gate = try RemoteVerifierSigningGate(log: log, station: roster)
-        XCTAssertNoThrow(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], sessionRestriction: (request, sessions)))
-        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], sessionRestriction: (request, [sessions[0]])))
-        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-            memberIDs: [service], renewalRequest: request))
+        _ = try review.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
         let resumed = try f.restore()
         let saved = try JSONDecoder().decode(RemoteServiceApproval.self, from: XCTUnwrap(resumed.operationContext))
         XCTAssertEqual(saved, review)
@@ -685,6 +677,31 @@ final class RemoteMembershipPublicationTests: XCTestCase {
                 entries: f.publication.entries, now: f.clock)
             XCTAssertEqual(committed.host(hostId: "host-a")?.hostTrustGen, generation)
             XCTAssertEqual(committed.host(hostId: "host-a")?.hostKey, hostKey)
+        }
+    }
+
+    /// Atem's verifier reads the entry with the proof in it, in each of the three forms.
+    @MainActor
+    func testHostEntryCarriesTheMachineProofUnchanged() throws {
+        let key = ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(P256.Signing.PrivateKey().publicKey.x963Representation)]
+        let proofs: [[String: Any]] = [["kind": "secure_enclave", "key": key], ["kind": "tpm2", "key": key],
+            ["kind": "fingerprint", "value": String(repeating: "ab", count: 32)]]
+        for fields in proofs {
+            let f = try PublicationFixture()
+            let raw = Data("{\"type\":\"verifyCommit\",\"data\":{\"device_id\":\"host-a\",\"commitment\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"host_trust_gen\":3}}".utf8)
+            let captured = try RemotePairingCommit(originalJSON: raw,
+                context: RemotePairingContext(accountID: "account-a", hostID: "host-a", linkGeneration: UUID()))
+            let hostKey = PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+            let body = try f.publication.prepareHost(commit: captured, hostChannelKey: hostKey,
+                machine: RemotePairingMachine(fields: fields), signer: "manager-a", signedAt: f.clock.wallMs)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            let host = try XCTUnwrap(object["host"] as? [String: Any])
+            XCTAssertEqual(host["machine"] as? NSDictionary, fields as NSDictionary)
+            _ = try f.publication.sign(provider: f.keys, keyID: "manager-key")
+            _ = try f.publication.relayStored(now: f.clock)
+            let committed = try MembershipLog.verify(accountId: "account-a", genesisHash: f.log.genesisHash(),
+                entries: f.publication.entries, now: f.clock)
+            XCTAssertEqual(committed.host(hostId: "host-a")?.hostTrustGen, 3)
         }
     }
 

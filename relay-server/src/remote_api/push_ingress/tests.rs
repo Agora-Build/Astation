@@ -2,12 +2,14 @@ use super::*;
 use crate::remote_api::recovery::{Operation, RecoveryStore};
 use atem_client::{
     membership::{sign_entry, Entry, Head, HostNow, Member, MemberKind, Role},
-    push::{self, AlertKey, AlertPlain, ApprovalKey, DeviceClass, HintPlain, RecipientInfo},
+    push::{self, ApprovalKey, DeviceClass, HintPlain, RecipientInfo},
     KeyId, KeyProvider, SoftwareKeys,
 };
 use axum::http::StatusCode;
 
+pub(crate) mod creds;
 pub(crate) mod keys;
+pub(crate) mod messages;
 mod pending_seens;
 pub(crate) mod tasks;
 pub(crate) mod unlocks;
@@ -23,6 +25,10 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub fn new(created: u64) -> Self {
+        Self::for_account("account-test", created)
+    }
+
+    pub(crate) fn for_account(account: &str, created: u64) -> Self {
         let mut keys = SoftwareKeys::new();
         let manager = KeyId::new("manager");
         let enc_key = KeyId::new("push-recipient");
@@ -44,19 +50,19 @@ impl Fixture {
         };
         let genesis = sign(
             json!({"type":"atem-membership-entry","v":1,"action":"genesis",
-            "account_id":"account-test","seq":1,"prev_hash":"0".repeat(64),"signed_at":created,"signer":"phone",
+            "account_id":account,"seq":1,"prev_hash":"0".repeat(64),"signed_at":created,"signer":"phone",
             "member":{"device_id":"phone","kind":"native","roles":["control","manage","view"],
                 "auth_key":keys.public_key(&manager).unwrap().to_json(),"enc_key":keys.public_key(&enc_key).unwrap().to_json()},
             "recovery_key":keys.public_key(&recovery).unwrap().to_json()}),
         );
         let hash = genesis.hash();
         let host = sign(
-            json!({"type":"atem-membership-entry","v":1,"action":"add_host","account_id":"account-test",
+            json!({"type":"atem-membership-entry","v":1,"action":"add_host","account_id":account,
             "genesis_hash":hash.to_hex(),"seq":2,"prev_hash":hash.to_hex(),"signed_at":created,"signer":"phone",
             "host":{"host_id":"host-a","host_trust_gen":1,"host_key":keys.public_key(&host_key).unwrap().to_json()}}),
         );
         let log = Membership::verify_chain(
-            "account-test",
+            account,
             &hash,
             &[genesis, host],
             &HostNow {
@@ -113,25 +119,6 @@ impl Fixture {
         )
         .unwrap()
     }
-    pub(crate) fn alert(&self, alert_id: &str, created: u64, recipient: &str) -> SignedObject {
-        let key = AlertKey::new(&self.log, "host-a", 1, alert_id);
-        push::alert_hint(
-            &self.keys,
-            &self.host_key,
-            &key,
-            created,
-            created + 300_000,
-            recipient,
-            &self.keys.public_key(&self.enc_key).unwrap(),
-            &AlertPlain {
-                task_id: "44444444-4444-4444-8444-444444444444".into(),
-                session_id: "ses-aaaaaaaaaaaa".into(),
-                sender: "service:svc-test".into(),
-                reason: "test agent exited".into(),
-            },
-        )
-        .unwrap()
-    }
     pub fn seen(&self) -> SignedObject {
         push::seen(
             &self.keys,
@@ -183,6 +170,17 @@ impl Fixture {
         }
     }
 
+    /// Stores the list as a database holds it, past the Station's own checks.
+    pub(crate) async fn insert_for(&self, pool: &sqlx::PgPool, principal: &str) {
+        sqlx::query("INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, $2, $3)")
+            .bind(self.log.genesis_hash().to_hex())
+            .bind(principal)
+            .bind(json!({"account":self.log.account_id(), "membership":self.log.to_stored(), "blobs":{}, "push":{"events":[]}}))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
     /// Signs `action` as `signer` with the key `key` and moves the list to it.
     pub(crate) fn append(&mut self, key: &str, signer: &str, action: Action) -> Entry {
         let entry = sign_entry(&self.keys, &KeyId::new(key), self.log.draft(signer, self.created, &action)).unwrap();
@@ -212,7 +210,7 @@ impl Fixture {
     pub(crate) fn remove_host(&self) -> Entry {
         let head = self.log.head();
         let object = SignedObject::sign(&self.keys, &KeyId::new("manager"), json!({
-            "type":"atem-membership-entry", "v":1, "action":"remove_host", "account_id":"account-test",
+            "type":"atem-membership-entry", "v":1, "action":"remove_host", "account_id":self.log.account_id(),
             "genesis_hash":self.log.genesis_hash().to_hex(), "seq":head.seq+1, "prev_hash":head.hash.to_hex(),
             "signed_at":self.created, "signer":"phone", "host_id":"host-a"
         })).unwrap();
@@ -265,29 +263,6 @@ fn durable_replay_preserves_the_signed_schedule_and_conflicting_bytes_cannot_rep
     );
     assert_eq!(state.events.len(), 1);
     assert_eq!(state.events[0].object, open.to_json());
-}
-
-#[test]
-fn independent_outcomes_keep_their_own_signed_times_and_recipient_receipts() {
-    let f = Fixture::new(900_000);
-    let mut state = PushState::default();
-    let first_id = "11111111-1111-4111-8111-111111111111";
-    let next_id = "22222222-2222-4222-8222-222222222222";
-    let first = f.alert(first_id, f.created, "phone");
-    let receipt = state.receive(&f.ingress(first.clone()), &f.log, f.created).unwrap();
-    assert_eq!(receipt["code"], "accepted");
-    assert_eq!(receipt["ack"]["alert_id"], first_id);
-    assert_eq!(receipt["ack"]["kind"], push::ALERT_KIND);
-    assert_eq!(receipt["ack"]["device_id"], "phone");
-    let later = f.created + 1000;
-    let second = f.alert(next_id, later, "phone");
-    assert_eq!(state.receive(&f.ingress(second), &f.log, later).unwrap()["code"], "accepted");
-    let different_recipient = f.alert(first_id, later, "other");
-    assert_eq!(state.receive(&f.ingress(different_recipient), &f.log, later).unwrap()["code"], "invalid_times");
-    let resealed = f.alert(first_id, f.created, "phone");
-    assert_eq!(state.receive(&f.ingress(resealed), &f.log, later).unwrap()["code"], "duplicate");
-    assert_eq!(state.receive(&f.ingress(first), &f.log, later).unwrap()["code"], "idempotent");
-    assert_eq!(state.events.iter().filter(|e| e.accepted).count(), 2);
 }
 
 #[test]
@@ -372,7 +347,7 @@ async fn disabled_storage_and_malformed_or_plaintext_push_never_acknowledge() {
         .unwrap()
         .is_empty());
     for text in [
-        r#"{"type":"push_approval","tool":"Bash","summary":"secret"}"#,
+        r#"{"type":"relay","op":"push_hint","tool":"Bash","summary":"secret"}"#,
         r#"{"type":"relay","op":"push_seen","seen":{},"extra":true}"#,
         r#"{"type":"relay","type":"relay","op":"push_hint","hints":[]}"#,
     ] {
@@ -472,8 +447,7 @@ async fn websocket_retry_after_disconnect(store: std::sync::Arc<RecoveryStore>) 
     };
     let (url, server) = spawn_relay(state.clone()).await;
     let approval = f.open();
-    let alert_id = "33333333-3333-4333-8333-333333333333";
-    let message = push::push_hint_message(&[approval.clone(), f.alert(alert_id, f.created, "phone")]);
+    let message = push::push_hint_message(&[approval.clone(), f.cred_open("phone", f.created)]);
     // No Mac is connected. Delivery is accepted independently of its sender's lifetime.
     let mut first = connect_atem(&url, "phone", "host-a").await;
     crate::remote_api::host_route_tests::prove(&mut first, &f.keys, &f.host_key, &f.log, "host-a").await;
@@ -494,19 +468,14 @@ async fn websocket_retry_after_disconnect(store: std::sync::Arc<RecoveryStore>) 
     assert_eq!(ack["op"], "push_ack");
     assert_eq!(ack["acks"].as_array().unwrap().len(), 2);
     assert_eq!(ack["acks"][0]["process_gen"], f.key.process_gen);
-    assert_eq!(ack["acks"][1]["kind"], push::ALERT_KIND);
-    assert_eq!(ack["acks"][1]["alert_id"], alert_id);
+    assert_eq!(ack["acks"][1]["kind"], "cred_requested");
+    assert_eq!(ack["acks"][1]["request_id"], creds::REQUEST);
     send_json(&mut next, message.clone()).await;
     assert_eq!(next_client_json(&mut next).await, ack);
     // A forged signature never gets an ACK, nor is it forwarded as host content.
     let mut forged = push::push_hint_message(&[approval]);
     forged["hints"][0]["body"]["session_id"] = json!("forged");
     send_json(&mut next, forged).await;
-    send_json(
-        &mut next,
-        json!({"type":"push_approval","tool":"secret","summary":"secret"}),
-    )
-    .await;
     send_json(&mut next, message.clone()).await;
     assert_eq!(next_client_json(&mut next).await, ack);
     // A room join alone cannot report another host's signed hint.
@@ -536,24 +505,13 @@ async fn real_websocket_push_works_without_a_mac_and_survives_immediate_disconne
 #[tokio::test]
 #[ignore = "requires a local isolated Postgres test database"]
 async fn postgres_real_websocket_push_disconnect_and_retry_commit_each_hint_once() {
-    let db = crate::test_database::TestDatabase::new("RECOVERY_TEST_DATABASE_URL", 4).await;
-    sqlx::raw_sql(include_str!("../../../migrations/0009_remote_recovery.sql"))
-        .execute(&db.pool).await.unwrap();
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     websocket_retry_after_disconnect(RecoveryStore::postgres(db.pool.clone())).await;
     let root: Value = sqlx::query_scalar("SELECT state FROM remote_recovery_roots")
         .fetch_one(&db.pool)
         .await
         .unwrap();
     assert_eq!(root["push"]["events"].as_array().unwrap().len(), 2);
-    // The upgrade must discover the alert acknowledged before this queue existed.
-    sqlx::raw_sql(include_str!("../../../migrations/0051_outcome_push_outbox.sql"))
-        .execute(&db.pool).await.unwrap();
-    let read = "SELECT receipt FROM station_outcome_push_outbox";
-    let receipts: Vec<Value> = sqlx::query_scalar(read).fetch_all(&db.pool).await.unwrap();
-    assert_eq!(receipts, vec![root["push"]["events"][1]["ack"].clone()]);
-    sqlx::query("UPDATE remote_recovery_roots SET state=jsonb_set(state,'{push,events}','[]')")
-        .execute(&db.pool).await.unwrap();
-    assert!(sqlx::query_scalar::<_, Value>(read).fetch_all(&db.pool).await.unwrap().is_empty());
     db.cleanup().await;
 }
 
@@ -566,10 +524,7 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
     f.publish(&store).await;
     let second_pool = db.reconnect(4).await;
     let replica = RecoveryStore::postgres(second_pool.clone());
-    let alert_id = "33333333-3333-4333-8333-333333333333";
-    let alert = f.alert(alert_id, f.created, "phone");
-    let alert_message = push::push_hint_message(std::slice::from_ref(&alert)).to_string();
-    let message = push::push_hint_message(&[f.open(), alert]).to_string();
+    let message = push::push_hint_message(&[f.open(), f.cred_open("phone", f.created)]).to_string();
     sqlx::query(
         "ALTER TABLE remote_recovery_roots ADD CONSTRAINT push_fail CHECK (false) NOT VALID",
     )
@@ -584,16 +539,6 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
         .execute(&db.pool)
         .await
         .unwrap();
-    // A failed queue write must roll back the accepted event as well as its ACK.
-    sqlx::query("ALTER TABLE station_outcome_push_outbox ADD CONSTRAINT fail_test_outbox CHECK (false)")
-        .execute(&db.pool).await.unwrap();
-    assert!(handle(&store, f.context(), &alert_message).await.unwrap().is_empty());
-    let count: i64 = sqlx::query_scalar(
-        "SELECT jsonb_array_length(state#>'{push,events}')::bigint FROM remote_recovery_roots",
-    ).fetch_one(&second_pool).await.unwrap();
-    assert_eq!(count, 0);
-    sqlx::query("ALTER TABLE station_outcome_push_outbox DROP CONSTRAINT fail_test_outbox")
-        .execute(&db.pool).await.unwrap();
     let (left, right) = tokio::join!(
         handle(&store, f.context(), &message),
         handle(&replica, f.context(), &message)
@@ -602,32 +547,18 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
     assert_eq!(left.as_ref().unwrap().len(), 1);
     let reply: Value = serde_json::from_str(&left.as_ref().unwrap()[0]).unwrap();
     assert_eq!(reply["acks"].as_array().unwrap().len(), 2);
-    assert_eq!(reply["acks"][1]["alert_id"], alert_id);
+    assert_eq!(reply["acks"][1]["request_id"], creds::REQUEST);
     let root: Value = sqlx::query_scalar("SELECT state FROM remote_recovery_roots")
         .fetch_one(&db.pool)
         .await
         .unwrap();
     assert_eq!(root["push"]["events"].as_array().unwrap().len(), 2);
     assert!(!root.to_string().contains("npm test"));
-    assert!(!root.to_string().contains("test agent exited"));
+    assert!(!root.to_string().contains("FISH_AUDIO_DEMO_KEY"));
     drop(store);
     drop(replica);
     let restarted = RecoveryStore::postgres(db.reconnect(2).await);
     assert_eq!(handle(&restarted, f.context(), &message).await, left);
-    let queued: Vec<(Value, i64, i64)> = sqlx::query_as(
-        "SELECT receipt, created_at_ms, expires_at_ms FROM station_outcome_push_outbox",
-    ).fetch_all(&second_pool).await.unwrap();
-    assert_eq!(queued, vec![(reply["acks"][1].clone(), f.created as i64, f.created as i64 + 300_000)]);
-    // A worker holding one candidate must not stall new ingress on the root.
-    let mut worker = second_pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM station_outcome_push_outbox FOR UPDATE")
-        .fetch_one(&mut *worker).await.unwrap();
-    let seen = json!({"type":"relay","op":"push_seen","seen":f.seen().to_json()}).to_string();
-    let seen_ack = tokio::time::timeout(
-        std::time::Duration::from_secs(3), handle(&restarted, f.context(), &seen),
-    ).await.expect("an unchanged queue row blocked ingress").unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&seen_ack[0]).unwrap()["acks"][0]["kind"], "seen");
-    worker.rollback().await.unwrap();
     drop(restarted);
     second_pool.close().await;
     db.cleanup().await;

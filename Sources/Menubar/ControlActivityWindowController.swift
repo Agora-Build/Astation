@@ -110,18 +110,7 @@ final class ControlActivityWindowController: NSWindowController, NSWindowDelegat
     static func description(_ row: RemoteControlActivity) -> String {
         let action = row.body.action == "revoke" ? "Revoke" : "Interrupt"
         let portal = row.portalPending ? "\nPortal mirror is still pending." : ""
-        let stations = row.additionalStations.keys.sorted().map {
-            origin in
-            let status: String
-            switch row.additionalApplications[origin] {
-            case .effectsReported: status = "All covered hosts applied the stop"
-            case .awaitingApplication: status = "Waiting for covered hosts"
-            case .unknown: status = "Station has no matching stored stop"
-            case nil: status = row.additionalStations[origin] == true ? "Stored - host application not checked" : "Delivery pending"
-            }
-            return "\n\(origin): " + status
-        }.joined()
-        return "\(action) \(row.body.principal)\n\(row.summary)\nRecord: \(row.body.recordId)\nSigner: \(row.body.signer)\(portal)\(stations)"
+        return "\(action) \(row.body.principal)\n\(row.summary)\nRecord: \(row.body.recordId)\nSigner: \(row.body.signer)\(portal)"
     }
 
     private var selected: RemoteControlActivity? {
@@ -147,7 +136,7 @@ final class ControlActivityWindowController: NSWindowController, NSWindowDelegat
             (stationOrigin == nil || stationOrigin == coordinator?.relayURL)
         let replacement = selected?.replacementRecordID.flatMap { id in rows.first { $0.body.recordId == id } }
         if let replacement, replacement.signed {
-            let stored = replacement.stationStored && replacement.additionalStations.values.allSatisfy { $0 }
+            let stored = replacement.stationStored
             if replacement.managerReviewRequired {
                 review.title = "Review the Newer Copy"
             } else {
@@ -213,15 +202,12 @@ final class ControlActivityWindowController: NSWindowController, NSWindowDelegat
     static func explanation(_ review: RemoteControlReview, station: String) -> String {
         let body = review.body
         let intent: String
-        if body.principal.hasPrefix("host:") {
-            intent = "Request interruption of tasks sent by \(body.principal) before revoke #\(body.revokeSeq ?? 0). New work after readmit is unaffected."
-        } else if body.action == "revoke" {
+        if body.action == "revoke" {
             intent = "Revoke \(body.principal). " + (body.interruptRunning == true
                 ? "Also request interruption of its running tasks." : "Running tasks are not interrupted.")
         } else { intent = "Request interruption of running tasks from \(body.principal)." }
-        let stations = [station] + review.additionalStationOrigins
         return intent + "\n\nThe original stop stays saved. This copy does not confirm that tasks stopped or that other Stations received it." +
-            "\nStations to receive this copy:\n" + stations.joined(separator: "\n") +
+            "\nStation to receive this copy:\n" + station +
             "\nOriginal record: \(review.resignsRecordID ?? "")\nNew record: \(body.recordId)\nSigner: \(body.signer)"
     }
 

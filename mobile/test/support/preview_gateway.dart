@@ -1,7 +1,14 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_connection.dart';
+import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/host_lock.dart';
+import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/scoped_item.dart';
+import 'package:astation_mobile/src/session_access.dart';
 
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
@@ -61,76 +68,625 @@ class PreviewGateway implements AstationGateway {
     'preview',
     'Open integrations on an enrolled manager.',
   );
+
+  /// Whether this phone may use Agora.Build's Portal. While it may not, a
+  /// read of the connections fails as [GatewayFailure.needsConsent].
+  bool portalAllowed = true;
+
+  /// How many times the owner was sent to Agora.Build to allow it.
+  int portalRequests = 0;
+
+  /// What that fails with, as a sign-in the owner cancels does.
+  String? portalFailure;
+
   @override
-  Future<MessagingProjects> messagingProjects(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open messaging projects on an enrolled manager.',
-  );
-  @override
-  Future<void> changeMessagingProject(
+  Future<void> authorizeIntegrations(
     String context,
     String account,
     String genesis,
-    ProjectChange change,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open messaging projects on an enrolled manager.',
-  );
+  ) async {
+    portalRequests++;
+    final failure = portalFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    portalAllowed = true;
+  }
+
+  /// The account's projects, the hosts with a messaging key on the list, and
+  /// the repos the hosts report.
+  List<AccountProject> projects = [];
+  Set<String> projectKeys = {};
+  List<String> seenRepos = [];
+
+  /// Counts the changes to the projects. A read's `revision` is this number,
+  /// and a change based on another is refused as stale; a test raises it to
+  /// stand for another device's change.
+  int projectRevision = 0;
+
+  /// The device check's reason for each project change, in order.
+  final projectReasons = <String>[];
+
+  /// For each project removed, whether its memory and vaults moved to Global.
+  final projectRemovals = <bool>[];
+
+  /// What the next project change fails with, as a declined check does.
+  String? projectFailure;
+
+  /// The next projects are saved while their credentials aren't changed.
+  bool projectCredentialsUnchanged = false;
+
+  /// What a read of the projects fails with.
+  String? projectReadFailure;
+
+  void _projectChange(String reason, String revision) {
+    final failure = projectFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    if (revision != '$projectRevision') {
+      throw const GatewayFailure(GatewayFailure.stale, 'The projects changed.');
+    }
+    projectReasons.add(reason);
+    projectRevision++;
+  }
+
   @override
-  Future<HostSendingAccess> hostSenders(String context, String account) async =>
+  Future<AccountProjects> accountProjects(
+    String context,
+    String account,
+  ) async {
+    final failure = projectReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return (
+      projects: [...projects],
+      keys: {...projectKeys},
+      repos: [...seenRepos],
+      revision: '$projectRevision',
+    );
+  }
+
+  /// The repo key rule as the contract words it; the apps take it from the
+  /// shared core.
+  @override
+  Future<String?> repoKey(String remote) async {
+    if (remote.contains(RegExp(r'[\p{Cc}\p{Cf}\p{Z}]', unicode: true)) ||
+        remote.toLowerCase().startsWith('local:')) {
+      return null;
+    }
+    var text = remote.replaceAllMapped(
+      RegExp('[A-Z]'),
+      (match) => match[0]!.toLowerCase(),
+    );
+    final scheme = RegExp(r'^[a-z][a-z0-9+.-]*://').firstMatch(text);
+    if (scheme != null) text = text.substring(scheme.end);
+    final slash = text.indexOf('/');
+    var host = slash < 0 ? text : text.substring(0, slash);
+    var path = slash < 0 ? '' : text.substring(slash + 1);
+    // Credentials end at the last `@` before the path.
+    host = host.substring(host.lastIndexOf('@') + 1);
+    final colon = host.indexOf(':');
+    if (colon >= 0) {
+      final after = host.substring(colon + 1);
+      // With no scheme `host:path` is the scp form; anything else is a port.
+      if (!RegExp(r'^[0-9]*$').hasMatch(after)) {
+        if (scheme != null) return null;
+        path = slash < 0 ? after : '$after/$path';
+      }
+      host = host.substring(0, colon);
+    }
+    for (var before = ''; before != path;) {
+      before = path;
+      path = path.replaceAll(RegExp(r'^/+|/+$'), '');
+      if (path.endsWith('.git')) path = path.substring(0, path.length - 4);
+    }
+    final key = '$host/$path';
+    // A key never holds `@`, `:`, `?` or `#`.
+    final held = key.contains(RegExp('[@:?#]'));
+    return host.isEmpty || path.isEmpty || held ? null : key;
+  }
+
+  @override
+  Future<void> setAccountProject(
+    String context,
+    String account,
+    AccountProject project,
+    String reason,
+    String revision,
+  ) async {
+    _projectChange(reason, revision);
+    final index = projects.indexWhere((row) => row.id == project.id);
+    projects = [
+      for (final (at, row) in projects.indexed) at == index ? project : row,
+      if (index < 0) project,
+    ];
+    if (projectCredentialsUnchanged) {
       throw const GatewayFailure(
-        'preview',
-        'Open host sending access on an enrolled manager.',
+        GatewayFailure.credentialsUnchanged,
+        'The project was saved. The credentials weren’t changed.',
       );
+    }
+  }
+
   @override
-  Future<bool> resumeHostChange(
+  Future<void> removeAccountProject(
     String context,
     String account,
-    String genesis,
-    String entryHash,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
+    String project,
+    String reason,
+    String revision, {
+    required bool moveToGlobal,
+  }) async {
+    _projectChange(reason, revision);
+    projectRemovals.add(moveToGlobal);
+    projects = [
+      for (final row in projects)
+        if (row.id != project) row,
+    ];
+  }
+
+  /// The account's connections, as last saved.
+  List<AccountConnection> connections = [];
+
+  /// The list of names handed over with the last save.
+  Map<String, Object?>? connectionNames;
+
+  /// Counts the saves of the connections, as [projectRevision] does the
+  /// project changes.
+  int connectionRevision = 0;
+
+  /// The device check's reason for each connection save, in order.
+  final connectionReasons = <String>[];
+
+  /// What the next connection save fails with, as a declined check does.
+  String? connectionFailure;
+
+  /// What a read of the connections fails with.
+  String? connectionReadFailure;
+
   @override
-  Future<HostMessagingSetting> checkHostMessaging(
+  Future<AccountConnections> accountConnections(
     String context,
     String account,
-    HostSender row,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
+  ) async {
+    if (!portalAllowed) {
+      throw const GatewayFailure(
+        GatewayFailure.needsConsent,
+        'Allow this phone on Agora.Build.',
+      );
+    }
+    final failure = connectionReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    _readable();
+    return (connections: [...connections], revision: '$connectionRevision');
+  }
+
   @override
-  Future<void> confirmHostMessagingKey(
+  Future<void> saveAccountConnections(
     String context,
     String account,
-    HostSender row,
-    int id, {
-    bool retirePrevious = false,
-  }) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
+    List<AccountConnection> connections,
+    ConnectionNames names,
+    String reason,
+    String revision,
+  ) async {
+    final failure = connectionFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    if (revision != '$connectionRevision') {
+      throw const GatewayFailure(
+        GatewayFailure.stale,
+        'The connections changed.',
+      );
+    }
+    connectionReasons.add(reason);
+    connectionRevision++;
+    // A service has one default, so a named value's gives way.
+    final services = [
+      for (final row in names.defaults)
+        if (row['project_id'] == null) row['service'] as String,
+    ];
+    scoped = [
+      for (final row in scoped)
+        row.isDefault &&
+                services.any((service) => sameService(service, row.service!))
+            ? row.copyWith(isDefault: false)
+            : row,
+    ];
+    this.connections = [...connections];
+    connectionNames = names.toJson();
+  }
+
+  /// The account's credentials, facts and vaults, as last saved.
+  List<ScopedItem> scoped = [];
+
+  /// Each change to them, in order, and the device check's reason for it:
+  /// null for a fact or a vault.
+  final scopedChanges = <ScopedChange>[];
+  final scopedReasons = <String?>[];
+
+  /// What the next change to them fails with, as a declined check does.
+  String? scopedFailure;
+
+  /// What a read of them fails with.
+  String? scopedReadFailure;
+
   @override
-  Future<void> changeHostSending(
+  Future<ScopedItemsAnswer> scopedItems(
     String context,
     String account,
-    HostSender row,
-    bool interrupt,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open host sending access on an enrolled manager.',
-  );
+    ScopedKind kind,
+  ) async {
+    final failure = scopedReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    if (kind == ScopedKind.credential) _readable();
+    return (
+      items: [
+        for (final item in scoped)
+          if (item.kind == kind) item,
+      ],
+      unfinished: unfinished && kind == ScopedKind.credential,
+    );
+  }
+
+  /// No device can open the saved credentials any more.
+  bool credentialsLost = false;
+
+  /// What starting over fails with, as a declined check does.
+  String? startOverFailure;
+
+  void _readable() {
+    if (credentialsLost) {
+      throw const GatewayFailure(GatewayFailure.credentialsLost, 'Lost.');
+    }
+  }
+
   @override
-  Future<void> cancelHostSendingChange(String context, int id) async {}
+  Future<void> startCredentialsOver(String context, String account) async {
+    final failure = startOverFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    credentialsLost = false;
+    scoped = [
+      for (final item in scoped)
+        if (item.kind != ScopedKind.credential) item,
+    ];
+    connections = [
+      for (final connection in connections) connection.see(const {}),
+    ];
+    connectionRevision++;
+  }
+
+  /// A change to the hosts or projects hasn't fully reached the credentials.
+  bool unfinished = false;
+
+  /// What finishing it fails with, as a declined check does.
+  String? finishFailure;
+
+  @override
+  Future<void> finishCredentials(String context, String account) async {
+    final failure = finishFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    unfinished = false;
+  }
+
+  @override
+  Future<void> saveScopedItem(
+    String context,
+    String account,
+    ScopedChange change,
+    String? reason,
+  ) async {
+    final failure = scopedFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    scopedChanges.add(change);
+    scopedReasons.add(reason);
+    final item = change.item, added = 'new-${scopedChanges.length}';
+    scoped = switch (change.op) {
+      ScopedOp.add => [...scoped, item.copyWith(id: added)],
+      // Only its value changes, which the list doesn't hold.
+      ScopedOp.changeValue => scoped,
+      ScopedOp.move => [
+        for (final row in scoped)
+          row.id == item.id ? row.copyWith(scope: change.to) : row,
+      ],
+      ScopedOp.copy => [
+        ...scoped,
+        item.copyWith(id: added, scope: change.to, isDefault: false),
+      ],
+      ScopedOp.makeDefault => [
+        for (final row in scoped)
+          row.service != null && sameService(row.service!, item.service!)
+              ? row.copyWith(isDefault: row.id == item.id)
+              : row,
+      ],
+      ScopedOp.delete => [
+        for (final row in scoped)
+          if (row.id != item.id) row,
+      ],
+    };
+    // A service has one default, so a connection's gives way.
+    if (change.op == ScopedOp.makeDefault) {
+      connections = [
+        for (final connection in connections)
+          sameService(connection.service, item.service!)
+              ? connection.makeDefault(null)
+              : connection,
+      ];
+      connectionRevision++;
+    }
+  }
+
+  /// What a host answers to a read of a project's activity, by
+  /// "host after". Any other read answers an empty last page.
+  final activityPages = <String, ActivityAnswer>{};
+
+  /// What a read fails with, by "host after" too.
+  final activityFailures = <String, GatewayFailure>{};
+
+  /// Each read, in order, as "host project after".
+  final activityReads = <String>[];
+
+  /// Each decision sent, in order.
+  final workRequests = <(String host, String id, WorkRequest request)>[];
+
+  /// What the next decision fails with.
+  String? workFailure;
+
+  @override
+  Future<ActivityAnswer> projectActivity(
+    String context,
+    String account,
+    String host,
+    String project,
+    int after,
+  ) async {
+    activityReads.add('$host $project $after');
+    final failure = activityFailures['$host $after'];
+    if (failure != null) throw failure;
+    return activityPages['$host $after'] ??
+        (entries: const <ActivityEntry>[], next: after, more: false);
+  }
+
+  @override
+  Future<void> sendWorkRequest(
+    String context,
+    String account,
+    String host,
+    String id,
+    WorkRequest request,
+  ) async {
+    final failure = workFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    workRequests.add((host, id, request));
+  }
+
+  /// What agents wait for, oldest first.
+  List<AgentRequest> openRequests = [];
+
+  /// Each answer, in order, with the device check's reason: null for a
+  /// denial.
+  final requestAnswers = <({String id, AgentAnswer answer, String? reason})>[];
+
+  /// Each reply, in order.
+  final requestReplies = <({String id, String text})>[];
+
+  /// What the host says of the next answer.
+  AgentAnswerOutcome requestOutcome = AgentAnswerOutcome.recorded;
+
+  /// What the next read, answer or reply fails with, as a declined check
+  /// does.
+  String? requestFailure;
+
+  void _requestCall() {
+    final failure = requestFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+  }
+
+  void _requestClosed(AgentRequest request) => openRequests = [
+    for (final row in openRequests)
+      if (row.id != request.id) row,
+  ];
+
+  @override
+  Future<List<AgentRequest>> agentRequests(
+    String context,
+    String account,
+  ) async {
+    _requestCall();
+    return [...openRequests];
+  }
+
+  @override
+  Future<AgentAnswerOutcome> answerAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    AgentAnswer answer,
+    String? reason,
+  ) async {
+    _requestCall();
+    requestAnswers.add((id: request.id, answer: answer, reason: reason));
+    _requestClosed(request);
+    // An approval for this session gives the asking agent its row.
+    if (answer == AgentAnswer.session &&
+        requestOutcome == AgentAnswerOutcome.recorded) {
+      forOneSession = [
+        ...forOneSession,
+        SessionAccess(
+          id: request.id,
+          name: request.ref,
+          host: request.host,
+          agent: request.agent,
+        ),
+      ];
+    }
+    return requestOutcome;
+  }
+
+  @override
+  Future<void> replyToAgentRequest(
+    String context,
+    String account,
+    AgentRequest request,
+    String text,
+  ) async {
+    _requestCall();
+    requestReplies.add((id: request.id, text: text));
+    _requestClosed(request);
+  }
+
+  /// What agents have for one session, oldest first.
+  List<SessionAccess> forOneSession = [];
+
+  /// Each one removed, in order.
+  final sessionRemovals = <String>[];
+
+  /// What the next removal fails with.
+  String? sessionFailure;
+
+  /// What a read of them fails with.
+  String? sessionReadFailure;
+
+  @override
+  Future<List<SessionAccess>> sessionAccesses(
+    String context,
+    String account,
+  ) async {
+    final failure = sessionReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return [...forOneSession];
+  }
+
+  @override
+  Future<void> removeSessionAccess(
+    String context,
+    String account,
+    SessionAccess access,
+  ) async {
+    final failure = sessionFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    sessionRemovals.add(access.id);
+    forOneSession = [
+      for (final row in forOneSession)
+        if (row.id != access.id) row,
+    ];
+  }
+
+  /// Each host's lock, by its ID. A host with none has reported nothing.
+  Map<String, HostLock> hostLocks = {};
+
+  /// Each change to a lock, in order, with the device check's reason: null
+  /// where there is no check.
+  final lockChanges = <({String host, String change, String? reason})>[];
+
+  /// What the next change to a lock fails with, as a declined check does.
+  String? lockFailure;
+
+  /// What a read of a lock fails with.
+  String? lockReadFailure;
+
+  void _lockChange(
+    String host,
+    String change,
+    String? reason,
+    HostLock Function(HostLock lock) next,
+  ) {
+    final failure = lockFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    lockChanges.add((host: host, change: change, reason: reason));
+    hostLocks[host] = next(hostLocks[host] ?? const HostLock());
+  }
+
+  /// The host's next report, with no request left open. A host that has
+  /// reported nothing isn't there to change.
+  HostLock _reports(
+    HostLock lock,
+    HostLockMode state,
+    HostLockCause cause, [
+    List<HostLockSession> sessions = const [],
+  ]) => lock.state == null
+      ? lock
+      : HostLock(
+          state: HostLockState(
+            state: state,
+            since: clock,
+            cause: cause,
+            sessions: sessions,
+          ),
+          automatic: lock.automatic,
+        );
+
+  @override
+  Future<HostLock> hostLock(String context, String account, String host) async {
+    final failure = lockReadFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    return hostLocks[host] ?? const HostLock();
+  }
+
+  @override
+  Future<void> lockHost(String context, String account, String host) async =>
+      _lockChange(
+        host,
+        'lock',
+        null,
+        (lock) => _reports(lock, HostLockMode.locked, HostLockCause.manager),
+      );
+
+  @override
+  Future<void> unlockHost(
+    String context,
+    String account,
+    String host,
+    String? session,
+    String reason,
+  ) async => _lockChange(
+    host,
+    session == null ? 'unlock' : 'unlock $session',
+    reason,
+    (lock) {
+      if (session == null) {
+        return _reports(lock, HostLockMode.unlocked, HostLockCause.grant);
+      }
+      final asking = lock.request?.session;
+      return _reports(lock, HostLockMode.session, HostLockCause.grant, [
+        asking?.id == session
+            ? asking!
+            : HostLockSession(id: session, name: session),
+      ]);
+    },
+  );
+
+  @override
+  Future<void> denyHostUnlock(
+    String context,
+    String account,
+    String host,
+    String request,
+  ) async => _lockChange(host, 'deny $request', null, (lock) => lock.answered);
+
+  @override
+  Future<void> endHostSessions(
+    String context,
+    String account,
+    String host,
+  ) async => _lockChange(
+    host,
+    'end',
+    null,
+    (lock) => _reports(lock, HostLockMode.locked, HostLockCause.sessionEnd),
+  );
+
+  @override
+  Future<void> setAutomaticUnlock(
+    String context,
+    String account,
+    String host,
+    bool on,
+    String reason,
+  ) async => _lockChange(
+    host,
+    'automatic ${on ? 'on' : 'off'}',
+    reason,
+    (lock) => HostLock(state: lock.state, automatic: on, request: lock.request),
+  );
+
+  @override
+  Future<void> cancelIntegrationChange(String context, int id) async {}
   PreviewGateway({this.signedIn = false, DateTime? clock})
     : clock = clock ?? DateTime.now();
 
@@ -182,14 +738,40 @@ class PreviewGateway implements AstationGateway {
   AgentActivity claudeActivity = AgentActivity.waiting;
 
   /// What the Codex chat offers for tasks, and the tasks it lists.
-  List<TaskRoute> taskRoutes = const [];
+  bool canSendTask = false;
   String? taskNotice;
   List<AgentTask> tasks = [];
-  final sentTasks = <(String, Duration, TaskRoute)>[];
-  final cancelledTasks = <String>[];
-  final stoppedTasks = <String>[];
+  final sentTasks = <(String, Duration)>[];
   final removedTasks = <String>[];
-  final readTasks = <String>[];
+
+  /// What the next task fails with.
+  String? taskFailure;
+
+  /// A task for the Codex chat as Genie lists it, from the Mac unless told
+  /// otherwise.
+  static AgentTask task(
+    String id,
+    MessageStatus status, {
+    String? reason,
+    int n = 1,
+    String from = 'member:mac',
+    String? prompt,
+    bool mine = false,
+    DateTime? createdAt,
+  }) => AgentTask(
+    ActivityEntry(
+      id: id,
+      kind: MessageKind.task,
+      from: from,
+      host: codex.host,
+      status: status,
+      reason: reason,
+      n: n,
+      createdAt: createdAt ?? DateTime.now(),
+    ),
+    prompt: prompt,
+    mine: mine,
+  );
   bool claudeSignInNeeded = false;
 
   /// Start goes through `opening` until the next query.
@@ -205,6 +787,7 @@ class PreviewGateway implements AstationGateway {
   String? launchFailureDetail;
   String? lastAuth;
   String? lastModel;
+  String? lastProject;
   String? lastSignInKind;
   String? lastSignInCode;
   String? lastSetModel;
@@ -229,7 +812,9 @@ class PreviewGateway implements AstationGateway {
 
   /// More paired hosts, after Genie and Studio.
   List<HostSummary> extraHosts = const [];
-  List<UnlockRequest> unlockRequests = const [];
+
+  /// Moves when the phone says a host's lock may have changed.
+  int lockRevision = 0;
   List<HostRemovalOffer> hostRemovals = const [];
   List<CustodyNotice> custodyNotices = const [];
 
@@ -309,6 +894,7 @@ class PreviewGateway implements AstationGateway {
               name: 'Studio',
               platform: 'macOS',
               status: HostStatus.offline,
+              trustGeneration: 1,
             ),
             ...extraHosts,
           ],
@@ -392,7 +978,7 @@ class PreviewGateway implements AstationGateway {
             if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
                 target: codex,
-                taskRoutes: taskRoutes,
+                canSendTask: canSendTask,
                 taskNotice: taskNotice,
                 tasks: tasks,
                 messages: [
@@ -443,7 +1029,7 @@ class PreviewGateway implements AstationGateway {
                 ),
           ],
     rules: signedIn ? List.unmodifiable(rules) : const [],
-    unlockRequests: signedIn ? unlockRequests : const [],
+    lockRevision: lockRevision,
     hostRemovals: signedIn ? hostRemovals : const [],
     custodyNotices: signedIn ? custodyNotices : const [],
   );
@@ -526,7 +1112,7 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> pairHost(String context) async {
+  Future<String?> pairHost(String context) async {
     pairRequests++;
     throw const GatewayFailure('preview', 'Pairing requires the native app.');
   }
@@ -535,95 +1121,21 @@ class PreviewGateway implements AstationGateway {
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
     String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open this check on an enrolled device.',
+  ) async => const DeviceVerifierCheck(
+    'preview-check',
+    'preview-device',
+    'app',
+    'preview-process',
+    1,
   );
   @override
   Future<int> pollVerifierCheck(
     String context,
     String account,
     String id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open this check on an enrolled device.',
-  );
+  ) async => 0;
   @override
   Future<void> endVerifierCheck(String id) async {}
-  @override
-  Future<List<ProcessMember>> processMembers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<List<MemberProcessReport>> checkMemberProcesses(
-    String context,
-    String account,
-    String member,
-    int id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open the live check on an enrolled manager.',
-  );
-  @override
-  Future<void> cancelMemberProcessCheck(String context, int id) async {}
-  @override
-  Future<MemberProcessReview> reviewMemberProcesses(
-    String context,
-    String account,
-    String member,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> acceptMemberProcesses(
-    String context,
-    String account,
-    String id,
-    List<String> lines,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<List<HostVerifierReport>> inspectHostVerifiers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<StationServerReview> reviewStationServers(
-    String context,
-    String account,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> acceptStationServers(
-    String context,
-    String account,
-    String id,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
-  @override
-  Future<void> authorizeVerifierStation(
-    String context,
-    String account,
-    String id,
-    String station,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Open Station settings on an enrolled manager.',
-  );
   @override
   Future<void> showRecoveryKit(
     String context,
@@ -656,7 +1168,7 @@ class PreviewGateway implements AstationGateway {
   Future<void> reviewManagerRequests(
     String context,
     String account, {
-    String? request,
+    required String request,
   }) async => throw const GatewayFailure(
     'preview',
     'Manager requests need an enrolled manager.',
@@ -672,10 +1184,9 @@ class PreviewGateway implements AstationGateway {
   Future<void> changeDeviceRole(
     String context,
     String account,
-    TrustedDevice device,
-    TrustedDeviceRole role,
-    bool allow,
-  ) async => throw const GatewayFailure(
+    TrustedDevice device, {
+    required bool control,
+  }) async => throw const GatewayFailure(
     'preview',
     'Changing device access requires a trusted manager.',
   );
@@ -731,18 +1242,6 @@ class PreviewGateway implements AstationGateway {
   );
   final custodyCalls = <String>[];
   @override
-  Future<void> approveUnlock(String context, String id) async =>
-      custodyCalls.add('approve $id');
-  @override
-  Future<void> releaseOldKey(String context, String id) async =>
-      custodyCalls.add('releaseOldKey $id');
-  @override
-  Future<void> denyUnlock(
-    String context,
-    String id, {
-    bool revoke = false,
-  }) async => custodyCalls.add('${revoke ? 'denyAndRevoke' : 'deny'} $id');
-  @override
   Future<void> retryHostRemoval(String context, String host) async =>
       custodyCalls.add('retry $host');
   @override
@@ -758,10 +1257,11 @@ class PreviewGateway implements AstationGateway {
   Future<void> changeAccountKey(String context, String account) async =>
       custodyCalls.add('changeKey');
   @override
-  Future<bool> leaveKeyRowsBehind(String context, String kid) async {
-    custodyCalls.add('leaveRows $kid');
-    return true;
-  }
+  Future<void> deleteUnreadableRows(
+    String context,
+    String kid,
+    int count,
+  ) async => custodyCalls.add('deleteRows $kid $count');
 
   @override
   Future<String> sendTask(
@@ -769,34 +1269,17 @@ class PreviewGateway implements AstationGateway {
     AgentTarget target,
     String text, {
     required Duration deadline,
-    required TaskRoute route,
   }) async {
-    sentTasks.add((text, deadline, route));
+    final failure = taskFailure;
+    if (failure != null) throw GatewayFailure('preview', failure);
+    sentTasks.add((text, deadline));
     final id = 'task-${sentTasks.length}';
     tasks = [
-      AgentTask(id: id, state: 'sent', prompt: text, deadline: deadline),
+      task(id, MessageStatus.sent, n: 0, prompt: text, mine: true),
       ...tasks,
     ];
     emit();
     return id;
-  }
-
-  @override
-  Future<void> cancelTask(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    cancelledTasks.add(taskId);
-  }
-
-  @override
-  Future<void> stopTask(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    stoppedTasks.add(taskId);
   }
 
   @override
@@ -808,15 +1291,6 @@ class PreviewGateway implements AstationGateway {
     removedTasks.add(taskId);
     tasks = [...tasks.where((task) => task.id != taskId)];
     emit();
-  }
-
-  @override
-  Future<void> readTaskResult(
-    String context,
-    AgentTarget target,
-    String taskId,
-  ) async {
-    readTasks.add(taskId);
   }
 
   int forgetCalls = 0;
@@ -1016,12 +1490,14 @@ class PreviewGateway implements AstationGateway {
           id: 'ws-aaaaaaaaaaaa',
           root: 'Dev',
           path: 'Agora.Build/Astation',
+          repo: 'agora-build/astation',
         ),
         LaunchWorkspace(
           host: scope.host,
           id: 'ws-bbbbbbbbbbbb',
           root: 'Dev',
           path: 'Agora.Build/Atem',
+          repo: 'agora-build/atem',
         ),
       ],
     );
@@ -1077,10 +1553,12 @@ class PreviewGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
+    String? project,
   }) async {
     final id = 'preview-launch-${++commandCount}';
     lastAuth = auth;
     lastModel = model;
+    lastProject = project;
     final launch = (scope: scope, profile: profile, workspace: workspace);
     final mode = auth ?? profile.auth.firstOrNull;
     final used = model ?? profile.model;

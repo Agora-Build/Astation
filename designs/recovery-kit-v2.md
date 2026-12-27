@@ -41,7 +41,7 @@ Agora.Build sign-in establishes the account session. Account security setup is
 a separate, explicit operation: it creates this Mac's signed device-list trust
 anchor and saves the Recovery Kit. Settings > Devices and Security > Recovery
 shows **Set Up Account Security** until setup and kit acknowledgment are
-complete, then **Show Recovery Kit**. Integration requests can be listed before
+complete, then **Saved** and **Show…**. Integration requests can be listed before
 setup; reviewing or
 approving their access remains disabled until a verified manager log is ready.
 Merely listing requests must never generate a root or export a recovery secret.
@@ -75,7 +75,9 @@ local committed-genesis checkpoint both succeed. Saving the kit is a separate
 durable acknowledgment bound to that genesis; an old kit's acknowledgment
 does not satisfy it. An uncertain local write halts the instance until its
 protected checkpoint is reloaded and reconciled. Another operation must not
-replace a saved pending setup.
+replace a saved pending setup. Only a relay's refusal of the genesis itself
+(`account_has_device_list` or `device_list_ended`) drops it: the relay stored
+nothing, and no kit was shown.
 
 ## Restore
 

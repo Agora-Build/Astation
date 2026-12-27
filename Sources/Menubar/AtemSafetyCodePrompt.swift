@@ -6,9 +6,11 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
     let alert: NSAlert
     let safetyCode: NSTextField
     let authenticationView: LAAuthenticationView
+    let projectPicker = NSPopUpButton()
     let passwordButton = NSButton(title: "Use Mac Password...", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString:
-        "After comparing the codes, click Codes Match, then use Touch ID or your Mac password.")
+        "If the codes match, choose Pair with Touch ID. You can use your Mac password instead.")
+    private let request: AtemVerificationApproval
     private let authentication: AtemOwnerAuthentication
     private var completion: ((Bool) -> Void)?
     private var shown = false
@@ -18,6 +20,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
 
     init(request: AtemVerificationApproval, context: LAContext,
          makePasswordContext: @escaping () -> LAContext = { LAContext() }, completion: @escaping (Bool) -> Void) {
+        self.request = request
         alert = AtemVerificationUI.verificationAlert()
         safetyCode = NSTextField(labelWithString: request.safetyCode)
         authentication = AtemOwnerAuthentication(context: context, makePasswordContext: makePasswordContext)
@@ -32,22 +35,16 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         safetyCode.alignment = .center
         safetyCode.isSelectable = true
         safetyCode.setAccessibilityLabel("Atem safety code")
-        var details = [("Device", AtemVerificationUI.displayText(request.deviceName))]
-        var sections = [NSView]()
-        if let membership = request.membership {
-            details.append(("Messaging key", membership.review.keyID))
-            sections.append(AtemAuthenticationLayout.details(details))
-            let bodies = [membership.review.addHost.bodyJson,
-                membership.includesEncryptionKey ? membership.review.encryptionKey.bodyJson : nil].compactMap { $0 }
-            let label = membership.includesEncryptionKey ? "Device and proposed messaging key entries" : "Device entry (messaging key pending)"
-            sections.append(AtemAuthenticationLayout.reviewedEntries(bodies, label: label))
-        } else {
-            sections.append(AtemAuthenticationLayout.details(details))
+        var sections = [AtemAuthenticationLayout.code(safetyCode),
+            AtemAuthenticationLayout.host(AtemVerificationUI.displayText(request.deviceName))]
+        let hint = "Any of your Astation devices can start agents on a paired host."
+        // Items added to the menu keep a project whose name another item has.
+        for title in ["Not now"] + request.projects.map(\.name) {
+            projectPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
         }
-        sections.append(contentsOf: [AtemAuthenticationLayout.code(safetyCode),
-            AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton),
-            AtemAuthenticationLayout.note("If the codes differ, choose Deny and pair again.")
-        ])
+        sections.append(request.projects.isEmpty ? AtemAuthenticationLayout.note(hint)
+            : AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint))
+        sections.append(AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton))
         alert.accessoryView = AtemAuthenticationLayout.content(sections)
     }
 
@@ -68,6 +65,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         guard isActive, shown, !codesMatched else { return }
         codesMatched = true
         alert.buttons[0].isEnabled = false
+        projectPicker.isEnabled = false
         passwordButton.isEnabled = true
         status.stringValue = "Use Touch ID to verify this device, or choose Use Mac Password."
         // Keep comparison explicit; evaluating on presentation could accept an incidental match.
@@ -79,7 +77,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         if !authentication.biometrics(reason: "verify this Atem's safety code", completion: { [weak self] accepted in
             guard let self, self.isActive else { return }
             if accepted { self.finish(true) }
-            else { self.status.stringValue = "Touch ID did not complete. Choose Use Mac Password to continue, or Deny." }
+            else { self.status.stringValue = "Touch ID did not complete. Choose Use Mac Password to continue, or They Don’t Match." }
         }) {
             status.stringValue = "Touch ID is unavailable. Choose Use Mac Password to verify with your Mac login password."
         }
@@ -101,7 +99,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
 
     private func passwordFailed() {
         passwordButton.isEnabled = true
-        status.stringValue = "Authentication did not complete. Choose Use Mac Password to retry, or Deny."
+        status.stringValue = "Authentication did not complete. Choose Use Mac Password to retry, or They Don’t Match."
     }
 
     @objc private func deny() { finish(false) }
@@ -111,7 +109,10 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         completion = nil
         authentication.cancel()
         alert.window.close()
-        callback(accepted && codesMatched)
+        let approved = accepted && codesMatched
+        // The first item is "Not now".
+        if approved, projectPicker.indexOfSelectedItem > 0 { request.chose(request.projects[projectPicker.indexOfSelectedItem - 1]) }
+        callback(approved)
     }
 
     func windowWillClose(_ notification: Notification) { finish(false) }

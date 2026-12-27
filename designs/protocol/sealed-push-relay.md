@@ -28,26 +28,20 @@ for the same identity are refused, retaining the original event. A resolution
 dominates delayed opens. Pending seen records remain bounded and survive
 restart, and a seen never changes an approval or a lease.
 
-An `outcome_unknown` hint uses the shared alert verifier. Its receipt names
-the account, genesis, host, trust generation, alert ID and recipient. Multiple
-recipients of one alert share its signed times. Each distinct alert has its own
-schedule. The relay persists the sealed envelope before acknowledging the host.
-
-PostgreSQL indexes accepted outcome alerts in `station_outcome_push_outbox`
-in the same transaction as the signed event. Each row holds the full recipient
-receipt and signed creation and expiry times. The sealed envelope stays in the
-recovery root. The migration includes previously accepted alerts and tracks
-root updates from older replicas during rollout. Collecting the event removes
-its queue entry. A worker must check the signed cutoff and current membership
-before sending a queued alert.
+An `unlock_requested`, `key_needed` or `cred_requested` hint names an episode:
+the account, genesis, host, trust generation and the request's ID, with the
+recipient on an open one. A resolved hint ends its episode, and a resend of an
+open one after it is `ignored_after_resolved`. An unlock's and a key need's
+hints share one `expires_at`; each `cred_requested` hint has its own window,
+because the request lasts 24 hours and a hint 15 minutes.
 
 ## Delivery boundary
 
 Provider payloads carry the original signed envelope and generic notification
-text. An open approval or outcome alert can go only to its signed recipient.
-The APNs collapse ID and FCM notification tag use the approval ID for approvals
-and the alert ID for unknown outcomes. Outcome details stay encrypted. Both
-adapters enforce the complete provider payload budget and the delivery guard.
+text. An open hint can go only to its signed recipient. The APNs collapse ID
+and FCM notification tag use the approval ID for approvals, the request's ID for
+unlocks and credential requests, and the `hint_id` for tasks and messages. What
+is asked stays encrypted. Both adapters enforce the complete provider payload budget and the delivery guard.
 On a tap, Astation reads current state from the authenticated host channel.
 
 Stage claims and outcomes must be durable and generation-fenced. Recheck the
@@ -62,31 +56,6 @@ to r9 destinations by matching a device ID. A supported membership-key proof
 for token registration is required before enabling provider dispatch. This
 is a technical integration gap, tracked with Atem on #81; it does not prevent
 building durable signed ingestion, sealed payload adapters or isolated tests.
-
-### Outcome notification worker
-
-The Station worker reads the shared outbox in pages of 32. For each receipt
-it verifies the original sealed alert against the host's current signing key,
-trust generation and membership. The signed recipient must still be a native
-controller with the same encryption key. The built-in Station waits for the
-current Portal policy before locking membership, so a concurrent policy refresh
-can finish updating the device list. It then checks ownership, account
-availability and room policy against the committed checkpoint.
-
-PostgreSQL keeps a separate claim for each recipient and provider stage.
-The SDK determines the stages and cutoff from signed times. An attempt holds
-a 45-second lease. After provider authentication the worker checks the
-registration, presence, membership, recovery generation and signed deadline
-again. The recovery fence, current membership, proven registration and stage
-claim stay locked for the bounded notification request and settlement. OAuth
-refresh runs outside that transaction. A successful stage survives token
-rotation. A provider rejection for an unregistered token invalidates only
-that generation. A transient failure becomes eligible after five seconds.
-
-The dispatcher requires a membership-bound destination source. The provider
-adapters and dispatch transaction can be exercised together with a controlled
-source and HTTP transport. Installing the production source and starting
-its polling task depend on the registration contract in Atem issue 111.
 
 PostgreSQL retains up to 256 pending seens across an owning account's device
 lists. The oldest arrival is evicted from its signed event history in the same

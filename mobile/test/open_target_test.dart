@@ -2,14 +2,25 @@ import 'dart:async';
 
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/controller.dart';
-import 'package:astation_mobile/src/gateway.dart' show DeviceVerifierCheck;
+import 'package:astation_mobile/src/host_lock.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
-import 'unlock_custody_test.dart' show unlock;
+
+/// Studio restarted and waits for its owner.
+final waiting = {
+  'studio-preview': HostLock(
+    state: HostLockState(
+      state: HostLockMode.locked,
+      since: DateTime.utc(2026, 12, 24, 9),
+      cause: HostLockCause.start,
+    ),
+    request: const HostUnlockRequest.auto('u-1', HostLockChange.network),
+  ),
+};
 
 /// A signed-in manager phone, recording every action a launch must not take.
 class ManagerGateway extends PreviewGateway {
@@ -17,10 +28,27 @@ class ManagerGateway extends PreviewGateway {
   bool managesList = true;
   bool managerRequest = false;
 
+  /// The preview's agents wait for their approvals.
+  bool approvals = false;
+
   /// The signed device list has arrived from Station.
   bool listLoaded = true;
+
+  /// The hosts taken off it.
+  final removed = <String>{};
   String accountId = 'preview-account';
   String deviceId = 'preview-device';
+
+  /// The host that pairing adds, or null when the owner goes back.
+  String? pairedHost;
+
+  /// The other devices on it.
+  List<TrustedDevice> devices = [
+    TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
+      'view',
+      'control',
+    ]),
+  ];
   final actions = <String>[];
 
   @override
@@ -40,18 +68,19 @@ class ManagerGateway extends PreviewGateway {
       deviceListHead: listLoaded ? base.deviceListHead : null,
       loginAvailable: true,
       enrollmentAvailable: true,
+      hostPairingAvailable: base.hostPairingAvailable,
       managerRequestAvailable: listLoaded && managerRequest,
       managesDeviceList: listLoaded && managesList,
-      trustedDevices: [
+      trustedDevices: listLoaded ? devices : const [],
+      hosts: [
         if (listLoaded)
-          TrustedDevice('1' * 64, '2' * 64, 'phone-device-1', const [
-            'view',
-            'control',
-          ]),
+          for (final host in base.hosts)
+            if (!removed.contains(host.id)) host,
       ],
-      hosts: listLoaded ? base.hosts : const [],
+      profiles: base.profiles,
       agents: base.agents,
-      unlockRequests: base.unlockRequests,
+      approvals: approvals ? base.approvals : const [],
+      lockRevision: base.lockRevision,
     );
   }
 
@@ -64,27 +93,17 @@ class ManagerGateway extends PreviewGateway {
   Future<void> inviteDevice(String context, String account) async =>
       actions.add('inviteDevice');
   @override
-  Future<void> pairHost(String context) async => actions.add('pairHost');
+  Future<String?> pairHost(String context) async {
+    actions.add('pairHost');
+    return pairedHost;
+  }
+
   @override
   Future<void> showRecoveryKit(
     String context,
     String account,
     String genesis,
   ) async => actions.add('showRecoveryKit');
-  @override
-  Future<DeviceVerifierCheck> beginVerifierCheck(
-    String context,
-    String account,
-  ) {
-    actions.add('beginVerifierCheck');
-    return super.beginVerifierCheck(context, account);
-  }
-
-  @override
-  Future<int> pollVerifierCheck(String context, String account, String id) {
-    actions.add('pollVerifierCheck');
-    return super.pollVerifierCheck(context, account, id);
-  }
 }
 
 Future<void> launch(
@@ -139,7 +158,7 @@ Future<void> expectCollapsed(WidgetTester tester) async {
   }
   expect(securityRow, findsOneWidget);
   expect(find.text('Paired hosts'), findsOneWidget);
-  expect(find.byTooltip('Options for studio-preview'), findsNothing);
+  expect(find.byTooltip('Options for Studio'), findsNothing);
 }
 
 final securityRow = find.byKey(const ValueKey('open-devices-security'));
@@ -171,7 +190,6 @@ void main() {
   test('parses only the listed names', () {
     expect(OpenTarget.parse('account'), OpenTarget.account);
     expect(OpenTarget.parse('trusted-devices'), OpenTarget.trustedDevices);
-    expect(OpenTarget.parse('device-compatibility'), isNotNull);
     for (final name in [null, '', 'Account', 'settings', 'trustedDevices']) {
       expect(OpenTarget.parse(name), isNull, reason: name);
     }
@@ -236,7 +254,7 @@ void main() {
     expect(find.text('Devices and Security'), findsOneWidget);
     expect(controllerOf(tester).securityTab, SecurityTab.devices);
     expect(onScreen(tester, find.text('phone-device-1')), isTrue);
-    expect(find.text('Control agents'), findsNothing);
+    expect(find.text('Save access'), findsNothing);
     expect(controllerOf(tester).openTarget, isNull);
     await gateway.dispose();
   });
@@ -245,7 +263,7 @@ void main() {
     final gateway = ManagerGateway();
     await launch(tester, gateway, 'paired-hosts');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+    expect(find.byTooltip('Options for Studio'), findsOneWidget);
     expect(controllerOf(tester).securityTab, isNull);
     expect(onScreen(tester, find.text('Paired hosts')), isTrue);
     await gateway.dispose();
@@ -257,7 +275,7 @@ void main() {
     expect(selectedTab(tester), WorkspaceTab.account.index);
     expect(find.text('Paired hosts'), findsNothing);
     await loadList(tester, gateway);
-    expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+    expect(find.byTooltip('Options for Studio'), findsOneWidget);
     await gateway.dispose();
   });
 
@@ -344,20 +362,6 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('device-compatibility shows the tile without opening it', (
-    tester,
-  ) async {
-    final gateway = ManagerGateway();
-    await launch(tester, gateway, 'device-compatibility');
-    expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(controllerOf(tester).securityTab, SecurityTab.thisPhone);
-    expect(onScreen(tester, find.text('Device compatibility')), isTrue);
-    expect(find.byType(AppBar), findsNothing);
-    await tester.pump(const Duration(seconds: 10));
-    expect(gateway.actions, isEmpty);
-    await gateway.dispose();
-  });
-
   testWidgets('manager-setup opens device setup without starting it', (
     tester,
   ) async {
@@ -385,13 +389,13 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('custody shows the unlock requests in Chats', (tester) async {
-    final gateway = PreviewGateway(signedIn: true)
-      ..unlockRequests = [unlock('u-1')];
+  testWidgets('custody shows the locked hosts in Chats', (tester) async {
+    final gateway = ManagerGateway()..hostLocks = {...waiting};
     await launch(tester, gateway, 'custody');
     expect(selectedTab(tester), WorkspaceTab.chats.index);
-    expect(onScreen(tester, find.text('UNLOCK REQUESTS')), isTrue);
-    expect(gateway.custodyCalls, isEmpty);
+    expect(controllerOf(tester).openTarget, isNull);
+    expect(onScreen(tester, find.text('LOCKED HOSTS')), isTrue);
+    expect(gateway.lockChanges, isEmpty);
     await gateway.dispose();
   });
 
@@ -403,12 +407,12 @@ void main() {
         final gateway = ManagerGateway()
           ..access = access
           ..managerRequest = true
-          ..unlockRequests = [unlock('u-1')];
+          ..hostLocks = {...waiting};
         await launch(tester, gateway, target.argument);
         await tester.pump(const Duration(seconds: 10));
         await tester.pumpAndSettle();
         expect(gateway.actions, isEmpty);
-        expect(gateway.custodyCalls, isEmpty);
+        expect(gateway.lockChanges, isEmpty);
         expect(gateway.answered, isEmpty);
         expect(find.byType(AppBar), findsNothing);
         await gateway.dispose();
@@ -417,12 +421,12 @@ void main() {
   }
 
   testWidgets('without a target nothing navigates', (tester) async {
-    final gateway = ManagerGateway()..unlockRequests = [unlock('u-1')];
+    final gateway = ManagerGateway()..hostLocks = {...waiting};
     await launch(tester, gateway, null);
     expect(selectedTab(tester), WorkspaceTab.chats.index);
     expect(find.byType(BottomSheet), findsNothing);
     await expectCollapsed(tester);
-    expect(find.byTooltip('Options for studio-preview'), findsNothing);
+    expect(find.byTooltip('Options for Studio'), findsNothing);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
   });
@@ -434,7 +438,7 @@ void main() {
       final gateway = ManagerGateway()..managerRequest = true;
       await launch(tester, gateway, 'paired-hosts', size: size, scale: 1.6);
       expect(selectedTab(tester), WorkspaceTab.account.index);
-      expect(find.byTooltip('Options for studio-preview'), findsOneWidget);
+      expect(find.byTooltip('Options for Studio'), findsOneWidget);
       expect(onScreen(tester, find.text('Paired hosts')), isTrue);
       await gateway.dispose();
     });

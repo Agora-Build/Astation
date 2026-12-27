@@ -96,8 +96,8 @@ The same reply for a task sender's `task_status` hints (Atem offline-tasks.md
 generation and `hint_id`), until its `expires_at` + 300 s, oldest `created_at`
 first. Any active `control` member reads it on the same poll, custodian or
 not. Verify each with `verify_push_hint` as the client, check the recipient
-and `enc_kid` are this device's, open it to `{task_id, state, detail}`, and
-keep a task's latest in a `HintBook`. The state is a nudge: `work_query`
+and `enc_kid` are this device's, open it to `{task_id, status, reason?}`, and
+keep a task's latest in a `HintBook`. The status is a nudge: `work_query`
 stays the authority. Errors as above, with 503 `task_hints_unavailable`.
 
 `GET /logs/{genesis_hash}/key-hints/{device_id}`
@@ -117,12 +117,37 @@ answer over the host's channel with `key_get` and `key_put`. The hint is
 silent: no notification and no provider push, ever. Errors as above, with 503
 `key_hints_unavailable`.
 
+`GET /logs/{genesis_hash}/cred-request-hints/{device_id}`
+
+The same reply for a custodian's `cred_requested` hints (Atem credentials.md
+"Requests"), read as the unlock hints are: every accepted open hint addressed
+to `device_id` and every accepted resolved hint of the list, until its
+`expires_at` + 300 s, oldest `created_at` first. The Station accepts them as
+unlock hints (`CredRequestHint::verify` as the relay), but each hint has its
+own 15-minute window: the request lasts 24 hours. Verify each with
+`verify_cred_request_hint` as the client, keep them in a `HintBook`
+(`offer_cred_request`) and open an open hint to the request. A hint is a nudge:
+`send_cred_requests` on the host's channel lists every open request. Errors as
+above, with 503 `cred_request_hints_unavailable`.
+
+`GET /logs/{genesis_hash}/message-hints/{device_id}`
+
+The same reply for the `astation_message` hints of messages a host sends to
+`astation` (Atem messages.md §4.3): every accepted hint addressed to
+`device_id`, until its `expires_at` + 300 s, oldest `created_at` first. A
+message has one hint per `hint_id` and device; nothing follows or replaces it.
+Verify each with `verify_astation_message_hint` as the client, check the
+recipient and `enc_kid` are this device's, and open it to
+`{message_id, from_session?, text}`. The hint is a nudge: the activity list
+and `message_query` stay the authority. No provider push is sent for it.
+Errors as above, with 503 `message_hints_unavailable`.
+
 ### Provider delivery
 
-None in this release: a custodian sees unlock hints only by polling the route
-above. Provider push (APNs and FCM) comes in a later release. The Station
-already builds its payload, `{"r9_hint":"<signed hint JSON text>"}` collapsed on
-the `unlock_id`, but nothing schedules or sends it.
+None in this release: a custodian sees unlock and credential request hints only
+by polling the routes above. Provider push (APNs and FCM) comes in a later
+release. The Station already builds its payload,
+`{"r9_hint":"<signed hint JSON text>"}` collapsed on the request's id, but nothing schedules or sends it.
 
 `key_needed` hints never get a provider push (owner, 2026-12-20: silent). The
 Mac answers them in the background and phones while in the foreground, both

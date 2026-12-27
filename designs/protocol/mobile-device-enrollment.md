@@ -119,8 +119,10 @@ An existing device ID cannot be reused, including after removal. Changed
 context, head movement, expiry, invalid keys, denied confirmation and uncertain
 storage stop signing. A conflicting append requires a new review and fresh
 confirmation. A lost reply retries the exact durably saved append; it must not
-create a sibling entry. The manager reports completion only after its verified
-local log contains the exact accepted entry and matching active native member.
+create a sibling entry. On a phone the owner's next decision sends a saved
+entry first while it still fits the list's head, then builds on the new head.
+The manager reports completion only after its verified local log contains the
+exact accepted entry and matching active native member.
 
 The phone has its own completion boundary: verify the independently pinned
 root, exact recipient keys and granted roles, open the authenticated sealed
@@ -342,8 +344,8 @@ reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
 **Settings → Devices and Security → Devices** and click **Review…** on the
-request's line. On a manager phone, open
-**Account → Devices and Security → Review Manager Requests**. Select the requesting device, enter its
+request's line. On a manager phone, the request is a card at the top of **Chats** and of
+**Account → Devices and Security → Devices**. Tap **Review**, enter the requesting device's
 code and approve. Confirm with biometrics or the device passcode.
 Either device can read the signed decision again after a lost reply. Physical
 acceptance is tracked in
@@ -432,7 +434,7 @@ them everywhere.
   seconds, each on its own schedule and backoff, so a slow inbox read never
   lets presence lapse. It shows an OS notification once for each listed
   request, or an in-app banner without notification permission. Clicking it
-  opens Review Manager Requests. The window reports seen for the request it
+  opens the manager window. The window reports seen for the request it
   displays while it is key and the app is active.
 - A **phone manager** polls every 10 seconds while the app is in front. While
   `now >= mobile`, it shows an in-app card for the request. Before that, it
@@ -471,8 +473,9 @@ by name and ID, and finishes it only if the approval verifies at the current
 list head, or discards it. Once the role is on the list, the phone seals the
 handoff itself, so an account without a Mac manager can finish a promotion.
 
-The manager then seals the account keys and its custody copies (the bridge,
-below) to the target. Station keeps the latest copy for each target:
+The manager then seals the account keys, its custody copies (the bridge,
+below) and its credential keys to the target. Station keeps the latest copy
+for each target:
 
 - `GET /api/remote/v1/logs/{genesis}/manager-handoffs/{target}` returns it, or
   `404 manager_handoff_not_found`.
@@ -486,9 +489,9 @@ below) to the target. Station keeps the latest copy for each target:
   roles of its signer or target, or records a recovery decision. A device that
   is demoted and promoted again needs a new handoff. A target keeps using a
   copy it already opened (below).
-- Only `version: 2` is accepted or served. The ciphertext is at most 163,856
-  bytes (a 160 KiB plaintext and the tag), and the request body at most
-  224 KiB (`413 manager_handoff_too_large`).
+- Only `version: 2` is accepted or served. The ciphertext is at most 524,304
+  bytes (a 512 KiB plaintext and the tag), and the request body at most
+  704 KiB (`413 manager_handoff_too_large`).
 
 The wire object is `{context, enc, ciphertext, sig}`. `context` is
 `{version: 2, account, genesis, signer, target, seq, head}`. The signer signs
@@ -499,25 +502,36 @@ the target's enrolled `enc_key`, with:
 - info: `enc(["astation-manager-handoff-hpke-v2", account, genesis, signer, target])`
 - AAD: `JCS(context)`
 
-The plaintext is `{keys: [{kid, k}], custody: [{custody, storage_key}]}`. It
-holds up to 32 distinct keys, the current key first. No account state travels
-in a handoff: under K rotation v2 the target reads the managers' signed states
-from the Station. On opening the manager window, the Mac reseals to every other
-P-256 manager whose list head changed.
+The plaintext is `{keys: [{kid, k}], custody: [{custody, storage_key}],
+credentials}`. It holds up to 32 distinct keys, the current key first. No
+account state travels in a handoff: under K rotation v2 the target reads the
+managers' signed states from the Station. On opening the manager window, the
+Mac reseals to every other P-256 manager whose list head changed.
+
+`credentials` are the signer's keys for the account's credentials, left out
+when it holds none: `{index: {kid, key}, scopes: [{kind, id, kid, key}],
+used_kids: [kid]}`, with up to 1,024 scopes. A key is 32 bytes in unpadded
+base64url, a `kid` 8 hex digits, and a `global` scope has no `id`. The target
+takes them into its own credential keystore, so every manager can change every
+credential.
 
 A manager phone seals the same object with the keys it holds: its own first
 key or the keys of its own rotations, its Recovery Kit's, or a promoted phone's
 handed-off keys. It sends a handoff only when it holds every kid of the newest
 `k_backup`. The phone hands off right after its approval's role entry, under
-that approval's confirmation, after each rotation it commits, and again each
-time **Review Manager Requests** opens:
+that approval's confirmation, and after each rotation it commits. It also does
+it by itself once after the app starts, after each device-list change it reads
+and after its own credential keys changed, with nobody asked. A round that fails
+runs again at the next read:
 
 - A manager without a handoff at the Station gets one.
-- Another manager's handoff is never replaced, since a Mac's may carry custody
-  copies a phone can't.
-- The phone's own handoff is sealed again once its marker, the newest
-  `k_backup` hash, changes. A rotation is a new `k_backup`, so every other
-  manager gets the new key.
+- Another manager's handoff isn't replaced, since a Mac's may carry custody
+  copies a phone can't. The one exception is a phone that signed the
+  credentials as they are now: only it may hold their newest keys, so it seals
+  over another manager's handoff, once for each marker.
+- The phone's own handoff is sealed again once its marker changes: the newest
+  `k_backup` hash with the credential keys it holds. A rotation is a new
+  `k_backup`, so every other manager gets the new key.
 
 A phone includes its custody copies as the Mac does, read once per head for
 every target, and only when its custodian is running for that list. Its
@@ -531,7 +545,8 @@ own custody object, the exact text the Station served it, and `storage_key`
 the 32-byte key it opened, base64url. An entry is at most 2,048 bytes as the
 plaintext encodes it, escapes included (an honest one is about 1 KB). One
 handoff carries every host: 64 hosts at that limit and 32 keys come to about
-140 KB, and 20 typical hosts to about 20 KB.
+140 KB, and 20 typical hosts to about 20 KB. The rest of the plaintext is for
+the credential keys: 1,024 scopes with the longest IDs come to about 360 KB.
 
 Per handoff the Mac reads each current host's copy from the Station with a
 signed read and checks it with the core's `check_bridge` for the target. A
@@ -617,32 +632,29 @@ transaction that stores the state, and refuses a state that can't move it:
 | Off | On(k) | On(k), only when the newest `k_backup` lists one kid; otherwise `409 migration_not_started` |
 | Enabling(k) | Enabling(k′) | Enabling(k′) |
 | On(k) | Enabling(k′) | Enabling(k′) |
-| Enabling(k) | On(k) | On(k), only when no field is sealed under another kid the newest `k_backup` lists; otherwise `409 migration_incomplete` with `obsolete_fields` (those fields only). With `?leave_obsolete=true`, On(k) regardless |
+| Enabling(k) | On(k) | On(k), only when no field is sealed under another kid the newest `k_backup` lists; otherwise `409 migration_incomplete` with `obsolete_fields` (those fields only) |
 | On(k) | Enabling(k) | `409 account_state_superseded` |
 | Any other | On(k) | `409 migration_not_started` |
 
 A refused state is not stored. Plain fields never block `On`, and binary skill
 files count as plain. Neither does a field under a kid the newest `k_backup` no
 longer lists: no device keeps that K, so nothing can move it.
-`?leave_obsolete=true` is the only query a `PUT` takes (any other is a `400`).
-A manager sends it only with an `On` the owner confirmed in the app, to finish
-the switch while rows no host could move (their project is unknown to every
-host) stay under older kids. Those fields stay on Station, unread, counted in
-`obsolete_fields`. Content writes take the same per-account lock, so a
+Those fields stay counted in `obsolete_fields`. Content writes take the same per-account lock, so a
 write in flight can't slip past a finishing `On`. After a `PUT` moves the
 replica, each verified Astation of the account gets `{"type":
 "relayEncryptionChanged", "data_account", "mode", "kid"}`.
-`relayEncryptionGet` and its `relayEncryptionState` answer are unchanged.
-`relayEncryptionSet` is gone: the relay drops it without an answer and never
-forwards it. Off is only the replica's state before any key. Accounts never
-leave On, and there is no Disabling.
+`relayEncryptionGet` is answered with `relayEncryptionState`. Off is only the
+replica's state before any key. Accounts never leave On, and there is no
+Disabling.
 
 A manager signs a state only under K rotation v2's rules, and stores it at the
 Station before any host sees it. It signs `enabling` only for the first kid of
 a `k_backup` it committed itself. It signs `on` only after it verified a host's
-migration report for that kid that left no rows (`remaining` 0), and never for a
-host whose report left rows; a host gets that `on` only after the Station
-answered `200` to the `PUT`. A one-kid `k_backup` goes to `on` at once: a new
+migration report for that kid. If the report left rows (`remaining` above 0), it
+first seals those rows itself, and the owner deletes the ones nobody can read;
+then it signs `on` without waiting for the next report. The Station refuses `on`
+while a field is under an older key. A host gets that `on` only after the
+Station answered `200` to the `PUT`. A one-kid `k_backup` goes to `on` at once: a new
 list's first key, and the `on` a pairing hands the new host. A state the
 Station doesn't keep yet is sent again at the manager's next custody poll.
 Each manager reads the other current managers' states when its custodian
@@ -699,9 +711,9 @@ waits for it: the Account screen says so, and every path tries again after a
 minute. A custody poll tries at once, then not again for a minute after an
 attempt that didn't rotate.
 
-After a rotation, the Account screen says the saved encryption recovery key is
-out of date until the owner opens **Show encryption recovery key** again and
-closes it with Done. A key never shown is never out of date. A Kit opening the
+After a rotation, Account and its Recovery tab say the saved encryption recovery
+key is out of date until the owner shows it again and closes it with Done. A key
+never shown is never out of date. A Kit opening the
 newest `k_backup` must find its current key under its own kid, even when a
 rotation left none of the phone's own keys listed.
 

@@ -396,7 +396,7 @@ public enum RemoteManagerOfferError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .requestOpen: return "This device asked for manager access. Review its request in Review Manager Requests instead."
+        case .requestOpen: return "This device asked for manager access. Review its request at the top of Devices instead."
         case .offerOpen: return "A manager offered this device manager access. Check again to answer the offer."
         case .offerWaiting:
             return "You offered manager access to a device. Withdraw the offer or wait for it to end, then try again."

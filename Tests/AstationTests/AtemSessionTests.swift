@@ -1088,8 +1088,8 @@ final class AtemSessionClientTests: XCTestCase {
 
     func testHostWorkFeaturesAreAvailableOnlyWhenAdvertisedByTheAuthenticatedWelcome() throws {
         let f = SessionFixture()
-        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated", "host.task_hints"]
-        try f.handshake(features: supported + ["future.feature"])
+        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.task_hints"]
+        try f.handshake(features: supported + ["host.alerts", "future.feature"])
         XCTAssertEqual(f.client.features, Set(supported))
         let old = SessionFixture()
         try old.handshake(features: [])
@@ -1311,14 +1311,9 @@ final class AtemSessionClientTests: XCTestCase {
         let f = SessionFixture()
         try f.ready()
         let opens = f.opens
-        typealias Support = HostSenderAccessWindowController.SessionSupport
-        XCTAssertEqual(Support.canOpen.actionTitle, "Open Session")
-        XCTAssertNil(Support.disconnected.actionTitle)
-        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens, opens)
         f.client.channelFailed("Connection timed out.")
-        XCTAssertEqual(Support.session(f.client.connectionStatus).actionTitle, "Retry Session")
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens, opens + [try XCTUnwrap(f.source)])
         XCTAssertEqual(f.client.phase, .connecting)
@@ -1326,7 +1321,6 @@ final class AtemSessionClientTests: XCTestCase {
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
         f.client.channelFailed("Unsupported version.", kind: .unsupported)
-        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
     }
@@ -1412,6 +1406,26 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertTrue(terminal.client.controls(terminal.target))
         XCTAssertFalse(terminal.sent.contains { $0.op == "submit" })
         XCTAssertTrue(terminal.client.status.contains("terminal input only"))
+    }
+
+    func testATaskNeedsControlHostWorkAndTheAgentRunningButNoLease() throws {
+        let f = SessionFixture()
+        XCTAssertFalse(f.client.canSendTask(f.target))
+        try f.handshake(features: ["host.work"]); try f.snapshot()
+        XCTAssertTrue(f.client.canSendTask(f.target))
+        XCTAssertFalse(f.client.controls(f.target))
+        let earlier = AtemSessionTarget(account_id: "account-a", atem_device_id: "host-a", host_trust_gen: 1,
+            session_id: sessionID, process_gen: "99999999-9999-4999-8999-999999999999")
+        XCTAssertFalse(f.client.canSendTask(earlier), "an earlier process of the agent")
+        try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(state: "exited")])
+        XCTAssertFalse(f.client.canSendTask(f.target))
+
+        let viewer = SessionFixture()
+        try viewer.handshake(permissions: ["view"], features: ["host.work"]); try viewer.snapshot()
+        XCTAssertFalse(viewer.client.canSendTask(viewer.target))
+        let noWork = SessionFixture()
+        try noWork.handshake(features: []); try noWork.snapshot()
+        XCTAssertFalse(noWork.client.canSendTask(noWork.target))
     }
 
     func testAdmissionRefusalsFenceControlWithoutReplay() throws {
@@ -2663,28 +2677,6 @@ extension AtemR9PresentationTests {
         XCTAssertFalse(f.sent.contains { ["acquire", "renew", "submit"].contains($0.op) })
         f.source = nil; f.client.connectionChanged()
         XCTAssertNil(f.client.activitySnapshot(f.target), "Disconnects must hide the old target's content")
-    }
-
-    func testActivityRequestHistoryIsBoundToTheExactAccountHostTrustSessionAndProcess() throws {
-        let f = SessionFixture()
-        let selected = f.target
-        let otherTargets = [
-            AtemSessionTarget(account_id: "other-account", atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: "other-host", host_trust_gen: 1, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 2, session_id: sessionID, process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: "ses-bbbbbbbbbbbb", process_gen: processID),
-            AtemSessionTarget(account_id: selected.account_id, atem_device_id: selected.atem_device_id, host_trust_gen: 1, session_id: sessionID, process_gen: "99999999-9999-4999-8999-999999999999")
-        ]
-        let ownID = UUID().uuidString.lowercased()
-        f.disk.state.requests = ([selected] + otherTargets).enumerated().map { index, target in
-            AtemSessionRequestRecord(requestId: index == 0 ? ownID : UUID().uuidString.lowercased(), target: target,
-                kind: "prompt", digest: String(repeating: "a", count: 64))
-        }
-        try f.ready()
-        XCTAssertEqual(f.client.activityRequests(selected).map(\.requestId), [ownID])
-        for target in otherTargets { XCTAssertTrue(f.client.activityRequests(target).isEmpty) }
-        f.source = nil; f.client.connectionChanged()
-        XCTAssertTrue(f.client.activityRequests(selected).isEmpty)
     }
 
     func testHistoryContentLimitIsMeasuredWithoutTrustingThePageDeclaration() throws {

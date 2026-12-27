@@ -44,7 +44,7 @@ Each account keeps its own device list and saved chats. Cancelling in Auth’s
 chooser before switching keeps the current account. If Auth has already signed
 out the previous account, sign in again to continue.
 
-In a dev build, enrolled managers can open **Account → Integrations** to review
+Enrolled managers can open **Account → Integrations** to review
 the integrations they own on the selected Station. Expand a row to see the
 requested permissions, expiry and integration ID. A Station-only sign-in shows
 **Continue to Agora.Build** to request Portal access for that account and the
@@ -67,8 +67,9 @@ it to the selected Station, verifies its inclusion in the device list, and sends
 the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
 **Continue saved approval** to finish the same grant.
 
-For an independent SDK holder on the configured test Station, create an
-integration that requests only `agent.view`. Tap **Review SDK key**, paste the
+For an independent SDK holder on the test Station (`ASTATION_ENROLLMENT_TEST_STATION`,
+its exact HTTPS origin, set when launching the iPhone dev app or building the
+Android debug app), create an integration that requests only `agent.view`. Tap **Review SDK key**, paste the
 holder's R9 public signing key, and choose the hosts and any session or project
 restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
 before approving. The holder keeps the private key and answers its own verifier
@@ -97,19 +98,18 @@ If a Station was removed while its hosts were offline, **Account → Integration
 shows the integration name and the removed Station under **Awaiting host
 confirmation**. Refresh Integrations to check whether Portal still lists it.
 
-For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
-HTTPS Station origin when launching the iPhone dev app or building the Android
-debug app. Review the listed hosts, servers, service keys and device processes
-before confirming. Each previously reviewed Station must be reachable and
-authorized on the phone. Ordinary view and prompt grants use the standard
-device confirmation. Live grouped consent and approval on physical phones still
-need verification.
+For a grant that lets an integration start agents, send messages or notify,
+the phone connects to the hosts you chose and checks that every host and every
+other device on the account, and the Station, can read the change. It then asks
+you to confirm, or names the device that hasn't answered. Ordinary view and prompt
+grants use the standard device confirmation. Approval of a delegated grant on
+physical phones still needs verification.
 
-**Dev builds** expose first-manager setup on Android and iOS. On a physical
+A phone can set up its account as the first manager. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
 The Profile build compiles Dart ahead of time for a standalone launch.
-Select the development environment, sign in, open **Set up access**, and
+Sign in, open **Set up access**, and
 choose to create a device list on the phone. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
@@ -119,8 +119,8 @@ the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
 returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
 first host. You can also open pairing later from Chats or Agents.
-Later, use **Account → Devices and Security → Recovery → Show Recovery Kit** on the phone that created the list
-or restored it from that kit. Confirm with the phone's device authentication.
+Later, use **Account → Devices and Security → Recovery** and tap **Show** beside **Recovery Kit**, on the phone that
+created the list or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before
 showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
@@ -128,11 +128,11 @@ device receives the full current set.
 
 On a manager phone, **Account → Devices and Security → Encryption** shows where the account data key stands: on,
 rotating to a new key (with how many hosts are on it), rotation due, waiting
-for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show encryption recovery key** and confirm
+for every account key, or why a rotation stopped. On the **Recovery** tab, tap **Show** beside **Encryption recovery key** and confirm
 with your device credential to see the current `AEK1` key or save it to a file.
 The Mac can import this key to recover encrypted Atem data. After the key
 changes, Account shows **Save new key** beside Devices and Security until you show it again. The
-separate **Show Recovery Kit** action recovers the signed device list.
+separate **Recovery Kit** recovers the signed device list.
 
 The key changes on its own, with no prompt, after a manager removes a device or
 a host, or takes manager access away. A manager phone does this right after the
@@ -144,8 +144,9 @@ open, a manager phone also answers a host that asks for the current key, with
 no notification.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
-signed, a retry submits the saved entry. The list's first account data key is
-on from the start.
+signed, a retry submits the saved entry. If the Station refuses the list because
+the account already has one or this one ended, the saved entry is dropped and
+setup starts over. The list's first account data key is on from the start.
 Creating a new list gives it its own hosts. To join an existing list on iOS
 or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed
@@ -165,112 +166,39 @@ expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
-To change an enrolled native device's access, open **Account → Devices and Security** and tap
-the device. Match its ID to the one under **This Phone** on the other device. Turn
-**Control agents** on to let it send prompts and answer agent approvals, or off
-to return it to viewing agents. Confirm the change on the managing phone.
-Refresh Account on the other device to read its new permissions.
+To change an enrolled native device's access, open **Account → Devices and Security**,
+tap the device, choose **View only** or **Can control agents** and tap **Save
+access**. Confirm the change on the managing phone. Refresh Account on the other
+device to read its new permissions. The line under a device's name says whether it
+was online, or when it was last seen, when this phone last connected to Station.
 
-Turning **Manage devices and account access** on offers that device manager
-access. Confirm on the managing phone, then on the other device open **Account → Devices and Security**,
+Choosing **Manager** offers that device manager access. Confirm on the managing phone,
+then on the other device open **Account → Devices and Security**,
 tap **Accept manager access** and accept within five minutes. Keep the offer screen open
 until it says **Manager added**. Until the offer ends, the device's row says it's
 waiting to be accepted and this phone makes no other device-list change;
-**Withdraw offer** ends it. Turning the switch off
+**Withdraw offer** ends it. Saving another choice for a manager
 removes manager access after you confirm.
 
 A phone that becomes a manager takes the account keys by itself: on the manager
 access screen right after it asked or accepted, and otherwise when Astation is
 opened and every ten seconds while it is in front. Until the keys arrive,
 **Devices and Security** says the phone is waiting for them. Another manager
-sends them when it approves, and again when its **Review Manager Requests**
-opens. The first time, outside that screen, the phone asks for Face ID, a
-fingerprint or the passcode by itself, once each time the app is opened.
-To revoke the device's access entirely, tap the device, choose **Remove device**
-and confirm on the managing phone. Each Atem enforces removal when it
+sends them by itself: when it approves, when Astation is opened on it, and
+after each change to the device list. The first time, outside that screen, the
+phone asks for Face ID, a fingerprint or the passcode by itself, once each time
+the app is opened.
+To revoke the device's access entirely, tap the device, choose **Remove device**,
+then **Remove with Face ID** or **Remove with fingerprint**, and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired
-hosts**, choose **Remove host** and confirm on the phone. The signed removal
-ends that host's current membership in every messaging project. Pairing it
-again requires a fresh verification and new project grants.
+hosts**, choose **Remove host** and confirm on the phone. The host leaves every
+project, its own credentials, memory and vaults are deleted, and the account
+key changes. To use it again, pair it again.
 
-During a manager's verifier check, open **Account → Devices and Security → This Phone → Device compatibility** on
-the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
-identify the row to review on the managing device. Keep the screen open to
-answer the manager's requests through the selected Station. The count advances
-when the phone verifies Station's receipt for its signed report. Locking the
-phone or leaving the app pauses the check; it reopens on return with the same
-process ID. A failed open or poll shows its reason and retries every few
-seconds. Closing the screen ends the check. Reopen it after the device list or
-account changes.
-
-On a managing phone, open **Account → Devices and Security → This Phone**. Under **Station**, tap
-**Review Station servers**.
-Check the server names and any removals, then approve the list with your
-device credential. The phone checks the selected Station and the signed
-device list again before saving. An offline server stays in the review.
-
-In the same list, open **Review device processes** to record which
-processes use a device or service key. Choose the member and enter the slot
-and process ID for each copy, including offline copies. The manager fills
-in its own phone process. Review any removed rows, then tap **Approve list**
-and confirm with your device credential. Each process still needs to answer
-a live compatibility check before a change that requires its support.
-
-After approving the Station servers and the member's processes, tap **Check
-live** beside that member. Each reviewed slot shows **Answered** or **No
-reply** for this check. The managing phone can answer for its own process.
-If a different process answers for a slot, open the member to review the
-reported IDs, confirm the correct roster, and run a fresh check. Closing
-the page cancels a pending check.
-
-In the same list, **Check paired hosts** opens a temporary
-authenticated channel to each Atem on your signed device list. After device
-confirmation, the phone shows the verifier version and supported actions
-each host reported. Hosts without a current report remain in the list.
-
-On a managing iPhone or Android, open **Account → Devices and Security → This Phone → Host sending access**.
-Each host shows its signed project memberships and whether it has a messaging peer.
-Tap **Check messaging setting** to ask that host whether messaging is on, off, or paused.
-Older hosts can advertise messaging without reporting their setting.
-
-Choose **Revoke** on a host to cancel queued work from it. You can also request an
-interruption of its running work. **Readmit** allows future messages under
-the host's project grants. The list includes removed hosts with a retained
-sending status. Review the change and confirm with your device credential.
-If the connection drops after confirmation, reopen **Host sending access**.
-Under **Previously confirmed change**, tap **Finish**. The phone checks the
-device list and retries the original signed entry if Station still needs it.
-This also works for a confirmed messaging key.
-
-To replace an enrolled host's messaging key, tap **Rotate messaging key**.
-Choose **Allow messages in transit** to let Atem accept mail for the current
-key for up to 24 hours. Choose **Retire the current key immediately** if that
-key is compromised. Review the host and both key IDs on the phone. If an older
-key still has a delivery window, the confirmation names the key whose window
-will close. After a lost connection, reopening the action asks the host for
-the same pending key. A signed change can be completed with **Finish**.
-
-This action requires fresh compatibility reports from the paired hosts,
-reviewed device processes, Station replicas, and any services whose keys a
-Station holds. Each previously reviewed Station needs its own authorized
-connection. On either phone, open **Account → Devices and Security → This Phone → Review Station servers** and
-tap the other Station's address to sign in for its compatibility checks. Use
-the same Agora.Build account. The app keeps its selected Station. The phone
-protects the additional grant with iOS Keychain or Android Keystore and
-clears it on sign-out. A service
-whose grant has expired can also require proof of
-custody from the Portal.
-
-To let agents on two machines exchange messages, first enable host sending on
-each Atem and choose **Confirm messaging key** for each host in **Host sending
-access**. Then open **Account → Devices and Security → This Phone → Messaging projects → Create project**.
-Name the project, choose the hosts, and confirm the listed permissions. Both
-hosts must be online with messaging enabled when you approve. Open an existing
-project to remove hosts or permissions, or select **Remove project** to end its
-grant. If the connection drops after confirmation, reopen **Messaging projects**
-and tap **Retry** to finish the saved change. Physical phone verification is pending.
+When another device saves a change, an enrolled phone confirms by itself that
+its app can read it, from anywhere in Astation while the app is in front.
 
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
@@ -307,15 +235,26 @@ hosts. It checks the Station for unlock requests every 5 seconds, backing off
 to once a minute while the Station fails; there is no push yet, so a phone in
 the background doesn't answer. A host linked to the phone sends its request on
 that link. For any other host, the phone opens its own channel to fetch the
-request after one confirmation that covers its unlock channels for five
-minutes; declining leaves the unlock to the other custodians. Requests appear
-at the top of **Chats**, one at a time, with the host, request time, when the
-key was made, this phone's last release and the boot ID. **Approve** asks for
-Face ID, the passcode or the Android device credential for that exact grant;
-a copy older than 7 days then needs **Release Old Key**. **Deny** refuses.
-**Deny and Revoke** also removes the host from the account after its own
-confirmation, and a removal that doesn't finish offers **Retry** and **Cancel
-Removal**. Leaving the app closes open requests unanswered.
+request, with nobody asked. That channel carries only the request and its
+answer, and closes once the unlock ends or a person has to approve it. A host that
+restarted is unlocked by itself when nothing changed. A host that waits for you
+has a card under **Locked hosts** at the top of **Chats**. **Review** shows what
+changed; approving asks for Face ID, the passcode or the Android device
+credential for that exact grant, and a copy older than 7 days then needs
+**Release Old Key**. **Deny** keeps the host locked, and may ask for the same
+confirmation to reach the host. Leaving the app closes open
+requests unanswered. A host's removal that didn't finish shows there too, with
+**Retry** and **Cancel Removal**.
+
+On a manager, **Account → Paired hosts** shows **Locked** or **Unlocked** after
+each host's status, as the host last reported it, and the host's menu has **Lock
+host**, **Unlock host**, **End now**, **Unlock automatically** and **Remove
+host**. Locking a host, ending an unlock and turning automatic unlock off ask for
+no device check; the others do. **Unlock host** answers a request that is open:
+without one it says "Atem doesn’t support this yet." The app locks a host the
+Station sees a second copy of, and keeps a lock made with `atem cred lock`, only
+while it is in front.
+
 While the app is open, a verified host can ask it for the selected Station,
 including a custom Station. The phone checks its saved pairing and signed
 device list, sends the endpoint on that connection, and verifies the host's
@@ -402,23 +341,20 @@ request ID. Once the host confirms the session and running process, the sheet
 opens its chat. Each phone protects its launch journal with device storage and
 scopes it to the signed-in account, device list, Station and host pairing.
 
-On the iPhone, tap **Open tasks** on the device-enrollment screen, choose the
-verified host, and tap **Send a task** to select a running agent. Android has no
-task screen. Hosts advertising
-`host.routes` supply the approved routes for that session and process. Enter a
-message and send it. To check delivery after a disconnect, reconnect to the
-same host and choose the original ID in **Recent tasks**. You can also enter
-the original task ID to read its status and saved reply.
+An agent's chat has a **Tasks** page on both phones. A phone with control access
+sends a task there, with a deadline of 1, 4 or 24 hours. A phone that manages
+the account shows all of the agent's tasks, whoever sent them; one that only has
+control shows those it sent since the app started. Each task shows its status:
+**Stop** cancels one that hasn't finished, and a finished one can be sent again
+or deleted, which only hides it on this phone. The agent's answer is in its chat.
+Phones save no task text: a task's words are shown when this phone sent it since
+the app started, or when the chat has them.
 
-If an agent stops before reporting a task's result, open the iPhone's task
-screen, choose the host, and open **Unknown outcomes**. Select a task to see its
-session, sender and the reason Atem needs a decision. On a designated dev
-host, check what happened and choose **Mark failed** with an explanation or
-**Mark done** with the published memory or vault result snapshot. Confirm once.
-If the receipt is missing, reconnect to the same host and check the list again.
-As on the Mac, resolution uses the built-in dev Station and the exact
-`ASTATION_OUTCOME_TEST_HOST`, set in the iPhone dev app's launch environment. A control connection to
-another host advertising `host.alerts` can still read its outcomes.
+A task that needs a decision is paused. It offers **Try again** when it failed,
+else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
+and, on a phone that manages the account, in its project's **Activity** under
+**Account → Projects**. That page connects to the project's hosts itself, and
+asks for your confirmation once.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the
@@ -437,7 +373,7 @@ existing signed entries keep the name they were signed with.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`63193e86aba64f36c6c020af55d2f78ba46d9901`** on both platforms.
+- Atem SDK **`7d204f8a1a7673e2e5f763763afbd9a4f913cfbe`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license
@@ -521,9 +457,8 @@ never opens over another screen or sheet. An unknown target is ignored.
 | `chats`, `agents`, `account` | That tab |
 | `trusted-devices` | **Account → Devices and Security**, on **Devices** |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
-| `device-compatibility` | **Account → Devices and Security → This Phone**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
 | `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, **Account → Devices and Security** scrolled to **Ask to be a manager**, or to the card that says the phone is waiting for the account keys |
-| `custody` | **Chats**, scrolled to the unlock requests |
+| `custody` | **Chats**, scrolled to **Locked hosts** |
 
 On Android the device list loads after sign-in, so a section waits for it, for
 up to 20 seconds. If the section is still missing once the list has loaded, the

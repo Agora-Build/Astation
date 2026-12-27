@@ -8,11 +8,12 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
     private let heading = NSTextField(labelWithString: "")
     private let requests = NSPopUpButton()
     private let device = NSTextField(wrappingLabelWithString: "")
+    private let codeLabel = NSTextField(labelWithString: "Code")
     private let code = NSSecureTextField()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let refresh = NSButton(title: "Refresh", target: nil, action: nil)
-    private let approve = NSButton(title: "Approve...", target: nil, action: nil)
-    private let deny = NSButton(title: "Deny...", target: nil, action: nil)
+    private let approve = NSButton(title: "Approve with Touch ID", target: nil, action: nil)
+    private let deny = NSButton(title: "Deny", target: nil, action: nil)
     private var reviews: [RemoteManagerAccessReview] = []
     private var accountIsCurrent: (() -> Bool)?
     private var task: Task<Void, Never>?
@@ -35,20 +36,23 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         requests.autoenablesItems = false
         requests.target = self; requests.action = #selector(selectRequest)
         requests.setAccessibilityLabel("Requesting device")
-        device.isSelectable = true
-        device.lineBreakMode = .byCharWrapping
-        code.placeholderString = "Six-digit code from the requesting device"
+        device.textColor = .secondaryLabelColor
+        code.placeholderString = "000000"
         code.setAccessibilityLabel("Six-digit code")
         code.delegate = self
         heading.font = .systemFont(ofSize: 18, weight: .semibold)
         status.textColor = .secondaryLabelColor
-        let buttons = NSStackView(views: [approve, deny, refresh])
+        codeLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        approve.bezelColor = .controlAccentColor
+        let buttons = NSStackView()
+        buttons.setViews([refresh, deny, approve], in: .trailing)
         for (button, selector) in [(approve, #selector(approveRequest)), (deny, #selector(denyRequest)),
                                    (refresh, #selector(loadRequests))] {
             button.target = self; button.action = selector; button.bezelStyle = .rounded
         }
-        let stack = NSStackView(views: [heading, requests, device, code, status, buttons])
+        let stack = NSStackView(views: [heading, requests, device, codeLabel, code, status, buttons])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
+        stack.setCustomSpacing(4, after: codeLabel)
         guard let content = window.contentView else { return }
         content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -56,7 +60,8 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
             requests.widthAnchor.constraint(equalTo: stack.widthAnchor), device.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            code.widthAnchor.constraint(equalTo: stack.widthAnchor), status.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            code.widthAnchor.constraint(equalToConstant: 160), status.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         let events: [(NotificationCenter, Notification.Name)] = [
             (.default, NSApplication.didResignActiveNotification), (.default, NSApplication.didBecomeActiveNotification),
@@ -153,7 +158,8 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         heading.stringValue = title; heading.isHidden = false
         status.stringValue = detail
         requests.isHidden = !allowSelection
-        for view: NSView in [device, code, approve, deny] { view.isHidden = true }
+        for view: NSView in [device, codeLabel, code, approve, deny] { view.isHidden = true }
+        refresh.isHidden = false
         code.stringValue = ""
         resizeContent(to: allowSelection ? 216 : 166)
     }
@@ -166,7 +172,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         let otherRequests = requests.itemArray.contains { $0.isEnabled }
         let next = otherRequests
             ? "Choose another pending device, or request a new code on the expired device and click Refresh."
-            : "On the requesting device, tap Request Manager Access for a new code. Then click Refresh here."
+            : "On the requesting device, ask to be a manager again for a new code. Then click Refresh here."
         showMessage("Request expired", detail: next, allowSelection: otherRequests)
         updateButtons()
     }
@@ -185,12 +191,8 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         code.stringValue = ""
         guard let review = selected else { device.stringValue = ""; updateButtons(); return }
         guard AstationRecoveryCoordinator.clock().wallMs < review.expires else { showExpired(); return }
-        heading.isHidden = true; requests.isHidden = false
-        for view: NSView in [device, code, approve, deny] { view.isHidden = false }
-        resizeContent(to: 370)
-        device.stringValue = "\(review.name)\n\(review.target)\n\nSigning key\n\(review.signingKey)\nEncryption key\n\(review.encryptionKey)"
         let end = Date(timeIntervalSince1970: Double(review.expires) / 1_000)
-        status.stringValue = "Enter the code from this device. It expires at \(end.formatted(date: .omitted, time: .standard))."
+        showReview(name: review.name, expires: end, choice: reviews.count > 1)
         let requestID = review.id
         let timer = Timer(timeInterval: max(0.01, end.timeIntervalSinceNow), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -202,6 +204,16 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         RunLoop.main.add(timer, forMode: .common)
         updateButtons()
         reportSeen()
+    }
+
+    /// `choice`: several devices ask, so the list to pick from shows too.
+    func showReview(name: String, expires: Date, choice: Bool) {
+        heading.stringValue = "Make \(name) a manager?"
+        requests.isHidden = !choice; refresh.isHidden = true
+        for view: NSView in [heading, device, codeLabel, code, approve, deny] { view.isHidden = false }
+        device.stringValue = "\(name) asked for this. Type the six-digit code it shows, so you know it’s the device in front of you."
+        status.stringValue = "The code expires at \(expires.formatted(date: .omitted, time: .standard))."
+        resizeContent(to: choice ? 300 : 260)
     }
 
     /// Seen only while this window is key in the active app; it stops phone notices and never decides anything.
@@ -280,7 +292,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         } else if inbox.recentlyExpired || !inbox.requests.isEmpty {
             showExpired()
         } else {
-            showMessage("No pending requests", detail: "On the other device, open Account > Manager Access and tap Request Manager Access. When it shows a code, click Refresh here.")
+            showMessage("No pending requests", detail: "On the other device, open Account > Devices and Security and ask to be a manager. When it shows a code, click Refresh here.")
         }
     }
 

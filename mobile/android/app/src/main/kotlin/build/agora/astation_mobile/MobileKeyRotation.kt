@@ -35,30 +35,35 @@ internal object MobileKeyRotation {
         if (backup < 0) return false
         for (index in backup + 1 until bodies.size) {
             val body = bodies[index]
-            when (body.opt("action")) {
-                "remove", "remove_host" -> return true
-                "set_roles" -> {
-                    val device = body.opt("device_id") as? String ?: continue
-                    val roles = body.opt("roles") as? JSONArray ?: continue
-                    val names = (0 until roles.length()).map { roles.opt(it) }
-                    if (names.any { it !is String } || "manage" in names) continue
-                    if (managedBefore(index, device)) return true
-                }
-            }
+            if (body.opt("action") in setOf("remove", "remove_host") || takesManage(body) { managedBefore(index, it) }) return true
         }
         return false
     }
 
-    fun due(log: MembershipLog, now: HostClock): Boolean {
-        val entries = log.entries()
-        return due(bodies(entries)) { index, device ->
-            try {
-                MembershipLog.verify(log.accountId(), log.genesisHash(), entries.take(index), now).use { before ->
-                    before.member(device)?.roles?.contains("manage") == true
-                }
-            } catch (_: Exception) { false }
+    /** Whether the entry [body] takes `manage` from a member: its removal, or a role change. */
+    fun takesManage(body: JSONObject, managedBefore: (device: String) -> Boolean): Boolean {
+        val device = body.opt("device_id") as? String ?: return false
+        when (body.opt("action")) {
+            "remove" -> {}
+            "set_roles" -> {
+                val roles = body.opt("roles") as? JSONArray ?: return false
+                val names = (0 until roles.length()).map { roles.opt(it) }
+                if (names.any { it !is String } || "manage" in names) return false
+            }
+            else -> return false
         }
+        return managedBefore(device)
     }
+
+    fun due(log: MembershipLog, now: HostClock): Boolean =
+        due(bodies(log.entries())) { index, device -> managedBefore(log, index, device, now) }
+
+    /** Whether [device] held `manage` just before [log]'s entry [index]. */
+    fun managedBefore(log: MembershipLog, index: Int, device: String, now: HostClock): Boolean = try {
+        MembershipLog.verify(log.accountId(), log.genesisHash(), log.entries().take(index), now).use { before ->
+            before.member(device)?.roles?.contains("manage") == true
+        }
+    } catch (_: Exception) { false }
 
     private fun bodies(entries: List<String>) = entries.map { entry ->
         try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
@@ -117,7 +122,9 @@ internal class MobileRecoveryKeyShown(private val read: (String) -> String?, pri
 
     fun stale(owner: String, current: String?): Boolean = MobileKeyRotation.recoveryKeyStale(read(name(owner)), current)
 
-    private fun name(owner: String) = "encryptionRecoveryShownKid.$owner"
+    private fun name(owner: String) = PREFIX + owner
+
+    companion object { const val PREFIX = "encryptionRecoveryShownKid." }
 }
 
 /**
@@ -142,11 +149,9 @@ internal class MobileKeyBook(val genesis: String) {
     var failure: String? = null
     /** The last rotation stopped for a key this phone doesn't hold: it waits, which isn't a failure. */
     var waitingForKeys = false
-    /** Hosts whose latest migration report for [rowsLeftKid] left rows, and how many: for the status only. */
-    var rowsLeft: Map<String, ULong> = emptyMap()
+    /** How many rows this phone found that nobody can seal under [rowsLeftKid]: for the status only. */
+    var rowsLeft = 0
     var rowsLeftKid: String? = null
-    /** The kid whose rows no host could move the owner chose to leave behind (an in-app confirmation). */
-    var leaveRowsFor: String? = null
 
     fun own(mode: KeyModeKind, kid: String, device: String): MobileKeyCustodian.KnownState? =
         states.firstOrNull { it.mode == mode && it.kid == kid && it.signer == device }
@@ -172,17 +177,8 @@ internal class MobileKeyBook(val genesis: String) {
         return hosts.filter { (host, generation) -> hostsOn[host] == generation.toLong() }.keys
     }
 
-    /** The rows [host]'s latest migration report for [kid] left; 0 clears it. */
-    fun hostRowsLeft(host: String, kid: String, remaining: ULong) {
-        if (rowsLeftKid != kid) { rowsLeftKid = kid; rowsLeft = emptyMap() }
-        rowsLeft = if (remaining > 0uL) rowsLeft + (host to remaining) else rowsLeft - host
-    }
-
-    /** The most rows any of [hosts] reports left for [current]. */
-    fun rowsLeft(current: String?, hosts: Collection<String>): ULong {
-        if (current == null || rowsLeftKid != current) return 0uL
-        return hosts.mapNotNull { rowsLeft[it] }.maxOrNull() ?: 0uL
-    }
+    /** [rowsLeft], when it was counted for [kid]. */
+    fun rowsLeft(kid: String): Int = if (rowsLeftKid == kid) rowsLeft else 0
 
     fun verifiedOn(kid: String, listed: List<String>) {
         on = on + kid
@@ -199,8 +195,7 @@ internal class MobileKeyBook(val genesis: String) {
             .put("retired", JSONArray(retired.sorted())).put("on", JSONArray(on.sorted())).put("stored", JSONArray(stored.sorted()))
             .put("hosts_on", JSONObject(hostsOn.toSortedMap() as Map<*, *>)).putOpt("hosts_on_kid", hostsOnKid).putOpt("committed", committed)
             .putOpt("failure", failure).put("waiting_for_keys", waitingForKeys)
-            .put("rows_left", JSONObject(rowsLeft.mapValues { it.value.toLong() }.toSortedMap() as Map<*, *>))
-            .putOpt("rows_left_kid", rowsLeftKid).putOpt("leave_rows_for", leaveRowsFor).toString()
+            .put("rows_left", rowsLeft).putOpt("rows_left_kid", rowsLeftKid).toString()
     }
 
     override fun equals(other: Any?) = other is MobileKeyBook && other.json() == json()
@@ -231,10 +226,9 @@ internal class MobileKeyBook(val genesis: String) {
                 committed = value.opt("committed") as? String
                 failure = value.opt("failure") as? String
                 waitingForKeys = value.getBoolean("waiting_for_keys")
-                // Absent from a book saved before them.
-                rowsLeft = value.optJSONObject("rows_left")?.let { row -> row.keys().asSequence().associateWith { row.getLong(it).toULong() } }.orEmpty()
+                // Absent from a book saved before it.
+                rowsLeft = value.optInt("rows_left")
                 rowsLeftKid = value.opt("rows_left_kid") as? String
-                leaveRowsFor = value.opt("leave_rows_for") as? String
             }
         } catch (_: Exception) { null }
     }
@@ -245,12 +239,8 @@ internal sealed class MobileKeyStatus {
     data object Unavailable : MobileKeyStatus()
     data object NoKey : MobileKeyStatus()
     data class On(val kid: String) : MobileKeyStatus()
-    /**
-     * [rowsLeft]: the most rows a host reports it can't move (no host knows their project); [leavingRows]: the owner
-     * chose to leave them behind.
-     */
-    data class Rotating(val kid: String, val hostsOn: Int, val hosts: Int, val rowsLeft: ULong = 0uL, val leavingRows: Boolean = false) :
-        MobileKeyStatus()
+    /** [rowsLeft]: the rows nobody can seal under [kid], which hold back its `on`. */
+    data class Rotating(val kid: String, val hostsOn: Int, val hosts: Int, val rowsLeft: Int = 0) : MobileKeyStatus()
     data class RotationDue(val kid: String) : MobileKeyStatus()
     data class WaitingForKeys(val kid: String) : MobileKeyStatus()
     data class RotationFailed(val kid: String, val reason: String) : MobileKeyStatus()
@@ -263,9 +253,7 @@ internal sealed class MobileKeyStatus {
             is On -> mapOf("state" to "on", "kid" to kid)
             is Rotating -> buildMap {
                 putAll(mapOf("state" to "rotating", "kid" to kid, "hostsOn" to hostsOn, "hosts" to hosts))
-                // Flutter reads counts up to 2^53 - 1.
-                if (rowsLeft > 0uL) put("rowsLeft", rowsLeft.coerceAtMost(9_007_199_254_740_991uL).toLong())
-                if (leavingRows) put("leavingRows", true)
+                if (rowsLeft > 0) put("rowsLeft", rowsLeft)
             }
             is RotationDue -> mapOf("state" to "rotationDue", "kid" to kid)
             is WaitingForKeys -> mapOf("state" to "waitingForKeys", "kid" to kid)
@@ -286,7 +274,7 @@ internal sealed class MobileKeyStatus {
             if (listed == 1) return On(current)
             val on = book?.hostsOn(current, hosts).orEmpty()
             if (book?.on?.contains(current) == true && on.size == hosts.size) return On(current)
-            return Rotating(current, on.size, hosts.size, book?.rowsLeft(current, hosts.keys) ?: 0uL, book?.leaveRowsFor == current)
+            return Rotating(current, on.size, hosts.size, book?.rowsLeft(current) ?: 0)
         }
 
         fun read(log: MembershipLog, book: MobileKeyBook?, hosts: List<String>, due: Boolean): MobileKeyStatus =

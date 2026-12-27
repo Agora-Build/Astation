@@ -38,13 +38,14 @@ protocol AtemIdentityStorage {
 }
 
 struct AtemIdentityKeychainStorage: AtemIdentityStorage {
+    static let service = "build.agora.astation.atem-e2e-v1"
     let astationId: String
 
     private var query: [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "build.agora.astation.atem-e2e-v1",
+         kSecAttrService as String: Self.service,
          kSecAttrAccount as String: astationId,
          kSecUseDataProtectionKeychain as String: true,
          kSecUseAuthenticationContext as String: context]
@@ -67,7 +68,8 @@ struct AtemIdentityKeychainStorage: AtemIdentityStorage {
         if creating {
             var item = query
             item.removeValue(forKey: kSecUseAuthenticationContext as String)
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            // Not only while the screen is unlocked: `AtemE2EIdentity.screenLocked` says what it may do then.
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             item[kSecValueData as String] = data
             status = SecItemAdd(item as CFDictionary, nil)
         } else {
@@ -94,7 +96,6 @@ protocol AtemIdentityCryptography {
     func sign(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data
 }
 
@@ -104,10 +105,6 @@ extension AtemIdentityCryptography {
     }
 
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data {
-        throw AtemIdentityError.invalidState
-    }
-
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         throw AtemIdentityError.invalidState
     }
 
@@ -126,7 +123,7 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
     func create() throws -> AtemIdentityMaterial {
         guard SecureEnclave.isAvailable else { throw AtemIdentityError.secureEnclaveUnavailable }
         guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil
+            nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil
         ) else { throw AtemIdentityError.invalidStoredIdentity }
         let signing = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         let sealing = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
@@ -183,12 +180,6 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: material.signingKey,
             authenticationContext: context)
         return try AtemE2ECrypto.normalizedP256Signature(key.signature(for: message).rawRepresentation)
-    }
-
-    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        var recipient = try HPKE.Recipient(privateKey: encryptionKey(material),
-            ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: report.encappedKey)
-        return try recipient.open(report.ciphertext, authenticating: Data())
     }
 
     /// A seal the AEAD refuses is `OpenFailed` (the core judges the object); a key-store failure is not.
@@ -296,11 +287,28 @@ final class AtemE2EIdentity {
 
     private let storage: AtemIdentityStorage
     private let crypto: AtemIdentityCryptography
+    /// While this Mac's screen is locked its private keys serve only a host's automatic lock and unlock, so that a host
+    /// that restarts at night doesn't wait until morning.
+    let screenLocked: () -> Bool
     private let lock = NSRecursiveLock()
 
-    init(storage: AtemIdentityStorage, crypto: AtemIdentityCryptography = AtemSecureEnclaveCryptography()) {
+    init(storage: AtemIdentityStorage, crypto: AtemIdentityCryptography = AtemSecureEnclaveCryptography(),
+         screenLocked: @escaping () -> Bool = { false }) {
         self.storage = storage
         self.crypto = crypto
+        self.screenLocked = screenLocked
+    }
+
+    /// The error of a key store that is locked with the screen.
+    private func requireUnlockedScreen() throws {
+        guard !screenLocked() else { throw AtemIdentityError.keychain(errSecInteractionNotAllowed) }
+    }
+
+    /// Every signature of this Mac's key. `whileLocked`: also with the screen locked.
+    private func signature(_ input: Data, _ record: Stored, whileLocked: Bool = false, interaction: Bool = true) throws -> Data {
+        if !whileLocked { try requireUnlockedScreen() }
+        return interaction ? try crypto.sign(input, material: record.material)
+            : try crypto.signWithoutInteraction(input, material: record.material)
     }
 
     private func read(create: Bool = true) throws -> Stored? {
@@ -364,7 +372,7 @@ final class AtemE2EIdentity {
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
     }
 
     func signControlRecord(_ request: SignRequest, expectedPublicKey: Data) throws -> Data {
@@ -375,7 +383,7 @@ final class AtemE2EIdentity {
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
     }
 
     /// The protected journal issues this immutable review for a Station challenge.
@@ -385,7 +393,7 @@ final class AtemE2EIdentity {
         guard request.purpose == .signerReport, request.freshConfirmation, request.label == "atem-signer-report-v2",
               let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
     }
 
     @MainActor
@@ -399,21 +407,40 @@ final class AtemE2EIdentity {
               try crypto.signingPublicKey(record.material) == expectedKey.raw else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
     }
 
     static let credentialLabels: Set<String> = ["atem-cred-row-v1", "atem-cred-manifest-v1", "atem-scope-directory-v1", "atem-cred-grant-v1"]
 
-    /// A credential statement the shared core built; the caller has just confirmed the write with the owner.
+    /// A credential statement the shared core built. `credentials`: the caller has just confirmed the write
+    /// with the owner. `credentialsRoutine`: a commit the core says needs no confirmation, never a grant.
     func signCredentialStatement(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {
-        guard request.purpose == .credentials, request.freshConfirmation, request.keyId == keyID,
+        let fresh = request.purpose == .credentials && request.freshConfirmation
+        let routine = request.purpose == .credentialsRoutine && !request.freshConfirmation && request.label != "atem-cred-grant-v1"
+        guard fresh || routine, request.keyId == keyID,
               Self.credentialLabels.contains(request.label), request.bodyJson == nil else { throw AtemIdentityError.invalidState }
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
+    }
+
+    /// A host lock statement the shared core built. `hostLock`, which gives access back, only when the caller has just
+    /// confirmed this change with the owner; `hostLockRoutine` asks nobody.
+    func signHostLock(_ request: SignRequest, keyID: String, expectedPublicKey: Data, confirmed: Bool) throws -> Data {
+        let fresh = request.purpose == .hostLock && request.freshConfirmation && confirmed
+        let routine = request.purpose == .hostLockRoutine && !request.freshConfirmation
+        guard fresh || routine, request.keyId == keyID, request.label == "atem-host-lock-v1", request.bodyJson == nil else {
+            throw AtemIdentityError.invalidState
+        }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try signature(request.input, record, whileLocked: routine)
     }
 
     /// K rotation v2's states and grants: routine, as `signChannel` is (owner decision: no Touch ID).
@@ -424,7 +451,7 @@ final class AtemE2EIdentity {
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record)
     }
 
     /// This Mac's K rotation v2 signer for `deviceID`, its own statements only.
@@ -449,14 +476,15 @@ final class AtemE2EIdentity {
         try save(record)
     }
 
-    func signChannel(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {
+    /// `forUnlock`: a channel that only answers an unlock.
+    func signChannel(_ request: SignRequest, keyID: String, expectedPublicKey: Data, forUnlock: Bool = false) throws -> Data {
         try RemoteRoutineChannelSigner.validate(request, keyID: keyID)
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record, whileLocked: forUnlock)
     }
 
     /// Opens a custody object sealed to this Mac's `enc_key`. Reading a copy is routine: no owner prompt.
@@ -468,27 +496,38 @@ final class AtemE2EIdentity {
         return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: record.material)
     }
 
-    static let custodyReadPrefix: Data = {
-        let label = Data(custodyReadLabel().utf8)
+    static let custodyCallPrefixes: [Data] = [custodyReadLabel(), hostUnlockedLabel()].map {
+        let label = Data($0.utf8)
         return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
-    }()
+    }
 
-    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    /// The routine signature of a custody read or of an unlock's report (`astation-custody-read-v1` and
+    /// `astation-host-unlocked-v1` inputs only).
     func signCustodyRead(_ input: Data, expectedPublicKey: Data) throws -> Data {
-        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw AtemIdentityError.invalidState }
+        guard input.count <= 4096, Self.custodyCallPrefixes.contains(where: input.starts(with:)) else { throw AtemIdentityError.invalidState }
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
-        return try crypto.sign(input, material: record.material)
+        return try signature(input, record, whileLocked: true)
     }
 
-    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    /// The routine signature of a memory, skill or vault call (`astation-rows-request-v1` inputs only).
+    func signRowsRequest(_ input: Data, expectedPublicKey: Data) throws -> Data {
+        guard RemoteRowsRequest.isInput(input) else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
+        return try signature(input, record)
+    }
+
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. The
+    /// routine grant of an automatic unlock asks nobody.
     func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval, expectedPublicKey: Data) throws -> Data {
         try approval.consume(request)
         lock.lock(); defer { lock.unlock() }
         guard let record = try read(create: false),
               try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
-        return try crypto.sign(request.input, material: record.material)
+        return try signature(request.input, record, whileLocked: !request.freshConfirmation)
     }
 
     /// Called with the identity lock held. Verifier checks only need the existing public keys.
@@ -507,6 +546,7 @@ final class AtemE2EIdentity {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        try requireUnlockedScreen()
         return try crypto.managerSharedSecret(peer: peer, material: record.material)
     }
 
@@ -514,14 +554,24 @@ final class AtemE2EIdentity {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: decision.manager)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         let record = try existingVerifierIdentity(log: log, memberID: decision.manager)
-        return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: record.material))
+        return try RemoteP256Signature.normalize(signature(decision.signingInput, record))
     }
 
     func signManagerHandoff(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         let record = try existingVerifierIdentity(log: log, memberID: managerID)
-        return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
+        return try RemoteP256Signature.normalize(signature(input, record))
+    }
+
+    /// Opens a manager handoff sealed to this Mac's `enc_key`, as a current manager of `log`. It is the open a
+    /// custody copy gets: no owner prompt.
+    func openManagerHandoff(enc: Data, ciphertext: Data, info: Data, aad: Data, log: MembershipLog, managerID: String) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        try requireUnlockedScreen()
+        return try crypto.openCustody(enc: enc, ct: ciphertext, info: info, aad: aad, material: record.material)
     }
 
     /// A manager offer, or this manager's withdrawal of one, after the owner confirmed it in the offer window.
@@ -529,7 +579,7 @@ final class AtemE2EIdentity {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         let record = try existingVerifierIdentity(log: log, memberID: managerID)
-        return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
+        return try RemoteP256Signature.normalize(signature(input, record))
     }
 
     /// Presence and seen reports are background routing hints: signed without interaction, and nothing else is
@@ -539,26 +589,13 @@ final class AtemE2EIdentity {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         let record = try existingVerifierIdentity(log: log, memberID: managerID)
-        return try crypto.signWithoutInteraction(input, material: record.material)
+        return try signature(input, record, interaction: false)
     }
 
     func requireVerifierManager(log: MembershipLog, memberID: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: memberID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
         _ = try existingVerifierIdentity(log: log, memberID: memberID)
-    }
-
-    func signProcessExport(_ proof: AstationRecoveryCoordinator.ConfirmedProcessExport, log: MembershipLog) throws -> Data {
-        lock.lock(); defer { lock.unlock() }
-        guard let member = log.member(deviceId: proof.managerID), member.roles.contains("manage") else {
-            throw AtemIdentityError.identityChanged
-        }
-        let record = try existingVerifierIdentity(log: log, memberID: proof.managerID)
-        let sig = try crypto.sign(proof.input, material: record.material)
-        guard AtemE2ECrypto.verifyP256Signature(sig, message: proof.input, publicKey: member.authKey.raw) else {
-            throw AtemIdentityError.identityChanged
-        }
-        return sig
     }
 
     /// This API builds the report in the SDK; it never accepts arbitrary signing bytes.
@@ -571,7 +608,7 @@ final class AtemE2EIdentity {
         let record = try existingVerifierIdentity(log: log, memberID: memberID)
         let request = try VerifierReportRequest(log: log, challengeJson: challengeJSON, signer: "member:" + memberID,
             slot: slot, origin: origin, keyId: memberID, nowMs: wallMs)
-        let signature = try crypto.signWithoutInteraction(request.signRequest().input, material: record.material)
+        let signature = try self.signature(request.signRequest().input, record, interaction: false)
         try anchor.require(log)
         guard current(), try storage.read() == saved else { throw AtemIdentityError.identityChanged }
         return try request.finish(signature: signature)
@@ -632,7 +669,7 @@ final class AtemE2EIdentity {
                 key: pairing.keys[kid] ?? Data())
             let signing = request.signingRequest(keyId: pairing.signer)
             try RemoteKeySigner.validate(signing, keyID: pairing.signer, signer: pairing.signer)
-            guard case .grant(let grant) = try request.finish(signature: crypto.sign(signing.input, material: record.material)) else {
+            guard case .grant(let grant) = try request.finish(signature: signature(signing.input, record)) else {
                 throw AtemIdentityError.invalidState
             }
             return grant
@@ -656,29 +693,6 @@ final class AtemE2EIdentity {
         return try read(create: false)?.devices.filter { $0.value.account == account } ?? [:]
     }
 
-    func credentialProjectPin(account: String, deviceId: String) throws -> AtemDevicePin? {
-        lock.lock(); defer { lock.unlock() }
-        guard let pin = try read(create: false)?.devices[deviceId], pin.account == account else { return nil }
-        return pin
-    }
-
-    func openCredentialProjects(_ report: AtemProjectReportWire, account: String, deviceId: String, now: Date = Date()) throws -> AtemReportedProjects {
-        lock.lock(); defer { lock.unlock() }
-        guard let record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
-            throw AtemIdentityError.unverifiedDevice
-        }
-        let fields = try AtemCredentialProjects.checkedFields(report.sealed, account: account, deviceId: deviceId, pin: pin, now: now)
-        let plain = try crypto.openProjectReport(report.sealed, info: fields.info, material: record.material)
-        let keys = try AtemCredentialProjects.projects(plain)
-        let labelFields = try AtemCredentialProjects.checkedFields(report.labels.sealed, account: account, deviceId: deviceId,
-            pin: pin, now: now, domain: "atem-credential-project-labels")
-        guard labelFields.time == fields.time else { throw AtemIdentityError.invalidState }
-        let labelPlain = try crypto.openProjectReport(report.labels.sealed, info: labelFields.info, material: record.material)
-        guard plain.count + labelPlain.count <= AtemCredentialProjects.maximumBytes else { throw AtemIdentityError.invalidState }
-        let projects = try AtemCredentialProjects.labels(labelPlain, projects: keys)
-        return AtemReportedProjects(account: account, deviceId: deviceId, pin: pin, time: fields.time, projects: projects)
-    }
-
     /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody
     /// the revocation is the list's `remove_host`; this follows it. A pin current for `listed`, the host's entry
     /// in the list now, stays. True when a pin was dropped.
@@ -694,6 +708,6 @@ final class AtemE2EIdentity {
     }
 
     private func sign(_ statement: Data, record: Stored) throws -> AtemSignedWire {
-        AtemSignedWire(statement: statement, signature: try crypto.sign(statement, material: record.material))
+        AtemSignedWire(statement: statement, signature: try signature(statement, record))
     }
 }

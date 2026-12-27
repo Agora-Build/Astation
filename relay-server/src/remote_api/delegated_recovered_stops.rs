@@ -53,11 +53,9 @@ pub(super) fn review(record: &ControlRecord, log: &Membership, origin: &str) -> 
         || !matches!(record.signer(), ControlSigner::Member(_))
         || !matches!(
             record.action(),
-            ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+            ControlAction::Revoke { .. } | ControlAction::InterruptRunning
         )
-        || record
-            .feed()
-            .is_some_and(|(record_origin, _)| record_origin != origin)
+        || record.feed().0 != origin
     {
         return Err(invalid());
     }

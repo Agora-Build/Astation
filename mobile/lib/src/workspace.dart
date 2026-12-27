@@ -4,26 +4,43 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'account_project.dart';
+import 'account_widgets.dart';
 import 'agent_auth.dart';
+import 'agent_requests.dart';
 import 'chat.dart';
+import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
+import 'host_locks.dart';
 import 'device_access.dart';
 import 'devices_security.dart';
 import 'station_selection.dart';
 import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
+import 'pair_host.dart';
 import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
+import 'projects.dart';
+import 'scoped_item.dart';
+import 'scoped_items.dart';
+import 'session_accesses.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
   final WorkspaceController controller;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
+  Widget build(BuildContext context) => ManagerScope<AgentRequests>(
+    controller: controller,
+    open: (state) => AgentRequests(controller, state),
+    read: (requests) => requests.read(),
+    builder: _page,
+  );
+
+  Widget _page(BuildContext context, AgentRequests? requests) => DecoratedBox(
     decoration: const BoxDecoration(
       border: Border(right: BorderSide(color: AppColors.line)),
     ),
@@ -60,7 +77,10 @@ class WorkspaceMaster extends StatelessWidget {
           ),
         Expanded(
           child: switch (controller.tab) {
-            WorkspaceTab.chats => ChatsHome(controller: controller),
+            WorkspaceTab.chats => ChatsHome(
+              controller: controller,
+              requests: requests,
+            ),
             WorkspaceTab.agents => AgentsHome(controller: controller),
             WorkspaceTab.account => AccountHome(controller: controller),
           },
@@ -73,8 +93,8 @@ class WorkspaceMaster extends StatelessWidget {
           destinations: [
             NavigationDestination(
               icon: Badge(
-                isLabelVisible: controller.pendingApprovals.isNotEmpty,
-                label: Text('${controller.pendingApprovals.length}'),
+                isLabelVisible: _waiting(requests) > 0,
+                label: Text('${_waiting(requests)}'),
                 child: const Icon(Icons.chat_bubble_outline_rounded),
               ),
               label: 'Chats',
@@ -92,6 +112,9 @@ class WorkspaceMaster extends StatelessWidget {
       ],
     ),
   );
+
+  int _waiting(AgentRequests? requests) =>
+      controller.pendingApprovals.length + (requests?.open.length ?? 0);
 }
 
 /// The signed-in account's picture, else its initials, else a person.
@@ -138,11 +161,25 @@ String _initials(String name) {
   return parts.map((part) => part.characters.first.toUpperCase()).join();
 }
 
-class ChatsHome extends StatelessWidget {
-  const ChatsHome({super.key, required this.controller});
+class ChatsHome extends StatefulWidget {
+  const ChatsHome({super.key, required this.controller, this.requests});
   final WorkspaceController controller;
+
+  /// What agents ask a manager for. They join the approvals.
+  final AgentRequests? requests;
   @override
-  Widget build(BuildContext context) {
+  State<ChatsHome> createState() => _ChatsHomeState();
+}
+
+class _ChatsHomeState extends State<ChatsHome> {
+  final _title = GlobalKey();
+  WorkspaceController get controller => widget.controller;
+
+  @override
+  Widget build(BuildContext context) =>
+      HostLocksScope(controller: controller, builder: _page);
+
+  Widget _page(BuildContext context, HostLocks? locks) {
     final chats = controller.recentChats;
     final state = controller.snapshot!;
     checkOpenTarget(controller, WorkspaceTab.chats, state);
@@ -154,6 +191,7 @@ class ChatsHome extends StatelessWidget {
           padding: const EdgeInsets.all(22),
           children: [
             Row(
+              key: _title,
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
@@ -179,7 +217,7 @@ class ChatsHome extends StatelessWidget {
                     ? null
                     : () {
                         controller.selectTab(WorkspaceTab.agents);
-                        unawaited(controller.pairHost());
+                        unawaited(pairHost(context, controller));
                       },
                 icon: const Icon(Icons.add_link_rounded),
                 label: const Text('Pair an Atem'),
@@ -198,23 +236,47 @@ class ChatsHome extends StatelessWidget {
               const SizedBox(height: 20),
               RemovedDeviceCard(controller: controller),
             ],
-            if (state.unlockRequests.isNotEmpty ||
+            if (controller.snapshot!.recoveryRequests.isNotEmpty)
+              _RecoveryRequests(controller: controller),
+            if (state.managerRequests.isNotEmpty)
+              ManagerRequestNotices(controller: controller),
+            if (locks != null ||
                 state.hostRemovals.isNotEmpty ||
                 state.custodyNotices.isNotEmpty)
               OpenTargetAnchor(
                 key: const ValueKey('open-custody'),
                 controller: controller,
                 target: OpenTarget.custody,
-                child: UnlockCustody(controller: controller),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (locks != null)
+                      LockedHostCards(
+                        locks: locks,
+                        onRemove: (host) => unawaited(
+                          showRemoveHost(
+                            context,
+                            controller,
+                            state,
+                            host,
+                            below: _title,
+                          ),
+                        ),
+                        noteBelow: _title,
+                      ),
+                    UnlockCustody(controller: controller),
+                  ],
+                ),
               ),
-            if (controller.snapshot!.recoveryRequests.isNotEmpty)
-              _RecoveryRequests(controller: controller),
-            if (state.managerRequests.isNotEmpty)
-              ManagerRequestNotices(controller: controller),
-            if (controller.pendingApprovals.isNotEmpty)
-              ApprovalDeck(controller: controller)
+            if (controller.pendingApprovals.isNotEmpty ||
+                (widget.requests?.open.isNotEmpty ?? false))
+              ApprovalDeck(
+                controller: controller,
+                requests: widget.requests,
+                noteBelow: _title,
+              )
             else if (controller.snapshot!.recoveryRequests.isEmpty &&
-                state.unlockRequests.isEmpty &&
+                (locks == null || locks.asking.isEmpty) &&
                 state.managerRequests.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 26, bottom: 8),
@@ -331,8 +393,17 @@ class _EnrollmentCard extends StatelessWidget {
 }
 
 class ApprovalDeck extends StatefulWidget {
-  const ApprovalDeck({super.key, required this.controller});
+  const ApprovalDeck({
+    super.key,
+    required this.controller,
+    this.requests,
+    this.noteBelow,
+  });
   final WorkspaceController controller;
+  final AgentRequests? requests;
+
+  /// The page's title, which notes show under.
+  final GlobalKey? noteBelow;
   @override
   State<ApprovalDeck> createState() => _ApprovalDeckState();
 }
@@ -340,28 +411,66 @@ class ApprovalDeck extends StatefulWidget {
 class _ApprovalDeckState extends State<ApprovalDeck> {
   String? _active;
   double _drag = 0;
-  int get _index {
-    final index = widget.controller.pendingApprovals.indexWhere(
-      (item) => item.key == _active,
-    );
+
+  /// The approvals, then what agents ask a manager for. [leave] closes what
+  /// the cards show on before one goes to another page.
+  List<({String key, Widget card})> _cards({VoidCallback? leave}) {
+    final controller = widget.controller, requests = widget.requests;
+    return [
+      for (final item in controller.pendingApprovals)
+        (
+          key: item.key,
+          card: ApprovalPreview(
+            controller: controller,
+            request: item,
+            beforeOpen: leave,
+          ),
+        ),
+      if (requests != null)
+        for (final request in requests.open)
+          (
+            key: 'request-${request.id}',
+            card: AgentRequestCard(
+              key: ValueKey('request-${request.id}'),
+              requests: requests,
+              request: request,
+              onAddCredential: () {
+                leave?.call();
+                controller.addCredential();
+              },
+              onAddConnection: () => unawaited(
+                controller.openExternal(
+                  Uri.parse(
+                    '${controller.snapshot!.environment.portal}/account/',
+                  ),
+                ),
+              ),
+              noteBelow: widget.noteBelow,
+            ),
+          ),
+    ];
+  }
+
+  int _index(List<({String key, Widget card})> items) {
+    final index = items.indexWhere((item) => item.key == _active);
     return index < 0 ? 0 : index;
   }
 
   void _move(int offset) {
-    final items = widget.controller.pendingApprovals;
+    final items = _cards();
     if (items.isNotEmpty) {
       setState(
         () => _active =
-            items[(_index + offset + items.length) % items.length].key,
+            items[(_index(items) + offset + items.length) % items.length].key,
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final pending = widget.controller.pendingApprovals;
+    final pending = _cards();
     if (pending.isEmpty) return const SizedBox.shrink();
-    final current = pending[_index];
+    final index = _index(pending);
     return Column(
       children: [
         SectionLabel(
@@ -396,10 +505,7 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
                       ),
                     ),
                   ),
-                ApprovalPreview(
-                  controller: widget.controller,
-                  request: current,
-                ),
+                pending[index].card,
               ],
             ),
           ),
@@ -418,7 +524,7 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
                     icon: const Icon(Icons.chevron_left, size: 19),
                   ),
                   Text(
-                    '${_index + 1} of ${pending.length}',
+                    '${index + 1} of ${pending.length}',
                     style: const TextStyle(
                       fontFamily: 'PlexMono',
                       fontSize: 10,
@@ -449,31 +555,29 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
       expand: false,
       initialChildSize: .7,
       builder: (context, scroll) => ListenableBuilder(
-        listenable: widget.controller,
-        builder: (context, _) => RevealNewContent(
-          child: ListView(
-            controller: scroll,
-            padding: const EdgeInsets.all(20),
-            children: [
-              const Text(
-                'Pending approvals',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
-              ),
-              const SizedBox(height: 16),
-              for (final item in widget.controller.pendingApprovals)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: ApprovalPreview(
-                    controller: widget.controller,
-                    request: item,
-                    beforeOpen: () => Navigator.pop(context),
-                  ),
+        listenable: Listenable.merge([widget.controller, widget.requests]),
+        builder: (context, _) {
+          final pending = _cards(leave: () => Navigator.pop(context));
+          return RevealNewContent(
+            child: ListView(
+              controller: scroll,
+              padding: const EdgeInsets.all(20),
+              children: [
+                const Text(
+                  'Pending approvals',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
                 ),
-              if (widget.controller.pendingApprovals.isEmpty)
-                const Text('No approvals waiting.'),
-            ],
-          ),
-        ),
+                const SizedBox(height: 16),
+                for (final item in pending)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: item.card,
+                  ),
+                if (pending.isEmpty) const Text('No approvals waiting.'),
+              ],
+            ),
+          );
+        },
       ),
     ),
   );
@@ -1002,7 +1106,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                                 controller.busy ||
                                 !controller.foreground
                             ? null
-                            : controller.pairHost,
+                            : () => pairHost(context, controller),
                         icon: const Icon(Icons.add_link_rounded),
                       ),
                   ],
@@ -1023,7 +1127,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                       ) =>
                         'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Devices and Security in Account and tap Manager Request Approved to finish setup.',
+                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. It can pair an Atem once it has the account keys, which it takes by itself.',
                       WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
                       _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                     }, style: const TextStyle(color: AppColors.muted)),
@@ -1332,6 +1436,7 @@ Future<void> showLaunchAgent(
   }
 
   if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
+  String? project;
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1345,6 +1450,35 @@ Future<void> showLaunchAgent(
   var steps = 0;
   var touching = 0;
   var checking = false;
+  // Without the projects the field stays away, and the host goes by the folder.
+  final projects = !managesAccount(controller, reviewed)
+      ? Future<List<AccountProject>?>.value()
+      : controller.gateway
+            .accountProjects(reviewed.context, reviewed.account!.id)
+            .then<List<AccountProject>?>(
+              (read) => [
+                for (final project in read.projects)
+                  if (project.hosts.contains(host.id)) project,
+              ],
+              onError: (_) => null,
+            );
+  Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
+    try {
+      final own = await projects;
+      if (own == null) return null;
+      final read = await controller.gateway.scopedItems(
+        reviewed.context,
+        reviewed.account!.id,
+        ScopedKind.credential,
+      );
+      return (own, read.items);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Read for the first profile that offers Atem Credentials.
+  late final credentials = readCredentials();
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1728,13 +1862,37 @@ Future<void> showLaunchAgent(
                             }),
                     ),
                   if (profile != null)
-                    LaunchOptions(
-                      profile: profile,
-                      auth: auth,
-                      model: model,
+                    FutureBuilder(
+                      future: modes.contains('credentials')
+                          ? credentials
+                          : null,
+                      builder: (_, read) => LaunchOptions(
+                        profile: profile,
+                        auth: auth,
+                        model: model,
+                        keyLine: switch ((choice, read.data)) {
+                          (final choice?, (final own, final items)) =>
+                            launchKeyLine(
+                              profile.provider,
+                              choice,
+                              host.shortName,
+                              project,
+                              own,
+                              items,
+                            ),
+                          _ => null,
+                        },
+                        enabled: !submitted,
+                        onAuth: (value) => setState(() => authChoice = value),
+                        onModel: (value) => setState(() => modelChoice = value),
+                      ),
+                    ),
+                  if (profile != null)
+                    LaunchProject(
+                      projects: projects,
+                      selected: project,
                       enabled: !submitted,
-                      onAuth: (value) => setState(() => authChoice = value),
-                      onModel: (value) => setState(() => modelChoice = value),
+                      onSelected: (id) => setState(() => project = id),
                     ),
                   const SizedBox(height: 20),
                   if (profile != null) ...[
@@ -1854,6 +2012,7 @@ Future<void> showLaunchAgent(
                                   scope,
                                   auth: auth,
                                   model: model,
+                                  project: project,
                                 );
                                 if (context.mounted && sameManager()) {
                                   setState(() => receipt = result);
@@ -1893,6 +2052,8 @@ Future<void> showLaunchAgent(
                             'busy' =>
                               'Atem was busy when it received this launch.',
                             'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
+                            'several_projects' => 'Several projects hold this folder’s repo. Choose the one to use.',
+                            'other_project' => 'This folder’s repo isn’t in that project. Choose another project or folder.',
                             'invalid_request' => 'Atem could not accept the launch request as sent.',
                             'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
                             _ => 'The host refused this launch.',
@@ -2187,6 +2348,24 @@ class AccountHome extends StatefulWidget {
 class _AccountHomeState extends State<AccountHome> {
   final _title = GlobalKey();
 
+  /// The manager's state Credentials opened on. Null shows Account.
+  WorkspaceSnapshot? _credentials;
+
+  /// The same for Projects.
+  WorkspaceSnapshot? _projects;
+
+  /// The same for Connections, and the item it opened on, if any.
+  WorkspaceSnapshot? _connections;
+  ({String connection, String item})? _connection;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.controller.addingCredential) {
+      _credentials = widget.controller.snapshot;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -2197,6 +2376,45 @@ class _AccountHomeState extends State<AccountHome> {
     checkOpenTarget(controller, WorkspaceTab.account, state);
     if (controller.securityTab != null) {
       return DevicesSecurityPage(controller: controller);
+    }
+    if (_projects case final reviewed?) {
+      return ProjectsPage(
+        controller: controller,
+        reviewed: reviewed,
+        onBack: () => setState(() => _projects = null),
+        onConnection: (connection, item) => setState(() {
+          _connection = (connection: connection, item: item);
+          _projects = null;
+          _connections = reviewed;
+        }),
+      );
+    }
+    if (_credentials case final reviewed?) {
+      return ManagerScope<SessionAccesses>(
+        controller: controller,
+        open: (state) => SessionAccesses(controller, state),
+        read: (sessions) => sessions.read(),
+        builder: (context, sessions) => CredentialsPage(
+          controller: controller,
+          reviewed: reviewed,
+          onBack: () => setState(() => _credentials = null),
+          // A connection's row opens its page, where its access is changed.
+          onConnection: (connection, item) => setState(() {
+            _connection = (connection: connection, item: item);
+            _credentials = null;
+            _connections = reviewed;
+          }),
+          sessions: sessions,
+        ),
+      );
+    }
+    if (_connections case final reviewed?) {
+      return ConnectionsPage(
+        controller: controller,
+        reviewed: reviewed,
+        open: _connection,
+        onBack: () => setState(() => _connections = _connection = null),
+      );
     }
     final requests = state.managesDeviceList ? state.managerRequests.length : 0;
     // Built in full, not lazily, so an open target's section far down the
@@ -2263,6 +2481,23 @@ class _AccountHomeState extends State<AccountHome> {
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
+            if (state.enrolled && state.managesDeviceList) ...[
+              _setting(
+                'Projects',
+                Icons.folder_outlined,
+                () => setState(() => _projects = state),
+              ),
+              _setting(
+                'Credentials',
+                Icons.key_outlined,
+                () => setState(() => _credentials = state),
+              ),
+              _setting(
+                'Connections',
+                Icons.power_outlined,
+                () => setState(() => _connections = state),
+              ),
+            ],
             if (state.enrolled &&
                 state.managesDeviceList &&
                 state.integrationReviewAvailable)
@@ -2289,53 +2524,65 @@ class _AccountHomeState extends State<AccountHome> {
                 child: ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   initiallyExpanded: landing == OpenTarget.pairedHosts,
-                  leading: const Icon(Icons.dns_outlined),
-                  title: const Text('Paired hosts'),
+                  leading: const Icon(
+                    Icons.dns_outlined,
+                    size: 20,
+                    color: AppColors.muted,
+                  ),
+                  title: const Text(
+                    'Paired hosts',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  subtitle: Text(
+                    '${state.hosts.length} ${state.hosts.length == 1 ? 'host' : 'hosts'}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
                   children: [
                     // Children build only while the tile is open.
                     HostListWatch(
                       controller: controller,
                       child: const SizedBox.shrink(),
                     ),
-                    for (final host in state.hosts)
-                      ListTile(
-                        title: Text(host.displayName),
-                        subtitle: Row(
-                          key: ValueKey('paired-host-status-${host.id}'),
-                          children: [
-                            HostStatusDot(status: host.status),
-                            const SizedBox(width: 6),
-                            Text(host.status?.label ?? ''),
-                          ],
-                        ),
-                        onTap:
-                            host.status?.canConnect != true ||
-                                controller.busy ||
-                                !controller.foreground ||
-                                host.trustGeneration == null
-                            ? null
-                            : () => controller.selectHost(
-                                host,
-                                reviewedContext: state.context,
+                    HostLocksScope(
+                      controller: controller,
+                      builder: (context, locks) => Column(
+                        children: [
+                          if (locks != null)
+                            for (final (index, host)
+                                in state.hosts.indexed) ...[
+                              if (index > 0)
+                                const Divider(height: 1, indent: 40),
+                              PairedHostRow(
+                                locks: locks,
+                                host: host,
+                                onTap:
+                                    host.status?.canConnect != true ||
+                                        controller.busy ||
+                                        !controller.foreground ||
+                                        host.trustGeneration == null
+                                    ? null
+                                    : () => controller.selectHost(
+                                        host,
+                                        reviewedContext: state.context,
+                                      ),
+                                enabled:
+                                    !controller.busy &&
+                                    controller.canReviewPairedHost(state, host),
+                                onRemove: (host) => unawaited(
+                                  showRemoveHost(
+                                    context,
+                                    controller,
+                                    state,
+                                    host,
+                                    below: _title,
+                                  ),
+                                ),
+                                noteBelow: _title,
                               ),
-                        trailing: PopupMenuButton<String>(
-                          tooltip: 'Options for ${host.displayName}',
-                          enabled:
-                              !controller.busy &&
-                              controller.canReviewPairedHost(state, host),
-                          onSelected: (action) {
-                            if (action == 'remove') {
-                              unawaited(controller.removeHost(state, host));
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'remove',
-                              child: Text('Remove host'),
-                            ),
-                          ],
-                        ),
+                            ],
+                        ],
                       ),
+                    ),
                   ],
                 ),
               ),
@@ -2398,7 +2645,7 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
                 SizedBox(height: 16),
                 Text(
-                  'Offline push setup is not available in this foundation build.',
+                  'This phone gets no notifications while Astation is closed.',
                   style: TextStyle(color: AppColors.muted, height: 1.7),
                 ),
               ]),
@@ -2510,15 +2757,17 @@ class _AccountHomeState extends State<AccountHome> {
             _setting(
               'About Astation',
               Icons.info_outline,
-              () => _info(context, 'Astation', const [
-                Text('Keep building. Anywhere. Your way.'),
-                SizedBox(height: 16),
-                Text(
-                  'Version 0.1.0 · Mobile foundation',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-                SizedBox(height: 8),
-                Text(
+              () => _info(context, 'Astation', [
+                const Text('Keep building. Anywhere. Your way.'),
+                const SizedBox(height: 16),
+                if (state.appVersion case final version?) ...[
+                  Text(
+                    'Version $version',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const Text(
                   'iOS + Android · phone, tablet and folding displays',
                   style: TextStyle(fontSize: 12, color: AppColors.muted),
                 ),

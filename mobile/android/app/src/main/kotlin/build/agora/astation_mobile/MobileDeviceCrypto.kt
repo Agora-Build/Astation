@@ -49,8 +49,9 @@ internal object MobileHpke {
     }
 
     fun open(privateKey: ByteArray, enc: ByteArray, ciphertext: ByteArray, info: ByteArray, aad: ByteArray): ByteArray {
-        if (privateKey.size != 32 || enc.size != 32 || ciphertext.size !in 16..262_144 || info.size > 65_536 || aad.size > 65_536)
-            throw MobileDeviceIdentityFailure("invalid_ciphertext")
+        // The largest thing sealed to this device: a manager handoff's sealed part.
+        if (privateKey.size != 32 || enc.size != 32 || ciphertext.size !in 16..MobileManagerHandoff.MAXIMUM_PAYLOAD_BYTES + 16 ||
+            info.size > 65_536 || aad.size > 65_536) throw MobileDeviceIdentityFailure("invalid_ciphertext")
         // This pinned Tink context API is needed because HybridDecrypt has no arbitrary-AAD parameter.
         val key = HpkeKemPrivateKey(Bytes.copyFrom(privateKey), Bytes.copyFrom(X25519.publicFromPrivate(privateKey)))
         val recipient = HpkeContext.createRecipientContext(enc, key,
@@ -102,8 +103,10 @@ internal class MobileChannelApproval(private val now: () -> Long) {
     fun quietly() { if (!live) throw MobileCustody.NeedsOwner() }
 
     /** Asks the owner only when no confirmation is live. A clear while they're asked voids their answer. */
-    suspend fun confirm(ask: suspend () -> Boolean): Boolean {
-        if (live) return true
+    suspend fun confirm(ask: suspend () -> Boolean): Boolean = live || fresh(ask)
+
+    /** Always asks, for what needs a confirmation of its own. That one counts for the channels too. */
+    suspend fun fresh(ask: suspend () -> Boolean): Boolean {
         val asked = synchronized(lock) { generation }
         if (!ask()) return false
         return synchronized(lock) {

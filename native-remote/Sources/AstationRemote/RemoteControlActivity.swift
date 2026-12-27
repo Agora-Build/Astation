@@ -20,14 +20,8 @@ public struct RemoteControlActivity: Equatable, Sendable {
     public let managerReviewRequired: Bool
     public let replacementRecordID: String?
     public let application: RemoteControlApplicationState?
-    public let additionalStations: [String: Bool]
 
-    public private(set) var additionalApplications: [String: RemoteControlApplicationState] = [:]
-
-    public var allHostsApplied: Bool {
-        signed && application == .effectsReported &&
-            additionalStations.keys.allSatisfy { additionalApplications[$0] == .effectsReported }
-    }
+    public var allHostsApplied: Bool { signed && application == .effectsReported }
 
     public var requiresManagerReview: Bool {
         managerReviewRequired && (replacementRecordID != nil || !allHostsApplied)

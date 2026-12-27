@@ -72,10 +72,6 @@ fn configured_routes(config: Configuration) -> Router<crate::AppState> {
         .route("/mcp", any(unavailable))
         .route("/mcp/*path", any(unavailable))
         .route("/v1/chat/completions", any(unavailable))
-        // The former session-ID-only voice bridge must not bypass Auth/R9.
-        .route("/api/llm/chat", any(unavailable))
-        .route("/api/voice-sessions", any(unavailable))
-        .route("/api/voice-sessions/*path", any(unavailable))
         .with_state(Arc::new(config))
 }
 
@@ -128,10 +124,6 @@ mod tests {
             "/mcp",
             "/mcp/tools",
             "/v1/chat/completions",
-            "/api/llm/chat?session_id=claimed-session",
-            "/api/voice-sessions",
-            "/api/voice-sessions/claimed-session/trigger",
-            "/api/voice-sessions/response",
         ] {
             for method in [Method::GET, Method::POST] {
                 let app = configured_routes(Configuration::new(None, None, None).unwrap())
@@ -213,31 +205,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
-    async fn production_router_cannot_use_the_legacy_bridge_to_store_or_read_agent_content() {
-        let app = crate::router(crate::tests::test_state());
-        for path in [
-            "/api/llm/chat?session_id=private-session",
-            "/api/voice-sessions/response",
-        ] {
-            let response = app.clone().oneshot(Request::builder().method(Method::POST).uri(path)
-                .header("x-forwarded-for", "127.0.0.123")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"session_id":"private-session","response":"private reply","messages":[{"role":"user","content":"private prompt"}]}"#)).unwrap()).await.unwrap();
-            assert!(matches!(
-                response.status(),
-                StatusCode::FORBIDDEN | StatusCode::SERVICE_UNAVAILABLE
-            ));
-            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-            let body = String::from_utf8(bytes.to_vec()).unwrap();
-            assert!(
-                !body.contains("private-session")
-                    && !body.contains("private reply")
-                    && !body.contains("private prompt")
-            );
-        }
     }
 
     #[tokio::test]

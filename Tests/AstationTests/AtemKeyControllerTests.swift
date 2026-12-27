@@ -15,16 +15,15 @@ final class AtemKeyControllerTests: XCTestCase {
         var outcome: RemoteKeyStateStore = .stored
         var fails = false
         var reads: [String] = []
-        func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
+        /// A signer whose states can't be read.
+        var unread: String?
+        @MainActor func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
             reads.append(signer)
+            if signer == unread { throw RemoteCustodyStationError.unavailable }
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
-        /// The `leaveObsolete` flag of each store, in order.
-        var leaving: [Bool] = []
-        func storeKeyState(_ state: KeySignedState, genesis: String, signer: String, leaveObsolete: Bool) async throws
-            -> RemoteKeyStateStore {
-            leaving.append(leaveObsolete)
+        @MainActor func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
             if fails { throw RemoteCustodyStationError.unavailable }
             if outcome == .stored { stored.append(state) }
             return outcome
@@ -46,6 +45,11 @@ final class AtemKeyControllerTests: XCTestCase {
     private var ready = ["host-a"]
     private var held: [String: Data] = [:]
     private var failWrites = false
+    /// Each pass over what no host sealed: its kid and the retired ones, and the signatures and stored states before it.
+    private var reseals: [(kid: String, retired: Set<String>, signed: Int, stored: Int)] = []
+    private var resealFails = false
+    /// How many rows nobody can seal.
+    private var unreadable = 0
     private let kid1 = "b982533d", kid2 = "7a3c9e10", kid3 = "5d1f0c24"
 
     override func setUp() async throws {
@@ -126,6 +130,12 @@ final class AtemKeyControllerTests: XCTestCase {
                 return id
             },
             ready: { [unowned self] in ready },
+            reseal: { [unowned self] _, _, kid, retired, count in
+                reseals.append((kid, retired, crypto.signingCalls, station.stored.count))
+                if resealFails { throw RemoteProjectReposError.unavailable }
+                if unreadable <= count { unreadable = 0 }
+                return unreadable
+            },
             wall: { [unowned self] in wall }))
     }
 
@@ -234,14 +244,14 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertFalse(book?.on.contains(kid2) ?? true)
 
         station.outcome = .stored
-        wall += AtemKeyController.retryDelay
+        wall += AtemKeyController.unreadableDelay
         keys.poll(hints: [])
         get = try XCTUnwrap(lastGet, "asked again after the wait")
         keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
             state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
         try await settle { lastIsPut }
         XCTAssertEqual(try lastPut().state?.mode, .on)
-        XCTAssertEqual(station.stored.count, 2)
+        XCTAssertEqual(Set(station.stored.map(\.statement)).count, 2, "one on, which the poll may send too")
         XCTAssertEqual(try keyStateParse(statement: station.stored[1].statement).mode, .on, "stored before the put")
         XCTAssertEqual(try lastPut().grants.count, 0)
         XCTAssertTrue(book?.on.contains(kid2) == true)
@@ -252,61 +262,93 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
     }
 
-    func testAReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() async throws {
-        try await committedEnabling()
-        let keys = controller()
-        keys.channelReady(host: "host-a")
-        var get = try XCTUnwrap(lastGet)
-        let signs = crypto.signingCalls
-
-        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
-            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
-        try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertEqual(crypto.signingCalls, signs, "37 rows left: no on signed")
-        XCTAssertFalse(lastIsPut)
-        XCTAssertEqual(station.stored.count, 1, "no on for the Station")
-
-        keys.channelReady(host: "host-a")
-        get = try XCTUnwrap(lastGet)
-        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
-            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
-        try await settle { lastIsPut }
-        XCTAssertEqual(try lastPut().state?.mode, .on)
+    private func migrated(_ keys: AtemKeyController, _ name: String, held: [String]? = nil) throws {
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: held ?? [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report(name))))
     }
 
-    func testTheOwnersChoiceSendsOnPastRowsLeftAndTheStationLeavesThemBehind() async throws {
+    func testRowsNobodyCanSealHoldOnBackUntilTheOwnerDeletesThem() async throws {
+        reseals = []
+        unreadable = 2
         try await committedEnabling()
         let keys = controller()
         keys.channelReady(host: "host-a")
-        var get = try XCTUnwrap(lastGet)
-        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
-            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        let signs = crypto.signingCalls
+        try migrated(keys, "R1", held: [])
+        try await settle { lastIsPut }
+        XCTAssertNil(try lastPut().state, "the grant goes alone")
+        XCTAssertEqual(crypto.signingCalls, signs + 1)
+        XCTAssertEqual(station.stored.count, 1, "no on for the Station")
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, unreadable: 2))
+        keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: nil, grants: [.applied])))
+        wall += AtemKeyController.retryDelay
+        keys.poll(hints: [])
+        try migrated(keys, "R1")
         try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertFalse(lastIsPut)
-        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
-            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37))
+        XCTAssertEqual(reseals.count, 1, "the account isn't read again this soon")
 
-        XCTAssertFalse(keys.leaveRowsBehind(kid: kid1), "only the current kid")
-        XCTAssertTrue(keys.leaveRowsBehind(kid: kid2))
+        func refused(_ kid: String, _ count: Int) async {
+            do {
+                try await keys.deleteUnreadable(kid: kid, count: count)
+                XCTFail("deleted")
+            } catch { XCTAssertEqual(error as? RemoteRowsError, .rowsLeft) }
+        }
+        // One more came up since the owner read the status: nothing is deleted, and the status says so.
+        unreadable = 3
+        await refused(kid2, 2)
+        XCTAssertEqual(unreadable, 3)
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
-            .rotating(kid: kid2, hostsOn: 0, hosts: 1, rowsLeft: 37, leavingRows: true))
-        get = try XCTUnwrap(lastGet, "every ready host is asked again")
-        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
-            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1, unreadable: 3))
+        await refused(kid1, 3)
+        XCTAssertEqual(reseals.count, 2, "the question was about another key")
+        try await keys.deleteUnreadable(kid: kid2, count: 3)
+
+        // Every ready host is asked again. What its own older report left is sealed by now.
+        try migrated(keys, "R3")
         try await settle { lastIsPut }
         XCTAssertEqual(try lastPut().state?.mode, .on)
-        XCTAssertEqual(station.leaving, [false, true], "only the on asks the Station to leave fields behind")
+        XCTAssertEqual(reseals.count, 3, "nothing is read again once nothing is left")
         keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: .applied, grants: [])))
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
-        XCTAssertTrue(book?.retired.contains(kid1) == true)
     }
 
-    func testABookSavedBeforeRowsLeftStillReads() throws {
-        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(AtemKeyBook(genesis: genesis))) as? [String: Any])
-        for key in ["rowsLeft", "rowsLeftKid", "leaveRowsFor"] { saved[key] = nil }
-        let book = try JSONDecoder().decode(AtemKeyBook.self, from: JSONSerialization.data(withJSONObject: saved))
-        XCTAssertNil(book.leaveRowsFor)
-        XCTAssertEqual(book.rowsLeft(kid: kid2, hosts: ["host-a"]), 0)
+    func testNoPassRunsWithAnotherManagersStatesUnread() async throws {
+        reseals = []
+        try await committedEnabling()
+        station.unread = "dev-laptop"
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        try migrated(keys, "R1")
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(reseals.count, 0, "it may have retired a key this device would hand in")
+        XCTAssertEqual(station.stored.count, 1)
+
+        station.unread = nil
+        wall += AtemKeyController.retryDelay
+        keys.poll(hints: [])
+        try migrated(keys, "R1")
+        try await settle { lastIsPut }
+        XCTAssertEqual(reseals.map(\.retired), [[]])
+    }
+
+    func testARetiredKidIsNamedToEveryPassThoughTheListStillHasIt() async throws {
+        reseals = []
+        var kept = AtemKeyBook(genesis: genesis)
+        kept.verifiedOn(kid2, listed: [kid2, kid1])
+        kept.committed = kid3
+        // This device's own `on`, signed when the Station couldn't take it yet.
+        let on = try RemoteKeyCustodian.KnownState(state("S22"))
+        head = 17
+        kept.keep(on, listed: keyListedKids(log: try log()))
+        book = kept
+        let keys = controller()
+        keys.poll(hints: [])
+        try await settle { station.stored.count == 1 }
+        XCTAssertEqual(reseals.map(\.kid), [kid3])
+        XCTAssertEqual(reseals.map(\.retired), [[kid1]], "kid1, which the newest k_backup still lists")
+        XCTAssertEqual(reseals.first?.stored, 0, "before the Station gets the on")
+        XCTAssertEqual(station.stored, [on.wire])
     }
 
     func testAPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() async throws {
@@ -366,6 +408,85 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertEqual(put.grants.map(\.kid), [kid1])
         XCTAssertEqual(station.stored.count, 1, "the stored on, not a second one")
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid1))
+    }
+
+    /// One that waits for a pass may run before the one that began it.
+    func testSealingAgainNeverSpinsOnAPassThatEnded() async throws {
+        reseals = []
+        unreadable = 2
+        try await committedEnabling()
+        let keys = controller()
+        for _ in 0..<50 {
+            let asked = [TaskPriority.background, .high, .low, .high].map { priority in
+                Task(priority: priority) { @MainActor in try? await keys.deleteUnreadable(kid: kid2, count: 1) }
+            }
+            for task in asked { _ = await task.value }
+        }
+        XCTAssertEqual(reseals.count, 200, "each ran its own pass")
+    }
+
+    func testWhatNoHostSealedIsSealedAgainBeforeANewKeysOnIsSigned() async throws {
+        reseals = []
+        try await committedEnabling()
+        XCTAssertEqual(reseals.count, 0, "an enabling waits for nothing")
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        var get = try XCTUnwrap(lastGet)
+        let signs = crypto.signingCalls
+
+        // A row can't be stored: no on.
+        resealFails = true
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
+        try await settle { reseals.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(crypto.signingCalls, signs)
+        XCTAssertFalse(lastIsPut)
+        XCTAssertEqual(station.stored.count, 1, "no on for the Station")
+        let asked = sent.count
+        keys.poll(hints: [])
+        XCTAssertEqual(sent.count, asked, "not before the wait")
+
+        resealFails = false
+        wall += AtemKeyController.retryDelay
+        keys.poll(hints: [])
+        get = try XCTUnwrap(lastGet, "asked again after the wait")
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
+        try await settle { lastIsPut }
+        XCTAssertEqual(try lastPut().state?.mode, .on)
+        XCTAssertEqual(reseals.map(\.kid), [kid2, kid2])
+        XCTAssertEqual(reseals.last?.signed, signs, "sealed again and stored before the on was signed")
+        XCTAssertEqual(reseals.last?.stored, 1)
+    }
+
+    func testTheFirstKeysOnWaitsForThatAndTheHostsKeyDoesNot() async throws {
+        reseals = []
+        resealFails = true
+        head = 8
+        let keys = controller()
+        keys.committed(kid: kid1)
+        try await settle { reseals.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(station.stored.isEmpty, "no on")
+
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [])))
+        try await settle { lastIsPut }
+        XCTAssertNil(try lastPut().state)
+        XCTAssertEqual(try lastPut().grants.map(\.kid), [kid1], "the grant goes alone")
+        XCTAssertTrue(station.stored.isEmpty)
+
+        resealFails = false
+        wall += AtemKeyController.retryDelay
+        keys.poll(hints: [])
+        try await settle { station.stored.count == 1 }
+        XCTAssertEqual(try keyStateParse(statement: station.stored[0].statement).mode, .on)
+        XCTAssertEqual(reseals.last?.stored, 0)
+        let tries = reseals.count
+        keys.poll(hints: [])
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(reseals.count, tries, "once per key")
     }
 
     func testTheStationIsReachedBeforeAnyHostAndAnUnreachableOneIsTriedAgainAtThePoll() async throws {
@@ -564,16 +685,19 @@ final class AtemKeyControllerTests: XCTestCase {
         book.failure = "The Station is unavailable."
         XCTAssertEqual(AtemKeyStatus.read(log: try log(12), book: book, hosts: ["host-a"], due: true),
             .rotationFailed("The Station is unavailable."))
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).text, "Changing to key 7a3c9e10. 1 of 3 hosts use it so far.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13).text,
-            "Changing to key 7a3c9e10. 1 of 3 hosts use it so far. 13 rows can't move to the new key: no host knows their project.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, rowsLeft: 13, leavingRows: true).text,
-            "Changing to key 7a3c9e10. 1 of 3 hosts use it so far. The rows no host could move are being left behind.")
-        // The Encryption tab also says how many hosts use a settled key.
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 2), "On. Key 7a3c9e10, used by all 2 hosts.")
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 1), "On. Key 7a3c9e10, used by your host.")
-        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).line(hosts: 0), "On. Key 7a3c9e10. No hosts are paired yet.")
-        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 0, hosts: 1).line(hosts: 1), "Changing to key 7a3c9e10. 0 of 1 host uses it so far.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).detail(hosts: 3), "Changing to 7a3c9e10. 1 of 3 hosts use it so far.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3, unreadable: 13).detail(hosts: 3),
+            "Changing to 7a3c9e10. 1 of 3 hosts use it so far. 13 unreadable items can’t move to the new key.")
+        XCTAssertEqual(AtemKeyStatus.items(1), "1 unreadable item")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 2), "Key 7a3c9e10, used by all 2 hosts")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 1), "Key 7a3c9e10, used by your host")
+        XCTAssertEqual(AtemKeyStatus.on(kid: kid2).detail(hosts: 0), "Key 7a3c9e10. No hosts are paired yet.")
+        XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 0, hosts: 1).detail(hosts: 1), "Changing to 7a3c9e10. 0 of 1 host uses it so far.")
+        // Astation makes the next key by itself, unless it waits for something or failed.
+        let states: [AtemKeyStatus] = [.on(kid: kid2), .rotating(kid: kid2, hostsOn: 0, hosts: 1), .rotationDue, .rotationWaitsForKeys,
+            .rotationFailed("The Station is unavailable."), .noKey]
+        XCTAssertEqual(states.map(\.changing), [false, true, true, false, false, false])
+        XCTAssertEqual(states.map(\.kid), [kid2, kid2, nil, nil, nil, nil])
     }
 
     func testOnlyAShownRecoveryKeyForAnOlderKidIsOutOfDate() {
@@ -624,7 +748,7 @@ final class AtemKeyControllerTests: XCTestCase {
         keys.rotationStopped(AstationKeyRotationError.keysMissing)
         let waiting = keys.status(log: try log(), hosts: ["host-a"], due: true)
         XCTAssertEqual(waiting, .rotationWaitsForKeys)
-        XCTAssertEqual(waiting.text, "The key change waits for this Mac to receive every account key.")
+        XCTAssertEqual(waiting.detail(hosts: 1), "The key change waits for this Mac to receive every account key.")
         keys.rotationStopped(AstationKeyRotationError.superseded)
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: true),
             .rotationFailed("Another manager changed the key first."))

@@ -164,21 +164,6 @@ public struct PortalIntegrationHTTP: Sendable {
         self.accessToken = accessToken
     }
 
-    public func confirmsBuiltInOrigin(for approval: RemoteServiceApproval) -> Bool {
-        guard ownerAccount == approval.ownerAccount, configuration.issuer == approval.issuer else { return false }
-        return confirmsBuiltInStation(approval.stationOrigin)
-    }
-
-    public func confirmsBuiltInStation(_ stationOrigin: String) -> Bool {
-        switch (stationOrigin, portalOrigin, configuration.issuer) {
-        case ("https://station-dev.agora.build", "https://dev.agora.build", "https://auth.dev.agora.build"),
-             ("https://station.agora.build", "https://agora.build", "https://auth.agora.build"):
-            return true
-        default:
-            return false
-        }
-    }
-
     public func pending(stationOrigin: String, now: Date = Date()) async throws -> [PortalIntegrationRecord] {
         try await owned(stationOrigin: stationOrigin, now: now).filter { $0.state == "awaiting_approval" }
             .map { try $0.checked(stationOrigin: stationOrigin, now: now) }
@@ -216,39 +201,6 @@ public struct PortalIntegrationHTTP: Sendable {
         guard !result.stale, result.integrations.count <= 500,
               Set(result.integrations.map(\.id)).count == result.integrations.count else { throw AccountLoginError.unavailable }
         return result.integrations
-    }
-
-    public func stations(cursor: String? = nil, limit: Int = 100) async throws -> PortalStationDirectoryPage {
-        guard (1...100).contains(limit), cursor == nil || PortalStationDirectoryPage.validCursor(cursor!) else {
-            throw AccountLoginError.configuration
-        }
-        var query = URLComponents()
-        query.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
-        if let cursor { query.queryItems!.append(URLQueryItem(name: "cursor", value: cursor)) }
-        let (bytes, code) = try await send(path: "/api/v1/stations?" + query.percentEncodedQuery!, jsonBody: nil)
-        try checkStatus(code)
-        return try PortalStationDirectoryPage.decode(bytes, limit: limit)
-    }
-
-    /// Finish the traversal before exposing new discovery metadata. Never return
-    /// a successful prefix after a missing, repeated or conflicting page.
-    public func stationDirectory() async throws -> PortalStationDirectorySnapshot {
-        var cursor: String?, cursors = Set<String>(), ids = Set<String>()
-        var stations: [PortalStationDirectoryEntry] = []
-        for _ in 0..<41 {
-            try Task.checkCancellation()
-            let page = try await self.stations(cursor: cursor)
-            try Task.checkCancellation()
-            guard page.stations.allSatisfy({ ids.insert($0.id).inserted }),
-                  stations.count + page.stations.count <= 4_096 else { throw AccountLoginError.invalidResponse }
-            stations.append(contentsOf: page.stations)
-            if page.stale || page.nextCursor == nil {
-                return PortalStationDirectorySnapshot(stations: stations, stale: page.stale, complete: page.complete)
-            }
-            guard let next = page.nextCursor, cursors.insert(next).inserted else { throw AccountLoginError.invalidResponse }
-            cursor = next
-        }
-        throw AccountLoginError.invalidResponse
     }
 
     /// The protected control journal retains this exact intent until this reply is committed.

@@ -4,7 +4,7 @@ use axum::{
         Query, State, WebSocketUpgrade,
     },
     http::StatusCode,
-    response::{Html, IntoResponse, Json, Response},
+    response::{IntoResponse, Json, Response},
 };
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -28,7 +28,7 @@ use crate::cluster::directory::{
 use crate::cluster::health::{ClusterHealth, SingleInstance};
 use crate::cluster::keys::KeyCache;
 use crate::cluster::limits::{client_ip, WsConnLimiter, WsPermit, DEFAULT_WS_MAX_PER_IP};
-use crate::cluster::local::{LocalSockets, SocketOutbox, SocketRole};
+use crate::cluster::local::{LocalSockets, SocketOutbox, SocketRole, PROBE_PING};
 use crate::cluster::ratelimit::{NoopRateLimiter, SharedRateLimiter};
 use crate::cluster::{ConnRef, StoreError, SINGLE_REPLICA_ID};
 use crate::account_store::{
@@ -43,7 +43,6 @@ mod verification;
 mod delegated;
 mod host_suspension;
 mod owner_channels;
-#[cfg(feature = "host-senders")]
 mod host_mail;
 
 /// A room code as it may appear in logs: the first 4 characters plus "…".
@@ -60,6 +59,10 @@ const CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /// Keeps idle connections alive across NAT firewalls without high bandwidth overhead.
 /// At 100k connections, 60s pings produce ~1700 tiny frames/sec (~10KB/s total) — negligible.
 const WS_PING_INTERVAL_SECS: u64 = 60;
+/// How long a replaced host link has to answer the ping that tells a second
+/// copy from an ordinary reconnect. It is sent once, so tests wait longer for
+/// a loaded machine.
+pub(crate) const HOST_COPY_PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 });
 
 // Atem retires an unanswered route proof after 35s, then waits 30s before
 // answering a new challenge on the same owner-present relay connection.
@@ -261,18 +264,14 @@ struct HubInner {
     verifications: std::sync::Mutex<HashMap<String, verification::VerificationWindow>>,
     delegated_updates: tokio::sync::Notify,
     custody_puts: tokio::sync::Semaphore,
-    #[cfg(feature = "host-senders")]
     mailbox_updates: tokio::sync::Notify,
 }
 
 struct TrackedHost {
     binding: crate::remote_api::recovery::HostBinding,
     custody: delegated::CustodyLink,
-    #[cfg(feature = "host-senders")]
     host_senders: host_mail::Announcement,
-    #[cfg(feature = "host-senders")]
     native_mail: bool,
-    #[cfg(feature = "host-senders")]
     mailbox_dirty: bool,
 }
 
@@ -333,7 +332,6 @@ impl RelayHub {
                 verifications: std::sync::Mutex::new(HashMap::new()),
                 delegated_updates: tokio::sync::Notify::new(),
                 custody_puts: tokio::sync::Semaphore::new(crate::remote_api::recovery::custody::STORE_PUTS),
-                #[cfg(feature = "host-senders")]
                 mailbox_updates: tokio::sync::Notify::new(),
             }),
         }
@@ -375,11 +373,8 @@ impl RelayHub {
             .insert(binding.connection.conn.clone(), TrackedHost {
                 binding,
                 custody: Default::default(),
-                #[cfg(feature = "host-senders")]
                 host_senders: host_mail::Announcement::Pending,
-                #[cfg(feature = "host-senders")]
                 native_mail: false,
-                #[cfg(feature = "host-senders")]
                 mailbox_dirty: false,
             });
     }
@@ -388,6 +383,17 @@ impl RelayHub {
         &self,
         binding: &crate::remote_api::recovery::HostBinding,
         verdict: Option<String>,
+    ) -> Option<Result<AtemJoin, StoreError>> {
+        self.publish_host_route_then(binding, verdict, || {}).await
+    }
+
+    /// `joined` runs once the route is joined and before the host hears the verdict, so what it
+    /// sets is in place when a caller that sees the route, or the host itself, acts on it.
+    async fn publish_host_route_then(
+        &self,
+        binding: &crate::remote_api::recovery::HostBinding,
+        verdict: Option<String>,
+        joined: impl FnOnce(),
     ) -> Option<Result<AtemJoin, StoreError>> {
         let store = self.inner.recovery.get()?;
         store
@@ -401,10 +407,13 @@ impl RelayHub {
                     chrono::Utc::now().timestamp(),
                 )
                 .await?;
-                let joined = self
+                let route = self
                     .directory()
                     .join_atem(&binding.room, &binding.atem_id, &binding.connection)
                     .await?;
+                if matches!(route, AtemJoin::Joined { .. }) {
+                    joined();
+                }
                 if let Some(verdict) = verdict {
                     if !self
                         .local()
@@ -415,7 +424,7 @@ impl RelayHub {
                         ));
                     }
                 }
-                Ok(joined)
+                Ok(route)
             })
             .await
     }
@@ -797,6 +806,39 @@ impl RelayHub {
         }
     }
 
+    /// A new link of its host replaced the proved link `earlier`, wherever it
+    /// is. An ordinary reconnect leaves the earlier link gone or silent; one
+    /// that still answers a ping is a second copy of the host, and marks it.
+    pub(crate) async fn retire_host_link(&self, earlier: &ConnRef) {
+        if earlier.replica == self.inner.replica_id {
+            tokio::spawn(self.clone().retire_local_host_link(earlier.conn.clone()));
+            return;
+        }
+        let message = InboxMessage::RetireHostLink {
+            connection_id: earlier.conn.clone(),
+        };
+        if let Err(error) = self.inner.bus.send_inbox(&earlier.replica, message).await {
+            tracing::warn!(
+                "Could not retire a replaced host link on replica {}: {}",
+                earlier.replica,
+                error
+            );
+        }
+    }
+
+    async fn retire_local_host_link(self, connection_id: String) {
+        // Only a socket that proved to be a host is a link of it.
+        if let Some(link) = self.host_binding(&connection_id) {
+            let local = &self.inner.local;
+            if local.answers(&connection_id, HOST_COPY_PROBE_WAIT).await {
+                if let Some(store) = self.inner.recovery.get() {
+                    store.mark_copy(&link.genesis, &link.host).await;
+                }
+            }
+        }
+        self.inner.local.evict(&connection_id);
+    }
+
     /// A room's directory entry changed: other replicas drop cached copies.
     pub(crate) async fn room_changed(&self, code: &str) {
         self.invalidate_room(code);
@@ -945,6 +987,10 @@ impl RelayHub {
                     BusEvent::Inbox(InboxMessage::CloseUnproved { connection_id }) => {
                         if hub.host_binding(&connection_id).is_none() { hub.local().evict(&connection_id); }
                     }
+                    BusEvent::Inbox(InboxMessage::RetireHostLink { connection_id }) => {
+                        // On its own task: the wait for the pong must not hold the dispatcher.
+                        tokio::spawn(hub.clone().retire_local_host_link(connection_id));
+                    }
                     BusEvent::Inbox(message) => apply_inbox(hub.local(), message),
                     BusEvent::Broadcast(BroadcastMessage::RoomChanged { code }) => {
                         hub.invalidate_room(&code)
@@ -952,7 +998,6 @@ impl RelayHub {
                     BusEvent::Broadcast(BroadcastMessage::DelegatedChanged { source_replica }) => {
                         if source_replica != hub.inner.replica_id { hub.inner.delegated_updates.notify_one(); }
                     }
-                    #[cfg(feature = "host-senders")]
                     BusEvent::Broadcast(BroadcastMessage::HostMailStored { source_replica, genesis, host, generation }) => {
                         if source_replica != hub.inner.replica_id { hub.wake_mailbox(&genesis, &host, generation); }
                     }
@@ -1291,19 +1336,11 @@ pub struct DeletePairResponse {
 
 #[derive(Deserialize)]
 pub struct WsQuery {
-    // Pairing-based auth (traditional)
     pub role: Option<String>,
     pub code: Option<String>,
-    // Session-based auth (after HTTP auth)
-    pub session: Option<String>,
     // Atem identity — stable ID used to distinguish multiple Atems in the same room.
     // Typically the Atem's hostname. Auto-generated by the relay if not provided.
     pub atem_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct PairPageQuery {
-    pub code: String,
 }
 
 // --- Handlers ---
@@ -1418,10 +1455,7 @@ pub async fn delete_pair_handler(
     }
 }
 
-/// GET /ws — WebSocket upgrade for relay.
-/// Auth methods:
-///   1. Pairing: ?role=atem|astation&code=XXXX (short-lived, explicit approval)
-///   2. Session: ?session=<session_id> (after HTTP auth, longer-lived)
+/// GET /ws?role=atem|astation&code=XXXX — WebSocket upgrade for relay.
 pub async fn ws_handler(
     State(state): State<AppState>,
     Query(params): Query<WsQuery>,
@@ -1447,43 +1481,9 @@ pub async fn ws_handler(
     let hub = state.relay.clone();
     let now = chrono::Utc::now().timestamp();
 
-    // Session-based auth (hybrid flow)
-    if let Some(session_id) = params.session.clone() {
-        let session = match state.sessions.get(&session_id).await {
-            Ok(session) => session,
-            Err(error) => return ws_unavailable(&error),
-        };
-        match session {
-            Some(s) if s.status == crate::auth::SessionStatus::Granted => {
-                // Valid session - use session_id as room code, role defaults to "atem"
-                let code = format!("{}{session_id}", crate::auth::SESSION_ROOM_PREFIX);
-                let role = params.role.clone().unwrap_or_else(|| "atem".to_string());
-                if let Err(error) = hub.ensure_room(&code, &s.hostname, now).await {
-                    return ws_unavailable(&error);
-                }
-                if let Err(error) = state.sessions.touch(&session_id).await {
-                    tracing::debug!("Could not refresh session {}: {}", mask_code(&session_id), error);
-                }
-                let atem_id = params.atem_id.clone().unwrap_or_else(|| "session-atem".to_string());
-                let identity = state.identity.clone();
-                let accounts = state.accounts.clone();
-                let recovery = state.recovery.clone();
-                return ws
-                    .on_upgrade(move |socket| {
-                        handle_ws(hub, identity, accounts, recovery, code, role, atem_id, socket, permit)
-                    })
-                    .into_response();
-            }
-            _ => {
-                return (StatusCode::UNAUTHORIZED, "Invalid or expired session").into_response();
-            }
-        }
-    }
-
-    // Pairing-based auth (traditional flow)
     let code = match params.code.clone() {
         Some(c) => c,
-        None => return (StatusCode::BAD_REQUEST, "Missing code or session parameter").into_response(),
+        None => return (StatusCode::BAD_REQUEST, "Missing code parameter").into_response(),
     };
     let role = match params.role.clone() {
         Some(r) => r,
@@ -1551,8 +1551,7 @@ fn atem_id_from_query(raw: Option<&str>) -> Option<String> {
 // Exact protocol: docs/knowledge-sync-plan.md, "Extension: Astation
 // proof-of-possession + durable pairing". Summary:
 //
-//   relay → Astation (first frame on every role=astation socket; old Astations
-//   ignore it because it has no atem_id/connection_id):
+//   relay → Astation (first frame on every role=astation socket):
 //     {"type":"relayAuthChallenge","protocol":"relay-auth-1","challenge":"<64 hex>"}
 //   Astation → relay (intercepted, never forwarded):
 //     {"type":"relayAuth","astation_id","public_key","signature"}
@@ -1710,9 +1709,6 @@ fn relay_control_type(message: &serde_json::Value) -> Option<&str> {
             | "relayLeaveGroup"
             | "relayRemoveAstation"
             | "relayEncryptionGet"
-            // Removed with K rotation v2: a verified account state moves the
-            // replica. Still relay-only, so it is dropped, never forwarded.
-            | "relayEncryptionSet"
             | "relayAuthChallenge"
             | "relayAuthResult"
             | "relayAck"
@@ -2677,7 +2673,6 @@ where S: futures_util::Sink<Message> + Unpin {
 async fn write_host_frame<S>(sink: &mut S, frame: crate::cluster::local::SocketFrame, hub: Option<&RelayHub>, channels: Option<&host_suspension::RoutedHostChannels>) -> bool
 where S: futures_util::Sink<Message> + Unpin {
     use crate::cluster::local::FrameScope;
-    #[cfg(feature = "host-senders")]
     let mailbox_head = if matches!(&frame.route, Some((FrameScope::MailboxHeads, _))) {
         use atem_client::control::{relay::Accept, Heads};
         Heads::decode_with(frame.text.as_bytes(), Accept { mailbox: true, native_mailbox: false }).ok().and_then(|v| v.mailbox)
@@ -2694,19 +2689,16 @@ where S: futures_util::Sink<Message> + Unpin {
     let write = |text| async {
         if hub.host_binding(&binding.connection.conn).as_ref() != Some(&binding)
             || !hub.delegated_peer_current(&binding).await { return None; }
-        #[cfg(feature = "host-senders")]
         if scope == FrameScope::MailboxHeads && !hub.mailbox_announced(&binding) { return None; }
         Some(send(text).await)
     };
     let written = match scope {
         FrameScope::HostRoute => store.with_host_route(&binding, || write(frame.text)).await,
         FrameScope::DelegatedFeed => store.with_delegated_route(&binding, || write(frame.text)).await,
-        #[cfg(feature = "host-senders")]
         FrameScope::MailboxHeads => match mailbox_head {
             Some(head) => store.with_current_mailbox_head(&binding, &head, write).await,
             None => None,
         },
-        #[cfg(feature = "host-senders")]
         FrameScope::MailboxReply => store.with_mailbox_route(&binding, || write(frame.text)).await,
     }.flatten();
     match written {
@@ -2730,6 +2722,7 @@ where
     let mut ping_interval = tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
     ping_interval.tick().await; // skip the immediate first tick
     let mut watch_close = true;
+    let probe = outbox.probe.clone();
     loop {
         tokio::select! {
             biased;
@@ -2791,6 +2784,11 @@ where
                     }
                 }
             }
+            _ = probe.ask.notified() => {
+                if ws_sink.send(Message::Ping(PROBE_PING.to_vec())).await.is_err() {
+                    break;
+                }
+            }
             _ = ping_interval.tick() => {
                 if ws_sink.send(Message::Ping(Vec::new())).await.is_err() {
                     tracing::debug!("WS ping failed for {} — removing dead connection", mask_code(&code));
@@ -2836,6 +2834,7 @@ async fn handle_ws(
     let local = hub.local().clone();
     let outbox = local.register(&connection_id, &code, socket_role);
     let mut reader_close = outbox.close.clone();
+    let probe = outbox.probe.clone();
 
     // An Astation gets a challenge; it must prove the key first when one is
     // registered for this room code (decided from the key cache, no I/O).
@@ -3059,7 +3058,6 @@ async fn handle_ws(
                         );
                         break;
                     }
-                    #[cfg(feature = "host-senders")]
                     match hub.host_mail_frame(&connection_id, &text).await {
                         Ok(true) => continue,
                         Ok(false) => {},
@@ -3119,18 +3117,23 @@ async fn handle_ws(
                         match admitted {
                             Ok(Ok((binding, disposition))) => {
                                 hub.track_host_route(binding.clone());
+                                // The link is recorded before it shows as connected. A caller that sees
+                                // the route may open a channel at once, and a candidate takes none: the
+                                // role is set before the host hears the verdict.
+                                recovery.record_host_link(&binding, permit.ip()).await;
                                 let exposed = hub
-                                    .publish_host_route(&binding, Some(disposition["verdict"].to_string()))
+                                    .publish_host_route_then(&binding, Some(disposition["verdict"].to_string()), || {
+                                        if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
+                                        local.set_role(
+                                            &connection_id,
+                                            SocketRole::Atem {
+                                                atem_id: atem_id.clone(),
+                                            },
+                                        );
+                                    })
                                     .await;
                                 if let Some(Ok(AtemJoin::Joined { owner, .. })) = exposed {
-                                    if let Some(channels) = &channels { let _ = channels.binding.set(binding.clone()); }
                                     carrier_a = true;
-                                    local.set_role(
-                                        &connection_id,
-                                        SocketRole::Atem {
-                                            atem_id: atem_id.clone(),
-                                        },
-                                    );
                                     hub.room_changed(&code).await;
                                     if !hub.delegated_heads(&binding).await {
                                         local.close_with(&connection_id, CLOSE_TRY_AGAIN, "Station synchronization unavailable");
@@ -3149,7 +3152,7 @@ async fn handle_ws(
                                     >(disposition["replaced"].clone())
                                     {
                                         if previous.connection != binding.connection {
-                                            hub.close_connection(&previous.connection, None).await;
+                                            hub.retire_host_link(&previous.connection).await;
                                         }
                                     }
                                 } else {
@@ -3158,6 +3161,17 @@ async fn handle_ws(
                             }
                             Ok(Err(crate::remote_api::recovery::HostRouteError::Suspended(frame))) => {
                                 local.send_required(&connection_id, frame.to_string());
+                                flush_writer = true;
+                                break;
+                            }
+                            Ok(Err(crate::remote_api::recovery::HostRouteError::Removed(refusal, removal))) => {
+                                if carrier_a {
+                                    // The room listed it while its proof was out: it leaves, and hears no peer again.
+                                    local.set_role(&connection_id, SocketRole::HostCandidate);
+                                    leave_atem(&hub, &code, &atem_id, &connection_id).await;
+                                }
+                                local.send(&connection_id, refusal.to_string());
+                                removal.serve(&local, &connection_id, &mut ws_stream, &mut reader_close).await;
                                 flush_writer = true;
                                 break;
                             }
@@ -3421,6 +3435,7 @@ async fn handle_ws(
                 _ => {}
             },
             Ok(Message::Close(_)) => break,
+            Ok(Message::Pong(payload)) if payload == PROBE_PING => probe.answered(),
             Ok(Message::Pong(_)) => {} // expected response to our Ping
             Err(e) => {
                 tracing::debug!("WS read error for {} {}: {}", role, mask_code(&code), e);
@@ -3444,33 +3459,7 @@ async fn handle_ws(
 
     // Cleanup: leave the room (a stale close can't remove a newer connection).
     match role.as_str() {
-        "atem" => match hub.directory().leave_atem(&code, &atem_id, &connection_id).await {
-            Ok(leave) => {
-                if leave.removed || leave.room_removed {
-                    hub.room_changed(&code).await;
-                }
-                if let Some(owner) = &leave.owner {
-                    hub.owner_channel_closed(owner, &hub.me(&connection_id), None).await;
-                }
-                if leave.removed {
-                    if let Some(owner) = leave.owner {
-                        hub.deliver(
-                            &owner,
-                            relay_connection_event(&atem_id, &connection_id, "disconnected"),
-                        )
-                        .await;
-                    }
-                }
-                if leave.room_removed {
-                    tracing::info!("Room {} removed (all sides disconnected)", mask_code(&code));
-                }
-            }
-            Err(error) => tracing::warn!(
-                "Could not remove an Atem from room {}: {}",
-                mask_code(&code),
-                error
-            ),
-        },
+        "atem" => leave_atem(&hub, &code, &atem_id, &connection_id).await,
         _ => match hub.directory().leave_astation(&code, &connection_id).await {
             Ok(room_removed) => {
                 hub.room_changed(&code).await;
@@ -3490,6 +3479,30 @@ async fn handle_ws(
     local.evict(&connection_id);
     write_task.abort();
     tracing::info!("WS disconnected: role={} code={}", role, mask_code(&code));
+}
+
+/// Takes this socket's Atem out of its room and tells the room's Astation. Does
+/// nothing for one that already left, or that a newer socket replaced.
+async fn leave_atem(hub: &RelayHub, code: &str, atem_id: &str, connection_id: &str) {
+    match hub.directory().leave_atem(code, atem_id, connection_id).await {
+        Ok(leave) => {
+            if leave.removed || leave.room_removed {
+                hub.room_changed(code).await;
+            }
+            if let Some(owner) = &leave.owner {
+                hub.owner_channel_closed(owner, &hub.me(connection_id), None).await;
+            }
+            if leave.removed {
+                if let Some(owner) = leave.owner {
+                    hub.deliver(&owner, relay_connection_event(atem_id, connection_id, "disconnected")).await;
+                }
+            }
+            if leave.room_removed {
+                tracing::info!("Room {} removed (all sides disconnected)", mask_code(code));
+            }
+        }
+        Err(error) => tracing::warn!("Could not remove an Atem from room {}: {}", mask_code(code), error),
+    }
 }
 
 fn status_update<'a>(payload: &'a serde_json::Value) -> Option<(&'a str, &'a serde_json::Value)> {
@@ -3524,203 +3537,6 @@ fn log_atem_auth_attempt(code: &str, atem_id: &str, text: &str) {
         atem_id,
         session
     );
-}
-
-/// GET /pair?code=XXXX — HTML landing page for pairing.
-pub async fn pair_page_handler(
-    State(state): State<AppState>,
-    Query(params): Query<PairPageQuery>,
-) -> impl IntoResponse {
-    let room = match state.relay.room(&params.code).await {
-        Ok(room) => room,
-        Err(error) => {
-            tracing::error!("Relay state unavailable for the pair page: {}", error);
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Html("<h1>Temporarily unavailable</h1><p>Please retry in a moment.</p>".to_string()),
-            )
-                .into_response();
-        }
-    };
-    let Some(room) = room else {
-        return (
-            StatusCode::NOT_FOUND,
-            Html("<h1>Pairing code not found</h1><p>The code may have expired.</p>".to_string()),
-        )
-            .into_response();
-    };
-    let now = chrono::Utc::now().timestamp();
-    let initial_status = InitialPageStatus {
-        atem_connected: !room.atems.is_empty(),
-        astation_connected: room.owner.is_some(),
-        expired: room.is_expired(now),
-    };
-    Html(render_pair_page(&params.code, &room.hostname, &initial_status)).into_response()
-}
-
-struct InitialPageStatus {
-    atem_connected: bool,
-    astation_connected: bool,
-    expired: bool,
-}
-
-/// HTML-escape a string to prevent XSS attacks
-fn html_escape(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            '\'' => "&#x27;".to_string(),
-            '/' => "&#x2F;".to_string(),
-            _ => c.to_string(),
-        })
-        .collect()
-}
-
-fn render_pair_page(code: &str, hostname: &str, status: &InitialPageStatus) -> String {
-    let code_esc = html_escape(code);
-    let hostname_esc = html_escape(hostname);
-    let code_url = urlencoding::encode(code);
-    // Initial state classes for JS
-    let atem_dot = if status.atem_connected { "dot connected" } else { "dot" };
-    let astation_dot = if status.astation_connected { "dot connected" } else { "dot" };
-    let expired_class = if status.expired { " expired" } else { "" };
-
-    format!(r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Atem Pairing — {code}</title>
-  <style>
-    *{{box-sizing:border-box;margin:0;padding:0}}
-    body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;background:#0a0a0a;color:#e0e0e0}}
-    .card{{background:#1a1a2e;border-radius:16px;padding:40px 48px;text-align:center;width:100%;max-width:440px;box-shadow:0 8px 32px rgba(0,0,0,.4);transition:opacity .4s}}
-    .card.expired{{opacity:.45;pointer-events:none}}
-    h2{{font-size:20px;color:#fff;margin-bottom:6px}}
-    .sub{{font-size:14px;color:#888;margin-bottom:4px}}
-    .code{{font-size:46px;font-weight:700;letter-spacing:5px;color:#00d4aa;margin:20px 0;font-family:'SF Mono',monospace}}
-    .hostname{{font-size:13px;color:#555;margin-bottom:28px}}
-    .btn{{display:inline-block;padding:11px 30px;background:#00d4aa;color:#0a0a0a;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px;transition:background .2s}}
-    .btn:hover{{background:#00f5c4}}
-    .btn-close{{display:inline-block;padding:11px 30px;background:#2a1a1a;color:#ff6b6b;border:1px solid #ff6b6b44;border-radius:8px;font-weight:600;font-size:15px;cursor:pointer;transition:all .2s}}
-    .btn-close:hover{{background:#ff6b6b22}}
-    .status-row{{display:flex;justify-content:center;gap:24px;margin-top:28px;font-size:13px;color:#666}}
-    .dot{{width:8px;height:8px;border-radius:50%;background:#333;display:inline-block;margin-right:6px;transition:background .3s}}
-    .dot.connected{{background:#00d4aa;box-shadow:0 0 6px #00d4aa88}}
-    .info-box{{background:#0f1a14;border:1px solid #00d4aa33;border-radius:10px;padding:16px;margin:20px 0;font-size:13px;text-align:left}}
-    .info-row{{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #ffffff08}}
-    .atem-tag{{background:#0f1a14;border:1px solid #00d4aa44;border-radius:4px;padding:2px 8px;margin:2px;display:inline-block;font-size:12px;color:#00d4aa}}
-    .info-row:last-child{{border-bottom:none}}
-    .info-label{{color:#666}}
-    .info-value{{color:#ccc;font-family:'SF Mono',monospace;font-size:12px}}
-    .success-icon{{font-size:36px;margin-bottom:12px}}
-    .download{{margin-top:20px;font-size:13px;color:#444}}
-    .download a{{color:#00d4aa;text-decoration:none}}
-    #expired-msg{{color:#ff6b6b;font-size:14px;margin-top:12px;display:none}}
-    #closed-msg{{color:#888;font-size:14px;margin-top:12px;display:none}}
-    #view-waiting,#view-paired{{display:none}}
-  </style>
-</head>
-<body>
-  <div class="card{expired_class}" id="card">
-    <div id="view-waiting">
-      <h2>Atem Pairing</h2>
-      <p class="sub">Open in Astation to connect</p>
-      <div class="code">{code}</div>
-      <div class="hostname">Host: {hostname}</div>
-      <a class="btn" href="astation://pair?code={code_url}">Open in Astation</a>
-      <div id="expired-msg">⏱ This pairing code has expired.</div>
-      <div class="download"><p>No Astation? <a href="https://github.com/AgoraIO-Community/astation/releases">Download</a></p></div>
-    </div>
-
-    <div id="view-paired">
-      <div class="success-icon">🔗</div>
-      <h2>Connected!</h2>
-      <p class="sub" style="margin-bottom:16px">Atem and Astation are paired via relay</p>
-      <div class="info-box">
-        <div class="info-row"><span class="info-label">Atem(s)</span><span class="info-value" id="atem-list">—</span></div>
-        <div class="info-row"><span class="info-label">Code</span><span class="info-value">{code}</span></div>
-      </div>
-      <button class="btn-close" onclick="window.close()">Close Page</button>
-    </div>
-
-    <div class="status-row">
-      <span><span class="{atem_dot}" id="atem-dot"></span>Atem</span>
-      <span><span class="{astation_dot}" id="astation-dot"></span>Astation</span>
-    </div>
-  </div>
-
-  <script>
-    var CODE = {code_json};
-    var pollTimer = null;
-
-    function setDot(id, on) {{
-      var el = document.getElementById(id);
-      if (on) el.classList.add('connected'); else el.classList.remove('connected');
-    }}
-
-    function showExpired() {{
-      document.getElementById('card').classList.add('expired');
-      document.getElementById('expired-msg').style.display = 'block';
-      document.getElementById('view-waiting').style.display = 'block';
-      clearTimeout(pollTimer);
-    }}
-
-    function renderAtemList(atemIds) {{
-      var list = document.getElementById('atem-list');
-      if (!atemIds || atemIds.length === 0) {{
-        list.innerHTML = '—';
-        return;
-      }}
-      list.innerHTML = atemIds.map(function(id) {{
-        return '<span class="atem-tag">' + id.replace(/</g,'&lt;') + '</span>';
-      }}).join('');
-    }}
-
-    function showPaired(data) {{
-      document.getElementById('view-waiting').style.display = 'none';
-      document.getElementById('view-paired').style.display = 'block';
-      renderAtemList(data.atem_ids);
-      // Keep polling — new Atems may connect after the first one
-      pollTimer = setTimeout(poll, 2000);
-    }}
-
-    function showWaiting() {{
-      document.getElementById('view-waiting').style.display = 'block';
-      document.getElementById('view-paired').style.display = 'none';
-    }}
-
-    async function poll() {{
-      try {{
-        var resp = await fetch('/api/pair/' + CODE);
-        if (resp.status === 404) {{ showExpired(); return; }}
-        var data = await resp.json();
-        setDot('atem-dot', data.atem_connected);
-        setDot('astation-dot', data.astation_connected);
-        if (data.expired) {{ showExpired(); return; }}
-        if (data.paired) {{ showPaired(data); return; }}
-        showWaiting();
-        pollTimer = setTimeout(poll, 2000);
-      }} catch(e) {{
-        pollTimer = setTimeout(poll, 5000);
-      }}
-    }}
-
-    poll();
-  </script>
-</body>
-</html>"#,
-        code = code_esc,
-        hostname = hostname_esc,
-        code_url = code_url,
-        code_json = serde_json::to_string(code).unwrap_or_else(|_| format!("\"{}\"", code_esc)),
-        expired_class = expired_class,
-        atem_dot = atem_dot,
-        astation_dot = astation_dot,
-    )
 }
 
 #[cfg(test)]
@@ -3989,18 +3805,6 @@ pub(crate) mod tests {
             "Room with only atem connected should be cleaned up"
         );
         assert!(atem.frames.recv().await.is_none(), "the Atem's socket was closed");
-    }
-
-    fn default_status() -> InitialPageStatus {
-        InitialPageStatus { atem_connected: false, astation_connected: false, expired: false }
-    }
-
-    #[test]
-    fn render_pair_page_contains_code() {
-        let html = render_pair_page("TEST-CODE", "my-host", &default_status());
-        assert!(html.contains("TEST-CODE"));
-        assert!(html.contains("my-host"));
-        assert!(html.contains("astation://pair?code=TEST-CODE"));
     }
 
     use crate::cluster::bus::{BroadcastMessage as BusBroadcast, InboxMessage, ReplicaBus as BusTrait};
@@ -4417,7 +4221,6 @@ pub(crate) mod tests {
     fn create_relay_app() -> Router {
         let state = crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -4429,7 +4232,6 @@ pub(crate) mod tests {
             .route("/api/pair", axum::routing::post(create_pair_handler))
             .route("/api/pair/:code", axum::routing::get(pair_status_handler).delete(delete_pair_handler))
             .route("/ws", axum::routing::get(ws_handler))
-            .route("/pair", axum::routing::get(pair_page_handler))
             .with_state(state)
     }
 
@@ -4580,90 +4382,6 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(response.status(), HttpStatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn test_pair_page_exists() {
-        let app = create_relay_app();
-
-        // Step 1: Create a pair
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/pair")
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(r#"{"hostname": "page-test-host"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), HttpStatusCode::CREATED);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let created: CreatePairResponse = serde_json::from_slice(&body).unwrap();
-        let code = created.code;
-
-        // Step 2: GET /pair?code=XXXX should return HTML containing the code
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/pair?code={}", code))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), HttpStatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(
-            html.contains(&code),
-            "HTML page should contain the pairing code"
-        );
-        assert!(
-            html.contains("page-test-host"),
-            "HTML page should contain the hostname"
-        );
-        assert!(
-            html.contains("Atem Pairing"),
-            "HTML page should contain the page title"
-        );
-        assert!(
-            html.contains(&format!("astation://pair?code={}", code)),
-            "HTML page should contain the deep link"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_pair_page_not_found() {
-        let app = create_relay_app();
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/pair?code=NONEXIST")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), HttpStatusCode::NOT_FOUND);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(
-            html.contains("not found"),
-            "404 page should indicate code not found"
-        );
     }
 
     #[tokio::test]
@@ -4868,22 +4586,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn test_pair_page_xss_protection() {
-        // Test that hostname with HTML/JS is safely escaped
-        let html = render_pair_page("TEST-CODE", "<script>alert('xss')</script>", &default_status());
-        // If properly escaped, the literal string should appear, not executed
-        assert!(!html.contains("<script>alert"), "Script tags should be escaped or removed");
-
-        // Test with other XSS vectors
-        let html2 = render_pair_page("CODE-123", "' onload='alert(1)'", &default_status());
-        assert!(!html2.contains("onload='alert"), "Event handlers should be escaped");
-    }
-
-    #[tokio::test]
     async fn test_pair_status_shows_unpaired_then_paired() {
         let state = crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -5058,7 +4763,6 @@ pub(crate) mod tests {
     fn identity_state(identity: std::sync::Arc<dyn crate::identity_store::IdentityStore>) -> crate::AppState {
         crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault: std::sync::Arc::new(crate::vault_store::InMemoryVaultStore::new()),
@@ -5102,7 +4806,6 @@ pub(crate) mod tests {
         );
         crate::AppState {
             recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-            sessions: crate::session_store::SessionStore::new(),
             relay: RelayHub::with_auth_timeout(TEST_AUTH_TIMEOUT),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
             vault,
@@ -5629,30 +5332,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_removed_encryption_set_is_dropped_unanswered_and_never_forwarded() {
-        let state = memory_identity_state();
-        let (base_url, server) = spawn_relay(state.clone()).await;
-        let code = "astation-encryption-set";
-        let key = TestKey::generate();
-        let mut astation = verified_astation(&base_url, code, &key, "registered").await;
-        let mut atem = connect_atem(&base_url, code, "atem-a").await;
-        assert_eq!(next_client_json(&mut astation).await["relay_event"], "connected");
-
-        // Only a verified account state moves the replica now.
-        for mode in ["enabling", "on", "disabling", "off"] {
-            send_json(&mut astation, serde_json::json!({"type":"relayEncryptionSet","mode":mode,"kid":"0123abcd"})).await;
-        }
-        send_json(&mut astation, serde_json::json!({"type":"relayEncryptionGet"})).await;
-        let reply = next_client_json_raw(&mut astation).await;
-        assert_eq!((reply["type"].as_str(), reply["mode"].as_str()), (Some("relayEncryptionState"), Some("off")), "{reply}");
-        assert_eq!(state.accounts.encryption_state(code).await.unwrap().mode, "off");
-        send_json(&mut astation, serde_json::json!({"probe":"after-set"})).await;
-        assert_eq!(next_client_json(&mut atem).await["probe"], "after-set");
-        assert_silent(&mut astation, 100).await;
-        server.abort();
-    }
-
-    #[tokio::test]
     async fn relay_only_messages_from_the_owner_never_reach_a_host() {
         let state = memory_identity_state();
         let (base, server) = spawn_relay(state).await;
@@ -5749,7 +5428,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn binding_messages_drive_resolve_caller() {
+    async fn binding_messages_drive_the_rows_caller() {
         let state = memory_identity_state();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-binder";
@@ -5811,15 +5490,21 @@ pub(crate) mod tests {
         // The cap-sized resync replaced the set; s2 is gone.
         assert_eq!(resolve(&state, "s2").await, None);
 
-        // resolve_caller authorizes exactly the bound sessions.
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("authorization", "session s-cap-0".parse().unwrap());
-        let caller = crate::vault_routes::resolve_caller(&state, &headers, Some("atem-a"))
+        // The memory, skill and vault calls admit exactly the bound sessions.
+        list_host_1(&state, code);
+        let asked = |session: &str| {
+            let request = axum::http::Request::builder().header("authorization", format!("session {session}"));
+            request.body(()).unwrap().into_parts().0
+        };
+        let bound = asked("s-cap-0");
+        let who = crate::scopes::authenticate(&state, &bound)
             .await
             .unwrap_or_else(|e| panic!("bound session did not resolve: {}", e.0));
-        assert_eq!(caller.work_session_id, code);
-        headers.insert("authorization", "session s2".parse().unwrap());
-        let denied = crate::vault_routes::resolve_caller(&state, &headers, Some("atem-a")).await;
+        let caller = crate::scopes::rows_caller(&state, who, &bound, b"", Some("Host-1"), None)
+            .await
+            .unwrap_or_else(|e| panic!("bound session's host isn't admitted: {}", e.0));
+        assert_eq!(caller.account, code);
+        let denied = crate::scopes::authenticate(&state, &asked("s2")).await;
         assert_eq!(denied.err().map(|e| e.0), Some(HttpStatusCode::UNAUTHORIZED));
         server.abort();
     }
@@ -5847,13 +5532,19 @@ pub(crate) mod tests {
             .status()
     }
 
+    /// The bound sessions' host, `Host-1`, is current in the list of account `account`.
+    fn list_host_1(state: &crate::AppState, account: &str) {
+        let list = crate::scopes::Directory { account: account.into(), hosts: ["Host-1".to_string()].into(), ..Default::default() };
+        state.recovery.set_directory(TEST_GENESIS, "owner", list);
+    }
+
     async fn assert_routes(state: &crate::AppState, session: &str, expected: HttpStatusCode) {
         for (method, uri, body) in [
-            ("POST", "/api/vault?id=atem-a", r#"{"summary":"x"}"#),
-            ("GET", "/api/vault?id=atem-a", ""),
-            ("GET", "/api/memory?id=atem-a", ""),
-            ("GET", "/api/skills?id=atem-a", ""),
-            ("POST", "/api/memory/batch?id=atem-a", r#"{"ops":[]}"#),
+            ("POST", "/api/vault?id=Host-1", r#"{"summary":"x","scope":"global"}"#),
+            ("GET", "/api/vault?id=Host-1", ""),
+            ("GET", "/api/memory?id=Host-1", ""),
+            ("GET", "/api/skills?id=Host-1", ""),
+            ("POST", "/api/memory/batch?id=Host-1", r#"{"ops":[]}"#),
         ] {
             assert_eq!(
                 http_status(state, method, uri, session, body).await,
@@ -5864,17 +5555,14 @@ pub(crate) mod tests {
     }
 
     /// Vault and knowledge routes: 401 until the verified Astation binds the
-    /// session, 200 after, 401 again once it is unbound. A granted
-    /// SessionStore session alone authorizes nothing.
+    /// session, 200 after, 401 again once it is unbound.
     #[tokio::test]
     async fn vault_and_knowledge_routes_need_a_binding() {
         let state = memory_identity_state();
-        let mut granted = crate::auth::create_session("host");
-        granted.status = crate::auth::SessionStatus::Granted;
-        let session_id = granted.id.clone();
-        state.sessions.create(granted).await.unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-routes";
+        list_host_1(&state, code);
         let key = TestKey::generate();
 
         assert_routes(&state, &session_id, HttpStatusCode::UNAUTHORIZED).await;
@@ -5910,6 +5598,7 @@ pub(crate) mod tests {
         ));
         // As main() does at startup.
         assert_eq!(restarted.relay.load_keys(restarted.identity.as_ref()).await.unwrap(), 1);
+        list_host_1(&restarted, code);
         assert_routes(&restarted, "pg-session", HttpStatusCode::OK).await;
         assert_routes(&restarted, "pg-unbound", HttpStatusCode::UNAUTHORIZED).await;
 
@@ -6426,10 +6115,7 @@ pub(crate) mod tests {
         state.accounts.register(requester_id, "agora-user", "Mac A", now).await.unwrap();
         state.accounts.register(removed_id, "agora-user", "Mac B", now).await.unwrap();
 
-        let mut granted = crate::auth::create_session("removed-session");
-        granted.status = crate::auth::SessionStatus::Granted;
-        let session_id = granted.id.clone();
-        state.sessions.create(granted).await.unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
 
         let (base_url, server) = spawn_relay(state.clone()).await;
         let requester_key = TestKey::generate();
@@ -6446,6 +6132,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(ack["ok"], true);
+        list_host_1(&state, &state.accounts.resolve_data_account(removed_id).await.unwrap());
         assert_routes(&state, &session_id, HttpStatusCode::OK).await;
 
         let ack = control(

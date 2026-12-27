@@ -102,9 +102,7 @@ platform removes or replaces it. This does not enable replay of an accepted
 POST: normal nginx retry rules still apply, and `non_idempotent` is never enabled.
 The maintained real-nginx tests cover a DNS change during stalled connections,
 immediate peer recovery, lost replies, busy responses, and unsafe/shared-upstream
-negative controls. Established WebSockets keep their existing timeouts. The
-explicit `/ws` target preserves query parameters and normalizes legacy `//ws`
-without changing the selected Station or authorization headers.
+negative controls. Established WebSockets keep their existing timeouts.
 
 `RELAY_DEPLOY_HOOKS` is required: if it is empty or unset the run fails
 before calling anything. One relay is one line.
@@ -129,9 +127,10 @@ or triggering deployment. It does not fall back to the deferred production host.
 The owner approved hosted execution on the dev Station after live verification.
 Its repository variable `STATION_HOSTED_AGENT_API=true` preserves that enabled
 build when the workflow publishes the relay image. The default is `false`;
-enable it only for an approved deployment. Release-tag builds retain their
-separate default-disabled configuration. Keep the dev resources separate from
-a future production rollout.
+enable it only for an approved deployment. Release-tag builds, from v0.20.0 on,
+always include the hosted agent and host-work APIs, which integrations need to
+start agents and send messages. Try a real integration on station-dev before
+tagging. Keep the dev resources separate from a future production rollout.
 
 Every push to `main` runs `.github/workflows/deploy-station.yml`. It builds both
 Linux AMD64 images, publishes `:main` and `:sha-<commit>` tags to GHCR (the
@@ -211,11 +210,11 @@ GitHub Actions repository variables:
   execution feature. Unset means `false`. This is a build-time release gate,
   not a runtime permission or bypass of Auth, policy or R9 admission.
 - `STATION_DEV_HOST_WORK`: `true` also publishes `:main-dev-host-work` and
-  `:sha-<commit>-dev-host-work` with `host-work-api,host-senders`, the Cargo
-  features for the host-work API and cross-host messaging on station-dev.
-  Every image includes the delegated store.
+  `:sha-<commit>-dev-host-work` with `host-work-api`, the Cargo feature for
+  the host-work API on station-dev. Every image includes the delegated store
+  and host mail.
   It requires the exact dev origin and the hosted API flag. The default is
-  `false`. The standard hosted and release tags keep their own feature sets.
+  `false`. Release tags always include it.
 - `STATION_REQUIRE_REDIS`: `1` makes the health waits and the final check
   require `"redis":"ok"`. Any other value, or unset, skips the check.
 - `STATION_MIN_REPLICAS`: the minimum live relay replicas (`"replicas"` in
@@ -444,13 +443,11 @@ work. `/api/agent/v1`, `/mcp` and `/v1/chat/completions` remain closed
 until their respective runtime verification. Default and custom agent
 endpoints require the same protected provisioning. Existing live R9 gates remain separate. No deployment is
 authorized by adding configuration/examples to this document.
-The old `/api/llm/chat` and `/api/voice-sessions` routes are refused; the voice
-coding bridge behind them has been removed. RTC sharing is unaffected.
 
 #### Relay replicas and Valkey
 
-Each relay replica keeps only its own WebSockets. Rooms, pairing/OTP
-sessions, RTC sessions, and the shared rate-limit counters live in
+Each relay replica keeps only its own WebSockets. Rooms, RTC sessions, and
+the shared rate-limit counters live in
 Valkey (`REDIS_URL`), and replicas deliver frames to each other through Valkey
 pub/sub. Postgres stays the only durable store. Design:
 `docs/specs/2026-09-30-relay-multi-replica.md`.
@@ -471,7 +468,7 @@ pub/sub. Postgres stays the only durable store. Design:
 nginx (`webapp/nginx.conf`) retries `/ws` and `/health` on another replica
 after a connection error, a timeout, a `502` or a `503` (at most 3 tries), and
 skips a replica that failed that way for about 10 s. `502`/`503` are retried
-only on these two locations. Everything else (`/api/*`, `/pair`, `/auth`)
+only on these two locations. Everything else (`/api/*`)
 uses nginx's default: retry only on a connection error or timeout, and never
 retry a request with a non-idempotent method (POST) once it has been sent to a
 relay.
@@ -821,6 +818,46 @@ review obligations, including in later recovery generations. It never sets
 effects, signs, clears an unknown clock anchor or reopens the fence. See
 [the recovery procedure](designs/protocol/delegated-station-restore.md) for the
 remaining obligations and the limits of the external generation guard.
+
+#### Starting over (every device and the Recovery Kit lost)
+
+An account has one device list: Station refuses a second one for the same login
+or data account. When its owner has lost every device in the list and the
+Recovery Kit, nobody can change that list any more, so an operator ends it.
+Then the owner's next app sets up a new list. **This can't be undone.** Find the
+list by the owner's Agora.Build account ID (`ab…`) and check it with them:
+
+```sql
+SELECT r.genesis_hash, r.state->>'account' AS data_account, r.updated_at
+  FROM remote_recovery_roots r JOIN account_identities i ON i.principal = r.account_subject
+ WHERE i.subject = '<account ID>';
+```
+
+End it with this statement on the relay's `DATABASE_URL`. Stations can keep
+running:
+
+```sql
+WITH ended AS (
+    DELETE FROM remote_recovery_roots WHERE genesis_hash = '<genesis hash>'
+    RETURNING genesis_hash, state->>'account' AS account
+), account_key AS (
+    DELETE FROM data_account_encryption WHERE data_account IN (SELECT account FROM ended)
+), services AS (
+    DELETE FROM station_integration_provisioning
+     WHERE context::jsonb->>'genesis' IN (SELECT genesis_hash FROM ended)
+)
+INSERT INTO ended_device_lists (genesis_hash) SELECT genesis_hash FROM ended;
+```
+
+`INSERT 0 1` means it ended; `INSERT 0 0` means there is no such list. The
+list's entries, key backups, credentials, custody copies and host records go with
+it, and its devices and hosts are answered as for a list that doesn't exist. The
+lost account key's state and the list's integration keys go too, or a new list on
+the same data account couldn't turn on its own key or approve the same
+integrations. Station keeps the hash, so the ended list can't be started again
+(`409 device_list_ended`). Memory, skills and vaults stay stored, but nobody can
+read what was sealed under the lost key. After restoring a backup from before
+this, run the statement again.
 
 ### Shared service signing store
 

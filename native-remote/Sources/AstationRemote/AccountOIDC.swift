@@ -16,12 +16,24 @@ public enum AccountLoginError: Error, LocalizedError, Equatable {
         case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."
         case .switchUnconfirmed: return "The account switch could not be confirmed. Sign in to continue."
         case .cancelled: return "Account sign-in was cancelled."
-        case .signInRequired: return "Sign in to Agora.Build in Settings > Account to continue."
+        case .signInRequired: return Self.signInAgain(mac: "Sign in to Agora.Build in Settings > Account to continue.")
         case .storage: return "Account credentials could not be saved securely. Sign in again after unlocking this device."
         case .changed: return "The account session changed while this operation was pending. Try again."
         case .busy: return "Finish the current account sign-in first."
         case .freshProofUnavailable: return "This needs a recent Agora.Build sign-in. Sign in again, then try again."
         }
+    }
+
+    /// What every phone page says once the Station or the Portal no longer takes the sign-in.
+    static let signInAgain = "Sign in to Agora.Build again."
+
+    /// That sentence for an error both apps show. The Mac keeps its own words.
+    static func signInAgain(mac: String) -> String {
+        #if os(iOS)
+        signInAgain
+        #else
+        mac
+        #endif
     }
 }
 
@@ -83,7 +95,7 @@ public struct AccountOIDCConfiguration: Codable, Equatable, Sendable {
 }
 
 public enum AccountAuthorizationMode: Sendable {
-    case consent, fresh, selectAccount
+    case consent, selectAccount
 }
 
 public struct AccountLoginAttempt: Sendable {
@@ -223,11 +235,20 @@ private extension AccountOIDCConfiguration {
                   url.percentEncodedPath.isEmpty else { return false }
             return url.port.map { (1...65535).contains($0) } ?? true
         }
-        let portalScopes = mobileRedirectURI == nil ? ["agora:projects", "agora:certificates"] : ["integrations:read", "integrations:approve"]
+        let portalScopes = mobileRedirectURI == nil ? ["agora:projects", "agora:certificates"]
+            : ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates"]
         guard issuer == station.issuer, clientID == station.clientID,
               Set(apiScopes) == Set(portalScopes), station.apiScopes == ["astation.remote"],
               isOrigin(resource), isOrigin(station.resource), !permitsRelay(station.resource)
         else { throw AccountLoginError.configuration }
+    }
+}
+
+extension AccountOIDCConfiguration {
+    /// A phone's one Portal grant: its integrations, and Agora projects and certificates as the Mac reads them.
+    static func phonePortal(issuer: String, clientID: String, resource: String) throws -> Self {
+        try Self(issuer: issuer, clientID: clientID, resource: resource, requiredScope: "integrations:read",
+                 additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"])
     }
 }
 
@@ -387,11 +408,7 @@ public actor AccountOIDCClient {
         return metadata
     }
 
-    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, fresh: Bool = false) async throws -> URL {
-        try await authorizationURL(attempt: attempt, redirectURI: redirectURI, mode: fresh ? .fresh : .consent)
-    }
-
-    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode,
+    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode = .consent,
                                  station: AccountOIDCConfiguration? = nil) async throws -> URL {
         try configuration.validateRedirect(redirectURI)
         if let station { try configuration.validateStationGrant(station) }
@@ -407,7 +424,6 @@ public actor AccountOIDCClient {
         // The issuer drops offline_access unless consent is present, including during account selection.
         let prompt = mode == .selectAccount ? "select_account consent" : "consent"
         parts.queryItems?.append(URLQueryItem(name: "prompt", value: prompt))
-        if mode == .fresh { parts.queryItems?.append(URLQueryItem(name: "max_age", value: "0")) }
         guard let url = parts.url else { throw AccountLoginError.configuration }
         return url
     }
@@ -650,6 +666,27 @@ public extension AccountSessionRecord {
     }
 }
 
+/// A phone sign-in saved with other Portal permissions than this build asks for reads as having no Portal grant, so
+/// the phone asks for the Portal again. Its refresh credential still serves the Station.
+private struct PhoneGrantStorage: AccountSessionStorage {
+    let portal: AccountOIDCConfiguration
+    let station: AccountOIDCConfiguration
+    let storage: AccountSessionStorage
+
+    func read() throws -> AccountSessionRecord? {
+        guard let record = try storage.read() else { return nil }
+        let saved = record.session
+        if saved.configuration == portal || saved.configuration == station { return record }
+        guard record.station == station else { return nil }
+        let session = AccountLoginSession(configuration: station, subject: saved.subject, accessToken: "",
+            refreshToken: saved.refreshToken, expiresAt: .distantPast, authenticatedAt: saved.authenticatedAt,
+            profile: saved.profile)
+        return AccountSessionRecord(session: session, refreshPending: record.refreshPending)
+    }
+
+    func write(_ record: AccountSessionRecord?) throws { try storage.write(record) }
+}
+
 /// Persist the one-use refresh intent before network I/O. A lost reply never
 /// causes a second use of a rotated token, including after a process restart.
 public actor AccountTokenProvider {
@@ -676,7 +713,8 @@ public actor AccountTokenProvider {
         guard phonePortal.mobileRedirectURI != nil, client.configuration == phonePortal else { throw AccountLoginError.configuration }
         try phonePortal.validateStationGrant(station)
         configuration = phonePortal; standaloneStation = station
-        self.client = client; self.storage = storage; self.now = now
+        self.client = client; self.now = now
+        self.storage = PhoneGrantStorage(portal: phonePortal, station: station, storage: storage)
     }
     private var liveStation: AccountLoginSession?
 

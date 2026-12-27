@@ -42,7 +42,7 @@ public enum RemoteCredentialHostCheck {
 
     private struct Refusal: Error { let reason: String }
 
-    private static func body(_ entry: String) throws -> [String: Any] {
+    static func body(_ entry: String) throws -> [String: Any] {
         guard let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8))
             as? [String: Any] else { throw Refusal(reason: "an unreadable device-list entry") }
         return body
@@ -92,5 +92,19 @@ public enum RemoteCredentialHostCheck {
             throw Refusal(reason: "the certificate isn't signed by the manager that added this host")
         }
         return devicePub
+    }
+}
+
+extension RemoteCredentialCustodian {
+    /// Uploads the certificate of each host verified by this device that the Station lacks (or holds an older one
+    /// of). `refused` hears of an upload the Station didn't take; the others are still offered.
+    public func offer(_ held: [String: RemoteCredentialCertificate],
+        refused: @Sendable (_ host: String, Error) -> Void = { _, _ in }) async throws {
+        guard !held.isEmpty else { return }
+        for host in try await overview().hosts where host.state.devicePub == nil {
+            guard host.state != .removed, let certificate = held[host.id] else { continue }
+            do { try await uploadCertificate(device: host.id, certificate: certificate) }
+            catch { refused(host.id, error) }
+        }
     }
 }

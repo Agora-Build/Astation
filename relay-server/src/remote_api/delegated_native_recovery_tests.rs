@@ -66,17 +66,10 @@ async fn postgres_delegated_native_archive_retains_all_pages_intents_and_destina
         );
     }
     let mut pending = body;
-    pending.principal = ControlPrincipal::Host("host-a".into());
-    pending.principal_key = None;
-    pending.feed = None;
-    pending.about.integration_id = None;
-    pending.action = ControlAction::InterruptRunning {
-        revoke_seq: Some(1),
-    };
+    pending.action = ControlAction::InterruptRunning;
     pending.record_id = uuid::Uuid::new_v4().to_string();
     pending.issued_at += 100_000;
-    let mut input = archive(&f, records, vec![pending.to_json()]);
-    input["destinations"][&pending.record_id] = json!([ORIGIN, "https://other.example"]);
+    let input = archive(&f, records, vec![pending.to_json()]);
     let bytes = serde_json::to_vec(&input).unwrap();
     let other = database.reconnect(2).await;
     let (first, second) = tokio::join!(
@@ -123,9 +116,10 @@ async fn postgres_delegated_native_archive_retains_all_pages_intents_and_destina
         false
     );
     assert!(
-        first["known_history"]["observed_signing_lower_bounds"]
-            .get("host:host-a")
-            .is_none(),
+        first["known_history"]["observed_signing_lower_bounds"]["service:svc-test"]
+            .as_u64()
+            .unwrap()
+            < pending.issued_at,
         "unsigned future-dated intent must never advance a signing-clock anchor"
     );
     assert_ne!(first["evidence_hash"], plan["evidence_hash"]);

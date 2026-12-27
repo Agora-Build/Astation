@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'account_widgets.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'note.dart';
+import 'pair_host.dart';
 import 'theme.dart';
 import 'reveal.dart';
 
@@ -17,13 +19,11 @@ const lostManagersHelp =
     'If every manager is lost, restore from your Recovery Kit on a replacement phone or Mac: '
     'sign in there and choose Restore from Recovery Kit.';
 const managerOnlyHelp =
-    'Only a manager can add devices, pair hosts or approve changes.';
-const _managerKeysHelp =
-    'If it keeps waiting, open Devices and Security on your Mac, or Review Manager Requests on a manager phone.';
+    'Only a manager can change devices, hosts, projects and credentials.';
 const managerKeysWaitingHelp =
-    'This phone takes them by itself once another manager sends them. $_managerKeysHelp';
+    'They arrive by themselves once Astation is open on another manager.';
 const managerKeysChangedHelp =
-    'The account keys changed. This phone takes the new ones by itself once another manager sends them. $_managerKeysHelp';
+    'The account keys changed. The new ones arrive by themselves once Astation is open on another manager.';
 
 class RemovedDeviceCard extends StatelessWidget {
   const RemovedDeviceCard({super.key, required this.controller});
@@ -235,7 +235,7 @@ Future<void> showDeviceAccess(
                                 Navigator.of(sheetContext)
                                     .popUntil((route) => route is! PopupRoute);
                                 controller.selectTab(WorkspaceTab.agents);
-                                await controller.pairHost();
+                                await pairHost(sheetContext, controller);
                               },
                         icon: const Icon(Icons.add_link_rounded),
                         label: const Text('Pair an Atem'),
@@ -277,23 +277,18 @@ class DeviceNameRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
-    builder: (context, _) => Row(
-      children: [
-        Expanded(
-          child: Text(
-            controller.snapshot?.deviceName ?? '',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-          ),
-        ),
-        IconButton(
-          key: const ValueKey('rename-device'),
-          tooltip: 'Rename this device',
-          icon: const Icon(Icons.edit_outlined),
-          onPressed: controller.busy
-              ? null
-              : () => _renameDevice(context, controller, noteBelow),
-        ),
-      ],
+    builder: (context, _) => AccountRow(
+      title: controller.snapshot?.deviceName ?? '',
+      sub: 'Your Mac and other devices show this name',
+      wrap: true,
+      wrapTitle: true,
+      trailing: TextButton(
+        key: const ValueKey('rename-device'),
+        onPressed: controller.busy
+            ? null
+            : () => _renameDevice(context, controller, noteBelow),
+        child: const Text('Rename'),
+      ),
     ),
   );
 }

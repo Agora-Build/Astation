@@ -14,23 +14,33 @@ enum AgentAuthText {
     /// Whose key Atem Credentials serves the agent: OpenAI's for Codex, otherwise Anthropic's.
     static func keyName(_ provider: String?) -> String { self.provider(provider ?? "") == "Codex" ? "OpenAI" : "Anthropic" }
 
+    /// The account an agent signs in with.
+    private static func account(_ provider: String) -> String { self.provider(provider) == "Codex" ? "ChatGPT" : self.provider(provider) }
+
     static func modeLabel(_ mode: String, provider: String) -> String {
         switch mode {
-        case "oauth": return "\(self.provider(provider)) sign-in"
-        case "env": return "API key"
+        case "oauth": return "\(account(provider)) sign-in"
+        case "env": return "API key on the host"
         case "credentials": return "Atem Credentials"
         default: return "Host setup"
         }
     }
 
     static func modeLine(_ mode: String, provider: String) -> String {
-        let name = self.provider(provider)
+        let codex = self.provider(provider) == "Codex"
         switch mode {
-        case "oauth": return "Your \(name == "Codex" ? "ChatGPT" : name) account, signed in on the host"
-        case "env": return "The API key set for this profile on the host"
-        case "credentials": return "Your account's \(keyName(provider)) key from Atem Credentials, never given to the agent"
-        default: return "\(name) as already set up on the host"
+        case "oauth": return "Your \(account(provider)) account, signed in on the host."
+        case "env": return "The key already set on this host."
+        case "credentials": return "Uses \(codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"). The agent never sees the key."
+        default: return "\(codex ? "Codex" : "Claude Code") as it’s already set up on the host."
         }
+    }
+
+    /// The key an agent started with Atem Credentials uses and whose it is: "Uses ANTHROPIC_API_KEY from truck-genie."
+    /// nil: nothing the agent can read has one.
+    static func keyLine(_ key: (name: String, place: String)?, provider: String) -> String {
+        key.map { "Uses \($0.name) from \($0.place). The agent never sees the key." }
+            ?? refusal("no_key", mode: "credentials", provider: provider)
     }
 
     private static let modelFamilies: Set<String> = ["opus", "sonnet", "haiku", "fable"]
@@ -63,8 +73,8 @@ enum AgentAuthText {
         case "no_key" where keyName(provider) == "OpenAI":
             return "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
-        case "cred_locked": return "Atem Credentials is locked on this host. Unlock it there, then launch again."
-        case "cred_no_grant": return "This host can't read the account's \(keyName(provider)) key yet. Grant it access in Credentials, then launch again."
+        case "cred_locked": return "Credentials are locked on this host. Unlock the host, then launch again."
+        case "cred_no_grant": return "This host doesn't have the account's \(keyName(provider)) key yet. Open Credentials to see if a change still has to finish, then launch again."
         case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
         case "settings_key" where keyName(provider) == "OpenAI":
@@ -80,7 +90,13 @@ enum AgentAuthText {
         }
     }
 
-    static func launchRefusal(_ code: String) -> String { "Launch refused: \(code)" }
+    static func launchRefusal(_ code: String) -> String {
+        switch code {
+        case "several_projects": return "Several projects hold this folder’s repo. Choose the one to use."
+        case "other_project": return "This folder’s repo isn’t in that project. Choose another project or folder."
+        default: return "Launch refused: \(code)"
+        }
+    }
 
     /// The mode, how the host checked it, and the model, or nil with nothing to say.
     static func summary(_ report: RemoteLaunchReport, provider: String) -> String? {
@@ -96,41 +112,6 @@ enum AgentAuthText {
         let parts = [check ?? (report.auth.check == "refused" ? nil : modeLabel(report.auth.mode, provider: provider)),
                      report.model.map { "Model: \(modelLabel($0))" }].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-}
-
-/// Sign-in mode and model for one profile. A picker appears only with more than one choice.
-struct AgentLaunchOptionsView: View {
-    let options: RemoteAgentOptions
-    let provider: String
-    @Binding var auth: String?
-    @Binding var model: String?
-    let enabled: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if options.auth.count > 1 {
-                Picker("Sign in", selection: Binding(get: { auth ?? options.auth[0] }, set: { auth = $0 })) {
-                    ForEach(options.auth, id: \.self) { mode in
-                        Text(AgentAuthText.modeLabel(mode, provider: provider)).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text(AgentAuthText.modeLine(auth ?? options.auth[0], provider: provider))
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if let mode = options.auth.first {
-                Text(AgentAuthText.modeLine(mode, provider: provider)).font(.caption).foregroundStyle(.secondary)
-            }
-            if options.models.count > 1 {
-                Picker("Model", selection: Binding(get: { model ?? options.model }, set: { model = $0 })) {
-                    if options.model == nil { Text("Agent default").tag(String?.none) }
-                    ForEach(options.models, id: \.self) { Text(AgentAuthText.modelLabel($0)).tag(Optional($0)) }
-                }
-            } else if let only = options.models.first {
-                Text("Model: \(AgentAuthText.modelLabel(only))").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .disabled(!enabled)
     }
 }
 

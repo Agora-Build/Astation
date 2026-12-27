@@ -1,27 +1,31 @@
 import 'dart:async';
 
+import 'package:astation_mobile/src/account_connection.dart';
+import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/agent_auth.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'open_target_test.dart' show ManagerGateway;
 import 'support/preview_gateway.dart';
 
 void main() {
   late PreviewGateway gateway;
   late WorkspaceController controller;
 
-  Future<void> setUpView(WidgetTester tester) async {
+  Future<void> setUpView(WidgetTester tester, {PreviewGateway? preview}) async {
     tester.view.physicalSize = const Size(430, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    gateway = PreviewGateway(signedIn: true);
+    gateway = preview ?? PreviewGateway(signedIn: true);
     controller = WorkspaceController(gateway);
     await controller.start();
   }
@@ -322,11 +326,11 @@ void main() {
         mode: 'credentials',
         provider: 'codex',
       ),
-      "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.",
+      "This host doesn't have the account's OpenAI key yet. Open Credentials to see if a change still has to finish, then launch again.",
     );
     expect(
       launchRefusalMessage('cred_no_grant', mode: 'credentials'),
-      "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.",
+      "This host doesn't have the account's Anthropic key yet. Open Credentials to see if a change still has to finish, then launch again.",
     );
   });
 
@@ -351,6 +355,248 @@ void main() {
       ),
       "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
     );
+  });
+
+  testWidgets('a launch names one of the host\'s projects, or none', (
+    tester,
+  ) async {
+    AccountProject project(String id, String name, String host) =>
+        AccountProject(
+          id: id,
+          name: name,
+          address: name,
+          hosts: [host],
+          messaging: false,
+        );
+    await setUpView(tester, preview: ManagerGateway());
+    gateway.projects = [
+      project('one', 'truck-genie', 'genie-preview'),
+      project('two', 'elsewhere', 'another-host'),
+    ];
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    expect(find.text('elsewhere'), findsNothing);
+    expect(
+      find.text(
+        'Atem uses the project that holds the folder’s repo, if there is one.',
+      ),
+      findsOneWidget,
+    );
+    await tapText(tester, 'truck-genie');
+    expect(find.textContaining('Uses this project’s'), findsOneWidget);
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(gateway.lastProject, 'one');
+    await closeSheet(tester);
+
+    gateway.projects = [project('two', 'elsewhere', 'another-host')];
+    await openSheet(tester);
+    await tapText(tester, 'Claude');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('launch-project')), findsNothing);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  test('a launch names the closest scope with a key', () {
+    const repo = 'github.com/agora-build/atem';
+    const scope = (
+      context: 'c',
+      generation: 1,
+      host: 'truck',
+      trust: 1,
+      attachment: 'a',
+      head: 'h',
+    );
+    LaunchWorkspace listed(String? project) =>
+        WorkspaceCatalog.fromJson(scope, {
+          'kind': 'workspaces',
+          'roots': ['~/Dev'],
+          'workspaces': [
+            {
+              'id': 'ws-aaaaaaaaaaaa',
+              'root': '~/Dev',
+              'path': 'atem',
+              'project': ?project,
+              'state': 'ready',
+              'last_used': 1,
+            },
+          ],
+          'more': false,
+        }).workspaces.single;
+    // A folder of a checkout is in the checkout's repo.
+    final checkout = WorkspaceDirectory(
+      scope,
+      '~/Dev',
+      '',
+      const [],
+    ).child(const WorkspaceFolder('atem', project: repo));
+    final folder = WorkspaceDirectory(
+      scope,
+      '~/Dev',
+      'atem',
+      const [],
+    ).child(const WorkspaceFolder('docs'), repo: checkout.repo);
+    expect(folder.repo, repo);
+
+    const project = AccountProject(
+      id: 'p1',
+      name: 'truck-genie',
+      address: 'truck-genie',
+      hosts: ['truck'],
+      repos: [repo],
+      messaging: false,
+    );
+    ScopedItem key(String name, ConnectionPlace scope) =>
+        ScopedItem(kind: ScopedKind.credential, name: name, scope: scope);
+    final everywhere = key('ANTHROPIC_API_KEY', ConnectionPlace.global);
+    final onHost = key(
+      'anthropic_auth_token',
+      const ConnectionPlace.host('truck'),
+    );
+    final inProject = key(
+      'ANTHROPIC_API_KEY',
+      const ConnectionPlace.project('p1'),
+    );
+    final inRepo = key('ANTHROPIC_API_KEY', const ConnectionPlace.repo(repo));
+    String line(
+      List<ScopedItem> items, {
+      String provider = 'claude',
+      LaunchWorkspace? workspace,
+      String? picked,
+      List<AccountProject> projects = const [project],
+    }) => launchKeyLine(
+      provider,
+      workspace ?? listed(repo),
+      'Truck',
+      picked,
+      projects,
+      items,
+    );
+    String uses(String name, String from) =>
+        'Uses $name from $from. The agent never sees the key.';
+
+    final all = [everywhere, onHost, inProject, inRepo];
+    expect(line(all), uses('ANTHROPIC_API_KEY', 'agora-build/atem'));
+    expect(
+      line([everywhere, onHost, inProject], workspace: folder),
+      uses('ANTHROPIC_API_KEY', 'truck-genie'),
+    );
+    expect(line([everywhere, onHost]), uses('anthropic_auth_token', 'Truck'));
+    expect(line([everywhere]), uses('ANTHROPIC_API_KEY', 'Global'));
+
+    // Outside a project's repo there is only what is picked, then the host.
+    expect(
+      line(all, workspace: listed(null)),
+      uses('anthropic_auth_token', 'Truck'),
+    );
+    expect(line(all, projects: []), uses('anthropic_auth_token', 'Truck'));
+    expect(
+      line(all, workspace: listed(null), picked: 'p1'),
+      uses('ANTHROPIC_API_KEY', 'truck-genie'),
+    );
+
+    // The host refuses these, and never goes on to the next scope.
+    final none = launchRefusalMessage('no_key', mode: 'credentials');
+    expect(line([]), none);
+    expect(
+      line([
+        everywhere,
+        key('ANTHROPIC_BASE_URL', const ConnectionPlace.host('truck')),
+      ]),
+      none,
+    );
+    expect(
+      line([
+        everywhere,
+        onHost,
+        key('ANTHROPIC_API_KEY', const ConnectionPlace.host('truck')),
+      ]),
+      none,
+    );
+    expect(
+      line(all, provider: 'codex'),
+      launchRefusalMessage('no_key', mode: 'credentials', provider: 'codex'),
+    );
+    expect(
+      line([
+        ...all,
+        key('OPENAI_API_KEY', ConnectionPlace.global),
+      ], provider: 'codex'),
+      uses('OPENAI_API_KEY', 'Global'),
+    );
+  });
+
+  testWidgets('New agent says where Atem Credentials’ key comes from', (
+    tester,
+  ) async {
+    await setUpView(tester, preview: ManagerGateway());
+    gateway
+      ..profiles = [
+        const LaunchProfile(
+          host: 'genie-preview',
+          id: 'claude',
+          name: 'Claude',
+          provider: 'Claude',
+          revision: 1,
+          auth: ['credentials', 'oauth'],
+        ),
+      ]
+      ..projects = const [
+        AccountProject(
+          id: 'p1',
+          name: 'truck-genie',
+          address: 'truck-genie',
+          hosts: ['genie-preview'],
+          repos: ['agora-build/astation'],
+          messaging: false,
+        ),
+      ]
+      ..scoped = const [
+        ScopedItem(
+          id: 'c1',
+          kind: ScopedKind.credential,
+          name: 'ANTHROPIC_API_KEY',
+          scope: ConnectionPlace.project('p1'),
+        ),
+        ScopedItem(
+          id: 'c2',
+          kind: ScopedKind.credential,
+          name: 'ANTHROPIC_API_KEY',
+          scope: ConnectionPlace.global,
+        ),
+      ];
+    await emit(tester);
+    final unknown = find.text(authModeLine('credentials', 'claude'));
+    await openSheet(tester);
+    await tapText(tester, 'Claude');
+    await tester.pumpAndSettle();
+    expect(unknown, findsOneWidget, reason: 'no workspace is picked');
+    await tapText(tester, 'Agora.Build/Astation');
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Uses ANTHROPIC_API_KEY from truck-genie. The agent never sees the key.',
+      ),
+      findsOneWidget,
+    );
+    await tapText(tester, 'Agora.Build/Atem');
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Uses ANTHROPIC_API_KEY from Global. The agent never sees the key.',
+      ),
+      findsOneWidget,
+    );
+    await closeSheet(tester);
+
+    gateway.scopedReadFailure = 'No connection.';
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tester.pumpAndSettle();
+    expect(unknown, findsOneWidget);
+    await closeSheet(tester);
+    await tearDownView(tester);
   });
 
   testWidgets('the sign-in card walks from choice to a started agent', (

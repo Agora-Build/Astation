@@ -51,7 +51,7 @@ async fn two_hosts(store: &RecoveryStore) -> (Fixture, String) {
     let mut f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
     let key = KeyId::new("host-b");
     f.keys.insert_ed25519(key.clone(), &[9; 32]);
-    let host = HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key: f.keys.public_key(&key).unwrap() };
+    let host = HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key: f.keys.public_key(&key).unwrap(), machine: None };
     f.append("manager", "phone", Action::AddHost { host });
     let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
     f.publish_for(store, &owner).await;
@@ -106,7 +106,9 @@ async fn lists_a_listed_host_only_while_its_proved_link_is_open() {
     let app = state(store, RelayHub::new());
     let genesis = f.log.genesis_hash().to_hex();
     let (base, server) = spawn_relay(app.clone()).await;
-    assert_eq!(listed(&app, &f, &owner).await, json!([]));
+    // No host is marked for a second copy; the mark is kept in PostgreSQL only.
+    let unmarked = json!({"connected": [], "copies": []});
+    assert_eq!(ask(&app, &genesis, &owner).await.1, unmarked);
 
     let mut host = connect_atem(&base, "phone", "host-a").await;
     prove(&mut host, &f.keys, &f.host_key, &f.log, "host-a").await;

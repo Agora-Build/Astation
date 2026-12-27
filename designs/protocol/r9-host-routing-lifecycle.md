@@ -57,9 +57,7 @@ leaves. A reconnect can therefore receive HTTP 404 if the Mac is offline.
 An ownerless room can also expire after 600 seconds; having a host socket is
 not currently sufficient to keep it through the directory sweep.
 
-The granted `?session=` route recreates a room, but that route uses a distinct
-`session-<id>` room. It is not evidence that the host rejoins the signed
-membership's identity route. Read-only review of Atem #89 at `97f8e51` confirms
+Read-only review of Atem #89 at `97f8e51` confirms
 `src/websocket_client.rs` builds the code-based URL for
 `connect_relay_identity_with_mode`. Joint live validation should still confirm
 the runtime's selected path and saved-session binding.

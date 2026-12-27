@@ -198,7 +198,7 @@ node .github/scripts/observe-station.mjs --origin https://station-dev-ingress.ag
 ```
 
 Pass: the verifier passes, which covers root, health, assets, MIME and CSP
-headers, the frontend tree, and `/ws` and `//ws` upgrades. The observer exits
+headers, the frontend tree, and the `/ws` upgrade. The observer exits
 0 with zero drops and a renewal roughly every 10 s per held link.
 
 Anonymous identity links last about 10 s, so they do not exercise long-lived

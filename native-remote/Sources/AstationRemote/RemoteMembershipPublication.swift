@@ -78,10 +78,11 @@ public final class RemoteMembershipPublication {
         }
     }
 
-    /// The ceremony supplies the channel key from its verified reveal, never relay presence.
+    /// The ceremony supplies the channel key and any machine proof from its verified reveal, never relay presence.
     @discardableResult
     public func prepareHost(
-        commit: RemotePairingCommit, hostChannelKey: PublicKeyData, signer: String, signedAt: UInt64
+        commit: RemotePairingCommit, hostChannelKey: PublicKeyData, machine: RemotePairingMachine? = nil,
+        signer: String, signedAt: UInt64
     ) throws -> String {
         try checkAvailable()
         guard commit.context.accountID == log.accountId(), hostChannelKey.alg == .ed25519 else {
@@ -91,10 +92,10 @@ public final class RemoteMembershipPublication {
         let encodedKey = hostChannelKey.raw.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        let action: [String: Any] = ["action": "add_host", "host": [
-            "host_id": commit.context.hostID, "host_trust_gen": commit.hostTrustGeneration,
-            "host_key": ["alg": "ed25519", "pub": encodedKey]
-        ]]
+        var host: [String: Any] = ["host_id": commit.context.hostID, "host_trust_gen": commit.hostTrustGeneration,
+            "host_key": ["alg": "ed25519", "pub": encodedKey]]
+        if let machine { host["machine"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(machine)) }
+        let action: [String: Any] = ["action": "add_host", "host": host]
         let actionJSON = String(decoding: try JSONSerialization.data(withJSONObject: action), as: UTF8.self)
         return try prepare(actionJSON: actionJSON, signer: signer, signedAt: signedAt)
     }

@@ -15,6 +15,8 @@ final class PhoneHostPairingViewController: UIViewController {
   private var auth: LAContext?
   private var foreground = true
   private var verificationSent = false
+  /// The last host paired here, once this phone has approved it.
+  private(set) var pairedHost: String?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -136,11 +138,7 @@ final class PhoneHostPairingViewController: UIViewController {
     let id = generation
     guard valid(id) else { return }
     if verificationSent {
-      if navigationController?.viewControllers.dropLast().last is PhoneTaskReplyViewController {
-        navigationController?.popViewController(animated: true)
-      } else {
-        navigationController?.presentingViewController?.dismiss(animated: true)
-      }
+      navigationController?.presentingViewController?.dismiss(animated: true)
       return
     }
     if let pairing, let safety = pairing.safety {
@@ -199,6 +197,7 @@ final class PhoneHostPairingViewController: UIViewController {
     case .verifying: message.text = "Waiting for Atem's safety code..."
     case .verified:
       verificationSent = true
+      pairedHost = pairing?.request?.host
       message.text = "Verification sent. Finish confirmation in Atem, then tap Done."
       action.setTitle("Done", for: .normal)
       action.isHidden = false

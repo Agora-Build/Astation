@@ -92,7 +92,7 @@ and proof of domain control. Both need protected report/service keys, an
 authenticated policy feed and exact native service approval for agent
 integration access. Registration and origin selection alone grant no
 execution authority. The hosted release gate remains closed until live
-validation completes. MCP/LLM execution and the old voice bridge stay
+validation completes. MCP/LLM execution stays
 unavailable. Auth validation is required on both kinds of Station.
 
 Preserve the default's native access contract. Its report identity is provisioned
@@ -117,25 +117,11 @@ to the chosen Station, encrypted at rest and never sent to Portal/Auth.
 
 ## Validation and remaining integration work
 
-The former `/api/llm/chat` and `/api/voice-sessions` HTTP bridge accepted a
-session identifier rather than scoped Auth/R9 admission. Those endpoints now
-use the same closed runtime gate; there is no unauthenticated legacy fallback.
-This disables the former voice bridge in this branch until its replacement
-uses the approved assistant token/session contract. RTC sharing is unchanged.
-
 The first increment tests signed tokens against a real local discovery/JWKS
 server: audience and issuer confusion, token-purpose confusion, owner/client/
 service-key mismatches, policy revocation, expiry while fetching keys, key
 rotation/removal and bounded Auth outages. Existing signed native login and
 recovery HTTP tests continue to exercise production account routing.
-
-The Redis suite tests cross-replica voice-store delivery, early replies and
-timeouts directly, without reopening the retired HTTP bridge. Separate
-production-router checks refuse the bridge on both replicas before and during
-a Redis outage, with no disclosure or mutation of retained session content.
-Local validation passes 530 regular relay tests (120 environment-gated tests
-ignored in that run), plus all 65 explicitly selected Redis tests against an
-isolated Valkey 8.1 server, with zero failures or skips in the Redis run.
 
 Native consent, protected publication retries, a Settings > Integrations review
 screen and scoped Portal approval are wired. Station provisioning persists the

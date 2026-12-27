@@ -28,7 +28,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
   /// A request was answered here, or turned out to be closed: Home's notices check again.
   var onDecision: (() -> Void)?
 
-  init(applicant: RemotePhoneEnrollment, request: String?, current: @escaping () -> Bool) {
+  init(applicant: RemotePhoneEnrollment, request: String, current: @escaping () -> Bool) {
     self.applicant = applicant
     self.current = current
     preferred = request

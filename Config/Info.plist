@@ -18,15 +18,6 @@
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
-    <key>CFBundleURLTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleURLName</key>
-            <string>build.agora.astation</string>
-            <key>CFBundleURLSchemes</key>
-            <array><string>astation</string></array>
-        </dict>
-    </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Record and preview your selected microphone, and use voice features when you enable them.</string>
     <key>NSAudioCaptureUsageDescription</key>

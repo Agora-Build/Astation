@@ -7,15 +7,19 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import uniffi.atem_client_ffi.CredAnswer
+import uniffi.atem_client_ffi.CredSigned
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.ClientIdentity
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.Outgoing
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultAnswers
+import uniffi.atem_client_ffi.itemTargetSession
 import java.util.UUID
 
 internal class HostWorkRefused(val reason: String) : Exception()
@@ -52,9 +56,21 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
     }
 }
 
-/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
-internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
-    private val current: () -> Boolean, private val changed: () -> Unit) {
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it. */
+internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
+    private val needs: MobileAgentNeeds,
+    private val current: () -> Boolean, private val listener: Listener) : MobileCredChannel {
+    /** What the rest of the app hears of this host. */
+    interface Listener {
+        fun changed()
+        /** Its lock's state, and its answers to [MobileCredChannel]'s requests. */
+        fun creds(event: MobileCustody.ChannelEvent)
+        /** What its agents need from a person changed. */
+        fun needsChanged()
+        /** Its sessions were listed, or one of them went. */
+        fun sessionsEnded()
+    }
+
     var head: String? = null
         private set
     var notice: String? = "Connecting to host..."
@@ -66,11 +82,12 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var socket: MobileMemberRelay? = null
     private var welcome: WelcomeInfo? = null
     private var sessions = emptyMap<String, SessionInfo>()
+    /** Every session the host still has, running or not. */
+    private var kept = emptySet<String>()
+    private var device = ""
     private var listRequest: String? = null
     private var listDeadline = 0L
     private var authorizedUntil = 0L
-    private var credentialReturn: CompletableDeferred<Unit>? = null
-    val awaitingManagerCredential get() = credentialReturn != null
     private var ready = false
     private var finished = false
     private var chat: MobileAgentChat? = null
@@ -78,6 +95,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
+    private var items: MobileHostItems? = null
+    /** How many changed messages and tasks the host has told of on this connection. */
+    var activityChanges = 0
+        private set
     private data class PendingExchange(val wire: String, val answer: CompletableDeferred<String>)
     private val hostExchanges = mutableMapOf<String, PendingExchange>()
     val supportsWorkspaces get() = online && !profileReconnectRequired && access == "control" &&
@@ -93,22 +114,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     val connecting get() = !finished && !ready
     val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
     private fun now() = SystemClock.elapsedRealtime()
-
-    // Android covers this activity with the system credential screen. Hold incoming work until the owner returns.
-    suspend fun confirmWhileConnected(confirm: suspend () -> Boolean): Boolean {
-        if (!online) return confirm()
-        check(credentialReturn == null)
-        val resumed = CompletableDeferred<Unit>()
-        credentialReturn = resumed
-        return try { confirm() } finally { credentialReturn = null; resumed.complete(Unit) }
-    }
-
-    private suspend fun awaitManagerCredential() {
-        credentialReturn?.let { withTimeout((authorizedUntil - now()).coerceAtLeast(1)) { it.await() } }
-    }
+    private fun changed() = listener.changed()
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        sign: suspend (SignRequest) -> ByteArray) {
+        welcomed: (WelcomeInfo) -> Unit, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -116,11 +125,13 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         client.use {
             core = client
             try {
-                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, sign)
+                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, welcomed, sign)
                 require("view" in info.permissions)
                 authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
-                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
+                this.device = device
+                listener.creds(MobileCustody.ChannelEvent.Ready(info.displayName, info.features, info.cred))
+                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, ::changed)
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
@@ -129,12 +140,17 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 launches = MobileLaunchRecovery(info, journal, { online }) { json ->
                     relay.frame(client.sendJson(json, now().toULong()))
                 }
+                tasks.opened(device)
+                val lists = "manage" in log.member(device)?.roles.orEmpty() && "host.activity" in info.features
+                val items = MobileHostItems({ MobileHostItems.seal(client, info, it, now().toULong()) },
+                    relay::frame, tasks, lists, ::changed, listener::needsChanged, agentNeeds = needs)
+                this.items = items
                 changed()
                 coroutineScope {
+                    launch { items.follow() }
                     launch {
                         while (true) {
                             delay(250)
-                            awaitManagerCredential()
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
                             if (launchProfiles?.tick(now()) == true) changed()
@@ -144,7 +160,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     }
                     while (true) {
                         val frame = relay.receive()
-                        awaitManagerCredential()
                         check(current() && now() < authorizedUntil)
                         val events = client.onFrame(frame, now().toULong())
                         check(events.none { it is ClientEvent.Fenced || (it is ClientEvent.MembershipHead && it.head != info.head) })
@@ -152,14 +167,21 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     }
                 }
             } finally {
+                if (ready) needs.keep(sessions.keys)
                 ready = false
-                for (read in hostExchanges.values) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
+                // A waiting exchange may resume in place and take itself out of the map.
+                val waiting = hostExchanges.values.toList()
                 hostExchanges.clear()
+                for (read in waiting) read.answer.completeExceptionally(HostWorkRefused("disconnected"))
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
                 launchProfiles = null
                 launches = null
+                items?.disconnect()
+                items = null
+                listener.creds(MobileCustody.ChannelEvent.Closed)
+                listener.needsChanged()
                 core = null
                 socket = null
                 client.disconnect()
@@ -179,6 +201,39 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 requireNotNull(socket).frame(requireNotNull(core).sendJson(json, now().toULong()))
             }
         } catch (_: Exception) { socket?.close() }
+    }
+
+    // The session list may still be on its way: these don't wait for it.
+    private fun sendCreds(operation: (ClientConnection) -> Outgoing): String? {
+        val client = core ?: return null
+        val relay = socket ?: return null
+        if (!current() || finished || now() >= authorizedUntil) return null
+        return try { operation(client).let { relay.frame(it.frame); it.id } } catch (_: Exception) { null }
+    }
+
+    override fun sendCredRequests() = sendCreds { it.sendCredRequests(now().toULong()) }
+
+    override fun sendCredAnswer(requestId: String, answer: CredAnswer) = sendCreds { it.sendCredAnswer(requestId, answer, now().toULong()) }
+
+    override fun sendHostLock(lock: CredSigned) = sendCreds { it.sendHostLock(lock, now().toULong()) } != null
+
+    /** Every session the host still has, running or not. Null while this channel can't say. */
+    fun keptSessions(): Set<String>? = kept.takeIf { online }
+
+    /** A running session as the pages name it. */
+    fun sessionName(id: String): MobileSessionName? = sessions[id]?.takeIf { online }?.let {
+        MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.projectId)
+    }
+
+    fun runs(session: String) = session in sessions
+
+    /** A message to the session that said what it needs. */
+    suspend fun reply(need: String, session: String, text: String) {
+        check(online)
+        val row = sessions[session] ?: throw AgentRequestRefused("The agent’s session has ended.")
+        val info = requireNotNull(welcome)
+        val target = itemTargetSession(info.accountId, info.atemDeviceId, info.hostTrustGen, row.sessionId, row.processGen)
+        requireNotNull(items).reply(need, "member:$device", JSONObject(target), text)
     }
 
     fun checkLaunch(id: String): Map<String, Any> =
@@ -205,6 +260,41 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         } finally { hostExchanges.remove(id) }
     }
 
+    /** One page of the host's activity list for `project`, as the gateway hands it over. */
+    suspend fun activity(project: String, after: Long): Map<String, Any> {
+        check(online)
+        return requireNotNull(items).activity(project, after)
+    }
+
+    /** The owner's `cancel`, `resume` or `done` on the item `id`. */
+    suspend fun decide(id: String, request: String) {
+        check(online)
+        requireNotNull(items).decide(id, request)
+    }
+
+    private val canSendTask get() = access == "control" && welcome?.features?.contains("host.work") == true
+
+    /** Sends `text` to the selected agent as a task to start within `deadline` ms. Its ID, once the host took it. */
+    suspend fun sendTask(input: Map<*, *>, text: String, deadline: Long): String {
+        val row = checkTarget(input)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen && canSendTask && text.isNotBlank() &&
+            deadline in 1_000L..86_400_000L)
+        val info = requireNotNull(welcome)
+        val target = JSONObject().put("account_id", info.accountId).put("atem_device_id", info.atemDeviceId)
+            .put("host_trust_gen", info.hostTrustGen.toLong()).put("session_id", row.sessionId).put("process_gen", row.processGen)
+        return requireNotNull(items).send(target, text, deadline)
+    }
+
+    /** This phone stops showing a finished task. */
+    fun removeTask(input: Map<*, *>, task: String) {
+        checkTarget(input)
+        tasks.remove(task)
+        changed()
+    }
+
+    /** A verified hint about one of this device's tasks. */
+    fun taskHinted(task: String) { items?.ask(task) }
+
     private fun receiveHostWork(json: String): Boolean {
         if (hostExchanges.isEmpty()) return false
         val data = JSONObject(json).getJSONObject("data")
@@ -215,13 +305,13 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return true
     }
 
-    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?): Map<String, Any> {
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?, project: String?): Map<String, Any> {
         val choices = requireNotNull(launchProfiles)
         require(online && !profileReconnectRequired &&
             profiles.any { it["id"] == profile && it["revision"] == revision })
         require(if (choices.agentOptions) choices.options(profile, revision)?.allows(auth, model) == true
             else auth == null && model == null)
-        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now())
+        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now(), project)
         changed()
         return receipt.presentation(owner, host, trust)
     }
@@ -274,18 +364,25 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         check(registry?.outcome !in setOf("runtime_gen_mismatch", "resurrection"))
         if (registry?.outcome == "buffered" && listRequest == null) { requestList(); update = true }
         if (registry?.outcome == "applied" && (ready || events.any { it is ClientEvent.Session && it.op == "sessions" })) {
-            sessions = client.sessions().filter { it.state == "running" }.associateBy { it.sessionId }
+            val listed = client.sessions()
+            sessions = listed.filter { it.state == "running" }.associateBy { it.sessionId }
+            val had = kept
+            kept = listed.filterNot { it.state in ENDED }.map { it.sessionId }.toSet()
+            val ended = !ready || !kept.containsAll(had)
             reviews?.sync(sessions)
             if (chat?.let { sessions[it.session]?.processGen != it.process } == true) {
                 prompts?.select(null, null)
                 chat = null
             }
             listRequest = null; notice = null; ready = true; update = true
+            if (ended) listener.sessionsEnded()
         }
         for (event in events) when (event) {
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
             is ClientEvent.Error -> {
                 hostExchanges[event.re]?.answer?.completeExceptionally(HostWorkRefused(event.code))
+                items?.refused(event.re, event.code)
+                event.re?.let { listener.creds(MobileCustody.ChannelEvent.Refused(it, event.code)) }
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
@@ -297,8 +394,13 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             }
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
+                event.family == "session" && event.op in CREDS ->
+                    listener.creds(MobileCustody.ChannelEvent.Update(requireNotNull(event.op), event.json))
+                event.family == "session" && event.op == "activity_changed" ->
+                    if (items?.receiveChange(event.json) == true) { activityChanges++; update = true }
                 event.family == "session" && event.op == "host_work_result" -> {
-                    if (receiveHostWork(event.json) || launchProfiles?.receive(event.json) == true) update = true
+                    if (receiveHostWork(event.json) || items?.receive(event.json) == true ||
+                        launchProfiles?.receive(event.json) == true) update = true
                     else if (launches?.receive(event.json, now()) == true) {
                         val receipt = launches?.last
                         if (receipt?.status == "started" && listRequest == null &&
@@ -307,6 +409,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     }
                 }
             }
+            is ClientEvent.CredChanged -> listener.creds(MobileCustody.ChannelEvent.Cred(event.cred))
             else -> Unit
         }
         return update
@@ -428,6 +531,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             ("requestControlAttachment" to prompts?.requestControlAttachment(row)) +
             ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +
-            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()))
+            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()) +
+            ("tasks" to items?.rows(row.sessionId).orEmpty()) + ("canSendTask" to canSendTask) +
+            ("taskNotice" to if (access == "control") null else "Tasks need control access on this phone."))
+    }
+
+    private companion object {
+        /** States of a session that is over. */
+        val ENDED = setOf("exited", "closed", "removed")
+        val CREDS = setOf("cred_requests_result", "cred_answer_result")
     }
 }

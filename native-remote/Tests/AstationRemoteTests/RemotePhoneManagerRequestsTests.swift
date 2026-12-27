@@ -86,7 +86,7 @@ private final class PhoneManagerFixture {
             XCTAssertEqual(change.appended, 1)
             return .stored
         }, now: { [self] in clock }, read: { [self] in saved }, write: { [self] in saved = $0 },
-            readServiceReceipt: { nil }, writeServiceReceipt: { _ in }, archiveSupersededHostEntry: { _ in })
+            readServiceReceipt: { nil }, writeServiceReceipt: { _ in })
         try await publisher.publish(head: reviewed.head().hash, decision: change, verified: { [self] in log.snapshot() },
             check: {}, reusing: confirmation, confirm: { _ in await confirm() })
     }
@@ -212,6 +212,27 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         XCTAssertNoThrow(try body(["control", "manage", "view"], .manage, device: "laptop"))
         // Adds manage and drops control: the same two roles change, but it isn't a promotion.
         XCTAssertThrowsError(try body(["manage", "view"], .manage, device: "laptop"))
+    }
+
+    func testTakingManageAwaySetsControlInTheSameEntry() throws {
+        let f = try PhoneManagerFixture()
+        try f.add("laptop", roles: ["control", "manage", "view"])
+        try f.add("desktop", roles: ["manage", "view"])
+        func body(_ roles: [String], _ role: RemotePhoneTrustedDevice.Role, device: String) throws -> String {
+            try RemotePhoneMemberDecision.setRoles(device: device, roles: roles, changing: role)
+                .body(in: f.log, manager: f.phone, signedAt: f.clock.wallMs, now: f.clock)
+        }
+        for device in ["laptop", "desktop"] {
+            for roles in [["view"], ["control", "view"]] {
+                let fields = try JSONSerialization.jsonObject(with: Data(body(roles, .manage, device: device).utf8)) as? [String: Any]
+                XCTAssertEqual(fields?["action"] as? String, "set_roles")
+                XCTAssertEqual(fields?["roles"] as? [String], roles, device)
+            }
+            XCTAssertThrowsError(try body([], .manage, device: device), "view stays")
+        }
+        // Only as a change of manager access.
+        XCTAssertThrowsError(try body(["view"], .control, device: "laptop"))
+        XCTAssertThrowsError(try body(["control", "view"], .control, device: "desktop"))
     }
 
     func testDenialPostsOnlyTheDecision() async throws {
@@ -600,11 +621,14 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
     }
 
     private func handoffs(_ f: PhoneManagerFixture, _ http: RemoteRecoveryHTTP, keys: [AccountKey]?,
-        custody: RemoteCustodyHanding? = nil, keyReads: Counter? = nil, markers: Markers = Markers()) -> RemotePhoneManagerHandoffs {
+        custody: RemoteCustodyHanding? = nil, keyReads: Counter? = nil, markers: Markers = Markers(),
+        credentials: RemoteCredentialKeySet? = nil, signedCredentials: Bool = false) -> RemotePhoneManagerHandoffs {
         RemotePhoneManagerHandoffs(identity: f.identity, transport: http, keys: { _ in
             keyReads?.value += 1
             return keys
-        }, handover: { _ in custody }, sealed: { markers.saved[$0] }, record: { markers.saved[$0] = $1 })
+        }, handover: { _ in custody }, credentials: { _ in credentials.map { ($0, signedCredentials) } },
+            sealed: { markers.saved[$0] },
+            record: { markers.saved[$0] = $1 })
     }
 
     private func open(_ handoff: RemoteManagerHandoff?, _ f: PhoneManagerFixture) throws -> RemoteManagerAuthority {
@@ -640,6 +664,33 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
         XCTAssertEqual(sent, [])
         XCTAssertEqual(station.puts, [])
         XCTAssertEqual(reads.value, 0, "keys are read only for a manager without a handoff")
+        XCTAssertEqual(station.stored["tablet"], mac)
+    }
+
+    func testAPhoneThatSignedTheCredentialsSealsOverAnotherManagersHandoffOnce() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let mac = try f.list.seal(keys: [f.list.accountKey], target: "tablet")
+        station.stored["tablet"] = mac
+        let markers = Markers(), held = RemoteCredentialKeySet.sample()
+
+        // Keys another manager made are that manager's to hand on.
+        var sent = try await handoffs(f, http, keys: [f.list.accountKey], markers: markers, credentials: held)
+            .handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(station.stored["tablet"], mac)
+
+        // This phone's own may be ones the tablet can get from no one else.
+        let own = handoffs(f, http, keys: [f.list.accountKey], markers: markers, credentials: held, signedCredentials: true)
+        sent = try await own.handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(station.stored["tablet"]?.signer, f.phone)
+        XCTAssertEqual(try open(station.stored["tablet"], f).credentials, held)
+
+        // The Mac seals its own again; this phone has handed these keys, so it leaves that one alone.
+        station.stored["tablet"] = mac
+        sent = try await own.handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, [])
         XCTAssertEqual(station.stored["tablet"], mac)
     }
 
@@ -705,6 +756,67 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
         _ = try await handoffs(f, http, keys: [next, key], markers: markers).handOff(to: ["tablet"], log: f.log, check: {})
         XCTAssertEqual(station.stored["tablet"], mac)
         XCTAssertEqual(station.puts.count, 2)
+    }
+
+    /// The marker covers the credential keys' digest: this phone's handoff is sealed again when those keys change,
+    /// and only then.
+    func testThisPhonesHandoffIsSealedAgainWhenItsCredentialKeysChangeAndNotOtherwise() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let key = f.list.accountKey, markers = Markers()
+        let backup = try XCTUnwrap(f.log.kBackup()?.backupHash)
+        func round(_ credentials: RemoteCredentialKeySet?) async throws -> [String] {
+            try await handoffs(f, http, keys: [key], markers: markers, credentials: credentials)
+                .handOff(to: ["tablet"], log: f.log, check: {})
+        }
+        // No credential keys: the marker is the k_backup's hash alone, and the sealed part carries none.
+        var sent = try await round(nil)
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(markers.saved, ["tablet": backup])
+        XCTAssertNil(try open(station.stored["tablet"], f).credentials)
+
+        // This phone's first credential keys: sealed again, with them.
+        let one = RemoteCredentialKeySet.sample()
+        sent = try await round(one)
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(markers.saved, ["tablet": backup + "+" + one.digest])
+        XCTAssertEqual(try open(station.stored["tablet"], f).credentials, one)
+
+        // The same keys, also with other used kids: nothing is sealed.
+        sent = try await round(one)
+        XCTAssertEqual(sent, [])
+        let sameKeys = RemoteCredentialKeySet.sample(used: ["0f0f0f0f"])
+        XCTAssertEqual(sameKeys.digest, one.digest)
+        sent = try await round(sameKeys)
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(station.puts.count, 2)
+
+        // A scope's key more: sealed again, with the new set.
+        let two = RemoteCredentialKeySet.sample(repos: 1)
+        sent = try await round(two)
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(try open(station.stored["tablet"], f).credentials, two)
+        XCTAssertEqual(station.puts.count, 3)
+        XCTAssertEqual(RemotePhoneManagerHandoffs.marker(f.log, credentials: nil), backup)
+        XCTAssertNotEqual(RemotePhoneManagerHandoffs.marker(f.log, credentials: one),
+            RemotePhoneManagerHandoffs.marker(f.log, credentials: two))
+    }
+
+    /// A handoff with the largest credential key set is past the transport's and this phone's earlier limits: it is
+    /// published, read back and opened with the phone's key.
+    func testAHandoffWithTheLargestCredentialKeySetIsPublishedReadAndOpenedByThePhone() async throws {
+        let f = try promoted()
+        let (http, _) = try setUp(f)
+        let credentials = RemoteCredentialKeySet.sample(repos: 1_023, idBytes: 256)
+        let handoff = try f.list.seal(keys: [f.list.accountKey], target: f.phone, credentials: credentials)
+        XCTAssertGreaterThan(try handoff.json().utf8.count, 480_000)
+        try await http.publishManagerHandoff(handoff, log: f.log)
+        let read = try await http.managerHandoff(log: f.log, target: f.phone)
+        XCTAssertEqual(read, handoff)
+        let authority = try XCTUnwrap(read).open(log: f.log, identity: f.identity.publicIdentity) {
+            try f.identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+        }
+        XCTAssertEqual(authority.credentials, credentials)
     }
 
     func testANewerHandoffThatWonIsAcceptedAndAChangedListIsNot() async throws {

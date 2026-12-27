@@ -54,14 +54,22 @@ assert.doesNotMatch(config, /upstream\s+station_relay_upstream|\szone\s/,
 assert.match(config, /resolver_timeout\s+1s;/,
   "DNS lookup must fit inside the client connection budget");
 const wsLocation = config.match(/location\s*=\s*\/ws\s*\{([\s\S]*?)\}/);
-assert.match(wsLocation[1], /proxy_pass\s+http:\/\/\$station_relay\/ws\$is_args\$args;/,
-  "normalized WebSocket paths must retain their query parameters");
+assert.match(wsLocation[1], /proxy_pass\s+http:\/\/\$station_relay;/,
+  "forward the original URI including the role and code query");
 
 const vaultRewrite = config.match(/location\s+~\s+\^\/api\/vault\/\[\^\/\]\+\/encryption\$\s*\{([^}]+)\}/);
 assert.ok(vaultRewrite, "a migration's vault rewrite needs its own body limit");
 assert.match(vaultRewrite[1], /client_max_body_size\s+16m;/, "the relay's VAULT_REWRITE_BODY_LIMIT");
 assert.match(vaultRewrite[1], /proxy_request_buffering\s+off;/, "the relay authenticates before it reads the body");
 assert.match(vaultRewrite[1], /proxy_pass\s+http:\/\/\$station_relay;/);
+
+const credCommit = config.match(
+  /location\s+~\s+\^\/api\/remote\/v1\/logs\/\[0-9a-f\]\+\/cred\/\(commit\|grants\)\$\s*\{([^}]+)\}/,
+);
+assert.ok(credCommit, "a credential commit needs its own body limit");
+assert.match(credCommit[1], /client_max_body_size\s+16m;/, "the relay's MAX_COMMIT");
+assert.match(credCommit[1], /proxy_request_buffering\s+off;/, "the relay checks the login before it reads the body");
+assert.match(credCommit[1], /proxy_pass\s+http:\/\/\$station_relay;/);
 
 console.log("nginx proxy tests passed");
 

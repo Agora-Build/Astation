@@ -10,8 +10,8 @@ import Security
 struct AccountKeychainStorage: AccountSessionStorage {
     private let bytes: AccountKeychainDataStorage
     private let lockURL: URL
-    init(service: String = "build.agora.astation.oidc-account-v1") {
-        bytes = AccountKeychainDataStorage(service: service, account: "account-session")
+    init(service: String = "build.agora.astation.oidc-account-v1", whileLocked: Bool = false) {
+        bytes = AccountKeychainDataStorage(service: service, account: "account-session", whileLocked: whileLocked)
         let key = SHA256.hash(data: Data(service.utf8)).map { String(format: "%02x", $0) }.joined()
         lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("astation-account-" + key + ".lock")
     }
@@ -57,6 +57,11 @@ protocol AccountDataStorage {
 struct AccountKeychainDataStorage: AccountDataStorage {
     let service: String
     let account: String
+    /// Readable with this Mac's screen locked too: the sign-ins that an automatic unlock of a host needs.
+    var whileLocked = false
+    private var accessible: CFString {
+        whileLocked ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    }
     private var query: [String: Any] {
         let context = LAContext(); context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
@@ -78,12 +83,12 @@ struct AccountKeychainDataStorage: AccountDataStorage {
             guard status == errSecSuccess || status == errSecItemNotFound else { throw AccountLoginError.storage }
             return
         }
-        let attributes = [kSecValueData as String: data]
+        let attributes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: accessible]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var item = query; item.removeValue(forKey: kSecUseAuthenticationContext as String)
             item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = accessible
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw AccountLoginError.storage }
         } else if status != errSecSuccess { throw AccountLoginError.storage }
     }
@@ -156,7 +161,7 @@ final class AstationAccountAuth: Sendable {
 
     private func tokenProvider() async throws -> AccountTokenProvider {
         guard let provider, let configuration else { throw AccountLoginError.configuration }
-        // An independently authorized Station (e.g. a fresh offline merge proof) owns its own grant.
+        // An independently authorized Station owns its own grant.
         if let portalProvider, try await provider.current() == nil,
            try await portalProvider.current(for: configuration) != nil { return portalProvider }
         return provider
@@ -186,11 +191,11 @@ final class AstationAccountAuth: Sendable {
 
     func signOut() async throws { try await tokenProvider().signOut() }
 
-    @MainActor func signIn(fresh: Bool = false) async throws {
+    @MainActor func signIn() async throws {
         guard let client, let provider else { throw AccountLoginError.configuration }
         let generation = try await provider.beginLogin()
         do {
-            let session = try await authorize(client, fresh ? .fresh : .consent)
+            let session = try await authorize(client, .consent)
             try await provider.finishLogin(session, attempt: generation)
         } catch { await provider.cancelLogin(generation); throw error }
     }

@@ -13,3 +13,22 @@ final class CredentialSyncMessageTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(AstationMessage.self, from: json))
     }
 }
+
+/// Messages of removed features: none decodes.
+final class RetiredAgoraMessageTests: XCTestCase {
+    func testRemovedMessagesAreNotDecodable() {
+        for json in [#"{"type":"projectListRequest"}"#,
+            #"{"type":"tokenRequest","data":{"channel":"demo","uid":"1"}}"#,
+            #"{"type":"projectListResponse","timestamp":0,"data":{"projects":[]}}"#,
+            #"{"type":"tokenResponse","timestamp":0,"data":{"token":"test","channel":"demo","uid":"1","expiresIn":"60"}}"#,
+            #"{"type":"auth_request","timestamp":0,"data":{"sessionId":"s","hostname":"h","otp":"12345678"}}"#,
+            #"{"type":"credentialProjectListRequest"}"#,
+            #"{"type":"agentListResponse","data":{"agents":[]}}"#,
+            #"{"type":"userCommand","data":{"command":"ls","context":{}}}"#,
+            #"{"type":"markTaskAssignment","data":{"taskId":"old","receivedAtMs":1}}"#,
+            #"{"type":"markTaskResult","data":{"taskId":"old","success":false,"message":"old"}}"#] {
+            XCTAssertThrowsError(try AstationMessage.decodePacket(Data(json.utf8)), json)
+        }
+        XCTAssertNoThrow(try AstationMessage.decodePacket(Data(#"{"type":"statusUpdate","data":{"status":"hello","data":{}}}"#.utf8)))
+    }
+}

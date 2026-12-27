@@ -58,9 +58,17 @@ pub(crate) mod custody;
 #[path = "host_presence.rs"]
 pub(crate) mod host_presence;
 
-#[cfg(feature = "host-senders")]
+#[path = "host_lock.rs"]
+pub(crate) mod host_lock;
+
+#[path = "host_link.rs"]
+pub(crate) mod host_link;
+
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;
+
+#[path = "removed_host.rs"]
+pub(crate) mod removed_host;
 
 #[path = "delegated_http.rs"]
 pub(crate) mod delegated_http;
@@ -87,6 +95,11 @@ fn unavailable() -> Reply {
         "recovery_storage_unavailable",
     )
 }
+
+/// An account has one device list: its login or its data account already has another.
+const ANOTHER_LIST: &str = "account_has_device_list";
+/// The list is in `ended_device_lists`: migration 0068 or an operator ended it.
+const LIST_ENDED: &str = "device_list_ended";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Blob {
@@ -128,8 +141,6 @@ struct Root {
 pub(crate) struct HostBinding {
     pub genesis: String,
     pub host: String,
-    // Older saved routes have no generation and require a fresh proof.
-    #[serde(default)]
     pub(crate) host_trust_gen: u64,
     pub connection: crate::cluster::ConnRef,
     pub room: String,
@@ -153,6 +164,8 @@ impl Root {
 #[derive(Debug)]
 pub(crate) enum HostRouteError {
     Refused(Value),
+    /// Refused as well; what the removed host may still read on that link.
+    Removed(Value, removed_host::Removal),
     Suspended(Value),
     Unavailable,
 }
@@ -229,6 +242,8 @@ pub struct RecoveryStore {
     verifier_replicas: OnceLock<verifier_replicas::ReplicaRegistry>,
     pub(crate) signing_ceilings: OnceLock<crate::service_signing_ceilings::SigningCeilings>,
     delegated_changes: tokio::sync::watch::Sender<u64>,
+    #[cfg(test)]
+    directories: std::sync::Mutex<HashMap<String, (String, crate::scopes::Directory)>>,
 }
 
 impl RecoveryStore {
@@ -441,7 +456,6 @@ impl RecoveryStore {
             |_, _| action()).await
     }
 
-    #[cfg(feature = "host-senders")]
     pub(crate) async fn with_mailbox_route<T, F, Fut>(&self, binding: &HostBinding, action: F) -> Option<T>
     where F: FnOnce() -> Fut, Fut: std::future::Future<Output = T> {
         let origin = self.delegated_origin.get()?;
@@ -486,6 +500,52 @@ impl RecoveryStore {
         let account = reply.1.0["account"].as_str()?;
         Membership::from_stored(account, &Hash32::from_hex(genesis).ok()?, &reply.1.0["membership"]).ok()
     }
+    /// The device list at the Station's head and the login that owns it, as the scope
+    /// routes read it. A plain read: the list's lock isn't taken.
+    pub(crate) async fn directory(&self, genesis: &str) -> Result<Option<(String, crate::scopes::Directory)>, sqlx::Error> {
+        #[cfg(test)]
+        if let Some(listed) = self.directories.lock().unwrap().get(genesis) {
+            return Ok(Some(listed.clone()));
+        }
+        let Ok(hash) = Hash32::from_hex(genesis) else { return Ok(None) };
+        let stored: Option<(String, String, Value)> = if let Some(memory) = &self.memory {
+            memory.lock().await.get(genesis).map(|(owner, root)| (owner.clone(), root.account.clone(), root.membership.clone()))
+        } else if let Some(pool) = &self.pool {
+            sqlx::query_as("SELECT account_subject, state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
+                .bind(genesis).fetch_optional(pool).await?
+        } else {
+            None
+        };
+        stored.map(|(owner, account, membership)| Ok((owner, head_directory(&account, &hash, &membership)?))).transpose()
+    }
+
+    /// Whether a write can lock `genesis`'s list and read it again: it is read from Postgres.
+    pub(crate) fn locks(&self, genesis: &str) -> bool {
+        #[cfg(test)]
+        if self.directories.lock().unwrap().contains_key(genesis) {
+            return false;
+        }
+        let _ = genesis;
+        self.pool.is_some()
+    }
+
+    /// The list at its head, read under the lock an append holds (`locked_root`)
+    /// for the rest of `connection`'s transaction.
+    pub(crate) async fn locked_directory(connection: &mut sqlx::PgConnection, genesis: &str) -> Result<Option<crate::scopes::Directory>, sqlx::Error> {
+        let Ok(hash) = Hash32::from_hex(genesis) else { return Ok(None) };
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(genesis).execute(&mut *connection).await?;
+        let stored: Option<(String, Value)> =
+            sqlx::query_as("SELECT state->>'account', state->'membership' FROM remote_recovery_roots WHERE genesis_hash = $1")
+                .bind(genesis).fetch_optional(&mut *connection).await?;
+        stored.map(|(account, membership)| head_directory(&account, &hash, &membership)).transpose()
+    }
+
+    /// The test seam: a list as the scope routes read it, without signed entries.
+    #[cfg(test)]
+    pub(crate) fn set_directory(&self, genesis: &str, owner: &str, directory: crate::scopes::Directory) {
+        self.directories.lock().unwrap().insert(genesis.to_owned(), (owner.to_owned(), directory));
+    }
+
     pub(crate) async fn admit_host(
         &self,
         text: &str,
@@ -522,6 +582,11 @@ impl RecoveryStore {
         if reply.0 != StatusCode::OK {
             return Err(if reply.0 == StatusCode::FORBIDDEN && reply.1.0["code"] == "service_suspended" {
                 HostRouteError::Suspended(reply.1.0)
+            } else if reply.0 == StatusCode::GONE {
+                match removed_host::Removal::from_json(&reply.1.0["entries"]) {
+                    Some(removal) => HostRouteError::Removed(reply.1.0["refusal"].clone(), removal),
+                    None => HostRouteError::Unavailable,
+                }
             } else if reply.0 == StatusCode::SERVICE_UNAVAILABLE {
                 HostRouteError::Unavailable
             } else {
@@ -797,20 +862,6 @@ impl RecoveryStore {
         .await
     }
 
-    pub(super) async fn allows_outcome_delivery(
-        &self, db: &mut sqlx::PgConnection, policy: Option<&PolicyCheckpoint>,
-        owner: &str, account: &str, genesis: &str, room: &str,
-    ) -> Result<bool, sqlx::Error> {
-        let Some(origin) = self.delegated_origin.get() else { return Ok(false) };
-        let Some(policy) = policy else {
-            return Ok(!crate::account_identity::built_in_station(origin));
-        };
-        // The current room must be served, and this registration's owner
-        // must still be entitled to its list after any ownership transfer.
-        Ok(Self::route_service(db, Some(policy), owner, account, genesis, room).await?.allows_relay()
-            && verifier_reports::portal_allows(db, &policy.binding, owner, account, genesis).await?)
-    }
-
     pub fn disabled() -> Arc<Self> {
         Arc::new(Self {
             pool: None,
@@ -824,6 +875,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
     pub fn postgres(pool: PgPool) -> Arc<Self> {
@@ -845,6 +898,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
     pub fn is_durable(&self) -> bool {
@@ -866,7 +921,6 @@ impl RecoveryStore {
         sqlx::query("DELETE FROM station_manager_offers WHERE retain_until_ms <= $1")
             .bind(now().wall_ms as i64).execute(pool).await?;
         crate::credentials::collect_fetch_log(pool, now().wall_ms as i64).await?;
-        #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
             sqlx::query("DELETE FROM station_host_mail WHERE expires_at <= $1")
                 .bind(now().wall_ms as i64).execute(pool).await?;
@@ -904,6 +958,8 @@ impl RecoveryStore {
             verifier_replicas: OnceLock::new(),
             signing_ceilings: OnceLock::new(),
             delegated_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            directories: Default::default(),
         })
     }
 
@@ -946,6 +1002,11 @@ impl RecoveryStore {
                 operation,
                 now(),
             ) {
+                Ok((root, _)) if !roots.contains_key(genesis)
+                    && roots.values().any(|(login, other)| *login == owner || other.account == root.account) =>
+                {
+                    error(StatusCode::CONFLICT, ANOTHER_LIST)
+                }
                 Ok((root, reply)) => {
                     roots.insert(genesis.to_owned(), (owner, root));
                     reply
@@ -1098,6 +1159,11 @@ impl RecoveryStore {
             Ok(r) => r,
             Err(reply) => return Ok(reply),
         };
+        if members.is_none() {
+            if let Some(code) = Self::first_entry_refusal(connection, genesis, &owner, &root.account).await? {
+                return Ok(error(StatusCode::CONFLICT, code));
+            }
+        }
         if let Some(before) = members.filter(|before| *before != root.membership) {
             manager_accounts::release(connection, genesis, &root.account, &before, &root.membership).await?;
             let list = |stored: &Value| {
@@ -1110,6 +1176,7 @@ impl RecoveryStore {
             let before = list(&before)?;
             manager_handoffs::sync(connection, &before, &log).await?;
             manager_states::sync(connection, &before, &log).await?;
+            crate::scopes::erase(connection, &crate::scopes::Directory::of(&before), &crate::scopes::Directory::of(&log)).await?;
             // Only the delegated store writes slots, and its reads filter by `keeps` too.
             if self.delegated_enabled() {
                 custody::sync(connection, genesis, &log).await?;
@@ -1152,6 +1219,33 @@ impl RecoveryStore {
             "SELECT account_subject, state FROM remote_recovery_roots WHERE genesis_hash = $1 FOR UPDATE")
             .bind(genesis).fetch_optional(&mut *connection).await?;
         Ok(saved)
+    }
+
+    /// Why the first entry of `genesis`, which isn't stored, can't be. Its login and data account
+    /// stay locked to the commit, so two first entries of either can't both pass.
+    async fn first_entry_refusal(
+        connection: &mut sqlx::PgConnection,
+        genesis: &str,
+        login: &str,
+        account: &str,
+    ) -> Result<Option<&'static str>, sqlx::Error> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(name, 68))
+             FROM unnest($1::text[]) AS n(name) ORDER BY name COLLATE \"C\"",
+        )
+        .bind([login, account])
+        .execute(&mut *connection)
+        .await?;
+        let (ended, another): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM ended_device_lists WHERE genesis_hash = $1),
+                    EXISTS (SELECT 1 FROM remote_recovery_roots WHERE account_subject = $2 OR state->>'account' = $3)",
+        )
+        .bind(genesis)
+        .bind(login)
+        .bind(account)
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok(ended.then_some(LIST_ENDED).or(another.then_some(ANOTHER_LIST)))
     }
 
     async fn save_root(
@@ -1198,6 +1292,13 @@ pub(super) enum Operation {
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
     Delegated { origin: String, binding: Option<HostBinding>, command: delegated::Command },
+}
+
+fn head_directory(account: &str, genesis: &Hash32, membership: &Value) -> Result<crate::scopes::Directory, sqlx::Error> {
+    let mut log = Membership::from_stored(account, genesis, membership)
+        .map_err(|e| sqlx::Error::Protocol(format!("stored device list doesn't load: {e:?}")))?;
+    log.advance(&now());
+    Ok(crate::scopes::Directory::of(&log))
 }
 
 pub(crate) fn now() -> HostNow {
@@ -1278,8 +1379,16 @@ fn apply(
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
         Operation::HostRoute { text, nonce, room, atem_id, connection, delegated_origin } => {
-            let route = verify_host_route_message(&log, text.as_bytes(), &nonce, &room, &atem_id)
-                .map_err(|refusal| (StatusCode::BAD_REQUEST, Json(RelayReply::refused(&refusal).to_json())))?;
+            let route = verify_host_route_message(&log, text.as_bytes(), &nonce, &room, &atem_id).map_err(|refusal| {
+                let refused = RelayReply::refused(&refusal).to_json();
+                // Only a Station that answers `membership_fetch` at all answers a removed host's.
+                let removal = (refusal == HostRouteRefusal::UnknownHost && delegated_origin.is_some())
+                    .then(|| removed_host::Removal::of(&log, &text, &nonce, &room, &atem_id)).flatten();
+                match removal {
+                    Some(removal) => (StatusCode::GONE, Json(json!({"refusal":refused,"entries":removal.to_json()}))),
+                    None => (StatusCode::BAD_REQUEST, Json(refused)),
+                }
+            })?;
             let delegated_feed = delegated_origin.as_deref()
                 .map(|origin| delegated::proved_feed(&mut root, origin, &log))
                 .transpose().map_err(|_| unavailable())?;
@@ -1786,6 +1895,14 @@ mod channel_crypto_tests;
 #[cfg(test)]
 #[path = "revoked_device_tests.rs"]
 mod revoked_device_tests;
+
+#[cfg(test)]
+#[path = "fresh_start_tests.rs"]
+mod fresh_start_tests;
+
+#[cfg(test)]
+#[path = "one_list_tests.rs"]
+mod one_list_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

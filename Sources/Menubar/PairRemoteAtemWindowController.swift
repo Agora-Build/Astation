@@ -7,18 +7,16 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
     private let hub: AstationHubManager
     private var window: NSWindow?
     private let code = NSTextField()
-    private let station = NSTextField(wrappingLabelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
     private let progress = NSProgressIndicator()
-    private let connect = NSButton(title: "Connect", target: nil, action: nil)
-    private let cancel = NSButton(title: "Cancel Pairing", target: nil, action: nil)
+    private let connect = NSButton(title: "Continue", target: nil, action: nil)
+    private let cancel = NSButton(title: "Cancel", target: nil, action: nil)
     private var subscription: AnyCancellable?
 
     init(hub: AstationHubManager) { self.hub = hub; super.init() }
 
     func showWindow(code initialCode: String? = nil) {
         if window == nil { buildWindow() }
-        station.stringValue = "Station: \(hub.stationRelayUrl)"
         render(hub.pairingState)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -27,19 +25,18 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
     }
 
     private func buildWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 230),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Pair Host"
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        let title = NSTextField(labelWithString: "Pair Atem with this account")
-        title.font = .systemFont(ofSize: 20, weight: .semibold)
-        let detail = NSTextField(wrappingLabelWithString:
-            "Enter the temporary code from Atem. You will compare safety codes and confirm device trust next.")
+        let title = NSTextField(labelWithString: "Pair a host")
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        let detail = NSTextField(wrappingLabelWithString: "On the machine you want to add, run atem pair. Enter the code it shows.")
         detail.textColor = .secondaryLabelColor
-        station.textColor = .secondaryLabelColor
-        station.isSelectable = true
+        let codeLabel = NSTextField(labelWithString: "Pairing code")
+        codeLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         code.placeholderString = "ABCD-2345"
         code.font = .monospacedSystemFont(ofSize: 18, weight: .medium)
         code.setAccessibilityLabel("Atem pairing code")
@@ -49,10 +46,12 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
         cancel.target = self; cancel.action = #selector(cancelPairing)
         progress.style = .spinning; progress.controlSize = .small
         progress.isDisplayedWhenStopped = false
-        let entry = NSStackView(views: [code, connect]); entry.spacing = 10
+        let entry = NSStackView(views: [codeLabel, code])
+        entry.orientation = .vertical; entry.alignment = .leading; entry.spacing = 6
+        let actions = NSStackView(views: [NSView(), cancel, connect]); actions.spacing = 10
         let feedback = NSStackView(views: [progress, status]); feedback.spacing = 10
         feedback.alignment = .top
-        let stack = NSStackView(views: [title, detail, station, entry, feedback, cancel])
+        let stack = NSStackView(views: [title, detail, entry, feedback, actions])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         guard let content = window.contentView else { return }
         content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
@@ -64,9 +63,9 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
             entry.widthAnchor.constraint(equalTo: stack.widthAnchor),
             feedback.widthAnchor.constraint(equalTo: stack.widthAnchor),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            station.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            code.widthAnchor.constraint(equalTo: entry.widthAnchor),
+            actions.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
-        code.setContentHuggingPriority(.defaultLow, for: .horizontal)
         self.window = window
         subscription = hub.$pairingState.receive(on: DispatchQueue.main).sink { [weak self] state in
             self?.render(state)
@@ -74,12 +73,11 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
     }
 
     private func render(_ state: NativePairingState) {
-        status.stringValue = state.message
+        status.stringValue = state == .idle ? "" : state.message
         if case .failed = state { status.textColor = .systemRed }
         else { status.textColor = .secondaryLabelColor }
         code.isEnabled = !state.active
         connect.isEnabled = !state.active
-        cancel.isHidden = !state.active
         if state.active { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
     }
 
@@ -92,6 +90,8 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
         code.stringValue = formatted
         code.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
     }
-    @objc private func cancelPairing() { hub.cancelRemotePairing() }
+    @objc private func cancelPairing() {
+        if hub.pairingState.active { hub.cancelRemotePairing() } else { window?.close() }
+    }
     func windowWillClose(_ notification: Notification) { hub.cancelRemotePairing() }
 }

@@ -201,6 +201,9 @@ internal class MobileDeviceInvitations(
     }
 
     companion object {
+        /** Why another change waits: an approval that couldn't be sent before its invitation expired. */
+        const val PENDING = "A device approval wasn’t sent before its code expired. Open Add a trusted device to finish it, then try again."
+
         private fun signed(journal: JSONObject?, manager: String): AppendRequest? {
             if (journal == null || !journal.has("entry")) return null
             val entry = journal.getString("entry")
@@ -212,17 +215,25 @@ internal class MobileDeviceInvitations(
             return AppendRequest(entry, requireNotNull(info.entryHash), LogHead((seq - 1).toULong(), body.getString("prev_hash")))
         }
 
+        /** The entries this phone signed on the owner's answer and still keeps, by their place in [state]. */
+        fun savedEntries(state: JSONObject, log: MembershipLog, manager: String): Map<String, AppendRequest> = buildMap {
+            signed(state.optJSONObject("device_invitation"), manager)?.let { put("device_invitation", it) }
+            MobileDecisionJournal.saved(state, log, manager)?.let { put("recovery_decision", it) }
+            state.optJSONObject("host_publication")?.let { pending ->
+                EntryPublisher.resume(pending.getString("prepared")).use { it.outstanding() }
+            }?.let { put("host_publication", it) }
+        }
+
+        /** Whether the invitation in [state] ended: its approval can no longer deliver the keys. */
+        fun expired(state: JSONObject, now: Long) =
+            now >= JSONObject(state.getJSONObject("device_invitation").getString("invitation")).getLong("expires")
+
         /** A lost append answer must never lead to signing a sibling at the same list head. */
         fun requireFreeSlot(state: JSONObject, log: MembershipLog, manager: String, operation: String) {
-            fun check(entry: AppendRequest?) {
-                if (entry == null) return
+            for ((place, entry) in savedEntries(state, log, manager)) {
+                if (place == operation) continue
                 if (entry.expected == log.head()) throw MobileDeviceIdentityFailure("approval_pending")
                 MobileDecisionJournal.contains(log, entry)
-            }
-            if (operation != "device_invitation") check(signed(state.optJSONObject("device_invitation"), manager))
-            if (operation != "recovery_decision") check(MobileDecisionJournal.saved(state, log, manager))
-            if (operation != "host_publication") state.optJSONObject("host_publication")?.let { pending ->
-                EntryPublisher.resume(pending.getString("prepared")).use { check(it.outstanding()) }
             }
             // An open offer's entry is sent only on that offer's acceptance.
             if (operation != MobileManagerOfferMade.KEY) state.optJSONObject(MobileManagerOfferMade.KEY)?.let {

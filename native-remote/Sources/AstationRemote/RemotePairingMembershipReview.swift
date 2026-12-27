@@ -21,6 +21,7 @@ public struct RemotePairingMembershipReview {
               let host = fields["host"] as? [String: Any], host["host_id"] as? String == commit.context.hostID,
               host["host_trust_gen"] as? UInt64 == commit.hostTrustGeneration,
               host["host_key"] as? [String: String] == ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(reveal.hostChannelPublicKey)],
+              reveal.machineMatches(host),
               let seq = fields["seq"] as? UInt64, seq < 9_007_199_254_740_991,
               let at = fields["signed_at"] as? UInt64 else { throw RemoteChannelError.invalidInput }
         let binding = reveal.hostEncryptionKey

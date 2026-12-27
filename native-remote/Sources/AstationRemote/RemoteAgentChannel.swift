@@ -7,6 +7,8 @@ public enum RemoteChannelError: Error, Equatable {
     case notReady
     case alreadyStarted
     case deadlineExceeded
+    /// The channel only answers an unlock (`RemoteAgentChannel.unlockOnly`).
+    case unlockOnly
 }
 
 public struct RemoteChannelRoute: Equatable, Sendable {
@@ -46,16 +48,54 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
     case receipts(session: String, requests: [String])
-    case hostSendersStatus
-    case newHostMessagingKey(requestID: String)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
     case unlockAnswer(unlockID: String, body: UnlockAnswerBody)
+    /// `host.creds`: Unlock Host, answered by an `unlock_pending` for the whole host.
+    case unlockBegin
+    /// `host.creds`: the newest lock statement, after the Station took it.
+    case hostLock(RemoteCredentialSigned)
+    /// `host.creds`: the access requests the host has open.
+    case credRequests
+    /// `host.creds`: the owner's answer to one, on an approval after its commit was stored.
+    case credAnswer(request: String, answer: CredAnswer)
     /// `host.keys`: what the host holds and needs, answered by `key_info`.
     case keyGet
     /// `host.keys`: a custodian's state and grants, answered by `key_put_result`.
     case keyPut(state: KeySignedState?, grants: [KeyGrantWire])
+    /// `host.activity`: the host's activity entries after `after`, of one project or of all, answered by a
+    /// `host_work_result`. The host then sends this channel `activity_changed`.
+    case activityList(project: String?, after: UInt64)
+    /// `host.work`: one more attempt at a task Paused with its turn over. `request` again changes nothing more.
+    case workResume(task: String, request: String)
+    /// `host.work`: a task Paused with its turn over is done as it stands.
+    case workDone(task: String, request: String)
+    /// `host.work`: cancels a task, or a message by its ID.
+    case workCancel(item: String)
+    /// `host.work`: a task's status.
+    case workQuery(task: String)
+    /// `host.messages`: a message's status, and one to Astation with its content.
+    case messageQuery(id: String)
+}
+
+/// What a channel its owner wasn't asked for may carry: reading an unlock that waits on the host, answering it, and the
+/// host's replies to those. `RemoteAgentChannel` sends and passes on nothing else over one.
+enum RemoteUnlockOnly {
+    static func allows(_ operation: RemoteAgentOperation) -> Bool {
+        switch operation {
+        case .unlockGet, .unlockAnswer: return true
+        default: return false
+        }
+    }
+
+    static func allows(_ event: ClientEvent) -> Bool {
+        switch event {
+        case .family("session", let op?, _): return op == "unlock_pending" || op == "unlock_result"
+        case .error(_, let re, _, _): return re != nil
+        default: return false
+        }
+    }
 }
 
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
@@ -70,15 +110,17 @@ public final class RemoteAgentChannel {
     }
 
     public let route: RemoteChannelRoute
+    /// Opened with nobody asked, to answer an unlock: `RemoteUnlockOnly` is all it carries.
+    public let unlockOnly: Bool
     public private(set) var phase = Phase.new
     public func advertises(_ feature: String) -> Bool? {
         guard phase == .ready, let deadline, clock() < deadline else { return nil }
         return core.welcomeFeatures?.contains(feature)
     }
-    public var sessions: [SessionInfo] { phase == .ready ? core.sessions : [] }
+    public var sessions: [SessionInfo] { phase == .ready && !unlockOnly ? core.sessions : [] }
     private let core: RemoteChannelCore
-    private let verifierEvidence: RemoteHostVerifierEvidence?
     private var verifierWelcome: (info: WelcomeInfo, receivedAt: UInt64)?
+    private let welcomed: ((WelcomeInfo) -> Void)?
     private let clock: () -> UInt64
     private let sign: (SignRequest) async throws -> Data
     private let send: (RemoteChannelRoute, Data) throws -> Void
@@ -92,7 +134,8 @@ public final class RemoteAgentChannel {
     public convenience init(
         route: RemoteChannelRoute, hostID: String, identity: ClientIdentity, log: MembershipLog,
         needBefore: UInt64? = nil,
-        verifierGate: RemoteVerifierSigningGate? = nil,
+        deviceCheck: RemoteDeviceCheck? = nil,
+        unlockOnly: Bool = false,
         clock: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
@@ -100,21 +143,22 @@ public final class RemoteAgentChannel {
         observe: @escaping (Event) -> Void
     ) throws {
         let core = try SharedRemoteChannelCore(hostID: hostID, identity: identity, log: log, needBefore: needBefore)
-        self.init(route: route, core: core, clock: clock,
-            verifierEvidence: verifierGate.map { RemoteHostVerifierEvidence(gate: $0, hostID: hostID) },
+        self.init(route: route, core: core, unlockOnly: unlockOnly, clock: clock,
+            welcomed: deviceCheck.map { check in { check.remember($0, in: log) } },
             sign: sign, send: send, close: close, observe: observe)
     }
 
     init(
-        route: RemoteChannelRoute, core: RemoteChannelCore, clock: @escaping () -> UInt64,
-        automaticTimer: Bool = true, verifierEvidence: RemoteHostVerifierEvidence? = nil,
+        route: RemoteChannelRoute, core: RemoteChannelCore, unlockOnly: Bool = false, clock: @escaping () -> UInt64,
+        automaticTimer: Bool = true, welcomed: ((WelcomeInfo) -> Void)? = nil,
         sign: @escaping (SignRequest) async throws -> Data,
         send: @escaping (RemoteChannelRoute, Data) throws -> Void,
         close: @escaping (RemoteChannelRoute) -> Void, observe: @escaping (Event) -> Void
     ) {
         self.route = route
         self.core = core
-        self.verifierEvidence = verifierEvidence
+        self.unlockOnly = unlockOnly
+        self.welcomed = unlockOnly ? nil : welcomed
         self.clock = clock
         self.automaticTimer = automaticTimer
         self.sign = sign
@@ -128,7 +172,6 @@ public final class RemoteAgentChannel {
     public func start() throws {
         guard phase == .new else { throw RemoteChannelError.alreadyStarted }
         do {
-            try verifierEvidence?.start()
             let frame = try core.start(now: clock())
             deadline = core.acceptDeadline
             transition(.awaitingAccept)
@@ -175,23 +218,25 @@ public final class RemoteAgentChannel {
                 let welcome = try core.welcome(frame, now: receivedAt)
                 guard welcome.authorizationMsLeft > 0 else { throw RemoteChannelError.deadlineExceeded }
                 deadline = try addingDeadline(welcome.authorizationMsLeft)
-                verifierWelcome = (welcome, receivedAt)
-                verifierEvidence?.welcome(welcome, receivedAt: receivedAt)
+                if !unlockOnly { verifierWelcome = (welcome, receivedAt) }
+                welcomed?(welcome)
                 transition(.ready)
                 if phase == .ready { observe(.ready(welcome)) }
             case .ready:
                 for event in try core.receive(frame, now: clock()) {
                     guard phase == .ready else { break }
+                    if unlockOnly, !RemoteUnlockOnly.allows(event) {
+                        if case .fenced = event { finish(nil) }
+                        continue
+                    }
                     switch event {
                     case .outgoing(let outgoing): try transmit(outgoing)
                     case .fenced:
                         verifierWelcome = nil
-                        verifierEvidence?.disconnect()
                         observe(.update(event))
                         finish(nil)
                     case .membershipHead(_, let head, _):
                         if head != verifierWelcome?.info.head { verifierWelcome = nil }
-                        verifierEvidence?.membershipHead(head)
                         observe(.update(event))
                     default: observe(.update(event))
                     }
@@ -201,6 +246,7 @@ public final class RemoteAgentChannel {
         } catch { finish(error) }
     }
 
+    /// The host's welcome while it stands: still open, for `member` at `log`'s head and inside its authorization.
     func authenticatedWelcome(hostID: String, member: String, log: MembershipLog) -> WelcomeInfo? {
         let now = clock()
         guard phase == .ready, let (welcome, receivedAt) = verifierWelcome, log.frozen() == nil,
@@ -211,26 +257,12 @@ public final class RemoteAgentChannel {
         return welcome
     }
 
-    func hostVerifierInventory(hostID: String, member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
-        guard let welcome = authenticatedWelcome(hostID: hostID, member: member, log: log),
-              requiredControlFeatures.isEmpty || (welcome.permissions.contains("control") && requiredControlFeatures.isSubset(of: welcome.features)),
-              let inventory = welcome.verifier,
-              (try? RemoteVerifierSigningGate.validateInventory(inventory)) != nil else { return nil }
-        return inventory
-    }
-
-    public func hasLiveVerifierReport(hostID: String, in gate: RemoteVerifierSigningGate,
-                                      requirement: VerifierRequirement? = nil) -> Bool {
-        guard phase == .ready, let verifierWelcome else { return false }
-        return gate.hasHostReport(verifierWelcome.info, id: hostID, receivedAt: verifierWelcome.receivedAt,
-            requirement: requirement)
-    }
-
     /// Caller retains request IDs durably before submitting; this adapter never retries a command.
     @discardableResult
     public func perform(_ operation: RemoteAgentOperation) throws -> String {
         checkDeadline()
         guard phase == .ready else { throw RemoteChannelError.notReady }
+        guard !unlockOnly || RemoteUnlockOnly.allows(operation) else { throw RemoteChannelError.unlockOnly }
         let outgoing: Outgoing
         do { outgoing = try core.perform(operation, now: clock()) }
         catch {
@@ -273,7 +305,6 @@ public final class RemoteAgentChannel {
         guard phase != .closed else { return }
         phase = .closed
         verifierWelcome = nil
-        verifierEvidence?.disconnect()
         timer?.cancel(); timer = nil
         signer?.cancel(); signer = nil
         core.disconnect()
@@ -351,12 +382,20 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
-        case .hostSendersStatus: return try connection.hostSendersStatus(nowMs: now)
-        case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
+        case .unlockBegin: return try connection.sendUnlockBegin(nowMs: now)
+        case let .hostLock(lock): return try connection.sendHostLock(lock: lock.cred, nowMs: now)
+        case .credRequests: return try connection.sendCredRequests(nowMs: now)
+        case let .credAnswer(request, answer): return try connection.sendCredAnswer(requestId: request, answer: answer, nowMs: now)
         case .keyGet: return try connection.sendKeyGet(nowMs: now)
         case let .keyPut(state, grants): return try connection.sendKeyPut(state: state, grants: grants, nowMs: now)
+        case let .activityList(project, after): return try connection.sendActivityList(projectId: project, after: after, nowMs: now)
+        case let .workResume(task, request): return try connection.sendWorkResume(taskId: task, requestId: request, nowMs: now)
+        case let .workDone(task, request): return try connection.sendWorkDone(taskId: task, requestId: request, nowMs: now)
+        case let .workCancel(item): return try connection.sendWorkCancel(itemId: item, nowMs: now)
+        case let .workQuery(task): return try connection.sendWorkQuery(taskId: task, nowMs: now)
+        case let .messageQuery(id): return try connection.sendMessageQuery(messageId: id, nowMs: now)
         }
     }
 }
@@ -373,5 +412,25 @@ public enum RemoteHostRecoveryWait {
     public static func message(effectiveAt: UInt64) -> String {
         let time = Date(timeIntervalSince1970: TimeInterval(effectiveAt) / 1000).formatted(date: .abbreviated, time: .shortened)
         return "This host is waiting for the account's recovery. It can be used from \(time), or sooner once a trusted manager approves the recovery."
+    }
+}
+
+/// A host whose device list is held at a change its Atem doesn't know. It serves no client until its Atem is
+/// updated, so nothing retries it on a timer.
+public enum RemoteHostNeedsUpdate {
+    /// A refused hello.
+    public static func message(for error: Error?, host: String) -> String? {
+        guard case .Refused(_, _, _, .hostNeedsUpdate)? = error as? AtemError else { return nil }
+        return message(host: host)
+    }
+
+    /// The session error a held host sends on a channel that was open when the hold began, before it closes it.
+    public static func message(errorJSON: String, host: String) -> String? {
+        guard case .hostNeedsUpdate? = try? refusedNextStep(errorJson: errorJSON) else { return nil }
+        return message(host: host)
+    }
+
+    public static func message(host: String) -> String {
+        "\(host) can't read the latest change on your device list. Update Atem on it, then reconnect."
     }
 }

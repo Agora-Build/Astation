@@ -17,7 +17,7 @@ import uniffi.atem_client_ffi.canonicalJson
 /** Foreground owner room. Every new host connection must prove its own saved session. */
 internal class MobileHomeRelay(private val context: Context, private val auth: MobileAccountAuth, private val owner: String,
     private val keyLock: Mutex, private val current: () -> Boolean,
-    private val custody: MobileCustody? = null, private val deviceNames: (Map<String, String>) -> Unit = {}) {
+    private val custody: MobileCustody? = null, private val devices: (Map<String, MobileStationDevice>) -> Unit = {}) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
     private class HostFrame(val body: JSONObject, val routeWire: String?)
@@ -42,7 +42,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = hosts)
         try {
             val account = auth.registerManager(identity, owner, MobilePhoneName.current(context), current, room,
-                deviceNames = deviceNames)
+                devices = devices)
             require(state.getString("account") == account && current())
             // Sessions bound before the Station took hosts gain theirs here; the acks are ignored.
             MobileHostPairing.savedBinds(state, System.currentTimeMillis()).forEach(room::send)

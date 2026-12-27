@@ -180,11 +180,11 @@ final class PhoneManagerAccessViewController: UIViewController {
     case .waitingForHandoff where restored:
       detail.text = "This phone was restored from your Recovery Kit. Tap Check again to finish manager setup."
     case .waitingForHandoff:
-      detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open Review Manager Requests."
+      detail.text = "This phone holds manager access. The account keys arrive by themselves once Astation is open on another manager."
     case .staleHandoff where restored:
       detail.text = "The account keys changed. Check again here."
     case .staleHandoff:
-      detail.text = "The account keys changed. On another manager, open Review Manager Requests, then check again here."
+      detail.text = "The account keys changed. The new ones arrive by themselves once Astation is open on another manager."
     case .ready:
       detail.text = "This phone is now a manager. You can pair an Atem from Agents."
       primary.isHidden = true

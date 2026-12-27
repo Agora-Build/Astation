@@ -118,7 +118,7 @@ working when Agora.Build is down.
 
 **When something changes:**
 
-- **Your Agora Console sign-in ends.** Tokens keep working. Astation shows "Needs sign-in", and updates stop until you sign in again.
+- **Your Agora Console sign-in ends.** Tokens keep working. Astation shows "Needs sign-in" with what you saved, and updates and changes stop until you sign in again.
 - **A project has no certificate.** Atem gives the App ID and says no token is needed.
 - **You take away access.** The host deletes the certificate. Tokens already given out work until they end.
 - **You remove a host.** The same, and Atem locks it at once. See below.
@@ -132,7 +132,7 @@ password down, it still works. Agora checks only that a token was signed with th
 | The host you removed | Change the certificate? |
 |---|---|
 | Is still yours, or you only stopped using it | No |
-| Was locked or switched off when you lost it, and hasn't been unlocked since. Astation shows the last unlock | No. Nobody can unlock it any more |
+| Was locked or switched off when you lost it, and hasn't been unlocked since. The host's page shows its latest lock change | No. Nobody can unlock it any more |
 | Was unlocked when it was lost or broken into. A sleeping computer counts as unlocked | Yes |
 | Was used by someone you don't trust | Yes |
 
@@ -164,6 +164,9 @@ separately. An offline host shows only Offline.
 - No second copy of it is online.
 
 If one isn't true, for example the network or the machine changed, it stays Locked and Astation shows you an unlock request.
+
+For this, Astation connects to the host without asking you. That connection can only read an unlock request and answer it, and it closes once the
+unlock ends or you have to be asked. Your own Approve or Deny goes over a connection that you confirm.
 
 **How a host proves it's the same computer** (decided by the owner with Atem, 2026-12-24). The host registers its proof when it's paired, and
 sends it with each unlock request:
@@ -197,7 +200,6 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 |---|---|
 | **Host** | Genie |
 | **Asked by** | Claude Code in Astation, project truck-genie. Or a person at the terminal, or Atem after a restart |
-| **Why** | "Run the audio test with FISH_AUDIO_API_KEY" |
 | **Locked** | By you at 21:50 |
 | **What changed** | Nothing. Or, for example, a different network |
 
@@ -218,7 +220,9 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 - **Your Astation devices remember a lock by hand,** not only the host (asked for by Atem, 2026-12-24), because a note kept on the host
   copies with its disk. Each device checks it before it unlocks a host by itself.
 - **Unlock Automatically** can be turned off for one host, such as a production server. Then every unlock asks you.
-- **Every change is recorded** on the host's page: when, why, and whether you or Astation did it.
+- **The latest change is on the host's page:** when and why, from the host's own report, and for a lock whether you or Astation
+  did it. An unlock names the device it came from. While the host is offline, the page keeps the last one it reported since
+  Astation started. Nobody keeps a history.
 - **An offline host** locks when it's back online. Astation shows Locked only after the host confirms.
 
 **While a host is locked:**
@@ -230,8 +234,9 @@ Astation shows which kind a host has, because the third is weaker. A missing or 
 | Syncing memory | Messages and tasks between hosts |
 | | A command that already has its value |
 
-**What it needs:** Astation running on a Mac, or open on a phone. Otherwise the host stays Locked until one opens. Today the Mac's key also needs the
-Mac's own screen to be unlocked. That has to change, or a host that restarts at night waits until morning.
+**What it needs:** Astation running on a Mac, or open on a phone. Otherwise the host stays Locked until one opens. The Mac does this with its own
+screen locked too, once someone has signed in to it since it started, so a host that restarts at night doesn't wait until morning. With its screen
+locked the Mac's key does only this, and locks a host. Everything else waits until the screen is unlocked. A sleeping Mac unlocks nothing.
 
 **The risk:** a stolen computer that starts up on your own network is unlocked too, until you lock or remove it. On another network it
 asks you first.
@@ -301,7 +306,7 @@ see the rest.
 
 - **Where:** **Choose What Atem Sees…** on the Connections page, on the Mac or a phone. One sheet lists each connection with its resources, such as Agora Console with your
   Agora projects. One Touch ID saves it all.
-- **Ticking a whole connection** ticks everything in it, and new projects later. **Ticking only some** keeps new ones hidden until you tick them.
+- **Ticking a whole connection** ticks everything in it now. A project added later stays hidden until you tick it, however many were ticked before (the owner, 2026-12-25).
 - **A new connection starts with nothing ticked** (proposed), so nothing is shared by accident.
 - **Unticking takes away access too** (proposed). Astation first says who loses it, hosts delete the key, and tokens already given out work until they end. If it was the default,
   you pick a new one.

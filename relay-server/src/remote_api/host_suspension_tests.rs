@@ -288,7 +288,7 @@ async fn postgres_delegated_suspension_closes_cross_replica_channels_before_the_
     }
     let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
     f.publish(&store).await;
-    let other = Fixture::new(f.created - 1);
+    let other = Fixture::for_account("account-other", f.created - 1);
     other.publish_for(&store, "bob").await;
     sqlx::query("INSERT INTO account_identities (issuer,subject,principal) VALUES ($1,$2,'bob')")
         .bind(test_portal().issuer)

@@ -8,8 +8,6 @@ edition = "2021"
 hosted-agent-api = []
 # Separate rollout gate while Auth/Portal finalize host-work token consent.
 host-work-api = ["hosted-agent-api"]
-# Station support for the isolated cross-host messaging run.
-host-senders = []
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }
@@ -23,7 +21,6 @@ rand = "0.8"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 futures-util = "0.3"
-urlencoding = "2.1"
 url = "2.5"
 tower_governor = "0.4"
 governor = "0.6"
@@ -33,7 +30,7 @@ async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 base64 = "0.22"
 # Host route proofs and control messages use the reviewed shared core.
-atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "63193e86aba64f36c6c020af55d2f78ba46d9901" }
+atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "7d204f8a1a7673e2e5f763763afbd9a4f913cfbe" }
 # Astation relay-identity proofs (ECDSA P-256); already in the tree via rustls.
 ring = "0.17"
 zeroize = "1"
@@ -46,7 +43,7 @@ libc = "0.2"
 
 [dev-dependencies]
 p256 = { version = "0.13", features = ["ecdsa"] }
-atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "63193e86aba64f36c6c020af55d2f78ba46d9901", features = ["software-keys"] }
+atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "7d204f8a1a7673e2e5f763763afbd9a4f913cfbe", features = ["software-keys"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }

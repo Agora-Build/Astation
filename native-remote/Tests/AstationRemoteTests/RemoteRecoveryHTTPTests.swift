@@ -7,21 +7,29 @@ final class RecoveryHTTPStub: URLProtocol, @unchecked Sendable {
     typealias Handler = (URLRequest) throws -> (Int, Data)
     static let lock = NSLock()
     static var handlers: [String: Handler] = [:]
+    static var removed: Set<String> = []
     static func install(host: String, handler: @escaping Handler) {
         lock.lock(); defer { lock.unlock() }
         handlers[host] = handler
+        removed.remove(host)
     }
     static func remove(host: String) {
         lock.lock(); defer { lock.unlock() }
         handlers.removeValue(forKey: host)
+        removed.insert(host)
     }
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    /// A test serves a loopback manager room itself.
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host != "127.0.0.1" || request.url?.path != "/ws"
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock()
-        let handler = Self.handlers[request.url!.host!]
+        let handler = Self.handlers[request.url!.host!], ended = Self.removed.contains(request.url!.host!)
         Self.lock.unlock()
         do {
+            // A background request that outlives its test isn't the running test's failure.
+            if ended { throw URLError(.cannotConnectToHost) }
             let (status, data) = try XCTUnwrap(handler)(request)
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
@@ -106,14 +114,16 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
     }
 
     func testHostPresenceReadsTheListsConnectedHostsWithTheAccountSession() async throws {
-        let replies: [(String, Set<String>)] = [
-            (#"{"connected":[]}"#, []),
-            (#"{"connected":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"]),
-            (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]}"#,
-             ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"]),
-            (#"{"connected":["A","B","a"]}"#, ["A", "B", "a"])
+        let replies: [(String, Set<String>, Set<String>)] = [
+            (#"{"connected":[],"copies":[]}"#, [], []),
+            (#"{"connected":["Genie-0fed436-b744b8c3"],"copies":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"],
+             ["Genie-0fed436-b744b8c3"]),
+            (#"{"connected":[],"copies":["Genie-0fed436-b744b8c3"]}"#, [], ["Genie-0fed436-b744b8c3"]),
+            (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"],"copies":[]}"#,
+             ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"], []),
+            (#"{"connected":["A","B","a"],"copies":["A","B","a"]}"#, ["A", "B", "a"], ["A", "B", "a"])
         ]
-        for (body, expected) in replies {
+        for (body, connected, copies) in replies {
             let (http, host) = try transport { [genesis] request in
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(request.url?.path, "/api/remote/v1/hosts/presence")
@@ -123,19 +133,19 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
                 return (200, Data(body.utf8))
             }
             defer { RecoveryHTTPStub.remove(host: host) }
-            let connected = try await http.hostPresence(genesisHash: genesis)
-            XCTAssertEqual(connected, expected, body)
+            let presence = try await http.hostPresence(genesisHash: genesis)
+            XCTAssertEqual(presence.connected, connected, body)
+            XCTAssertEqual(presence.copies, copies, body)
         }
     }
 
     func testHostPresenceRefusesAnyOtherBody() async throws {
         let long = String(repeating: "a", count: 129)
-        let malformed = [
-            #"{"connected":["b","a"]}"#, #"{"connected":["a","a"]}"#, #"{"connected":["B","a","A"]}"#,
-            #"{"connected":["a",1]}"#, #"{"connected":[null]}"#, #"{"connected":[""]}"#, #"{"connected":[["a"]]}"#,
-            #"{"connected":"a"}"#, #"{"connected":null}"#, #"{"connected":{}}"#, #"{"connected":[],"live":[]}"#,
-            #"{"connected":["a"],"connected":["b"]}"#, #"{}"#, #"[]"#, #"["a"]"#, "",
-            "{\"connected\":[\"\(long)\"]}"
+        let lists = [#"["b","a"]"#, #"["a","a"]"#, #"["B","a","A"]"#, #"["a",1]"#, "[null]", #"[""]"#, #"[["a"]]"#,
+            #""a""#, "null", "{}", "[\"\(long)\"]"]
+        let malformed = lists.map { #"{"connected":\#($0),"copies":[]}"# } + lists.map { #"{"connected":[],"copies":\#($0)}"# } + [
+            #"{"connected":[]}"#, #"{"copies":[]}"#, #"{"connected":[],"copies":[],"live":[]}"#,
+            #"{"connected":["a"],"connected":["b"],"copies":[]}"#, #"{}"#, #"[]"#, #"["a"]"#, ""
         ]
         for body in malformed {
             let (http, host) = try transport { _ in (200, Data(body.utf8)) }
@@ -347,6 +357,28 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         defer { RecoveryHTTPStub.remove(host: host) }
         do { _ = try await http.entries(genesisHash: genesis, after: 0); XCTFail("accepted oversized refusal") }
         catch { XCTAssertEqual(error.localizedDescription, RemoteRecoveryTransportError.invalidResponse.localizedDescription) }
+    }
+
+    func testARefusedNewListSaysWhyAndAnyOtherConflictCarriesTheStationsList() async throws {
+        let request = AppendRequest(entryJson: "{}", entryHash: genesis, expected: LogHead(seq: 0, hash: String(repeating: "0", count: 64)))
+        func append(_ body: String) async throws -> RemoteRecoveryAppendReply {
+            let (http, host) = try transport { _ in (409, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            return try await http.append(genesisHash: genesis, request: request)
+        }
+        for (code, message) in [
+            ("account_has_device_list",
+             "This account already has a device list. Restore this Mac with your Recovery Kit."),
+            ("device_list_ended", "This device list has ended. Set up this Mac again.")
+        ] {
+            do { _ = try await append("{\"error\":{\"code\":\"\(code)\"}}"); XCTFail("accepted \(code)") }
+            catch { XCTAssertEqual(error.localizedDescription, message) }
+        }
+        do { _ = try await append(#"{"error":{"code":"other"}}"#); XCTFail("accepted another refusal") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse) }
+        guard case .conflict(let page) = try await append("{\"head\":{\"seq\":1,\"hash\":\"\(genesis)\"},\"entries\":[],\"more\":false}")
+        else { return XCTFail("a conflict wasn't read") }
+        XCTAssertEqual(page.head.hash, genesis)
     }
 
     func testInsecureOriginsAreRefusedBeforeTokenProviderCanRun() {

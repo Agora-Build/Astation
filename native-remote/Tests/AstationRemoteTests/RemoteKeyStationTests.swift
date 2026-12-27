@@ -51,6 +51,7 @@ final class RemoteKeyStationTests: XCTestCase {
         XCTAssertEqual(outcome, .stored)
         XCTAssertEqual(requests.first?.httpMethod, "PUT")
         XCTAssertEqual(requests.first?.url?.path, "/api/remote/v1/logs/\(genesis)/account-states/dev-mac")
+        XCTAssertNil(requests.first?.url?.query)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(bodies.first)) as? [String: String])
         XCTAssertEqual(body, Self.wire(on), "exactly statement and signature, padded standard base64")
 
@@ -58,19 +59,6 @@ final class RemoteKeyStationTests: XCTestCase {
         XCTAssertEqual(states, [enabling, on])
         XCTAssertEqual(requests.last?.httpMethod, "GET")
         XCTAssertEqual(requests.last?.url?.path, "/api/remote/v1/logs/\(genesis)/account-states/dev-laptop")
-    }
-
-    func testOnlyTheOwnersChoiceAsksTheStationToLeaveFieldsBehind() async throws {
-        let on = try KeyVectors().state("S5")
-        var urls: [URL] = []
-        let kept = try station { request in
-            urls.append(try XCTUnwrap(request.url))
-            return (200, try Self.json(["on": Self.wire(on)]))
-        }
-        _ = try await kept.storeKeyState(on, genesis: genesis, signer: "dev-mac")
-        _ = try await kept.storeKeyState(on, genesis: genesis, signer: "dev-mac", leaveObsolete: true)
-        XCTAssertEqual(urls.map(\.query), [nil, "leave_obsolete=true"])
-        XCTAssertEqual(Set(urls.map(\.path)), ["/api/remote/v1/logs/\(genesis)/account-states/dev-mac"])
     }
 
     func testRefusalsMapToWhatTheMacDoesNext() async throws {

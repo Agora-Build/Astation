@@ -118,6 +118,12 @@ fn valkey_addr() -> SocketAddr {
 }
 
 /// The durable stores both replicas share (Postgres in production).
+/// `host-1`, the bound sessions' host, is current in the list of account `account`.
+fn list_host_1(state: &AppState, account: &str) {
+    let list = crate::scopes::Directory { account: account.into(), hosts: ["host-1".to_string()].into(), ..Default::default() };
+    state.recovery.set_directory(&crate::identity_store::tests::host("host-1").genesis, "owner", list);
+}
+
 #[derive(Clone)]
 struct Shared {
     identity: Arc<dyn IdentityStore>,
@@ -149,7 +155,7 @@ struct Replica {
     ws: String,
     proxy: CutProxy,
     server: JoinHandle<()>,
-    /// The 60 s sweeps `main` runs (sessions, rooms, RTC).
+    /// The 60 s sweeps `main` runs (rooms, RTC).
     upkeep: Vec<(&'static str, JoinHandle<()>)>,
 }
 
@@ -201,13 +207,11 @@ async fn start_replica(shared: &Shared) -> Replica {
     .expect("start replica");
     let upkeep = crate::spawn_upkeep(
         &cluster.relay,
-        &cluster.sessions,
         &cluster.rtc_sessions,
         &shared.accounts,
     );
     let state = AppState {
         recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
-        sessions: cluster.sessions.clone(),
         relay: cluster.relay.clone(),
         rtc_sessions: cluster.rtc_sessions.clone(),
         vault: shared.vault.clone(),
@@ -554,89 +558,6 @@ async fn redis_racing_astations_leave_exactly_one_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
-async fn redis_pairing_session_create_grant_poll_and_websocket_across_replicas() {
-    let _guard = REDIS_LOCK.lock().await;
-    let (_shared, one, two) = two_replicas().await;
-    let (status, created) = http(&one.state, "POST", "/api/sessions", r#"{"hostname":"mac"}"#, &[]).await;
-    assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap().to_string();
-    let otp = created["otp"].as_str().unwrap().to_string();
-    let grant_uri = format!("/api/sessions/{id}/grant");
-    let grant_body = serde_json::json!({ "otp": otp }).to_string();
-
-    // Two clicks on different replicas: exactly one applies.
-    let (on_two, on_one) = tokio::join!(
-        http(&two.state, "POST", &grant_uri, &grant_body, &[]),
-        http(&one.state, "POST", &grant_uri, &grant_body, &[]),
-    );
-    let mut statuses = vec![on_two.0, on_one.0];
-    statuses.sort();
-    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
-
-    let (status, polled) = http(&one.state, "GET", &format!("/api/sessions/{id}/status"), "", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(polled["status"], "granted");
-    assert_eq!(polled["token"].as_str().map(str::len), Some(64));
-
-    let (_atem, _) = tokio_tungstenite::connect_async(format!("{}?session={id}&atem_id=atem-s", two.ws))
-        .await
-        .expect("session WebSocket on replica 2");
-    let code = format!("session-{id}");
-    let mut seen = false;
-    for _ in 0..100 {
-        if let Some(room) = one.state.relay.room(&code).await.unwrap() {
-            if room.atems.contains_key("atem-s") {
-                seen = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(seen, "replica 1 sees the Atem that connected to replica 2");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
-async fn redis_legacy_voice_bridge_stays_closed_across_replicas_and_outages() {
-    let _guard = REDIS_LOCK.lock().await;
-    let (_shared, one, two) = two_replicas().await;
-    let id = uuid::Uuid::new_v4().to_string();
-
-    for outage in [false, true] {
-        if outage {
-            one.proxy.cut();
-        }
-        for state in [&one.state, &two.state] {
-            for (method, uri) in [
-                ("POST", "/api/voice-sessions".to_string()),
-                ("GET", format!("/api/voice-sessions/{id}")),
-                ("DELETE", format!("/api/voice-sessions/{id}")),
-                ("POST", format!("/api/voice-sessions/{id}/trigger")),
-                ("POST", "/api/voice-sessions/response".to_string()),
-                ("POST", format!("/api/llm/chat?session_id={id}")),
-            ] {
-                let request = serde_json::json!({
-                    "session_id": id,
-                    "atem_id": "atem-v",
-                    "channel": "ch",
-                    "response": "injected response",
-                    "messages": [{"role": "user", "content": "injected prompt"}],
-                });
-                let (status, body) = http(state, method, &uri, &request.to_string(), &[]).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}, outage={outage}");
-                assert_eq!(body["error"]["code"], "custom_station_required");
-                assert_eq!(body["admission_enabled"], false);
-                let response = body.to_string();
-                for private in [&id, "injected response", "injected prompt"] {
-                    assert!(!response.contains(private), "legacy route disclosed private content");
-                }
-            }
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
 async fn redis_concurrent_rtc_joins_across_replicas_hold_the_cap() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
@@ -835,12 +756,12 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
     let (shared, one, two) = two_replicas().await;
     let now = chrono::Utc::now().timestamp();
     shared.identity.bind("sess-down", "astation-down", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
+    list_host_1(&one.state, "astation-down");
 
     one.proxy.cut();
 
     for (method, uri, body, error) in [
         ("POST", "/api/pair", r#"{"hostname":"h"}"#, serde_json::json!({"error": "relay state unavailable"})),
-        ("POST", "/api/sessions", r#"{"hostname":"h"}"#, serde_json::json!({"error": "Temporarily unavailable"})),
         (
             "POST",
             "/api/rtc-sessions",
@@ -862,13 +783,14 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
 
     // Vault and Atem Memory only need Postgres.
     let auth = [("authorization", "session sess-down")];
-    let (status, _) = http(&one.state, "POST", "/api/vault?id=atem-a", r#"{"summary":"x"}"#, &auth).await;
+    let (status, _) = http(&one.state, "POST", "/api/vault?id=host-1", r#"{"summary":"x","scope":"global"}"#, &auth).await;
     assert_eq!(status, StatusCode::OK);
     let memory = serde_json::json!({
         "id": "mem-down",
         "scope": "global",
+        "host": "",
         "project": "",
-        "machine": "",
+        "repo": "",
         "content": "written while Redis was down",
         "content_hash": "h:down",
         "confidence": "high",
@@ -879,10 +801,10 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
         "seq": 0,
     });
     let batch = serde_json::json!({"ops": [{"op": "add", "memory": memory}]}).to_string();
-    let (status, added) = http(&one.state, "POST", "/api/memory/batch?id=atem-a", &batch, &auth).await;
+    let (status, added) = http(&one.state, "POST", "/api/memory/batch?id=host-1", &batch, &auth).await;
     assert_eq!(status, StatusCode::OK, "{added}");
     assert_eq!(added["results"][0]["ok"], true, "{added}");
-    let (status, pulled) = http(&one.state, "GET", "/api/memory?id=atem-a", "", &auth).await;
+    let (status, pulled) = http(&one.state, "GET", "/api/memory?id=host-1", "", &auth).await;
     assert_eq!(status, StatusCode::OK);
     let memories = pulled["memories"].as_array().unwrap();
     assert_eq!(memories.len(), 1, "{pulled}");
@@ -935,9 +857,10 @@ async fn redis_outage_closes_with_1013_and_the_replica_recovers_when_redis_retur
     let key = TestKey::generate();
     let now = chrono::Utc::now().timestamp();
     shared.identity.bind("sess-outage", code, &crate::identity_store::tests::host("host-1"), now).await.unwrap();
+    list_host_1(&one.state, code);
     let auth = [("authorization", "session sess-outage")];
     let (status, created) =
-        http(&one.state, "POST", "/api/vault?id=atem-a", r#"{"summary":"before"}"#, &auth).await;
+        http(&one.state, "POST", "/api/vault?id=host-1", r#"{"summary":"before","scope":"global"}"#, &auth).await;
     assert_eq!(status, StatusCode::OK);
     let vault_id = created["vault_id"].as_str().unwrap().to_string();
     let mut owner = verified_astation(&one.ws, code, &key, "registered").await;
@@ -992,7 +915,7 @@ async fn redis_outage_closes_with_1013_and_the_replica_recovers_when_redis_retur
     assert_eq!(next_client_json(&mut atem).await["probe"], "to-atem");
 
     // Nothing durable was lost.
-    let (status, vaults) = http(&one.state, "GET", "/api/vault?id=atem-a", "", &auth).await;
+    let (status, vaults) = http(&one.state, "GET", "/api/vault?id=host-1", "", &auth).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         vaults.as_array().unwrap().iter().any(|v| v["vault_id"] == vault_id.as_str()),

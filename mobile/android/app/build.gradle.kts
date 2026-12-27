@@ -45,7 +45,7 @@ android {
     }
 }
 
-val atemSdk = file("../../../build/atem-client/63193e86aba64f36c6c020af55d2f78ba46d9901/atem-client-android")
+val atemSdk = file("../../../build/atem-client/7d204f8a1a7673e2e5f763763afbd9a4f913cfbe/atem-client-android")
 check(atemSdk.resolve("README.txt").isFile) {
     "Run python3 scripts/check-atem-client-android.py --install from the repository root."
 }
@@ -56,6 +56,7 @@ android.sourceSets.getByName("main") {
 android.sourceSets.getByName("test").resources.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir("../../../native-remote/Tests/AstationRemoteTests/Fixtures")
 android.sourceSets.getByName("androidTest").assets.srcDir(atemSdk.resolve("../test-assets"))
+android.sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
 dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("net.openid:appauth:0.11.1")

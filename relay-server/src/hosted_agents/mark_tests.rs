@@ -26,8 +26,7 @@ pub(super) fn call(png: &[u8]) -> Value {
     let now = chrono::Utc::now().timestamp_millis() as u64;
     json!({"target":{"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1,
         "session_id":"ses-aaaaaaaaaaaa","process_gen":"11111111-1111-4111-8111-111111111111"},
-        "route_id":"ui","route_revision":1,"message_id":new_id(),"workflow_id":new_id(),"recipient_id":new_id(),
-        "created_at":now,"expires_at":now+300_000,"mark":{"mark_id":"mark_test","url":"http://localhost:3000/",
+        "task_id":new_id(),"workflow_id":new_id(),"expires_at":now+300_000,"mark":{"mark_id":"mark_test","url":"http://localhost:3000/",
             "title":"Test page","screenshot":{"attachment_id":new_id(),"digest":atem_client::session::host_work::digest(png),
                 "size":png.len(),"media_type":"image/png"},"annotations":[{"tool":"arrow","text":"Make this red","x":1,"y":1}]},
         "png_base64":STANDARD.encode(png)})
@@ -74,7 +73,9 @@ async fn mark_validation_rejects_changed_bytes_bounds_and_sender_fields() {
         ("sender", json!("member:phone")),
         ("png_base64", json!(STANDARD.encode(b"not png"))),
         ("expires_at", json!(1)),
-        ("route_revision", json!(0)),
+        ("expires_at", json!(chrono::Utc::now().timestamp_millis() + 90_000_000)),
+        ("task_id", json!("not-a-task")),
+        ("route_id", json!("ui")),
     ] {
         let mut bad = valid.clone();
         bad[field] = value;
@@ -135,25 +136,11 @@ async fn postgres_online_marks_authenticated_stream_integrity_and_failures() {
             HostScenario {
                 mark_png: Some(png.clone()),
                 mark_hold: matches!(mode, "policy" | "disconnect" | "heartbeat"),
-                mark_drop_publish: mode == "lost_reply",
+                mark_drop_enqueue: mode == "lost_reply",
                 ..Default::default()
             },
         ));
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while !crate::remote_api::recovery::host_target(
-                &runtime.app,
-                &context.genesis,
-                PRINCIPAL,
-                "host-a",
-            )
-            .await
-            .is_ok_and(|(_, _, proof, _)| proof.is_some())
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        host_ready(&runtime, &context.genesis).await;
         let router = http_test_routes().with_state(IntegrationState(Some(runtime.clone())));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -262,8 +249,11 @@ async fn postgres_online_marks_authenticated_stream_integrity_and_failures() {
                         .collect();
                     if mode == "success" {
                         assert_eq!(events.first().unwrap()["event"], "accepted");
-                        assert_eq!(events.last().unwrap()["state"], "awaiting_result");
-                        assert!(events.iter().any(|e| e["event"] == "work"));
+                        assert_eq!(events.last().unwrap()["event"], "end");
+                        assert_eq!(events.last().unwrap()["status"], "completed");
+                        assert!(events.iter().all(|e| e["event"] == "end" || e["work"]["id"] == call["task_id"]));
+                        let seen: Vec<_> = events.iter().filter_map(|e| e["work"]["status"].as_str()).collect();
+                        assert_eq!(seen, ["delivered", "delivered", "working", "completed"]);
                     } else {
                         assert_eq!(events.last().unwrap()["event"], "error");
                         assert_eq!(

@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import Foundation
 import AstationRemote
 import NIO
@@ -46,14 +47,15 @@ class AstationApp: NSObject, NSApplicationDelegate {
     var statusBarController: StatusBarController!
     var webSocketServer: AstationWebSocketServer!
     var hubManager: AstationHubManager!
-    private var authGrantController: AuthGrantController?
     private var hotkeyManager: HotkeyManager?
     private var androidDeviceManager: AndroidDeviceManager?
     private var audioRecordingManager: AudioRecordingManager?
     private var transcriptionToast: TranscriptionToastController?
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
+    private var pausedTasks: AnyCancellable?
     private var managerRequestWatcher: ManagerRequestWatcher?
+    private var certificateSync: CertificateSync?
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("Initializing Astation components...")
@@ -77,20 +79,11 @@ class AstationApp: NSObject, NSApplicationDelegate {
         // Direct and relay transports must authenticate against the same devices.
         let deviceSessionStore = SessionStore()
         hubManager = AstationHubManager(deviceSessionStore: deviceSessionStore)
-
-        // Initialize auth grant controller for deep-link auth flow
-        authGrantController = AuthGrantController()
-
-        // Register for Apple Events (URL scheme handling for astation:// deep links)
-        // NOTE: When packaging as a .app bundle, also register the URL scheme in Info.plist:
-        //   CFBundleURLTypes -> CFBundleURLSchemes -> ["astation"]
-        // The Apple Event handler approach works for development without Info.plist.
-        NSAppleEventManager.shared().setEventHandler(
-            self,
-            andSelector: #selector(handleURLEvent(_:withReply:)),
-            forEventClass: AEEventClass(kInternetEventClass),
-            andEventID: AEEventID(kAEGetURL)
-        )
+        // The hub is loading its projects already, so this is wired before they arrive.
+        let certificates = CertificateSync(hub: hubManager)
+        hubManager.projectsDidLoad = { [weak certificates] in certificates?.run() }
+        certificates.start()
+        certificateSync = certificates
 
         // Initialize WebSocket server
         webSocketServer = AstationWebSocketServer(
@@ -151,14 +144,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 Log.error("Failed to start WebSocket server: \(error)")
                 showStartupFailure(error, port: webSocketPort)
                 return
-            }
-        }
-
-        // Wire broadcast handler so hubManager can broadcast to all connected Atems
-        hubManager.broadcastHandler = { [weak webSocketServer, weak hubManager] message in
-            DispatchQueue.main.async {
-                webSocketServer?.broadcastMessage(message)
-                hubManager?.broadcastToAuthenticatedIdentityRelayClients(message)
             }
         }
 
@@ -224,11 +209,8 @@ class AstationApp: NSObject, NSApplicationDelegate {
                 }
             }, verifyPush: { [weak hubManager] userInfo, tapped in
                 hubManager?.verifyApprovalPush(userInfo, tapped: tapped)
-            }, outcomePush: { [weak self, weak hubManager] userInfo, tapped in
-                if hubManager?.handleUnlockPush(userInfo) == true || hubManager?.handleTaskPush(userInfo) == true { return true }
-                guard let hubManager, let notification = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
-                if tapped { self?.approvalNotifications?.showOutcomes(source: .notification(notification), hub: hubManager) }
-                return true
+            }, otherPush: { [weak hubManager] userInfo in
+                if hubManager?.handleUnlockPush(userInfo) != true { _ = hubManager?.handleTaskPush(userInfo) }
             })
         approvalNotifications = notifications
         if let file = ProcessInfo.processInfo.environment["ASTATION_LOCAL_API_TOKEN_FILE"] {
@@ -243,17 +225,22 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager.approvalSessionDidChange = { [weak notifications] source, client, host in
             notifications?.sessionChanged(sourceID: source, client: client, host: host)
         }
-        hubManager.hostOutcomesDidChange = { [weak notifications, weak hubManager] source, work in
-            guard let hubManager else { return }
-            notifications?.outcomesChanged(sourceID: source, work: work, hub: hubManager)
-        }
+        pausedTasks = hubManager.activity.$list.map { $0.entries.filter(\.needsDecision) }.removeDuplicates()
+            .sink { [weak notifications, weak hubManager] tasks in
+                guard let hubManager else { return }
+                notifications?.pausedTasksChanged(tasks, name: hubManager.activityName)
+            }
+        notifications.openTask = { [weak self] in self?.statusBarController.showTask($0) }
         hubManager.controlReviewsDidChange = { [weak notifications, weak hubManager] notice in
             guard let hubManager else { return }
             notifications?.controlReviewsChanged(notice, hub: hubManager)
         }
         hubManager.controlReviewNotificationsEnabled = { [weak notifications] in notifications?.inAppEnabled == true }
         statusBarController.approvalNotificationSettings = { [weak notifications] in notifications?.showPreferences() }
-        statusBarController.approvalPendingCount = { [weak notifications] in notifications?.inbox.pendingCount ?? 0 }
+        statusBarController.approvalPendingCount = { [weak notifications] in MainActor.assumeIsolated { notifications?.pendingCount ?? 0 } }
+        notifications.agentRequests = hubManager.agentRequests
+        notifications.pairedHosts = { [weak hubManager] in hubManager?.pairedHosts ?? [] }
+        notifications.openRequests = { [weak self] in self?.statusBarController.showRequests($0) }
         notifications.openManagerRequests = { [weak self] in self?.statusBarController.showManagerRequests() }
         notifications.start()
 
@@ -332,10 +319,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
         return address
     }
     
-    func applicationDidBecomeActive(_ notification: Notification) {
-        hubManager?.refreshHostOutcomeAlerts()
-    }
-
     /// Ends this Mac's manager presence at once, so phones are told without waiting for it to lapse.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let watcher = managerRequestWatcher, watcher.isPresent else { return .terminateNow }
@@ -372,79 +355,6 @@ class AstationApp: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         approvalNotifications?.received(userInfo: userInfo)
-    }
-
-    // MARK: - Deep Link Handling (astation:// URL scheme)
-
-    @objc func handleURLEvent(_ event: NSAppleEventDescriptor, withReply replyEvent: NSAppleEventDescriptor) {
-        guard let urlString = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
-              let url = URL(string: urlString) else {
-            Log.error(" Invalid URL event received")
-            return
-        }
-
-        Log.info(" Received URL: \(urlString)")
-        handleDeepLink(url)
-    }
-
-    private func handleDeepLink(_ url: URL) {
-        guard url.scheme == "astation" else { return }
-
-        switch url.host {
-        case "auth":
-            handleAuthDeepLink(url)
-        case "pair":
-            handlePairDeepLink(url)
-        default:
-            Log.warn(" Unknown deep link path: \(url.host ?? "nil")")
-        }
-    }
-
-    private func handleAuthDeepLink(_ url: URL) {
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let params = components?.queryItems?.reduce(into: [String: String]()) { dict, item in
-            dict[item.name] = item.value
-        } ?? [:]
-
-        guard let sessionId = params["id"],
-              let hostname = params["tag"] else {
-            Log.error(" Auth deep link missing required parameters (id, tag)")
-            return
-        }
-
-        let otp = params["otp"] ?? "N/A"
-
-        let request = AuthRequest(
-            sessionId: sessionId,
-            hostname: hostname,
-            otp: otp,
-            timestamp: Date()
-        )
-
-        // Show the grant dialog on the main thread (modal NSAlert)
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self,
-                  let authController = self.authGrantController else { return }
-
-            let session = authController.handleAuthRequest(request)
-
-            // Notify hub manager of the auth result
-            self.hubManager?.handleAuthResult(session)
-        }
-    }
-
-    private func handlePairDeepLink(_ url: URL) {
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let params = components?.queryItems?.reduce(into: [String: String]()) { dict, item in
-            dict[item.name] = item.value
-        } ?? [:]
-
-        guard let code = params["code"], !code.isEmpty else {
-            Log.error(" Pair deep link missing required 'code' parameter")
-            return
-        }
-
-        MainActor.assumeIsolated { statusBarController?.showPairing(code: code) }
     }
 }
 

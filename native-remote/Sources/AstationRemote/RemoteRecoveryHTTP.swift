@@ -4,10 +4,15 @@ import Foundation
 
 public enum RemoteRecoveryTransportError: LocalizedError {
     case authenticationRequired, registrationRequired, permissionRequired, accessDenied, recordNotFound, unavailable, invalidResponse, insecureURL
+    /// A new list's first entry was refused: the account has another list, or this list ended.
+    case accountHasDeviceList, deviceListEnded
+
+    /// The Station stored nothing of the new list, so the setup saved for its first entry goes.
+    public var refusesNewList: Bool { self == .accountHasDeviceList || self == .deviceListEnded }
 
     public var errorDescription: String? {
         switch self {
-        case .authenticationRequired: return "Authorize your Agora.Build account for this Station, then retry."
+        case .authenticationRequired: return AccountLoginError.signInAgain(mac: "Authorize your Agora.Build account for this Station, then retry.")
         case .registrationRequired: return "Register this device with the selected Station, then retry account security setup."
         case .permissionRequired: return "Your Station authorization does not include account recovery access. Authorize Station access again."
         case .accessDenied: return "This Station refused access to the account's recovery data. Your saved setup was retained."
@@ -15,6 +20,14 @@ public enum RemoteRecoveryTransportError: LocalizedError {
         case .unavailable: return "Account recovery is unavailable on this relay. Your saved operation was retained; retry later."
         case .invalidResponse: return "The relay returned recovery data that could not be verified. Nothing was trusted from this response."
         case .insecureURL: return "Account recovery requires an HTTPS relay, or a local loopback relay."
+        #if os(iOS)
+        case .accountHasDeviceList:
+            return "This account already has a device list. Add this iPhone from another manager, or restore it with your Recovery Kit."
+        case .deviceListEnded: return "This device list has ended. Set up this iPhone again."
+        #else
+        case .accountHasDeviceList: return "This account already has a device list. Restore this Mac with your Recovery Kit."
+        case .deviceListEnded: return "This device list has ended. Set up this Mac again."
+        #endif
         }
     }
 }
@@ -104,7 +117,7 @@ public struct RemoteStationSignerChallenge: Sendable {
 }
 
 /// TLS/account login limits storage access. Only the shared verifier grants cryptographic trust.
-public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteManagedServiceVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
+public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
     let baseURL: URL
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
@@ -134,7 +147,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     /// The caller owns the authenticated socket after registration and closes it on context loss.
     @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
-        knownHost: (String) throws -> Bool = { _ in false }, deviceNames: ([String: String]) -> Void = { _ in },
+        knownHost: (String) throws -> Bool = { _ in false }, accountDevices: ([String: RemoteStationDevice]) -> Void = { _ in },
         check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
         guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
             throw RemoteRecoveryTransportError.insecureURL
@@ -162,7 +175,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
                         } else if frame.string("relay_event") == "disconnected", connected[host] == id {
                             connected.removeValue(forKey: host)
                         }
-                    }, deviceNames: deviceNames,
+                    }, accountDevices: accountDevices,
                     receive: {
                         guard case .string(let text) = try await socket.receive() else {
                             throw RemoteRecoveryTransportError.invalidResponse
@@ -191,6 +204,38 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     /// The Station's custodian routes, with this login.
     func custodyStation() throws -> RemoteCustodyHTTP {
         try RemoteCustodyHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    }
+
+    /// The Station's credential routes, with this login.
+    func credentialStation() throws -> RemoteCredentialHTTP {
+        try RemoteCredentialHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    }
+
+    /// The Station's project repos documents, with this login.
+    func projectRepos() throws -> RemoteProjectReposHTTP {
+        try RemoteProjectReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    }
+
+    /// The Station's memory, skill and vault calls, with this login.
+    func rows(device: String, genesis: String, time: @escaping () -> UInt64, sign: @escaping (Data) throws -> Data) throws
+        -> RemoteRowsHTTP {
+        try RemoteRowsHTTP(relayURL: stationOrigin, device: device, genesis: genesis, time: time, sign: sign, accessToken: accessToken)
+    }
+
+    /// This device's own channel to `host`, opened with nobody asked and only to answer an unlock that waits there:
+    /// `signer` signs its handshake while its app may sign at all, and it carries nothing else.
+    @MainActor public func openForUnlock(host: String, device: String, signer: RemoteRoutineChannelSigner,
+        log: @MainActor () async throws -> MembershipLog, isCurrent: @escaping () -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try signer.checkForUnlock(isCurrent)
+        let log = try await log()
+        guard log.host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let relay = try await memberRelay(genesis: log.genesisHash(), host: host, observe: observe)
+        relay.transport = self
+        try signer.checkForUnlock(isCurrent)
+        try relay.connectForUnlock(identity: ClientIdentity(kind: .native, deviceId: device, keyId: device, grantJson: nil),
+            log: log, signer: signer, isCurrent: isCurrent)
+        return relay
     }
 
     @MainActor func memberRelayFactory(genesis: String) async throws
@@ -288,23 +333,6 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return try RemoteStationVerifierSnapshot.decode(data, origin: stationOrigin, genesis: genesisHash, startedAt: startedAt)
     }
 
-    public func managedServiceVerifiers(genesisHash: String, memberIDs: [String], expected: LogHead) async throws -> RemoteManagedServiceVerifierSnapshot {
-        guard RemoteRecoveryKit.validHash(genesisHash), RemoteManagedServiceVerifierSnapshot.validIDs(memberIDs),
-              expected.seq > 0, expected.seq <= 9_007_199_254_740_991, RemoteRecoveryKit.validHash(expected.hash) else {
-            throw RemoteChannelError.invalidInput
-        }
-        let started = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
-        let url = URL(string: stationOrigin)!.appendingPathComponent("agora-build/v1/logs")
-            .appendingPathComponent(genesisHash).appendingPathComponent("verifiers/services")
-        let body = try JSONSerialization.data(withJSONObject: ["member_ids": memberIDs,
-            "expected": ["seq": expected.seq, "hash": expected.hash]])
-        let (_, bytes) = try await perform(url: url, method: "POST", body: body)
-        let result = try RemoteManagedServiceVerifierSnapshot.decode(bytes, origin: stationOrigin,
-            genesis: genesisHash, memberIDs: memberIDs, startedAt: started)
-        guard result.station.head == expected else { throw RemoteRecoveryTransportError.invalidResponse }
-        return result
-    }
-
     public func entries(genesisHash: String, after: UInt64) async throws -> RemoteRecoveryLogPage {
         guard RemoteRecoveryKit.validHash(genesisHash), after <= 9_007_199_254_740_991 else { throw RemoteChannelError.invalidInput }
         var url = URLComponents(url: path(genesisHash, "entries"), resolvingAgainstBaseURL: false)!
@@ -352,8 +380,9 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     /// The atem_device_ids on `genesisHash`'s current head that a channel opened now would reach. Any reply but a
-    /// 200 with exactly `{"connected":[...]}`, sorted and without duplicates, throws.
-    public func hostPresence(genesisHash: String) async throws -> Set<String> {
+    /// 200 with exactly `{"connected":[...],"copies":[...]}`, each sorted and without duplicates, throws. `copies` are
+    /// the hosts with a second copy connected.
+    public func hostPresence(genesisHash: String) async throws -> (connected: Set<String>, copies: Set<String>) {
         guard RemoteRecoveryKit.validHash(genesisHash), let origin = URL(string: stationOrigin),
               var url = URLComponents(url: origin.appendingPathComponent("api/remote/v1/hosts/presence"),
                 resolvingAgainstBaseURL: false) else { throw RemoteChannelError.invalidInput }
@@ -361,12 +390,15 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard let endpoint = url.url else { throw RemoteChannelError.invalidInput }
         let (_, data) = try await perform(url: endpoint, method: "GET")
         let object = try Self.dictionary(data)
-        guard Set(object.keys) == ["connected"], let rows = object["connected"] as? [Any],
-              let hosts = rows as? [String], hosts.count == rows.count,
+        guard Set(object.keys) == ["connected", "copies"], let connected = Self.hostList(object["connected"]),
+              let copies = Self.hostList(object["copies"]) else { throw RemoteRecoveryTransportError.invalidResponse }
+        return (connected, copies)
+    }
+
+    private static func hostList(_ value: Any?) -> Set<String>? {
+        guard let rows = value as? [Any], let hosts = rows as? [String], hosts.count == rows.count,
               hosts.allSatisfy({ (1...128).contains($0.utf8.count) }),
-              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else {
-            throw RemoteRecoveryTransportError.invalidResponse
-        }
+              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else { return nil }
         return Set(hosts)
     }
 
@@ -452,7 +484,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let body = try parseControlRecord(recordJson: original)
         guard stationOrigin == context.stationOrigin, RemoteRecoveryKit.validID(manager),
               body.accountId == context.accountID, body.genesisHash == context.genesisHash,
-              body.origin == nil || body.origin == stationOrigin else { throw RemoteChannelError.invalidInput }
+              body.origin == stationOrigin else { throw RemoteChannelError.invalidInput }
         let hash = SHA256.hash(data: Data(try canonicalJson(json: original).utf8)).map { String(format: "%02x", $0) }.joined()
         var request: [String: Any] = ["manager":manager, "original_record_id":body.recordId, "original_hash":hash,
             "expected":["seq":context.membershipHead.seq, "hash":context.membershipHead.hash] as [String: Any],
@@ -577,7 +609,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     public func reserveControlTime(genesisHash: String, principal: String, managerID: String, expected: LogHead) async throws -> UInt64 {
         guard RemoteRecoveryKit.validHash(genesisHash), RemoteRecoveryKit.validID(managerID),
               expected.seq > 0, expected.seq <= 9_007_199_254_740_991, RemoteRecoveryKit.validHash(expected.hash),
-              ["service:", "host:"].contains(where: { principal.hasPrefix($0) && RemoteRecoveryKit.validID(String(principal.dropFirst($0.count))) }) else {
+              principal.hasPrefix("service:"), RemoteRecoveryKit.validID(String(principal.dropFirst(8))) else {
             throw RemoteChannelError.invalidInput
         }
         let (_, data) = try await perform(url: path(genesisHash, "control/reservations"), method: "POST",
@@ -627,7 +659,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let log = log.snapshot()
         let body = try parseControlRecord(recordJson: recordJSON)
         guard log.frozen() == nil, body.genesisHash == log.genesisHash(), body.accountId == log.accountId(),
-              body.origin == nil || body.origin == stationOrigin,
+              body.origin == stationOrigin,
               body.signer.hasPrefix("member:"), ["revoke", "interrupt_running"].contains(body.action),
               case .valid = try verifyControlRecord(log: log, recordJson: recordJSON) else {
             throw RemoteChannelError.invalidInput
@@ -648,7 +680,13 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         let entry = try Self.object(request.entryJson)
         let body = try Self.encode(["entry": entry, "expected": ["seq": request.expected.seq, "hash": request.expected.hash]])
         let (status, data) = try await perform(url: path(genesisHash, "entries"), method: "POST", body: body, allowConflict: true)
-        if status == 409 { return .conflict(try Self.page(data)) }
+        if status == 409 {
+            switch (try Self.dictionary(data)["error"] as? [String: Any])?["code"] as? String {
+            case "account_has_device_list": throw RemoteRecoveryTransportError.accountHasDeviceList
+            case "device_list_ended": throw RemoteRecoveryTransportError.deviceListEnded
+            default: return .conflict(try Self.page(data))
+            }
+        }
         let reply = try Self.dictionary(data)
         guard let stored = reply["entry"], try signedObjectInfo(json: Self.json(stored)).entryHash == request.entryHash else {
             throw RemoteRecoveryTransportError.invalidResponse
@@ -909,8 +947,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     @MainActor public func managerHandoff(log: MembershipLog, target: String) async throws -> RemoteManagerHandoff? {
         let url = try managerHandoffURL(genesis: log.genesisHash(), target: target)
         let data: Data
-        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
-        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
+        do {
+            data = try await perform(url: url, method: "GET", enrollmentErrors: true,
+                maximumResponse: RemoteManagerHandoff.maximumBytes).1
+        } catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
         let handoff = try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self))
         guard handoff.target == target else { throw RemoteRecoveryTransportError.invalidResponse }
         return handoff
@@ -919,7 +959,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     /// Exact retries are idempotent. A newer handoff from any manager wins over an older head.
     @MainActor public func publishManagerHandoff(_ handoff: RemoteManagerHandoff, log: MembershipLog) async throws {
         let url = try managerHandoffURL(genesis: log.genesisHash(), target: handoff.target)
-        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true).1
+        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true,
+            maximumResponse: RemoteManagerHandoff.maximumBytes).1
         guard try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self)) == handoff else {
             throw RemoteRecoveryTransportError.invalidResponse
         }
@@ -934,7 +975,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     private func perform(url: URL, method: String, body: Data? = nil, headers: [String: String] = [:],
-        allowConflict: Bool = false, enrollmentErrors: Bool = false) async throws -> (Int, Data) {
+        allowConflict: Bool = false, enrollmentErrors: Bool = false, maximumResponse: Int = 262_144) async throws -> (Int, Data) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
@@ -1000,7 +1041,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         guard response.statusCode == 200 || (allowConflict && response.statusCode == 409) else { throw RemoteRecoveryTransportError.unavailable }
         var data = Data()
         for try await byte in stream {
-            guard data.count < 262_144 else { throw RemoteRecoveryTransportError.invalidResponse }
+            guard data.count < maximumResponse else { throw RemoteRecoveryTransportError.invalidResponse }
             data.append(byte)
         }
         return (response.statusCode, data)

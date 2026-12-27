@@ -25,13 +25,23 @@ protocol RecoveryCheckpointBackend {
     func write(_ data: Data, creating: Bool) throws
 }
 
-private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
+struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
     let account: String
+
+    /// A Mac unlocks its hosts with its screen locked too, so what that reads (the device list and the custody record) stays
+    /// readable once someone has signed in to the Mac. Everything else, and all of it on a phone, needs an unlocked screen.
+    static func accessible(_ account: String) -> CFString {
+        #if os(macOS)
+        if account.hasPrefix("account:") || account.hasPrefix("unlock-custody:") { return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+        #endif
+        return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    }
+
     private var query: [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
         return [kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "build.agora.astation.recovery-v2",
+            kSecAttrService as String: RemoteRecoveryStore.keychainService,
             kSecAttrAccount as String: account, kSecUseDataProtectionKeychain as String: true,
             kSecUseAuthenticationContext as String: context]
     }
@@ -50,7 +60,7 @@ private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
         if creating {
             var item = query
             item.removeValue(forKey: kSecUseAuthenticationContext as String)
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = Self.accessible(account)
             item[kSecValueData as String] = data
             status = SecItemAdd(item as CFDictionary, nil)
         } else {
@@ -64,6 +74,8 @@ private struct KeychainCheckpointBackend: RecoveryCheckpointBackend {
 /// the Data Protection Keychain atomically stores the secret and complete checkpoint.
 @MainActor
 public final class RemoteRecoveryStore {
+    nonisolated static let keychainService = "build.agora.astation.recovery-v2"
+
     private let backend: RecoveryCheckpointBackend
     private let descriptor: Int32
     private var expected: Data?
@@ -73,13 +85,13 @@ public final class RemoteRecoveryStore {
     /// Unsigned test processes lack the Keychain entitlement; a live integration test substitutes both.
     static var testStorage: (directory: URL, backend: (String) -> RecoveryCheckpointBackend)?
 
-    private static func storageDirectory() throws -> URL {
+    static func storageDirectory() throws -> URL {
         if let testStorage { return testStorage.directory }
         return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
     }
 
-    private static func backend(_ name: String) -> RecoveryCheckpointBackend {
+    static func backend(_ name: String) -> RecoveryCheckpointBackend {
         testStorage?.backend(name) ?? KeychainCheckpointBackend(account: name)
     }
 
@@ -114,10 +126,6 @@ public final class RemoteRecoveryStore {
         try self.init(notificationAccountID: pushAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "push-hints")
     }
 
-    public convenience init(outcomeAccountID: String, genesisHash: String, deviceID: String) throws {
-        try self.init(notificationAccountID: outcomeAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "outcome-reminders")
-    }
-
     public convenience init(controlReminderAccountID: String, genesisHash: String, deviceID: String) throws {
         try self.init(notificationAccountID: controlReminderAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "control-reminders")
     }
@@ -126,17 +134,9 @@ public final class RemoteRecoveryStore {
         try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-chat-receipts")
     }
 
-    public convenience init(taskHistoryFor device: RemoteEnrolledDevice) throws {
-        try self.init(taskHistoryAccount: device.accountID, genesisHash: device.genesisHash, deviceID: device.deviceID)
-    }
-
     /// A custodian's floors, sealed copies, release log and high-water clock.
     public convenience init(custodyAccountID: String, genesisHash: String, deviceID: String) throws {
         try self.init(notificationAccountID: custodyAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "unlock-custody")
-    }
-
-    public convenience init(taskHistoryAccount account: String, genesisHash: String, deviceID: String) throws {
-        try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-task-history")
     }
 
     private convenience init(notificationAccountID pushAccountID: String, genesisHash: String, deviceID: String, purpose: String) throws {

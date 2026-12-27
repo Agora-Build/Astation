@@ -7,16 +7,15 @@ import XCTest
 final class RemoteControlRemindersTests: XCTestCase {
     private let genesis = String(repeating: "a", count: 64)
     private let station = "https://station.example"
-    private func row(id: String = UUID().uuidString.lowercased(), account: String = "account",
+    private func row(id: String = UUID().uuidString.lowercased(), account: String = "account", origin: String? = nil,
         replacement: String? = nil, signed: Bool = true, removed: Bool = true,
-        applied: RemoteControlApplicationState? = nil, additional: [String: Bool] = [:],
-        peerReports: [String: RemoteControlApplicationState] = [:]) -> RemoteControlActivity {
-        RemoteControlActivity(body: ControlRecordBody(accountId: account, genesisHash: genesis, origin: nil,
-            feedId: nil, principal: "host:private-host", principalKey: nil, signer: "member:private-manager",
-            action: "interrupt_running", interruptRunning: nil, revokeSeq: 3, recordId: id,
-            issuedAt: 100, integrationId: nil, by: "owner"), signed: signed, stationStored: true,
+        applied: RemoteControlApplicationState? = nil) -> RemoteControlActivity {
+        RemoteControlActivity(body: ControlRecordBody(accountId: account, genesisHash: genesis, origin: origin ?? station,
+            feedId: "feed", principal: "service:private-service", principalKey: "key", signer: "member:private-manager",
+            action: "interrupt_running", interruptRunning: nil, recordId: id,
+            issuedAt: 100, integrationId: "integration", by: "owner"), signed: signed, stationStored: true,
             portalPending: false, managerReviewRequired: removed, replacementRecordID: replacement,
-            application: applied, additionalStations: additional, additionalApplications: peerReports)
+            application: applied)
     }
 
     func testRestartDeduplicatesAndDailyReminderDoesNotPersistStopContent() throws {
@@ -27,7 +26,7 @@ final class RemoteControlRemindersTests: XCTestCase {
         XCTAssertTrue(try book.offer(stationOrigin: station, activity: activity, now: 1_000))
         let bytes = try XCTUnwrap(saved)
         let text = String(decoding: bytes, as: UTF8.self)
-        XCTAssertFalse(text.contains("private-host")); XCTAssertFalse(text.contains("private-manager"))
+        XCTAssertFalse(text.contains("private-service")); XCTAssertFalse(text.contains("private-manager"))
         XCTAssertFalse(text.contains("interrupt_running"))
         book = try RemoteControlReminders(accountID: "account", genesisHash: genesis, deviceID: "manager",
             checkpoint: bytes, persist: { saved = $0 })
@@ -51,8 +50,7 @@ final class RemoteControlRemindersTests: XCTestCase {
     func testSignedReplacementKeepsReminderUntilEveryCoveredHostReportsApplication() throws {
         let id = UUID().uuidString.lowercased()
         XCTAssertTrue(RemoteControlReminders.reviewIDs([row(applied: .effectsReported)]).isEmpty)
-        XCTAssertEqual(RemoteControlReminders.reviewIDs([row(id: id, applied: .effectsReported,
-            additional: ["https://other.example": true])]), [id])
+        XCTAssertEqual(RemoteControlReminders.reviewIDs([row(id: id, applied: .awaitingApplication)]), [id])
         let copy = row(signed: false, removed: false)
         let original = row(replacement: copy.body.recordId)
         XCTAssertEqual(RemoteControlReminders.reviewIDs([original, copy]), [original.body.recordId])
@@ -66,24 +64,14 @@ final class RemoteControlRemindersTests: XCTestCase {
         XCTAssertEqual(RemoteControlReminders.reviewIDs([original, removedCopy]), [original.body.recordId, copy.body.recordId])
     }
 
-    func testReplacementChainNeedsApplicationAtEveryApprovedDestination() {
-        let peer = "https://peer.example", id = UUID().uuidString.lowercased()
-        let second = row(replacement: id, additional: [peer: true])
-        let original = row(replacement: second.body.recordId, additional: [peer: true])
-        for state: RemoteControlApplicationState? in [nil, .unknown, .awaitingApplication, .effectsReported] {
-            let final = row(id: id, removed: false, applied: .effectsReported, additional: [peer: true],
-                peerReports: state.map { [peer: $0] } ?? [:])
-            let pending = RemoteControlReminders.reviewIDs([final, original, second])
-            XCTAssertEqual(pending, state == .effectsReported ? [] : [original.body.recordId, second.body.recordId])
-        }
-    }
-
     func testStationsAndAccountAnchorsCannotShareReminderEvidence() throws {
         var saved: Data?
         let book = try RemoteControlReminders(accountID: "account", genesisHash: genesis, deviceID: "manager", persist: { saved = $0 })
         let activity = [row()]
         XCTAssertTrue(try book.offer(stationOrigin: station, activity: activity, now: 1))
-        XCTAssertTrue(try book.offer(stationOrigin: "https://other.example", activity: activity, now: 2))
+        let elsewhere = [row(id: activity[0].body.recordId, origin: "https://other.example")]
+        XCTAssertTrue(try book.offer(stationOrigin: "https://other.example", activity: elsewhere, now: 2))
+        XCTAssertThrowsError(try book.offer(stationOrigin: "https://other.example", activity: activity, now: 3))
         XCTAssertThrowsError(try book.offer(stationOrigin: station, activity: [row(account: "foreign")], now: 3))
         XCTAssertThrowsError(try book.offer(stationOrigin: station, activity: [activity[0], activity[0]], now: 3))
         XCTAssertThrowsError(try book.offer(stationOrigin: station, activity: [row(id: "not-a-uuid")], now: 3))

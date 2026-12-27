@@ -26,7 +26,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
     private let export = NSButton(title: "Save Signed Copy...", target: nil, action: nil)
     private let sendCopy = NSButton(title: "Send to Station", target: nil, action: nil)
     private let loadReview = NSButton(title: "Load Station Review", target: nil, action: nil)
-    private let exportRoster = NSButton(title: "Save Reviewed Processes...", target: nil, action: nil)
     private let checkHold = NSButton(title: "Check Signing Hold", target: nil, action: nil)
     private var heldPlan: RemoteControlRecoveryContext?
     private let report = NSButton(title: "Review Signing Report...", target: nil, action: nil)
@@ -75,7 +74,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         details.isVerticallyResizable = true; details.isHorizontallyResizable = false
         details.autoresizingMask = .width; details.textContainer?.widthTracksTextView = true
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.documentView = details
-        let reviewActions = NSStackView(views: [loadReview, exportRoster, refresh]); reviewActions.spacing = 12
+        let reviewActions = NSStackView(views: [loadReview, refresh]); reviewActions.spacing = 12
         let authorActions = NSStackView(views: [report, retryReport, checkHold]); authorActions.spacing = 12
         let originalActions = NSStackView(views: [originalChoices, prepare]); originalActions.spacing = 12
         originalChoices.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -110,7 +109,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         export.target = self; export.action = #selector(saveCopy)
         sendCopy.target = self; sendCopy.action = #selector(retainCopy)
         loadReview.target = self; loadReview.action = #selector(loadStationReview)
-        exportRoster.target = self; exportRoster.action = #selector(saveRoster)
         checkHold.target = self; checkHold.action = #selector(checkSigningHold)
         report.target = self; report.action = #selector(reviewReport)
         retryReport.target = self; retryReport.action = #selector(retrySignedReport)
@@ -233,9 +231,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
     static func explanation(_ review: RemoteControlRecoveryReview) -> String {
         let body = review.body, context = review.context
         let intent: String
-        if body.principal.hasPrefix("host:") {
-            intent = "Request interruption of tasks sent by \(body.principal) before revoke #\(body.revokeSeq ?? 0). New work after readmit is unaffected."
-        } else if body.action == "revoke" {
+        if body.action == "revoke" {
             intent = "Revoke \(body.principal). " + (body.interruptRunning == true
                 ? "Also request interruption of its running tasks." : "Running tasks are not interrupted.")
         } else { intent = "Request interruption of running tasks from \(body.principal)." }
@@ -245,7 +241,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
             "\nPlan: \(context.planID)\nReplacement feed: \(context.candidateFeedID)" +
             "\nMembership: \(context.membershipHead.seq) / \(context.membershipHead.hash)" +
             "\nOriginal record: \(review.originalRecordID)\nNew record: \(body.recordId)\nSigner: \(body.signer)" +
-            (body.principalKey.map { "\nPrincipal key: " + $0 } ?? "") +
+            "\nPrincipal key: \(body.principalKey)" +
             "\nReserved timestamp: \(body.issuedAt)" +
             "\nSource: \(context.sourceHash)\nEvidence: \(context.evidenceHash)"
     }
@@ -300,7 +296,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
     static func explanation(_ body: ControlRecordBody) -> String {
         return "Original signed stop: \(body.recordId)\nPrincipal: \(body.principal)\nAction: \(body.action)" +
             "\nInterrupt running: \(body.action == "interrupt_running" || body.interruptRunning == true ? "yes" : "no")" +
-            (body.revokeSeq.map { "\nHost revoke sequence: \($0)" } ?? "") +
             "\nOriginal signer: \(body.signer)\nOriginal timestamp: \(body.issuedAt)" +
             "\n\nPreparation reserves a timestamp and saves an unsigned draft only when recovery authority is verified. Review and confirm the draft separately."
     }
@@ -357,9 +352,9 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
                     SDK process \(verifierReportProcess())
                     This Mac will report \(preview.signedRecords.count) signed stops and commit to \(preview.reportDraftCount) draft bodies.
 
-                    Continuing places a durable hold before Touch ID or password confirmation. During the hold this Mac cannot sign service stops for this Station or host interrupts at any Station. Closing this window or cancelling authentication keeps the hold.
+                    Continuing places a durable hold before Touch ID or password confirmation. During the hold this Mac cannot sign service stops for this Station. Closing this window or cancelling authentication keeps the hold.
 
-                    You can still remove a service from the device list, revoke a host sender, or interrupt work through its live channel.
+                    You can still remove a service from the device list or interrupt work through its live channel.
                     """
                 sheet.addButton(withTitle: "Hold and Continue"); sheet.addButton(withTitle: "Cancel")
                 sheet.buttons[0].keyEquivalent = ""
@@ -436,8 +431,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         export.isEnabled = available && selected?.signed == true
         sendCopy.isEnabled = available && selected?.signed == true && access?.canSign() == true
         loadReview.isEnabled = available && access?.canSign() == true
-        exportRoster.isEnabled = available && preparation != nil && access?.canSign() == true &&
-            access?.coordinator.processReviewAvailable == true
         checkHold.isEnabled = available && heldPlan != nil && access?.canSign() == true
         report.isEnabled = available && preparation != nil && access?.canSign() == true &&
             access?.coordinator.delegatedControlsAvailable == true
@@ -496,21 +489,7 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
         }
     }
 
-    @objc private func saveRoster() {
-        guard exportRoster.isEnabled, let access, let preparation else { return }
-        saveEvidence(access, filename: "Astation Reviewed Processes.json",
-            message: "Confirm the reviewed process list with your device to sign it for this Station's recovery operator.",
-            success: "Signed process list saved for the Station recovery operator.",
-            signFile: { reviewed, current in
-                try await access.coordinator.signAuthorRoster(preparation, reviewed: reviewed,
-                    current: { current() && access.canSign() })
-            }) { current in
-            try access.coordinator.exportAuthorRoster(preparation, current: current)
-        }
-    }
-
     private func saveEvidence(_ access: Access, filename: String, message: String, success: String,
-        signFile: ((String, @escaping () -> Bool) async throws -> String)? = nil,
         read: @escaping (() -> Bool) throws -> String) {
         guard let window else { return }
         let epoch = generation
@@ -524,21 +503,6 @@ final class ControlRecoveryWindowController: NSWindowController, NSWindowDelegat
                 self.panel = nil
                 defer { self.render() }
                 guard response == .OK, let url = panel.url, self.isCurrent(access, epoch: epoch) else { return }
-                if let signFile {
-                    self.task = Task {
-                        defer { self.task = nil; self.render() }
-                        do {
-                            let file = try await signFile(json, { self.isCurrent(access, epoch: epoch) })
-                            guard self.isCurrent(access, epoch: epoch), access.canSign() else { return }
-                            try RecoveryKit.save(file, to: url)
-                            self.status.stringValue = success
-                        } catch {
-                            guard self.isCurrent(access, epoch: epoch) else { return }
-                            self.status.stringValue = "Could not save file: " + error.localizedDescription
-                        }
-                    }
-                    return
-                }
                 do {
                     guard try read({ self.isCurrent(access, epoch: epoch) }) == json else {
                         throw RemoteRecoveryError.requiresReview

@@ -3,7 +3,7 @@
 use super::{invalid, service_components, snapshot_stops::StopSources, Prepared};
 use crate::service_signing_ceilings::SigningMark;
 use atem_client::{
-    control::{ControlAction, ControlBody, ControlPrincipal, ControlRecord},
+    control::{ControlAction, ControlBody, ControlRecord},
     membership::Membership,
 };
 use serde_json::Value;
@@ -54,7 +54,7 @@ fn provisioned_keys(services: &Value) -> Result<Option<BTreeMap<String, String>>
 fn stop(record: &ControlRecord) -> bool {
     matches!(
         record.action(),
-        ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+        ControlAction::Revoke { .. } | ControlAction::InterruptRunning
     )
 }
 
@@ -77,11 +77,8 @@ fn matches_draft(
         if &signed != body {
             return Ok(false);
         }
-        let ControlPrincipal::Service(id) = record.principal() else {
-            return Err(invalid());
-        };
-        let key = record.principal_key().ok_or_else(invalid)?.to_hex();
-        if provisioned.get(id) != Some(&key) {
+        let key = record.principal_key().to_hex();
+        if provisioned.get(record.principal().id()) != Some(&key) {
             return Ok(false);
         }
         last.insert(record.principal().name(), (key, record.issued_at()));

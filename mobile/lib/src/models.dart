@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'message_status.dart';
+
 enum ServerEnvironment {
   development(
     'Development',
@@ -61,8 +63,6 @@ extension HostReach on HostStatus? {
   /// Station or this phone reaches the host. Not while its status is unknown.
   bool get reachable => this != null && this != HostStatus.offline;
 }
-
-enum TrustedDeviceRole { control, manage }
 
 enum StationOwnershipAction { bind, transfer, unbind, retry }
 
@@ -204,6 +204,9 @@ class HostSummary {
     this.lastLaunch,
     this.attachment,
     this.hostName,
+    this.pairedOn,
+    this.machineProof,
+    this.activityChanges = 0,
   });
   final String id;
   final String name;
@@ -222,6 +225,25 @@ class HostSummary {
 
   /// What a person calls the host (checked by the SDK), never its identity.
   final String? hostName;
+
+  /// The device that paired the host, as "Paired on …" names it: a device's
+  /// name, or "this phone".
+  final String? pairedOn;
+
+  /// The kind of the machine proof it gave when it was paired, as the device
+  /// list has it. Null without one.
+  final String? machineProof;
+
+  /// How many changed messages and tasks the host has told of on this
+  /// connection, so an open Activity page knows when to read on.
+  final int activityChanges;
+
+  /// The host as a sentence names it: its own name, else the one it paired
+  /// under.
+  String get shortName {
+    final named = hostName;
+    return named == null ? name : '\u2068$named\u2069';
+  }
 
   /// The machine this Atem runs on, read from its ID. Atem names a host
   /// `<host part>-<8 hex>`; a hostname under 12 characters is padded with a
@@ -266,6 +288,11 @@ class HostSummary {
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
     hostName: json['hostName'] as String?,
+    pairedOn: json['pairedOn'] as String?,
+    machineProof: json['machineProof'] as String?,
+    activityChanges: json['activityChanges'] == null
+        ? 0
+        : _integer(json, 'activityChanges'),
   );
 }
 
@@ -548,137 +575,33 @@ class ChatRequestStatus {
       );
 }
 
-/// An owner-approved route on the host that carries tasks to an agent.
-@immutable
-class TaskRoute {
-  const TaskRoute({
-    required this.id,
-    required this.revision,
-    required this.label,
-  });
-  final String id;
-  final int revision;
-  final String label;
-  factory TaskRoute.fromJson(Map<String, Object?> json) => TaskRoute(
-    id: _string(json, 'id', maximum: 256),
-    revision: _integer(json, 'revision'),
-    label: _string(json, 'label', maximum: 256),
-  );
-  @override
-  bool operator ==(Object other) =>
-      other is TaskRoute && other.id == id && other.revision == revision;
-  @override
-  int get hashCode => Object.hash(id, revision);
-}
-
-/// What reading a task's result found.
-@immutable
-class TaskReply {
-  const TaskReply(this.state, [this.text]);
-  final String state;
-  final String? text;
-  factory TaskReply.fromJson(Map<String, Object?> json) => TaskReply(
-    _string(json, 'state', maximum: 32),
-    json['text'] is String ? json['text'] as String : null,
-  );
-}
-
-/// A task this phone sent to an agent, in Atem's own states.
+/// An agent's task: its entry in the host's activity list, which holds no
+/// text, with what this phone knows of it.
 @immutable
 class AgentTask {
-  const AgentTask({
-    required this.id,
-    required this.state,
-    this.detail,
-    this.prompt,
-    this.sentAt,
-    this.deadline,
-    this.cancelling = false,
-    this.cancelRefusal,
-    this.stopping = false,
-    this.stopResult,
-    this.reply,
-  });
-  final String id;
+  const AgentTask(this.entry, {this.prompt, this.mine = false});
+  final ActivityEntry entry;
 
-  /// Atem's state, or `sent` before the host's first receipt.
-  final String state;
-  final String? detail;
-
-  /// Known only in the run that sent it: saved history keeps no task text.
+  /// Only the words this phone sent in this run: no task text is saved.
   final String? prompt;
-  final DateTime? sentAt;
-  final Duration? deadline;
-  final bool cancelling;
-  final String? cancelRefusal;
-  final bool stopping;
 
-  /// What the last Stop got: `stopping`, `not running`, or Atem's refusal.
-  final String? stopResult;
-  final TaskReply? reply;
+  /// This phone sent it.
+  final bool mine;
 
-  static const finished = {
-    'completed',
-    'failed',
-    'cancelled',
-    'expired',
-    'outcome_unknown',
-  };
-  bool get isFinished => finished.contains(state);
+  String get id => entry.id;
 
-  /// Its agent hasn't started it, so Atem can withdraw it.
-  bool get notStarted => const {'sent', 'queued', 'blocked'}.contains(state);
-
-  /// Its agent's turn is under way, so Atem can stop it.
-  bool get isRunning =>
-      const {'submitting', 'submitted', 'running'}.contains(state);
-
-  /// Its turn ended: deleting it only stops following it.
-  bool get isRemovable => isFinished || state == 'awaiting_result';
-  bool get hasResult => state == 'completed' || state == 'failed';
-  bool get wasStopped => detail == 'turn interrupted';
-
-  String get label => switch (state) {
-    'sent' => 'Sent',
-    'queued' => 'Queued',
-    'blocked' when detail == 'paused' => 'Paused',
-    'blocked' => 'Waiting',
-    'submitting' => 'Starting',
-    'submitted' || 'running' => 'Running',
-    'awaiting_result' when wasStopped => 'Stopped',
-    'awaiting_result' => 'Waiting for result',
-    'completed' => 'Done',
-    'failed' => 'Failed',
-    'cancelled' => 'Deleted',
-    'expired' => 'Expired',
-    'outcome_unknown' => 'Outcome unknown',
-    _ => state,
-  };
-
-  factory AgentTask.fromJson(Map<String, Object?> json) {
-    final deadline = json['deadline'];
-    return AgentTask(
-      id: _string(json, 'id', maximum: 64),
-      state: _string(json, 'state', maximum: 64),
-      detail: json['detail'] is String ? json['detail'] as String : null,
-      prompt: json['prompt'] is String ? json['prompt'] as String : null,
-      sentAt: _optionalDate(json['sentAt']),
-      deadline: deadline is int && deadline > 0
-          ? Duration(milliseconds: deadline)
-          : null,
-      cancelling: json['cancelling'] == true,
-      cancelRefusal: json['cancelRefusal'] is String
-          ? json['cancelRefusal'] as String
-          : null,
-      stopping: json['stopping'] == true,
-      stopResult: json['stopResult'] is String
-          ? json['stopResult'] as String
-          : null,
-      reply: json['reply'] == null
-          ? null
-          : TaskReply.fromJson(_object(json['reply'])),
-    );
+  /// "from Genie". [hosts] is every paired host's name by its ID.
+  String sender(Map<String, String> hosts) {
+    final host = entry.fromHost;
+    if (mine) return 'from this phone';
+    return 'from ${host == null ? 'Astation' : hosts[host] ?? host}';
   }
+
+  factory AgentTask.fromJson(Map<String, Object?> json) => AgentTask(
+    ActivityEntry.fromJson(json),
+    prompt: json['prompt'] as String?,
+    mine: json['mine'] == true,
+  );
 }
 
 @immutable
@@ -694,7 +617,7 @@ class Conversation {
     this.requestControlAttachment,
     this.interruptReview,
     this.notice,
-    this.taskRoutes = const [],
+    this.canSendTask = false,
     this.taskNotice,
     this.tasks = const [],
   });
@@ -709,12 +632,20 @@ class Conversation {
   final String? interruptReview;
   final String? notice;
 
-  /// Routes that carry a task to this agent; empty when [taskNotice] says why.
-  final List<TaskRoute> taskRoutes;
+  /// Whether the host takes a task for this agent; [taskNotice] says why not.
+  final bool canSendTask;
   final String? taskNotice;
 
   /// Newest first.
   final List<AgentTask> tasks;
+
+  /// The words of each task the chat shows, by its ID.
+  Map<String, String> get framedTasks => {
+    for (final message in messages)
+      if (message.role == MessageRole.user)
+        if (FramedTask.parse(message.markdown) case final framed?)
+          framed.taskId: framed.prompt,
+  };
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
@@ -731,11 +662,7 @@ class Conversation {
     requestControlAttachment: json['requestControlAttachment'] as String?,
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
-    taskRoutes: _list(
-      json['taskRoutes'] ?? [],
-      TaskRoute.fromJson,
-      maximum: 16,
-    ),
+    canSendTask: json.containsKey('canSendTask') && _bool(json, 'canSendTask'),
     taskNotice: json['taskNotice'] as String?,
     tasks: _list(json['tasks'] ?? [], AgentTask.fromJson, maximum: 32),
   );
@@ -1074,18 +1001,23 @@ class LaunchWorkspace {
     required String this.id,
     required this.root,
     required this.path,
+    this.repo,
   }) : browseScope = null;
   LaunchWorkspace._folder(
     WorkspaceBrowseScope scope,
     this.root,
-    this.path, [
+    this.path, {
     this.id,
-  ]) : host = scope.host,
+    this.repo,
+  }) : host = scope.host,
        browseScope = scope;
   final String host;
   final String? id;
   final String root;
   final String path;
+
+  /// The key of the repo it is in, or null.
+  final String? repo;
   final WorkspaceBrowseScope? browseScope;
   Map<String, String> get selection =>
       id == null ? {'root': root, 'path': path} : {'id': id!};
@@ -1148,6 +1080,7 @@ class WorkspaceCatalog {
           id: _string(row, 'id'),
           root: _string(row, 'root'),
           path: _string(row, 'path'),
+          repo: row['project'] as String?,
         ),
     ];
     final unavailable = rows.where((row) => row['state'] != 'ready');
@@ -1212,21 +1145,31 @@ class WorkspaceDirectory {
   final List<WorkspaceFolder> folders;
   final bool more;
 
-  LaunchWorkspace child(WorkspaceFolder folder) => LaunchWorkspace._folder(
-    workspace.browseScope!,
-    workspace.root,
-    workspace.path.isEmpty ? folder.name : '${workspace.path}/${folder.name}',
-    folder.workspaceId,
-  );
+  /// [repo] is the one this directory is in, which holds a folder that isn't a
+  /// checkout itself.
+  LaunchWorkspace child(WorkspaceFolder folder, {String? repo}) =>
+      LaunchWorkspace._folder(
+        workspace.browseScope!,
+        workspace.root,
+        workspace.path.isEmpty
+            ? folder.name
+            : '${workspace.path}/${folder.name}',
+        id: folder.workspaceId,
+        repo: folder.project ?? repo,
+      );
 
-  LaunchWorkspace? childNamed(String name, WorkspaceCatalog catalog) {
+  LaunchWorkspace? childNamed(
+    String name,
+    WorkspaceCatalog catalog, {
+    String? repo,
+  }) {
     if (!more ||
         catalog.scope != workspace.browseScope ||
         !WorkspaceFolder.validName(name)) {
       return null;
     }
     final listed = folders.where((folder) => folder.name == name).firstOrNull;
-    final childWorkspace = child(listed ?? WorkspaceFolder(name));
+    final childWorkspace = child(listed ?? WorkspaceFolder(name), repo: repo);
     if (utf8.encode(childWorkspace.path).length > 1024) return null;
     if (listed != null) return childWorkspace;
     return catalog.workspaces
@@ -1270,13 +1213,22 @@ class TrustedDevice {
     this.device,
     this.roles, {
     this.name = '',
+    this.online = false,
+    this.lastSeen,
   });
   final String genesis, head, device;
   final List<String> roles;
 
-  /// Station's name for the device, or empty. Shown only: Station isn't
-  /// trusted for identity, so every action uses [device].
+  /// Station's name for the device, or empty. Shown only, as [online] and
+  /// [lastSeen] are: Station isn't trusted for identity, so every action uses
+  /// [device].
   final String name;
+
+  /// What Station said of the device when this phone last connected to it.
+  final bool online;
+
+  /// Null when Station didn't say.
+  final DateTime? lastSeen;
 
   factory TrustedDevice.fromJson(Map<String, Object?> json) {
     final genesis = _string(json, 'genesis');
@@ -1294,12 +1246,18 @@ class TrustedDevice {
       throw const FormatException('Invalid trusted device.');
     }
     final name = json['name'];
+    final seen = json['lastSeen'];
     return TrustedDevice(
       genesis,
       head,
       _string(json, 'device'),
       List.unmodifiable(roles.cast<String>()),
       name: name is String && name.length <= 128 ? name : '',
+      online: json['online'] == true,
+      // Unix seconds, up to the year 9999.
+      lastSeen: seen is int && seen > 0 && seen < 253402300800
+          ? DateTime.fromMillisecondsSinceEpoch(seen * 1000, isUtc: true)
+          : null,
     );
   }
 }
@@ -1625,62 +1583,11 @@ class IntegrationAccessReview {
   final DateTime expires;
 }
 
-/// Where the owner is in one unlock: Approve (Face ID, Touch ID or the device
-/// credential) first, then Release Old Key when the copy is older than a week.
-enum UnlockStage { review, releaseOldKey }
-
 /// A host's checked name in a bidi isolate, beside its atem_id.
 String custodyHostLabel(String host, String? name) =>
     name == null ? host : '\u2068$name\u2069 ($host)';
 
-/// A locked host asking this phone, one of its custodians, for its storage key.
-@immutable
-class UnlockRequest {
-  const UnlockRequest({
-    required this.id,
-    required this.host,
-    this.hostName,
-    required this.bootId,
-    required this.requested,
-    required this.keyMade,
-    this.lastRelease,
-    this.staleKey,
-    this.stage = UnlockStage.review,
-    this.authenticating = false,
-  });
-  final String id;
-  final String host;
-  final String? hostName;
-  final String bootId;
-  final DateTime requested;
-  final DateTime keyMade;
-  final DateTime? lastRelease;
-
-  /// Set when the copy is older than a week: Approve then asks Release Old Key.
-  final String? staleKey;
-  final UnlockStage stage;
-  final bool authenticating;
-  String get hostLabel => custodyHostLabel(host, hostName);
-
-  factory UnlockRequest.fromJson(Map<String, Object?> json) => UnlockRequest(
-    id: _string(json, 'id', maximum: 64),
-    host: _string(json, 'host', maximum: 128),
-    hostName: json['hostName'] == null
-        ? null
-        : _string(json, 'hostName', maximum: 256),
-    bootId: _string(json, 'bootId', empty: true, maximum: 200),
-    requested: _date(json['requested']),
-    keyMade: _date(json['keyMade']),
-    lastRelease: _optionalDate(json['lastRelease']),
-    staleKey: json['staleKey'] == null
-        ? null
-        : _string(json, 'staleKey', maximum: 1000),
-    stage: _enum(json, 'stage', UnlockStage.values),
-    authenticating: json['authenticating'] == true,
-  );
-}
-
-/// A Deny and Revoke whose host removal didn't finish.
+/// A host removal that didn't finish.
 @immutable
 class HostRemovalOffer {
   const HostRemovalOffer({
@@ -1750,7 +1657,6 @@ class KeyStatus {
     this.hosts,
     this.reason,
     this.rowsLeft = 0,
-    this.leavingRows = false,
   });
   final KeyStatusState state;
 
@@ -1763,38 +1669,40 @@ class KeyStatus {
   /// Why the last rotation failed, a full sentence.
   final String? reason;
 
-  /// While rotating: the most rows a host reports it can't move (no host
-  /// knows their project), and whether the owner chose to leave them behind.
+  /// While rotating: the memories, skill versions and vaults nobody can seal
+  /// under the new key. The change waits until they are deleted.
   final int rowsLeft;
-  final bool leavingRows;
 
-  /// The owner may choose to leave the rows behind, so the switch finishes.
-  bool get canLeaveRows =>
-      state == KeyStatusState.rotating && rowsLeft > 0 && !leavingRows;
+  /// [rowsLeft], as a noun phrase.
+  String get rows => '$rowsLeft unreadable ${rowsLeft == 1 ? 'item' : 'items'}';
 
-  /// The number of rows, as a noun phrase.
-  String get rows => '$rowsLeft ${rowsLeft == 1 ? 'row' : 'rows'}';
-
-  String get _rowsNote => leavingRows
-      ? ' The rows no host could move are being left behind.'
-      : rowsLeft > 0
-      ? " $rows can't move to the new key: no host knows their project."
-      : '';
+  String get _rowsNote =>
+      rowsLeft > 0 ? " $rows can't move to the new key." : '';
 
   String get text => switch (state) {
     KeyStatusState.none =>
       'No key yet. Astation makes one when it backs up your account keys.',
     KeyStatusState.on => 'On. Key $kid.',
     KeyStatusState.rotating =>
-      'Rotating to key $kid. $hostsOn of $hosts '
-          '${hosts == 1 ? 'host is' : 'hosts are'} on it.$_rowsNote',
-    KeyStatusState.rotationDue =>
-      'Rotation due. A device or host was removed, so the key needs to change.',
+      'Changing to key $kid. $hostsOn of $hosts '
+          '${hosts == 1 ? 'host uses' : 'hosts use'} it so far.$_rowsNote',
+    KeyStatusState.rotationDue => 'A device or host was removed, so the key needs to change. Astation does it by itself.',
     KeyStatusState.waitingForKeys =>
-      'Rotation waits for this phone to receive every account key.',
-    KeyStatusState.failed => 'Rotation failed. $reason Astation tries again.',
+      'The key change waits for this phone to receive every account key.',
+    KeyStatusState.failed =>
+      'The key change failed. $reason Astation tries again.',
     KeyStatusState.unavailable => 'The key status is unavailable.',
   };
+
+  /// The Encryption tab's line: for a settled key, also how many of the
+  /// account's [paired] hosts use it, which is all of them.
+  String line(int paired) => state != KeyStatusState.on
+      ? text
+      : switch (paired) {
+          0 => 'On. Key $kid. No hosts are paired yet.',
+          1 => 'On. Key $kid, used by your host.',
+          _ => 'On. Key $kid, used by all $paired hosts.',
+        };
 
   factory KeyStatus.fromJson(Map<String, Object?> json) {
     final state = _enum(json, 'state', KeyStatusState.values);
@@ -1807,9 +1715,6 @@ class KeyStatus {
     final rowsLeft = rotating && json['rowsLeft'] != null
         ? _integer(json, 'rowsLeft')
         : 0;
-    final leavingRows = rotating && json['leavingRows'] != null
-        ? _bool(json, 'leavingRows')
-        : false;
     // Null where a key is optional (a due, waiting or failed rotation).
     final keyed = switch (state) {
       KeyStatusState.on || KeyStatusState.rotating => true,
@@ -1823,8 +1728,7 @@ class KeyStatus {
         (!rotating &&
             (json['hostsOn'] != null ||
                 json['hosts'] != null ||
-                json['rowsLeft'] != null ||
-                json['leavingRows'] != null)) ||
+                json['rowsLeft'] != null)) ||
         (rotating && hostsOn! > hosts!) ||
         (!failed && json['reason'] != null)) {
       throw const FormatException('Invalid key status.');
@@ -1836,7 +1740,6 @@ class KeyStatus {
       hosts: hosts,
       reason: reason,
       rowsLeft: rowsLeft,
-      leavingRows: leavingRows,
     );
   }
 }
@@ -1851,6 +1754,7 @@ class WorkspaceSnapshot {
     this.canChangeEnvironment = false,
     this.account,
     this.access = DeviceAccess.notEnrolled,
+    this.appVersion,
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
@@ -1859,7 +1763,6 @@ class WorkspaceSnapshot {
     this.enrollmentAvailable = false,
     this.hostPairingAvailable = false,
     this.nativeScreen = false,
-    this.hostSendingManagementAvailable = false,
     this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
     this.managerRequestAvailable = false,
@@ -1881,7 +1784,7 @@ class WorkspaceSnapshot {
     this.profiles = const [],
     this.conversations = const [],
     this.rules = const [],
-    this.unlockRequests = const [],
+    this.lockRevision = 0,
     this.hostRemovals = const [],
     this.custodyNotices = const [],
     this.notice,
@@ -1894,6 +1797,9 @@ class WorkspaceSnapshot {
   final bool canChangeEnvironment;
   final AccountSummary? account;
   final DeviceAccess access;
+
+  /// The app's own version, "0.20.0".
+  final String? appVersion;
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
@@ -1905,7 +1811,6 @@ class WorkspaceSnapshot {
   /// A native screen (Pair an Atem) is over the app; opening one
   /// closes the host connection.
   final bool nativeScreen;
-  final bool hostSendingManagementAvailable;
   final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
   final bool managerRequestAvailable;
@@ -1944,8 +1849,8 @@ class WorkspaceSnapshot {
   final List<Conversation> conversations;
   final List<SessionRule> rules;
 
-  /// Unlocks waiting for the owner, in order: only the first is answered.
-  final List<UnlockRequest> unlockRequests;
+  /// Moves when a host's lock, or an unlock that waits, may read differently.
+  final int lockRevision;
   final List<HostRemovalOffer> hostRemovals;
   final List<CustodyNotice> custodyNotices;
   final String? notice;
@@ -1976,8 +1881,6 @@ class WorkspaceSnapshot {
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
       nativeScreen: json['nativeScreen'] == true,
-      hostSendingManagementAvailable:
-          json['hostSendingManagementAvailable'] == true,
       integrationReviewAvailable: json['integrationReviewAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managerRequestAvailable: json['managerRequestAvailable'] == true,
@@ -2016,6 +1919,7 @@ class WorkspaceSnapshot {
           ? null
           : AccountSummary.fromJson(_object(json['account'])),
       access: access,
+      appVersion: json['appVersion'] as String?,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,
@@ -2053,13 +1957,9 @@ class WorkspaceSnapshot {
         maximum: 8,
       ),
       rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
-      unlockRequests: custody
-          ? _list(
-              json['unlockRequests'] ?? const [],
-              UnlockRequest.fromJson,
-              maximum: 64,
-            )
-          : const [],
+      lockRevision: json['lockRevision'] == null
+          ? 0
+          : _integer(json, 'lockRevision'),
       hostRemovals: custody
           ? _list(
               json['hostRemovals'] ?? const [],
@@ -2139,13 +2039,11 @@ class WorkspaceSnapshot {
         'The workspace security context changed. Reconnect.',
       );
     }
-    if (result.unlockRequests.map((row) => row.id).toSet().length !=
-            result.unlockRequests.length ||
-        result.hostRemovals.map((row) => row.host).toSet().length !=
+    if (result.hostRemovals.map((row) => row.host).toSet().length !=
             result.hostRemovals.length ||
         result.custodyNotices.map((row) => row.id).toSet().length !=
             result.custodyNotices.length) {
-      throw const FormatException('Invalid unlock custody state.');
+      throw const FormatException('Invalid custody state.');
     }
     if (result.trustedDevices.map((row) => row.device).toSet().length !=
             result.trustedDevices.length ||

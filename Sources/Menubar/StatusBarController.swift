@@ -8,14 +8,18 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private let webSocketServer: AstationWebSocketServer
     private let androidDeviceManager: AndroidDeviceManager
     private var statusMenu: NSMenu!
-    private lazy var settingsWindowController = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
-                                                                         recordingManager: recordingManager, dictationManager: dictationManager)
+    private lazy var settingsWindowController: SettingsWindowController = {
+        let settings = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
+                                                recordingManager: recordingManager, dictationManager: dictationManager)
+        settings.showAgents = { [weak self] host in MainActor.assumeIsolated { self?.agentsWindowController.show(host: host) } }
+        return settings
+    }()
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
     private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
     private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
-        pairHost: { [weak self] in self?.pairRemoteAtem() })
+        pairHost: { [weak self] in self?.pairRemoteAtem() }, showProjects: { [weak self] in self?.showProjects() })
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager
@@ -41,6 +45,7 @@ class StatusBarController: NSObject, NSMenuDelegate {
         hubManager.rtcManager.microphoneDeviceUID = { [weak recordingManager] in recordingManager?.settings.microphoneUID }
         super.init()
         setupStatusBar()
+        hubManager.showAgentsWindow = { [weak self] in self?.agentsWindowController.showAndFocus() }
         recordingManager.onStateChanged = { [weak self] in self?.updateRecordingIndicator() }
         hotkeyManager.additionalMenus = { [weak self] in
             guard let menu = self?.statusMenu else { return [] }
@@ -510,8 +515,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
         pairingWindowController.showWindow()
     }
 
-    @MainActor func showPairing(code: String) { pairingWindowController.showWindow(code: code) }
-
     @objc private func copyWebSocketURL() {
         guard let port = webSocketServer.listeningPort else { return }
         let url = "ws://127.0.0.1:\(port)/ws"
@@ -886,7 +889,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
     func showRecordingSettings() { settingsWindowController.showRecording() }
     @objc private func openRecordingSettings() { showRecordingSettings() }
     @objc private func openSecuritySettings() { settingsWindowController.showSecurity(.thisMac) }
+    @MainActor func showTask(_ task: ActivityEntry) { agentsWindowController.show(task) }
     @MainActor func showManagerRequests() { settingsWindowController.openManagerRequests() }
+    func showRequests(_ page: AgentRequests.Page) { settingsWindowController.showRequests(page) }
     @objc private func openDictationSettings() { settingsWindowController.showDictation() }
     @objc private func toggleFloatingCaptions() { recordingManager.transcription.toggleFloatingCaptions() }
     @objc private func toggleAudioRecording() {

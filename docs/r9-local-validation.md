@@ -67,7 +67,7 @@ not establish the native owner-authentication or real app ceremony pass.
 ## Actual-runtime routing matrix (#64)
 
 ```sh
-cargo build --release --features host-work-api,host-senders --manifest-path relay-server/Cargo.toml
+cargo build --release --features host-work-api --manifest-path relay-server/Cargo.toml
 (cd native-remote && swift build --build-tests)
 RM_SKIP_BUILD=1 python3 scripts/routing-matrix/run.py
 ```

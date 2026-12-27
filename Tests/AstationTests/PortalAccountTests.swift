@@ -536,6 +536,30 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertTrue(fixture.hub.projects.isEmpty)
     }
 
+    func testALoadSaysWhenItIsDoneAndAFetchForTheHostsNeverAnswersTheSavedCertificate() async throws {
+        let http = await linkedHTTP(), fixture = try PortalHubFixture(config: settings(), http: http)
+        defer { fixture.cleanup() }
+        var loads = 0
+        fixture.hub.projectsDidLoad = { loads += 1 }
+        fixture.hub.refreshProjects()
+        await waitUntil { loads == 1 }
+        XCTAssertEqual(fixture.hub.selectedProject?.signKey, certificate)
+        fixture.hub.refreshProjects()
+        await waitUntil { loads == 2 }
+
+        // Offline, tokens go on with the saved certificate, which may be older than the one the hosts hold.
+        await http.goOffline()
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.hub.usingSavedProjects && fixture.hub.projectLoadError != nil }
+        XCTAssertEqual(loads, 2, "nothing was loaded")
+        let saved = try await fixture.hub.projectWithCertificate(id: appID, refresh: true)
+        XCTAssertEqual(saved.signKey, certificate)
+        do {
+            _ = try await fixture.hub.projectWithCertificate(id: appID, refresh: true, orSaved: false)
+            XCTFail("answered the saved certificate")
+        } catch {}
+    }
+
     func testOfflineCacheCannotBeUsedByAnotherAccount() async throws {
         let http = await linkedHTTP(), cache = PortalCacheStorage(), config = try settings()
         let first = try PortalHubFixture(config: config, http: http, cacheStorage: cache)

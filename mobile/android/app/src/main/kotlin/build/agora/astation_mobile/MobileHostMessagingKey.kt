@@ -1,6 +1,5 @@
 package build.agora.astation_mobile
 
-import java.util.UUID
 import org.json.JSONObject
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -9,7 +8,6 @@ import uniffi.atem_client_ffi.PublicKeyData
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.checkPublicKey
-import uniffi.atem_client_ffi.encKid
 import uniffi.atem_client_ffi.hostEncKeyAction
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.verifyHostEncSig
@@ -22,22 +20,6 @@ internal data class MobileHostMessagingKey(val host: String, val generation: ULo
     }
 
     companion object {
-        fun rotationRequest(state: JSONObject, list: MembershipLog, host: String, generation: ULong, previous: String,
-            persist: () -> Unit): String {
-            val requests = if (state.has("host_key_requests")) state.getJSONObject("host_key_requests") else JSONObject()
-            if (requests.has(host)) {
-                val saved = requests.getJSONObject(host)
-                if (saved.getLong("generation").toULong() == generation && saved.getString("previous") == previous)
-                    return saved.getString("id").also { require(MobileHostPairing.uuid(it) && UUID.fromString(it).version() == 4) }
-            }
-            val id = UUID.randomUUID().toString()
-            requests.keys().asSequence().toList().filter { list.host(it) == null }.forEach { requests.remove(it) }
-            requests.put(host, JSONObject().put("generation", generation.toLong()).put("previous", previous).put("id", id))
-            state.put("host_key_requests", requests)
-            persist()
-            return id
-        }
-
         fun fields(value: JSONObject): MobileHostMessagingKey {
             val host = value.get("host_id") as String
             val generation = MobileTokenValidator.integer(value, "host_trust_gen")
@@ -50,12 +32,12 @@ internal data class MobileHostMessagingKey(val host: String, val generation: ULo
             }
         }
 
-        fun reply(json: String, request: String, rotationId: String? = null): MobileHostMessagingKey? {
+        /** The host's answer to the `host_enc_key_get` with id [request]; null for another request's. */
+        fun reply(json: String, request: String): MobileHostMessagingKey? {
             require(json.toByteArray().size <= 65_536)
             val root = JSONObject(canonicalJson(json))
             val data = root.getJSONObject("data")
             if (data.opt("re") != request) return null
-            if (rotationId != null) require(data.remove("request_id") == rotationId && data.remove("state") == "pending")
             require(root.get("type") == "session" && data.get("op") == "host_enc_key" &&
                 MobileTokenValidator.integer(data, "v") == 1L && data.get("id") is String &&
                 data.keys().asSequence().toSet() == setOf("v", "op", "re", "id", "host_id", "host_trust_gen", "enc_key", "enc_sig"))
@@ -64,27 +46,26 @@ internal data class MobileHostMessagingKey(val host: String, val generation: ULo
     }
 }
 
-internal class MobileHostKeyReview(override val genesis: String, override val head: String, val key: MobileHostMessagingKey,
-    val replacing: String? = null, val retirePrevious: Boolean = false, val rotationId: String? = null) : MobileDeviceReview {
-    override val device = key.host
+/** A host's first `host_enc_key`: the key it gave over its verified channel, for a host with none on the list. */
+internal data class MobileHostKeyReview(override val genesis: String, override val head: String,
+    val key: MobileHostMessagingKey) : MobileMemberReview {
     override val purpose = SigningPurpose.HOST_ENC_KEY
-    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "host_enc_key" &&
-        (if (retirePrevious) fields.opt("retire_previous") == true else !fields.has("retire_previous")) && MobileHostMessagingKey.fields(fields) == key
 
-    fun action(stamp: ULong) = hostEncKeyAction(device, key.generation, key.publicKey, key.signature, retirePrevious, stamp)
+    override fun at(head: String) = copy(head = head)
+
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "host_enc_key" &&
+        !fields.has("retire_previous") && MobileHostMessagingKey.fields(fields) == key
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         val signer = requireNotNull(list.member(manager))
-        val host = requireNotNull(list.host(device))
+        val host = requireNotNull(list.host(key.host))
         require(allow && list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
             signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
-            host.hostTrustGen == key.generation)
-        val installed = list.hostEncKey(device)?.current
-        require(installed?.encKid == replacing && (installed == null || installed.hostTrustGen == key.generation) &&
-            (replacing != null || !retirePrevious) && replacing != encKid(key.publicKey))
+            host.hostTrustGen == key.generation && list.hostEncKey(key.host) == null)
         key.verify(host.hostKey, list.accountId(), genesis)
-        val action = action(stamp)
+        val action = hostEncKeyAction(key.host, key.generation, key.publicKey, key.signature, false, stamp)
         require(list.checkChange(action, stamp) == null)
-        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "host_enc_key") }
+        // Atem's device check doesn't wait for a host's key.
+        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it) == null) }
     }
 }

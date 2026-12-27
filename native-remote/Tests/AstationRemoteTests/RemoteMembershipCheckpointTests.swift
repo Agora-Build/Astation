@@ -52,7 +52,60 @@ private struct StoredMembershipFixture {
     }
 }
 
+/// A Station on a newer build: it stores an entry this verifier doesn't know.
+private struct NewerStation: RemoteRecoveryTransport {
+    let stored: [String]
+    func entries(genesisHash: String, after: UInt64) async throws -> RemoteRecoveryLogPage {
+        let last = try signedObjectInfo(json: stored[stored.count - 1])
+        return RemoteRecoveryLogPage(head: LogHead(seq: UInt64(stored.count), hash: try XCTUnwrap(last.entryHash)),
+            entries: Array(stored.dropFirst(Int(after))), more: false)
+    }
+    func append(genesisHash: String, request: AppendRequest) async throws -> RemoteRecoveryAppendReply { throw RemoteRecoveryTransportError.unavailable }
+    func uploadBackup(genesisHash: String, envelopeJSON: String, signedEntryJSON: String) async throws -> UInt64? { throw RemoteRecoveryTransportError.unavailable }
+    func backup(log: MembershipLog) async throws -> String { throw RemoteRecoveryTransportError.unavailable }
+    func hostAccept(genesisHash: String, hostID: String, initFrame: Data) async throws -> Data { throw RemoteRecoveryTransportError.unavailable }
+}
+
 final class RemoteMembershipCheckpointTests: XCTestCase {
+    @MainActor
+    func testAChangeThisBuildDoesntKnowKeepsTheEntriesBeforeItAndAsksForAnUpdate() async throws {
+        let f = try StoredMembershipFixture()
+        let genesis = f.log.entries()[0], root = f.log.genesisHash()
+        func entry(_ seq: Int, after previous: String, _ action: [String: Any]) throws -> String {
+            try StoredMembershipFixture.signed(action.merging(["type": "atem-membership-entry", "v": 1, "account_id": "account-a",
+                "seq": seq, "prev_hash": previous, "genesis_hash": root, "signer": "manager-a",
+                "signed_at": f.clock(hours: 0).wallMs]) { $1 }, key: f.keys.manager)
+        }
+        let host = try entry(2, after: root, ["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": StoredMembershipFixture.base64(f.keys.manager.publicKey.rawRepresentation)]]])
+        let unknown = try entry(3, after: XCTUnwrap(signedObjectInfo(json: host).entryHash),
+            ["action": "project_archive", "project_id": "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"])
+        let later = try entry(4, after: XCTUnwrap(signedObjectInfo(json: unknown).entryHash), ["action": "remove_host", "host_id": "host-a"])
+        let station = NewerStation(stored: [genesis, host, unknown, later])
+        let log = try MembershipLog.verify(accountId: "account-a", genesisHash: root, entries: [genesis], now: f.clock(hours: 0))
+        var committed: [UInt64] = []
+        // The second read finds the same entry right after the head: nothing moves and the answer is the same.
+        for _ in 0..<2 {
+            do {
+                try await RemoteMembershipCheckpoint.refresh(log, from: station, now: { f.clock(hours: 1) }, check: {},
+                    commit: { committed.append($0.head().seq) })
+                XCTFail("A list held at an unknown change was used")
+            } catch { XCTAssertEqual(error as? RemoteRecoveryError, .appNeedsUpdate) }
+            XCTAssertEqual(log.head().seq, 2)
+            XCTAssertNotNil(log.host(hostId: "host-a"))
+            XCTAssertEqual(log.unknownAction(), UnknownActionInfo(seq: 3, action: "project_archive"))
+            XCTAssertNil(log.frozen())
+            XCTAssertEqual(committed.last, 2)
+        }
+        do {
+            _ = try await RemoteMembershipCheckpoint.fetch(accountID: "account-a", genesisHash: root, from: station,
+                now: { f.clock(hours: 1) }, check: {})
+            XCTFail("A list held at an unknown change was restored")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .appNeedsUpdate) }
+        XCTAssertEqual(RemoteRecoveryError.appNeedsUpdate.localizedDescription,
+            "Your device list has a change this version of Astation doesn't know. Update Astation to continue.")
+    }
+
     func testSameBootReloadPreservesElapsedWaitAndRebootPreservesOnlyDurableElapsedTime() throws {
         let f = try StoredMembershipFixture()
         _ = try f.log.advance(now: f.clock(hours: 10))

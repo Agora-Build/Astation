@@ -169,6 +169,7 @@ struct ApprovalNotificationsView: View {
     @ObservedObject var inbox: ApprovalInbox
 
     var body: some View {
+        let requests = notifications.agentRequests?.waiting ?? [], hosts = requests.isEmpty ? [] : notifications.pairedHosts()
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 Image(systemName: "bell.badge").font(.system(size: 26)).foregroundStyle(.tint)
@@ -192,7 +193,7 @@ struct ApprovalNotificationsView: View {
             HStack {
                 Text("Requests").font(.headline)
                 Spacer()
-                Text("\(inbox.pendingCount) pending").foregroundStyle(.secondary)
+                Text("\(notifications.pendingCount) pending").foregroundStyle(.secondary)
             }
             if let hint = inbox.notificationHint,
                !inbox.entries.contains(where: { $0.target.atem_device_id == hint.atemDeviceID && $0.request.approval_id == hint.approvalID }) {
@@ -201,13 +202,24 @@ struct ApprovalNotificationsView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if inbox.entries.isEmpty && inbox.rules.isEmpty && inbox.activities.isEmpty {
+                    if requests.isEmpty && inbox.entries.isEmpty && inbox.rules.isEmpty && inbox.activities.isEmpty {
                         VStack(spacing: 10) {
                             Image(systemName: "checkmark.bubble").font(.system(size: 28)).foregroundStyle(.secondary)
                             Text("No approval requests received").font(.headline)
                             Text("Connect a verified Atem with approval hooks enabled. Requests appear here even when no device holds control.")
                                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                         }.padding(32).frame(maxWidth: .infinity)
+                    }
+                    ForEach(requests) { request in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(request.title(hosts: hosts)).font(.headline)
+                                Text(request.quote).lineLimit(3)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Review…") { notifications.openRequests(AgentRequests.page(request)) }.buttonStyle(.borderedProminent)
+                        }
+                        .padding(16).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
                     }
                     ForEach(inbox.entries) { entry in ApprovalRequestCard(entry: entry, inbox: inbox) }
                     if !inbox.rules.isEmpty {
@@ -223,6 +235,7 @@ struct ApprovalNotificationsView: View {
             Text("Answering keeps the current operator's control. Notifications never approve a command automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 560, minHeight: 520)
+            .task { await notifications.agentRequests?.read() }
     }
 }
 
@@ -241,7 +254,7 @@ struct ApprovalRequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: inChat ? 8 : 10) {
             HStack {
-                Text(inChat ? "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
+                Text(inChat ? entry.request.tool == "Bash" ? "Approve this command?" : "\(entry.provider.capitalized) asks to use \(entry.request.tool)"
                     : "\(entry.provider.capitalized) on \(entry.host)").font(.headline)
                 Spacer()
                 if !inChat { Text(entry.request.tool).font(.caption.monospaced()).foregroundStyle(.secondary) }
@@ -253,7 +266,7 @@ struct ApprovalRequestCard: View {
             } else {
                 Text(entry.request.summary.isEmpty ? "Permission requested" : entry.request.summary).textSelection(.enabled)
             }
-            Text(entry.status).font(.caption).foregroundStyle(.secondary)
+            if !inChat || !entry.canAnswer { Text(entry.status).font(.caption).foregroundStyle(.secondary) }
             if entry.canAnswer {
                 if inChat {
                     HStack {
@@ -273,7 +286,7 @@ struct ApprovalRequestCard: View {
                 }
             }
         }.padding(inChat ? 12 : 16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+            .background(inChat ? AnyShapeStyle(Color.orange.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.4)), in: RoundedRectangle(cornerRadius: 12))
             .background(ApprovalAttendanceView(entry: entry))
     }
 

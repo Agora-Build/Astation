@@ -78,21 +78,17 @@ fn check_copy(
         || !matches!(record.signer(), ControlSigner::Member(_))
         || !matches!(
             original.action(),
-            ControlAction::Revoke { .. } | ControlAction::InterruptRunning { .. }
+            ControlAction::Revoke { .. } | ControlAction::InterruptRunning
         )
         || original.record_id() == record.record_id()
         || original.issued_at() >= record.issued_at()
-        || original
-            .feed()
-            .is_some_and(|(old_origin, _)| old_origin != origin)
+        || original.feed().0 != origin
     {
         return Err(invalid());
     }
     let mut expected = original.body().clone();
-    if let Some(feed) = &mut expected.feed {
-        if record.feed().is_some_and(|(_, id)| id == candidate) {
-            feed.feed_id = candidate.into();
-        }
+    if record.feed().1 == candidate {
+        expected.feed.feed_id = candidate.into();
     }
     expected.record_id = record.record_id().into();
     expected.issued_at = record.issued_at();

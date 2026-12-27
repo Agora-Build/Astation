@@ -79,12 +79,9 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
     public var failure: String?
     /// The last rotation waits for this device to hold every listed key; cleared by the next commit.
     public var waitingForKeys = false
-    /// Hosts whose latest migration report for `rowsLeftKid` left rows, and how many: for the status only. Optional,
-    /// like `leaveRowsFor`, so a book saved before them still reads.
-    public var rowsLeft: [String: UInt64]?
-    public var rowsLeftKid: String?
-    /// The kid whose rows no host could move the owner chose to leave behind (an in-app confirmation).
-    public var leaveRowsFor: String?
+    /// How many rows this device found that nobody can seal under `unreadableKid`: for the status only.
+    public var unreadable: Int?
+    public var unreadableKid: String?
 
     public init(genesis: String) { self.genesis = genesis }
 
@@ -113,18 +110,6 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
     /// The host's latest `key_info` isn't `on` for the current kid.
     public mutating func hostNotOn(_ host: String) { hostsOn[host] = nil }
 
-    /// The rows `host`'s latest migration report for `kid` left; 0 clears it.
-    public mutating func hostRowsLeft(_ host: String, kid: String, remaining: UInt64) {
-        if rowsLeftKid != kid { rowsLeftKid = kid; rowsLeft = [:] }
-        rowsLeft?[host] = remaining > 0 ? remaining : nil
-    }
-
-    /// The most rows any of `hosts` reports left for `log`'s current kid.
-    public func rowsLeft(in log: MembershipLog, hosts: [String]) -> UInt64 {
-        guard let current = keyCurrentKid(log: log), rowsLeftKid == current else { return 0 }
-        return hosts.compactMap { rowsLeft?[$0] }.max() ?? 0
-    }
-
     /// Hosts of `log` counted `on` for its current kid under their current trust generation.
     public func hostsOn(in log: MembershipLog, hosts: [String]) -> Set<String> {
         guard let current = keyCurrentKid(log: log), hostsOnKid == current else { return [] }
@@ -142,9 +127,8 @@ public enum RemoteKeyStatus: Equatable, Sendable {
     case unavailable
     case noKey
     case on(kid: String)
-    /// `rowsLeft`: the most rows a host reports it can't move (no host knows their project); `leavingRows`: the owner
-    /// chose to leave them behind.
-    case rotating(kid: String, hostsOn: Int, hosts: Int, rowsLeft: UInt64 = 0, leavingRows: Bool = false)
+    /// `unreadable`: the rows nobody can seal under the new key, which keep the change from finishing.
+    case rotating(kid: String, hostsOn: Int, hosts: Int, unreadable: Int = 0)
     case rotationDue(kid: String)
     case rotationWaitsForKeys(kid: String)
     case rotationFailed(kid: String, reason: String)
@@ -159,7 +143,7 @@ public enum RemoteKeyStatus: Equatable, Sendable {
         let on = book?.hostsOn(in: log, hosts: hosts) ?? []
         if book?.on.contains(current) == true, on.count == hosts.count { return .on(kid: current) }
         return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count,
-            rowsLeft: book?.rowsLeft(in: log, hosts: hosts) ?? 0, leavingRows: book?.leaveRowsFor == current)
+            unreadable: book?.unreadableKid == current ? book?.unreadable ?? 0 : 0)
     }
 
     /// The Flutter snapshot's `keyStatus`.
@@ -168,11 +152,9 @@ public enum RemoteKeyStatus: Equatable, Sendable {
         case .unavailable: return ["state": "unavailable"]
         case .noKey: return ["state": "none"]
         case .on(let kid): return ["state": "on", "kid": kid]
-        case let .rotating(kid, on, hosts, rows, leaving):
+        case let .rotating(kid, on, hosts, unreadable):
             var status: [String: Any] = ["state": "rotating", "kid": kid, "hostsOn": on, "hosts": hosts]
-            // Capped where Dart's integers stop being exact.
-            if rows > 0 { status["rowsLeft"] = min(rows, 9_007_199_254_740_991) }
-            if leaving { status["leavingRows"] = true }
+            if unreadable > 0 { status["rowsLeft"] = unreadable }
             return status
         case .rotationDue(let kid): return ["state": "rotationDue", "kid": kid]
         case .rotationWaitsForKeys(let kid): return ["state": "waitingForKeys", "kid": kid]

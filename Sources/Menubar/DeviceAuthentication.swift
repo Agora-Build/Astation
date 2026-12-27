@@ -7,7 +7,6 @@ import Security
 enum DeviceAuthentication {
     static let protocolVersion = "2"
     static let maxSessionIdBytes = 128
-    static let maxRequestIdBytes = 128
     static let maxPairingCodeBytes = 32
     static let maxRelayConnectionIdBytes = 64
 
@@ -77,7 +76,7 @@ enum DeviceAuthentication {
         return constantTimeEqual(candidate.lowercased(), expected)
     }
 
-    /// How a pairing prompt names a host: the same label as every list row.
+    /// How a pairing prompt names a host: always with its ID.
     static func deviceTitle(displayName: String?, atemId: String) -> String {
         HostDisplayName.label(name: displayName, atemID: atemId)
     }
@@ -88,10 +87,6 @@ enum DeviceAuthentication {
 
     static func isValidSessionId(_ value: String) -> Bool {
         isBoundedText(value, maxBytes: maxSessionIdBytes)
-    }
-
-    static func isValidRequestId(_ value: String) -> Bool {
-        isBoundedText(value, maxBytes: maxRequestIdBytes)
     }
 
     static func isValidPairingCode(_ value: String) -> Bool {

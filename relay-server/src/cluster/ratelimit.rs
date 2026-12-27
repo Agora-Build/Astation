@@ -16,7 +16,6 @@ use tower_governor::key_extractor::{KeyExtractor, SmartIpKeyExtractor};
 use super::StoreError;
 use crate::relay::RelayHub;
 
-pub const GRANT_LIMIT_PER_MINUTE: u64 = 60;
 pub const GENERAL_LIMIT_PER_MINUTE: u64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
