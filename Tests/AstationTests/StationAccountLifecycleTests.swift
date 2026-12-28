@@ -192,12 +192,13 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     }
 
     func testSignInAndSwitchEachApproveBothResourcesOnce() async throws {
+        let owner = "ab" + String(repeating: "2", count: 26)
         for mode in [AccountAuthorizationMode.consent, .selectAccount] {
             let fixture = try StationAccountFixture(origin: "https://station.example:8443")
             defer { fixture.cleanup() }
             _ = try await connected(fixture)
-            let portal = try session(fixture.portalStorage, as: "second-owner")
-            let station = try session(fixture.stationStorage, as: "second-owner")
+            let portal = try session(fixture.portalStorage, as: owner)
+            let station = try session(fixture.stationStorage, as: owner)
             if mode == .consent { try await fixture.hub.signOutAccount() }
             fixture.authorizeBoth = { try AccountSignInGrants(portal: portal, station: station) }
             if mode == .selectAccount { try await fixture.hub.switchAccount() } else { try await fixture.hub.signInAccount() }
@@ -210,8 +211,9 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             XCTAssertNil(try fixture.stationStorage.read())
             let stationView = try await fixture.hub.accountAuth.current()
             XCTAssertEqual(stationView?.session, station)
-            XCTAssertEqual(fixture.hub.signedInAccount, "second-owner")
+            XCTAssertEqual(fixture.hub.signedInAccount, owner)
             XCTAssertFalse(fixture.hub.needsAccountSignIn)
+            XCTAssertEqual(try fixture.hub.controlPortal().configuration, portal.configuration, "integrations need no sign-in of their own")
         }
     }
 

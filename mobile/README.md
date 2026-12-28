@@ -46,9 +46,8 @@ out the previous account, sign in again to continue.
 
 Enrolled managers can open **Account → Integrations** to review
 the integrations they own on the selected Station. Expand a row to see the
-requested permissions, expiry and integration ID. A Station-only sign-in shows
-**Continue to Agora.Build** to request Portal access for that account and the
-selected Station in one browser consent.
+requested permissions, expiry and integration ID. The phone's one sign-in covers
+both the Station and Agora.Build's Portal, so nothing asks to sign in again.
 
 For an approved integration, the same row shows the operations, Atem hosts,
 sessions, projects and expiration from the signed device list. These details

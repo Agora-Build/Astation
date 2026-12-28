@@ -61,7 +61,8 @@ consume their existing single-audience bearer tokens. [Issuer contract](https://
    loopback redirect, state, nonce, an S256 PKCE challenge, and two RFC 8707
    `resource` parameters. Their values are the exact Portal origin and the
    selected Station origin. The requested scopes are
-   `openid profile offline_access agora:projects agora:certificates astation.remote`.
+   `openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates astation.remote`.
+   The phones send the same request with their own client and callback.
    Sign in requests `prompt=consent`. Switch Account requests
    `prompt=select_account consent` so the person chooses an identity before
    reviewing access.
@@ -80,7 +81,7 @@ consume their existing single-audience bearer tokens. [Issuer contract](https://
    `resource` to the same endpoint. Auth returns a Station access token and
    the next refresh token. Validate the subject, issuer, client, single
    audience, lifetime and API scopes of each signed token. The Portal receives
-   `agora:projects agora:certificates`; the Station receives `astation.remote`.
+   `integrations:read integrations:approve agora:projects agora:certificates`; the Station receives `astation.remote`.
    After both tokens validate, one Keychain write stores the approved resources
    and latest refresh credential. Access tokens are cached in memory by resource.
    Serialize subsequent rotations across both audiences. Persist a pending

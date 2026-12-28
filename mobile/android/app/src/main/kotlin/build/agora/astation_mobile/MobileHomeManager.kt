@@ -277,7 +277,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             require(log.genesisHash() == genesis)
             log.head()
         }
-        if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
         val overview = auth.integrationOverview(owner, current)
         val records = overview.selected
         return withList(current) { state, log ->
@@ -351,7 +350,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Pair<MobileIntegrationApproval, Map<String, Any>> {
-        require(auth.hasIntegrationAccess)
         val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration }
         require(MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) > System.currentTimeMillis())
         val (stamp, draft) = withList(current) { state, log ->
@@ -392,7 +390,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
             require(approval.id == id && approval.genesis == genesis && genesis == log.genesisHash() &&
                 approval.choice.integration == integration && approval.station == station && approval.issuer == auth.config.issuer &&
-                approval.owner == owner && auth.hasIntegrationAccess)
+                approval.owner == owner)
             if (log.head().hash == approval.head) {
                 if (saved != null) require(MobileDecisionJournal.saved(state, log, identity.deviceId)?.let {
                     signedObjectInfo(it.entryJson).bodyJcs == approval.exact } == true)

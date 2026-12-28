@@ -68,13 +68,6 @@ class MobileTokenValidatorTest {
         rejected { verify(portal(granted)) }
         rejected { verifyPortal(jwt()) }
     }
-    @Test fun aSignInSavedWithOtherPortalPermissionsReadsAsHavingNone() {
-        assertTrue(MobileOAuthConfig.portalGranted(MobileOAuthConfig.PORTAL_SCOPES))
-        // `true` is what a sign-in saved before the Agora permissions recorded.
-        for (saved in listOf(true, false, "", "integrations:read integrations:approve", null)) {
-            assertFalse(MobileOAuthConfig.portalGranted(saved))
-        }
-    }
     @Test fun signatureTypeAlgorithmAndKeySubstitutionAreRefused() {
         rejected { verify(jwt(alg = "none")) }
         rejected { verify(jwt(typ = "JWT")) }

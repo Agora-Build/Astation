@@ -17,7 +17,7 @@ private final class AccountTestStorage: AccountSessionStorage, @unchecked Sendab
     var failWrites: Set<Int> = []
     var refreshOnly = false
     var onWrite: (@Sendable (AccountSessionRecord?) -> Void)?
-    init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
+    init(_ session: AccountLoginSession? = nil) { record = session.map { AccountSessionRecord(session: $0) } }
     func read() throws -> AccountSessionRecord? { lock.lock(); defer { lock.unlock() }; return persisted(record) }
     func write(_ record: AccountSessionRecord?) throws {
         defer { onWrite?(record) }
@@ -185,7 +185,8 @@ final class AccountOIDCTests: XCTestCase {
     private let callback = "http://127.0.0.1:49152/callback"
 
     private func portalFixture(_ origin: String = "https://portal.example") throws -> AccountFixture {
-        try AccountFixture(resource: origin, requiredScope: "agora:projects", additionalScopes: ["agora:certificates"])
+        try AccountFixture(resource: origin, requiredScope: "integrations:read",
+            additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"])
     }
 
     private func station(_ f: AccountFixture, origin: String = "https://station.example:8443") throws -> AccountOIDCConfiguration {
@@ -215,7 +216,7 @@ final class AccountOIDCTests: XCTestCase {
                 let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
                 func values(_ key: String) -> [String] { items.filter { $0.name == key }.compactMap(\.value) }
                 XCTAssertEqual(values("resource"), [portalOrigin, stationOrigin])
-                XCTAssertEqual(values("scope"), ["openid profile offline_access agora:projects agora:certificates astation.remote"])
+                XCTAssertEqual(values("scope"), ["openid profile offline_access integrations:read integrations:approve agora:projects agora:certificates astation.remote"])
                 XCTAssertEqual(values("prompt"), [prompt])
                 XCTAssertEqual(values("state"), [f.attempt.state])
                 XCTAssertEqual(values("nonce"), [f.attempt.nonce])
@@ -412,13 +413,8 @@ final class AccountOIDCTests: XCTestCase {
     private func phoneFixture() throws -> AccountFixture {
         let f = try AccountFixture(resource: "https://portal.example", requiredScope: "integrations:read",
             additionalScopes: ["integrations:approve", "agora:projects", "agora:certificates"], clientID: "astation-ios")
-        XCTAssertEqual(f.config, try .phonePortal(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource))
+        XCTAssertEqual(f.config, try .portal(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource))
         return f
-    }
-
-    private func phoneProvider(_ f: AccountFixture, _ station: AccountOIDCConfiguration, _ store: AccountTestStorage) throws -> AccountTokenProvider {
-        try AccountTokenProvider(phonePortal: f.config, station: station, client: f.client, storage: store,
-                                 now: { [clock = f.clock] in clock.now() })
     }
 
     func testPhonePortalGrantAsksForIntegrationsAndAgoraTogetherWithTheStation() async throws {
@@ -432,7 +428,7 @@ final class AccountOIDCTests: XCTestCase {
 
         try await groupedResponse(f, selected)
         let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: redirect, station: selected)
-        let store = AccountTestStorage(pair.portal), provider = try phoneProvider(f, selected, store)
+        let store = AccountTestStorage(pair.portal), provider = f.provider(store)
         try await provider.install(pair)
         let grant = try await provider.current(for: f.config)
         XCTAssertEqual(grant?.station, selected)
@@ -451,48 +447,32 @@ final class AccountOIDCTests: XCTestCase {
         }
     }
 
-    func testPhoneSignInSavedWithTheOldPortalGrantKeepsTheStationAndAsksForThePortalAgain() async throws {
+    func testASignInSavedForOtherPermissionsIsNoSignInAndANewOneReplacesIt() async throws {
         let f = try phoneFixture(), selected = try station(f)
         try await f.prepare()
-        let old = try AccountOIDCConfiguration(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource,
-                                               requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
-        let authenticated = Int64(f.clock.now().timeIntervalSince1970) - 300
-        let saved = AccountLoginSession(configuration: old, subject: AccountFixture.subject, accessToken: "",
-            refreshToken: "old-refresh", expiresAt: .distantPast, authenticatedAt: authenticated)
-        let store = AccountTestStorage(saved)
-        try store.write(AccountSessionRecord(session: saved, station: selected))
-        let provider = try phoneProvider(f, selected, store)
-
-        let portal = try await provider.current(for: f.config)
-        XCTAssertNil(portal)
-        do { _ = try await provider.validToken(for: f.config); XCTFail("Used the old Portal grant") }
-        catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
-        let kept = try await provider.current(for: selected)
-        XCTAssertEqual(kept?.session.subject, AccountFixture.subject)
-        XCTAssertEqual(kept?.session.authenticatedAt, authenticated)
-
-        let stationJWT = try f.jwt(["aud": selected.resource, "scope": "astation.remote", "auth_time": authenticated])
-        try await f.http.expectRefresh("old-refresh", resource: selected.resource,
-            response: ["token_type": "Bearer", "access_token": stationJWT, "refresh_token": "station-refresh"])
-        let token = try await provider.validToken(for: selected)
-        XCTAssertEqual(token, stationJWT)
-        let forms = await f.http.forms()
-        XCTAssertEqual(forms.map { $0["resource"] }, [selected.resource])
-        let after = try XCTUnwrap(store.read())
-        XCTAssertEqual(after.session.configuration, selected)
-        XCTAssertEqual(after.session.refreshToken, "station-refresh")
-        XCTAssertNil(after.station)
-        XCTAssertFalse(after.refreshPending)
-
-        // Left without its Station, the old grant is no sign-in, and a new one can be saved over it.
-        let leftover = AccountTestStorage(saved), signedOut = try phoneProvider(f, selected, leftover)
-        let nothing = try await signedOut.current()
-        XCTAssertNil(nothing)
-        try await groupedResponse(f, selected)
-        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt,
-            redirectURI: try XCTUnwrap(f.config.mobileRedirectURI), station: selected)
-        try await signedOut.install(pair)
-        XCTAssertEqual(try leftover.read()?.session.configuration, f.config)
+        let other = try AccountOIDCConfiguration(issuer: f.config.issuer, clientID: f.config.clientID, resource: f.config.resource,
+                                                 requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        for (configuration, grant) in [(selected, nil), (other, selected)] as [(AccountOIDCConfiguration, AccountOIDCConfiguration?)] {
+            let store = AccountTestStorage()
+            try store.write(AccountSessionRecord(session: AccountLoginSession(configuration: configuration,
+                subject: AccountFixture.subject, accessToken: "", refreshToken: "old-refresh", expiresAt: .distantPast,
+                authenticatedAt: Int64(f.clock.now().timeIntervalSince1970)), station: grant))
+            let provider = f.provider(store)
+            for resource in [f.config, selected] {
+                let saved = try await provider.current(for: resource)
+                XCTAssertNil(saved)
+                do { _ = try await provider.validToken(for: resource); XCTFail("Used a sign-in with other permissions") }
+                catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
+            }
+            let used = await f.http.forms()
+            XCTAssertFalse(used.contains { $0["refresh_token"] == "old-refresh" })
+            try await groupedResponse(f, selected)
+            let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt,
+                redirectURI: try XCTUnwrap(f.config.mobileRedirectURI), station: selected)
+            try await provider.install(pair)
+            let signedIn = try await provider.current(for: selected)
+            XCTAssertEqual(signedIn?.session.subject, AccountFixture.subject)
+        }
     }
 
     func testMobileRenewalRotatesOnceAndPreservesAuthenticationTime() async throws {

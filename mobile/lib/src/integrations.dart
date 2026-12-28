@@ -7,12 +7,6 @@ import 'gateway.dart';
 import 'models.dart';
 import 'reveal.dart';
 
-/// What a page says while this phone hasn't been allowed to use
-/// Agora.Build's Portal, over its [continueToPortal] button.
-const portalConsent =
-    'Allow Astation to read and approve your integrations, to read your Agora projects and their certificates in Agora.Build Portal, and to connect to this Station.';
-const continueToPortal = 'Continue to Agora.Build';
-
 class IntegrationsPage extends StatefulWidget {
   const IntegrationsPage({
     super.key,
@@ -30,7 +24,6 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   IntegrationOverview? overview;
   String? error;
   bool busy = false;
-  bool needsConsent = false;
   int? removalOperation;
   Timer? grantExpiry;
   final expandedIntegrations = <String>{};
@@ -240,7 +233,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     if (mounted && current && error == null) await load();
   }
 
-  Future<void> load({bool authorize = false}) async {
+  Future<void> load() async {
     if (busy || !current || !widget.controller.foreground) return;
     grantExpiry?.cancel();
     setState(() {
@@ -249,7 +242,6 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       stopCleanup();
       confirmedCleanup.clear();
       overview = null;
-      needsConsent = false;
     });
     final original = widget.reviewed;
     try {
@@ -257,18 +249,15 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         original.context,
         original.account!.id,
         original.deviceListGenesis!,
-        authorize: authorize,
       );
-      bool headChanged() =>
-          result?.records.any((record) {
-            final head =
-                record.changeHead ??
-                record.removal?.head ??
-                record.approvedAccess?.head;
-            return head != null &&
-                head != widget.controller.snapshot?.deviceListHead;
-          }) ??
-          false;
+      bool headChanged() => result.records.any((record) {
+        final head =
+            record.changeHead ??
+            record.removal?.head ??
+            record.approvedAccess?.head;
+        return head != null &&
+            head != widget.controller.snapshot?.deviceListHead;
+      });
       if (mounted && current && headChanged()) {
         await widget.controller.refresh();
         if (headChanged()) {
@@ -280,14 +269,10 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       }
       if (mounted && current) {
         overview = result;
-        needsConsent = result == null;
         scheduleGrantExpiry();
       }
     } catch (failure) {
       if (mounted && current) {
-        needsConsent =
-            failure is GatewayFailure &&
-            failure.code == 'integration_access_unavailable';
         error = failure is GatewayFailure
             ? failure.message
             : 'Could not read integrations. Try again.';
@@ -309,7 +294,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         appBar: AppBar(
           title: const Text('Integrations'),
           actions: [
-            if (visible && !busy && !needsConsent)
+            if (visible && !busy)
               IconButton(
                 onPressed: load,
                 tooltip: 'Refresh integrations',
@@ -332,20 +317,13 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                   if (busy)
                     const LinearProgressIndicator()
                   else ...[
-                    if (error != null) Text(error!),
-                    if (needsConsent) ...[
-                      const Text(portalConsent),
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: () => load(authorize: true),
-                        child: const Text(continueToPortal),
-                      ),
-                    ] else if (error != null)
+                    if (error != null) ...[
+                      Text(error!),
                       TextButton(
                         onPressed: load,
                         child: const Text('Try again'),
-                      )
-                    else if (overview?.records.isEmpty == true)
+                      ),
+                    ] else if (overview?.records.isEmpty == true)
                       const Text('No integrations on this Station.')
                     else
                       for (final record

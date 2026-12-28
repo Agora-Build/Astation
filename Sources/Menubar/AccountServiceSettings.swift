@@ -30,8 +30,7 @@ struct AccountServiceSettings: Equatable, Sendable {
 
     var oidcConfiguration: AccountOIDCConfiguration {
         get throws {
-            try AccountOIDCConfiguration(issuer: issuer, clientID: clientID, resource: resource,
-                requiredScope: "agora:projects", additionalScopes: ["agora:certificates"])
+            try .portal(issuer: issuer, clientID: clientID, resource: resource)
         }
     }
 

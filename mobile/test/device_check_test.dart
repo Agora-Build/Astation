@@ -126,7 +126,7 @@ void main() {
     expect(gateway.updates, 2);
 
     // One that fails isn't shown, and waits for the next hour.
-    gateway.portalAllowed = false;
+    gateway.connectionReadFailure = 'Agora.Build didn’t answer.';
     await after(const Duration(hours: 1));
     await after(const Duration(seconds: 1));
     expect(gateway.updates, 3);

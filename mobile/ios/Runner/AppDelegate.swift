@@ -691,12 +691,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return applicant
   }
 
-  /// Agora Console through Agora.Build's Portal, which this phone must have been allowed to use.
+  /// Agora Console through Agora.Build's Portal.
   private static func agoraPage(_ bridge: MobileWorkspaceBridge?) async throws -> RemotePhoneConnectionPage {
     guard let login = bridge?.accountLogin, let owner = login.subject else { throw AccountLoginError.changed }
-    guard try await login.hasIntegrationAccess(for: owner) else {
-      throw PhoneAgentRequestError.refused(RemotePhoneConnectionPage.needsConsent.message)
-    }
     return try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
   }
 
@@ -1014,8 +1011,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       Task {
         do {
-          guard try current(), try await login.hasIntegrationAccess(for: owner),
-                let portal = try login.integrationPortal(for: owner) else { throw AccountLoginError.changed }
+          guard try current(), let portal = try login.integrationPortal(for: owner) else { throw AccountLoginError.changed }
           let rows = try await portal.owned(stationOrigin: login.configuration.resource)
           guard try current(), let row = rows.first(where: { $0.id == id && $0.r9Svc == key }),
                 ["revoking", "revoked"].contains(row.state) else { throw AccountLoginError.changed }
@@ -1030,7 +1026,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "revocation_unavailable", message: "Refresh integrations to check Station cleanup.", details: nil))
         }
       }
-    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration":
+    case "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration":
       let removing = call.method == "removeRevokedIntegration"
       let signing = removing || call.method == "approveIntegrationAccess"
       let reviewingAccess = call.method == "reviewIntegrationAccess"
@@ -1055,15 +1051,6 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard try device.localMembership().genesisHash() == genesis, try device.trustedDevices() != nil else {
           throw AccountLoginError.changed
         }
-        if try await !login.hasIntegrationAccess(for: owner) {
-          guard current() else { throw AccountLoginError.changed }
-          if call.method == "reviewIntegrations" { return ["needsConsent": true] }
-          guard call.method == "authorizeIntegrations" else { throw AccountLoginError.signInRequired }
-          guard UIApplication.shared.applicationState == .active else { throw AccountLoginError.changed }
-          try await login.signIn(integrationOwner: owner)
-        }
-        guard current() else { throw AccountLoginError.changed }
-        if call.method == "authorizeIntegrations" { return nil }
         #if DEBUG || ASTATION_DEV_PHONE_MANAGER
         let enrollmentStation = ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
         #else
@@ -1861,11 +1848,6 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       Task { [weak self] in
         do {
           guard let self else { throw AccountLoginError.changed }
-          // Agora Console is read through Agora.Build's Portal, which this phone must have been allowed to use.
-          guard try await login.hasIntegrationAccess(for: owner) else {
-            let failure = RemotePhoneConnectionPage.needsConsent
-            reply(FlutterError(code: failure.code, message: failure.message, details: nil)); return
-          }
           let page = try await RemotePhoneConnectionPage(login.agoraPortal(for: owner))
           guard current() else { throw AccountLoginError.changed }
           let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
@@ -2141,8 +2123,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         let error = named(error)
         if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
-        let code = error as? AccountLoginError == .integrationAccessUnavailable ? "integration_access_unavailable" : "account_error"
-        reply(FlutterError(code: code, message: error.localizedDescription, details: nil))
+        reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
       }
     }
   }

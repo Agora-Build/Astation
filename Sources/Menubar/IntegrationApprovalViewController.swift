@@ -31,7 +31,6 @@ final class IntegrationApprovalViewController: NSViewController {
     private var accountSubscription: AnyCancellable?
     private var hostButtons: [(String, NSButton)] = []
     private var records: [PortalIntegrationRecord] = []
-    private var auth: AstationAccountAuth?
     private var portal: PortalIntegrationHTTP?
     private var coordinator: AstationRecoveryCoordinator?
     private var log: MembershipLog?
@@ -272,26 +271,15 @@ final class IntegrationApprovalViewController: NSViewController {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                func signIn(_ provider: AstationAccountAuth) async throws {
-                    guard allowSignIn else { throw AccountLoginError.signInRequired }
-                    try await provider.signIn()
-                }
-                guard let settings = hub.portalSettings, let owner = hub.signedInAccount, !hub.accountSignInRequired,
+                guard let owner = hub.signedInAccount, let auth = hub.portalAuth,
                       hub.accountAuth.configuration?.resource == origin else { throw AccountLoginError.signInRequired }
-                let config = try AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
-                    resource: settings.portalURL, requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
-                let auth = try hub.integrationAuthorization(settings: settings)
-                self.auth = auth
-                do { _ = try await auth.accessToken() }
-                catch AccountLoginError.signInRequired { try await signIn(auth) }
-                if try await auth.current()?.session.subject != owner {
-                    try await signIn(auth)
+                do {
+                    guard !hub.accountSignInRequired else { throw AccountLoginError.signInRequired }
+                    _ = try await auth.accessToken()
+                } catch AccountLoginError.signInRequired {
+                    try await hub.prepareAccountSecurityAccess(allowSignIn: allowSignIn)
                 }
-                guard try await auth.current()?.session.subject == owner else {
-                    throw AccountLoginError.changed
-                }
-                let portal = try PortalIntegrationHTTP(configuration: config, portalOrigin: settings.portalURL,
-                    ownerAccount: owner, accessToken: { try await auth.accessToken() })
+                let portal = try hub.controlPortal()
                 let overview = try await portal.accessOverview(stationOrigin: origin)
                 let records = overview.selected
                 guard epoch == generation, accountEpoch == hub.integrationAccountGeneration,
@@ -308,14 +296,6 @@ final class IntegrationApprovalViewController: NSViewController {
                     status.stringValue = selectedRequestGuidance()
                     render()
                     return
-                }
-                do { _ = try await hub.accountAuth.accessToken() }
-                catch AccountLoginError.signInRequired { try await signIn(hub.accountAuth) }
-                if try await hub.accountAuth.current()?.session.subject != owner {
-                    try await signIn(hub.accountAuth)
-                }
-                guard contextCurrent?() == true, try await hub.accountAuth.current()?.session.subject == owner else {
-                    throw AccountLoginError.changed
                 }
                 try await hub.prepareAccountSecurityAccess(allowSignIn: allowSignIn)
                 guard contextCurrent?() == true else { throw AccountLoginError.changed }

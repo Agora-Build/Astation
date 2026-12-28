@@ -756,10 +756,6 @@ internal class MobileConnectionsPage(private val store: MobileCredentialStore, p
     }
 
     companion object {
-        /** This phone has no Portal permission yet: the page offers Continue to Agora.Build. */
-        const val NEEDS_CONSENT = "needs_consent"
-        const val NEEDS_CONSENT_TEXT = "Allow Astation to read your Agora projects and their certificates in Agora.Build Portal."
-
         /**
          * Why a read or a save ([saving]) didn't go through, as the gateway's code and the text the page shows: the
          * store's, and for the Portal the Mac's sentences.

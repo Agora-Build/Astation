@@ -120,7 +120,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertEqual(initial.issuer, "https://auth.agora.build")
         #endif
         XCTAssertEqual(initial.resource, initial.portalURL)
-        XCTAssertEqual(try initial.oidcConfiguration.apiScopes, ["agora:projects", "agora:certificates"])
+        XCTAssertEqual(try initial.oidcConfiguration.apiScopes, ["integrations:read", "integrations:approve", "agora:projects", "agora:certificates"])
         let settings = try AccountServiceSettings(portalURL: " https://portal.example/ ", issuer: "https://auth.portal.example/",
             clientID: "native-test", resource: "https://portal.example")
         settings.save(defaults: defaults)
@@ -276,7 +276,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         let header = encode(Data(try json(["typ":"at+jwt", "alg":"ES256", "kid":"one"]).utf8))
         let payload = encode(Data(try json(["iss": config.issuer, "sub":"ab01234567890123456789012345",
             "aud": config.resource, "iat":now, "exp":now + 900, "client_id":config.clientID,
-            "scope":"agora:projects agora:certificates"]).utf8))
+            "scope":"integrations:read integrations:approve agora:projects agora:certificates"]).utf8))
         let signed = header + "." + payload
         let token = signed + "." + encode(try key.signature(for: Data(signed.utf8)).rawRepresentation)
         await http.set("/.well-known/openid-configuration", try json(["issuer":config.issuer,

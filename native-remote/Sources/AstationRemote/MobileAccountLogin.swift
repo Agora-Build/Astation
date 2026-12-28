@@ -48,7 +48,6 @@ private struct MobileAccountStorage: AccountSessionStorage {
 @MainActor
 public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentationContextProviding {
     public let configuration: AccountOIDCConfiguration
-    private let client: AccountOIDCClient
     private let portalConfiguration: AccountOIDCConfiguration
     private let portalClient: AccountOIDCClient
     private let provider: AccountTokenProvider
@@ -82,13 +81,12 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             resource: station,
             requiredScope: "astation.remote")
         self.configuration = configuration
-        client = AccountOIDCClient(configuration: configuration)
-        portalConfiguration = try .phonePortal(issuer: configuration.issuer, clientID: configuration.clientID,
+        portalConfiguration = try .portal(issuer: configuration.issuer, clientID: configuration.clientID,
             resource: development ? "https://dev.agora.build" : "https://agora.build")
         portalClient = AccountOIDCClient(configuration: portalConfiguration)
         let environment = development ? "development" : "production"
         let slot = station == Self.builtInStation(development: development) ? environment : environment + "|" + station
-        provider = try AccountTokenProvider(phonePortal: portalConfiguration, station: configuration, client: portalClient,
+        provider = AccountTokenProvider(configuration: portalConfiguration, client: portalClient,
             storage: MobileAccountStorage(slot: slot))
     }
 
@@ -102,11 +100,10 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         profile = restored?.profile
     }
 
-    public func signIn(selectAccount: Bool = false, integrationOwner: String? = nil) async throws {
+    /// One sign-in for the Station and the Portal.
+    public func signIn(selectAccount: Bool = false) async throws {
         guard authorizationMode == nil else { throw AccountLoginError.busy }
-        if let integrationOwner {
-            guard !selectAccount, subject == integrationOwner else { throw AccountLoginError.changed }
-        } else { generation = UUID() }
+        generation = UUID()
         authorizationMode = selectAccount ? .selectAccount : .consent
         let epoch = generation
         defer { if generation == epoch { authorizationMode = nil } }
@@ -119,11 +116,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         do {
             let attempt = try AccountLoginAttempt()
             let redirect = configuration.mobileRedirectURI!
-            let existing = try await provider.current(for: portalConfiguration)
-            let grouped = integrationOwner != nil || existing != nil
-            let authorization = grouped ? portalClient : client
-            let url = try await authorization.authorizationURL(attempt: attempt, redirectURI: redirect,
-                mode: selectAccount ? .selectAccount : .consent, station: grouped ? configuration : nil)
+            let url = try await portalClient.authorizationURL(attempt: attempt, redirectURI: redirect,
+                mode: selectAccount ? .selectAccount : .consent, station: configuration)
             guard generation == epoch else { throw AccountLoginError.changed }
             if selectAccount {
                 previous = try await provider.takeLoginForSelection(login)
@@ -135,25 +129,12 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             let code: String
             do { code = try attempt.mobileCallbackCode(url: callback, configuration: configuration, selectingAccount: selectAccount) }
             catch AccountLoginError.cancelled { cancelledByIssuer = true; throw AccountLoginError.cancelled }
-            catch AccountLoginError.invalidTarget where integrationOwner != nil { throw AccountLoginError.integrationAccessUnavailable }
-            let owner: String
-            let signedIn: AccountLoginSession
-            if grouped {
-                let grants = try await portalClient.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: configuration)
-                signedIn = grants.station
-                owner = grants.station.subject
-                guard generation == epoch, integrationOwner == nil || owner == integrationOwner else { throw AccountLoginError.changed }
-                try await provider.finishLogin(grants, attempt: login)
-            } else {
-                let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
-                signedIn = session
-                owner = session.subject
-                guard generation == epoch else { throw AccountLoginError.changed }
-                try await provider.finishLogin(session, attempt: login)
-            }
+            let grants = try await portalClient.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: configuration)
             guard generation == epoch else { throw AccountLoginError.changed }
-            subject = owner
-            profile = signedIn.profile
+            try await provider.finishLogin(grants, attempt: login)
+            guard generation == epoch else { throw AccountLoginError.changed }
+            subject = grants.station.subject
+            profile = grants.station.profile
         } catch {
             if selectAccount && held && generation == epoch {
                 subject = nil
@@ -249,13 +230,6 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
         }
-    }
-
-    public func hasIntegrationAccess(for owner: String) async throws -> Bool {
-        let epoch = generation
-        let grant = try await provider.current(for: portalConfiguration)
-        guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-        return grant?.session.subject == owner && grant?.station == configuration
     }
 
     public func integrationStation(for owner: String) throws -> StationIntegrationHTTP {

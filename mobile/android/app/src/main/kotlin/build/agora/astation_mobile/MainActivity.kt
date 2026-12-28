@@ -574,19 +574,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
-            "signIn", "switchAccount", "authorizeIntegrations" -> {
+            "signIn", "switchAccount" -> {
                 if (loginResult != null || account?.authorizing == true) { result.error("busy", "Finish the current sign-in first.", null); return }
                 val active = account ?: run { result.error("unavailable", "Sign-in is unavailable.", null); return }
-                val integrationOwner = if (call.method == "authorizeIntegrations") {
-                    val owner = active.subject
-                    if (!managerSetupAvailable || !foreground || !managesList || owner == null ||
-                        call.argument<String>("account") != owner || call.argument<String>("context") != contextId ||
-                        deviceListGenesis == null || call.argument<String>("genesis") != deviceListGenesis) {
-                        result.error("context_changed", "Reopen integrations on the current account.", null); return
-                    }
-                    if (active.hasIntegrationAccess) { result.success(null); return }
-                    owner
-                } else null
                 loginResult = result
                 accountScope.launch {
                     try {
@@ -594,7 +584,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
                             retireVerifierCheck()
                         }
-                        val intent = active.signInIntent(call.method == "switchAccount", integrationOwner)
+                        val intent = active.signInIntent(call.method == "switchAccount")
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
                         val code = nextLoginRequest
                         nextLoginRequest = if (code == 4379) 3200 else code + 1
@@ -736,7 +726,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val id = requireNotNull(call.argument<String>("integration"))
                     val key = requireNotNull(call.argument<String>("fingerprint"))
                     fun current() = foreground && !isDestroyed && !isFinishing && account === active && active.subject == owner &&
-                        active.hasIntegrationAccess && managerSetupAvailable && managesList && managerAccess == "enrolled" &&
+                        managerSetupAvailable && managesList && managerAccess == "enrolled" &&
                         contextId == call.argument<String>("context") && owner == call.argument<String>("account") &&
                         deviceListGenesis != null && deviceListGenesis == call.argument<String>("genesis") &&
                         deviceListHead != null && deviceListHead == call.argument<String>("head")
@@ -1029,11 +1019,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             current() && foreground && channelApproval.fresh { confirmOwner("Change Atem credentials", summary) }
                         }) { custodian ->
                             val store = MobileCredentialStore(custodian)
-                            suspend fun <T> agora(use: suspend (MobileConnectionsPage) -> T): T {
-                                if (!active.hasIntegrationAccess) throw MobileCredentialFailure(MobileCredentialFailure.REFUSED,
-                                    MobileConnectionsPage.NEEDS_CONSENT_TEXT)
-                                return use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
-                            }
+                            suspend fun <T> agora(use: suspend (MobileConnectionsPage) -> T): T =
+                                use(MobileConnectionsPage(store, active.agoraPortal(owner, ::current)))
                             store.approve(open.request, open.host, answer, { appId -> agora { it.projectName(appId) } }) { reference ->
                                 agora { it.key(reference) }
                             }
@@ -2393,9 +2380,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             (saving && (connections == null || null in connections || names == null || revision == null || managerJob != null))) {
             result.error(MobileCredentialStore.CONTEXT_CHANGED, "Open the page again.", null); return
         }
-        if (!saving && !active.hasIntegrationAccess) {
-            result.error(MobileConnectionsPage.NEEDS_CONSENT, MobileConnectionsPage.NEEDS_CONSENT_TEXT, null); return
-        }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
         val job = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -3027,8 +3011,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     notice = null; publish(); refreshHosts(); result.success(null); return@launch
                 }
                 if (account === active) { notice = safeError(error); publish(accountSelection && active.subject == null) }
-                val code = if ((error as? MobileLoginFailure)?.code == "integration_access_unavailable") error.code else "account_error"
-                result.error(code, safeError(error), null)
+                result.error("account_error", safeError(error), null)
             }
         }
     }
@@ -3067,10 +3050,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val pending = loginResult ?: return
         loginResult = null
         loginRequest = null
-        val upgrading = account?.upgradingAccess == true
-        accountOperation(pending, reset = !upgrading, accountSelection = account?.selectingAccount == true) { active ->
-            try { active.finishSignIn(if (resultCode == RESULT_OK) data else null) }
-            finally { if (upgrading && account === active) refreshHosts() }
+        accountOperation(pending, reset = true, accountSelection = account?.selectingAccount == true) { active ->
+            active.finishSignIn(if (resultCode == RESULT_OK) data else null)
             null
         }
     }
