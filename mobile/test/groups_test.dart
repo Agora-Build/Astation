@@ -171,6 +171,24 @@ CheckboxListTile _tickBox(WidgetTester tester, Finder tick) => tester.widget(
 );
 
 void main() {
+  testWidgets('a long heading leaves its line some room', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SectionLabel(
+            'Only in ${'a long group name ' * 4}',
+            trailing: const Text('12'),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(Divider)).width, greaterThan(50));
+  });
+
   group('a group', () {
     test('says how many hosts and repos it has', () {
       expect(_group().summary, '2 hosts · 1 repo');
