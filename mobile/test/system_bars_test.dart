@@ -12,7 +12,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final style = SystemChrome.latestStyle!;
-    expect(style.statusBarColor, AppColors.paper);
+    expect(style.statusBarColor, const Color(0x00000000));
     expect(style.statusBarIconBrightness, Brightness.dark);
     expect(style.systemNavigationBarColor, AppColors.surface);
     expect(style.systemNavigationBarIconBrightness, Brightness.dark);

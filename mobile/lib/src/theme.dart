@@ -17,8 +17,9 @@ abstract final class AppColors {
 }
 
 /// Without these Android draws a grey bar above the app and a black one below.
+/// The app itself shows behind the top one, so it dims under a sheet.
 final astationSystemBars = SystemUiOverlayStyle.dark.copyWith(
-  statusBarColor: AppColors.paper,
+  statusBarColor: Colors.transparent,
   systemNavigationBarColor: AppColors.surface,
   systemNavigationBarIconBrightness: Brightness.dark,
 );
