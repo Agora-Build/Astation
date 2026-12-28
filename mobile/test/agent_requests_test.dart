@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:astation_mobile/src/account_connection.dart';
-import 'package:astation_mobile/src/account_project.dart';
+import 'package:astation_mobile/src/account_group.dart';
 import 'package:astation_mobile/src/agent_request.dart';
 import 'package:astation_mobile/src/agent_requests.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -19,7 +19,7 @@ const _genie = 'genie-preview';
 const _studio = 'studio-preview';
 const _astation = 'github.com/agora-build/astation';
 
-const _truckGenie = AccountProject(
+const _truckGenie = AccountGroup(
   id: 'p1',
   name: 'truck-genie',
   address: 'truck-genie',
@@ -27,7 +27,7 @@ const _truckGenie = AccountProject(
   messaging: true,
   repos: [_astation],
 );
-const _app = AccountProject(
+const _app = AccountGroup(
   id: 'p2',
   name: 'Astation app',
   address: 'Astation-app',
@@ -35,7 +35,7 @@ const _app = AccountProject(
   messaging: false,
   repos: [_astation],
 );
-const _projects = [_truckGenie, _app];
+const _groups = [_truckGenie, _app];
 const _hosts = {_genie: 'Genie', _studio: 'Studio', _truck: 'Truck'};
 
 /// When the requests by name end, a day after they were made.
@@ -49,7 +49,7 @@ AgentRequest _request(
   String host = _genie,
   String? session = 'ses-1',
   String? agent = 'Claude Code',
-  String? project = 'p1',
+  String? group = 'p1',
   String? repo = _astation,
   DateTime? expiresAt,
 }) => AgentRequest(
@@ -61,7 +61,7 @@ AgentRequest _request(
   session: session,
   agent: agent,
   workspace: session == null ? null : 'Astation',
-  project: project,
+  group: group,
   repo: repo,
   expiresAt: expiresAt ?? (kind == AgentRequestKind.need ? null : _expires),
 );
@@ -71,7 +71,7 @@ AgentRequest _named(
   String host = _genie,
   String? session = 'ses-1',
   String? agent = 'Claude Code',
-  String? project = 'p1',
+  String? group = 'p1',
   String? repo = _astation,
   DateTime? expiresAt,
 }) => _request(
@@ -81,7 +81,7 @@ AgentRequest _named(
   host: host,
   session: session,
   agent: agent,
-  project: project,
+  group: group,
   repo: repo,
   expiresAt: expiresAt,
 );
@@ -101,27 +101,26 @@ final _docker = _request(
   host: _truck,
 );
 
-/// Asked at the host's terminal: no session, and so no agent, project or
+/// Asked at the host's terminal: no session, and so no agent, group or
 /// repo.
 final _terminal = _named(
   'q4',
   session: null,
   agent: null,
-  project: null,
+  group: null,
   repo: null,
 );
 
 AgentRequestReview _review(
   AgentRequest request, {
-  List<AccountProject> projects = _projects,
-}) => AgentRequestReview(request, projects, _hosts);
+  List<AccountGroup> groups = _groups,
+}) => AgentRequestReview(request, groups, _hosts);
 
 List<AgentAnswer> _answers(
   AgentRequest request, {
-  List<AccountProject> projects = _projects,
+  List<AccountGroup> groups = _groups,
 }) => [
-  for (final choice in _review(request, projects: projects).choices)
-    choice.answer,
+  for (final choice in _review(request, groups: groups).choices) choice.answer,
 ];
 
 /// The cards as the approvals deck would show them, on a manager phone with
@@ -230,7 +229,7 @@ ManagerGateway _gateway([
       status: HostStatus.available,
     ),
   ]
-  ..projects = _projects
+  ..groups = _groups
   ..openRequests = requests ?? [_token, _router, _docker];
 
 /// Shows the cards. Gives what Add a credential and Add a connection were
@@ -302,7 +301,7 @@ void main() {
         'session': 'ses-1',
         'agent': 'Claude Code',
         'workspace': 'Astation',
-        'project': 'p1',
+        'group': 'p1',
         'repo': _astation,
         'expiresAt': _expires.millisecondsSinceEpoch,
       });
@@ -333,7 +332,7 @@ void main() {
         {'session': 3},
         {'agent': 3},
         {'workspace': 3},
-        {'project': 3},
+        {'group': 3},
         {'repo': 3},
         {'expiresAt': 'tomorrow'},
       ]) {
@@ -376,7 +375,7 @@ void main() {
       expect(AgentAnswer.values.map(_token.place), [
         const ConnectionPlace.host(_genie),
         const ConnectionPlace.repo(_astation),
-        const ConnectionPlace.project('p1'),
+        const ConnectionPlace.group('p1'),
         const ConnectionPlace.host(_genie),
         ConnectionPlace.global,
         null,
@@ -412,7 +411,7 @@ void main() {
       // As Atem writes them.
       expect(
         [for (final choice in sheet.choices) choice.answer.name],
-        ['session', 'repo', 'project', 'host', 'global'],
+        ['session', 'repo', 'group', 'host', 'global'],
       );
       expect(AgentAnswer.denied.name, 'denied');
       expect(
@@ -420,7 +419,7 @@ void main() {
         [
           'This session',
           'This Git repo: agora-build/astation',
-          'This project: truck-genie',
+          'This group: truck-genie',
           'This host: Genie',
           'Every host',
         ],
@@ -440,36 +439,21 @@ void main() {
 
     test('offers a scope only when the request carries it', () {
       const session = AgentAnswer.session, repo = AgentAnswer.repo;
-      const project = AgentAnswer.project, host = AgentAnswer.host;
+      const group = AgentAnswer.group, host = AgentAnswer.host;
       const global = AgentAnswer.global;
-      expect(_answers(_named('q', repo: null)), [
-        session,
-        project,
-        host,
-        global,
-      ]);
-      expect(_answers(_named('q', project: null)), [
-        session,
-        repo,
-        host,
-        global,
-      ]);
-      // A project this phone doesn't have.
-      expect(_answers(_named('q', project: 'p9')), [
-        session,
-        repo,
-        host,
-        global,
-      ]);
-      // A repo's credentials go to the hosts of the projects that have it,
+      expect(_answers(_named('q', repo: null)), [session, group, host, global]);
+      expect(_answers(_named('q', group: null)), [session, repo, host, global]);
+      // A group this phone doesn't have.
+      expect(_answers(_named('q', group: 'p9')), [session, repo, host, global]);
+      // A repo's credentials go to the hosts of the groups that have it,
       // so the repo is offered only when one has it and the asking host.
-      expect(_answers(_token, projects: const []), [session, host, global]);
-      expect(_answers(_token, projects: const [_app]), [session, host, global]);
+      expect(_answers(_token, groups: const []), [session, host, global]);
+      expect(_answers(_token, groups: const [_app]), [session, host, global]);
       expect(
         _answers(
           _token,
-          projects: const [
-            AccountProject(
+          groups: const [
+            AccountGroup(
               id: 'p1',
               name: 'truck-genie',
               address: 'truck-genie',
@@ -480,10 +464,10 @@ void main() {
             _app,
           ],
         ),
-        [session, project, host, global],
+        [session, group, host, global],
       );
-      // Another project than the session's may be the one.
-      expect(_answers(_named('q', host: _studio, project: null)), [
+      // Another group than the session's may be the one.
+      expect(_answers(_named('q', host: _studio, group: null)), [
         session,
         repo,
         host,
@@ -648,23 +632,23 @@ void main() {
       findsOneWidget,
     );
     expect(
-      _in(_key('answer-project'), 'This project: truck-genie'),
+      _in(_key('answer-group'), 'This group: truck-genie'),
       findsOneWidget,
     );
-    expect(_in(_key('answer-project'), 'Truck and Genie'), findsOneWidget);
+    expect(_in(_key('answer-group'), 'Truck and Genie'), findsOneWidget);
     expect(_in(_key('answer-host'), 'This host: Genie'), findsOneWidget);
     expect(_in(_key('answer-global'), 'Every host'), findsOneWidget);
     expect(find.text(_review(_token).hint), findsOneWidget);
     expect(find.text('Approve with fingerprint'), findsOneWidget);
     expect(find.text('Deny'), findsOneWidget);
 
-    await _tap(tester, _key('answer-project'));
-    expect(_picked(tester), AgentAnswer.project);
+    await _tap(tester, _key('answer-group'));
+    expect(_picked(tester), AgentAnswer.group);
     await _noted(tester, _approve);
     expect(gateway.requestAnswers, [
       (
         id: 'q1',
-        answer: AgentAnswer.project,
+        answer: AgentAnswer.group,
         reason: 'Let agents use NPM_TOKEN in truck-genie',
       ),
     ]);
@@ -859,7 +843,7 @@ void main() {
     );
     expect(_key('answer-session'), findsNothing);
     expect(_key('answer-repo'), findsNothing);
-    expect(_key('answer-project'), findsNothing);
+    expect(_key('answer-group'), findsNothing);
     expect(_picked(tester), isNull);
     await _tap(tester, _approve);
     expect(_problem(tester), 'Pick a scope.');

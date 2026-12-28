@@ -32,7 +32,7 @@ import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 /** What the owner is asked before Activity connects to a host whose agents aren't shown. */
-private const val READ_ACTIVITY = "Read this project's activity"
+private const val READ_ACTIVITY = "Read this group's activity"
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var events: EventChannel.EventSink? = null
@@ -116,7 +116,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     /** Station's word on the account's devices, by device ID, from the last home link. Shown only. */
     private var stationDevices = emptyMap<String, MobileStationDevice>()
-    /** The repos' names as Git spells them, by key, as the projects were last read. */
+    /** The repos' names as Git spells them, by key, as the groups were last read. */
     private var repoLabels: Map<*, *> = emptyMap<String, String>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     /** The newest `k_backup`'s first kid and kid count, and whether a rotation is due, at the last directory. */
@@ -220,6 +220,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val access = workspaces.mapNotNull { it.access }
         return mapOf(
             "bridgeVersion" to 1, "context" to contextId, "revision" to revision, "appVersion" to appVersion,
+            "groupsFolded" to getPreferences(MODE_PRIVATE).getBoolean("groupsFolded", false),
             "canChangeEnvironment" to developmentBuild,
             "station" to (account?.config?.station ?: savedStation(environment)),
             "environment" to environment, "account" to account?.let { active ->
@@ -659,6 +660,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 publish()
                 result.success(null)
             }
+            "foldGroups" -> {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("groupsFolded", call.argument<Boolean>("folded") == true).apply()
+                publish()
+                result.success(null)
+            }
             "forgetRemovedDevice" -> {
                 val active = account
                 val owner = active?.subject
@@ -782,8 +788,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)
-            "accountProjects", "setAccountProject", "removeAccountProject" -> accountProjects(call, result)
-            "projectActivity", "sendWorkRequest" -> accountScope.launch {
+            "accountGroups", "setAccountGroup", "removeAccountGroup" -> accountGroups(call, result)
+            "groupActivity", "sendWorkRequest" -> accountScope.launch {
                 val host = call.argument<String>("host").orEmpty()
                 val workspace = agentWorkspaces[host]?.takeIf { it.online }
                 fun page() = foreground && call.argument<String>("context") == contextId &&
@@ -796,10 +802,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 try {
                     require(current())
                     // A connected host answers there; any other one over this phone's own channel to it.
-                    val answer = if (call.method == "projectActivity") {
-                        val project = requireNotNull(call.argument<String>("project"))
+                    val answer = if (call.method == "groupActivity") {
+                        val group = requireNotNull(call.argument<String>("group"))
                         val after = requireNotNull(call.argument<Number>("after")).toLong()
-                        (workspace?.activity(project, after) ?: custody.withHost(host, READ_ACTIVITY) { it.items.activity(project, after) })
+                        (workspace?.activity(group, after) ?: custody.withHost(host, READ_ACTIVITY) { it.items.activity(group, after) })
                             .also { require(current()) }
                     } else {
                         // Once the host answers, the decision is made.
@@ -849,11 +855,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val revision = call.argument<Any>("profileRevision")
                         val auth = call.argument<Any>("auth")
                         val model = call.argument<Any>("model")
-                        val project = call.argument<Any>("project")
+                        val group = call.argument<Any>("group")
                         require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String) &&
-                            (project == null || project is String))
+                            (group == null || group is String))
                         result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
-                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model, project))
+                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model, group))
                     } else {
                         result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
                     }
@@ -1224,9 +1230,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             return withManager(scope, active) { _, identity -> block(identity.keySigner()) }
         }
 
-        override suspend fun resealProjects(scope: MobileCustody.Scope, kid: String) {
+        override suspend fun resealGroups(scope: MobileCustody.Scope, kid: String) {
             val active = requireNotNull(account)
-            withManager(scope, active) { manager, _ -> manager.resealProjects(kid) { current(scope, active) } }
+            withManager(scope, active) { manager, _ -> manager.resealGroups(kid) { current(scope, active) } }
         }
 
         override suspend fun resealRows(scope: MobileCustody.Scope, kids: List<String>, delete: Int): Int {
@@ -2080,7 +2086,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                           "reviewIntegrationAccess" -> manager.reviewIntegrationAccess(MobileServiceAccess(
                               requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("genesis")),
                               requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
-                              requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("projects")),
+                              requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("groups")),
                               requireNotNull(call.argument<Boolean>("markTasks")),
                               MobileIntegrationChange.valueOf(call.argument<String>("change") ?: "approve"),
                               call.argument<String>("sdkPublicKey")), ::current).let { (approval, data) ->
@@ -2316,7 +2322,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
      * The Credentials, Memory and Vaults pages' lists and their changes, made by this phone as a manager. A credential's
      * change is signed after one device check that shows what changes ([MobileCredentialStore]); a fact's or a vault's
      * is saved at once ([MobileRowsStore]). `finishCredentials` makes the credentials follow what they missed of the
-     * hosts and projects. `startCredentialsOver` deletes the ones nobody can open.
+     * hosts and groups. `startCredentialsOver` deletes the ones nobody can open.
      */
     private fun scopedItems(call: MethodCall, result: MethodChannel.Result) {
         val active = account
@@ -2450,17 +2456,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     /**
-     * The Projects page's read and its changes ([MobileProjectsPage], [MobileHomeManager.setProject],
-     * [MobileHomeManager.removeProject]): the projects are the device list's, and a change signs one entry once the
+     * The Groups page's read and its changes ([MobileGroupsPage], [MobileHomeManager.setGroup],
+     * [MobileHomeManager.removeGroup]): the groups are the device list's, and a change signs one entry once the
      * owner's device check showing its reason passes. A change the credentials didn't follow says so, though it is made.
      */
-    private fun accountProjects(call: MethodCall, result: MethodChannel.Result) {
+    private fun accountGroups(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
-        val removing = call.method == "removeAccountProject"
-        val saving = call.method != "accountProjects"
-        val project = if (saving && !removing) MobileAccountProject.parse(call.argument<Any>("project")) else null
+        val removing = call.method == "removeAccountGroup"
+        val saving = call.method != "accountGroups"
+        val group = if (saving && !removing) MobileAccountGroup.parse(call.argument<Any>("group")) else null
         val removed = if (removing) call.argument<String>("id")?.takeIf { it.isNotEmpty() } else null
         val moveToGlobal = if (removing) call.argument<Boolean>("moveToGlobal") else null
         val reason = if (saving) call.argument<String>("reason")?.takeIf { it.isNotBlank() } else null
@@ -2468,8 +2474,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || !foreground ||
             !managerSetupAvailable || (saving && !managesList) || managerAccess != "enrolled" ||
             (removing && (removed == null || moveToGlobal == null)) ||
-            (saving && ((project == null && !removing) || reason == null || revision == null || managerJob != null))) {
-            result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return
+            (saving && ((group == null && !removing) || reason == null || revision == null || managerJob != null))) {
+            result.error(MobileGroupsPage.CONTEXT_CHANGED, "Open the page again.", null); return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
@@ -2486,24 +2492,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         suspend fun confirmConnections() =
                             current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                        suspend fun confirm() = current() && foreground && confirmOwner("Change projects", requireNotNull(reason))
+                        suspend fun confirm() = current() && foreground && confirmOwner("Change groups", requireNotNull(reason))
                         if (removing) {
-                            manager.removeProject(requireNotNull(removed), requireNotNull(revision), requireNotNull(moveToGlobal),
+                            manager.removeGroup(requireNotNull(removed), requireNotNull(revision), requireNotNull(moveToGlobal),
                                 ::current, ::confirmConnections, credentials, ::confirm)
                             null
                         } else if (saving) {
-                            manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, ::confirmConnections,
+                            manager.setGroup(requireNotNull(group), requireNotNull(revision), ::current, ::confirmConnections,
                                 credentials, ::confirm)
                             null
-                        } else manager.accountProjects(::current).also { repoLabels = it["names"] as Map<*, *> }
+                        } else manager.accountGroups(::current).also { repoLabels = it["names"] as Map<*, *> }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
                 val missed = credentials.missed
-                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. $missed", null)
+                if (missed != null) result.error(MobileGroupsPage.CREDENTIALS_UNCHANGED, "The group was ${if (removing) "deleted" else "saved"}. $missed", null)
                 else result.success(answer)
             } catch (error: Exception) {
-                val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
+                val (code, message) = MobileGroupsPage.failure(error, saving, ::deviceCheckSentence)
                 result.error(code, message, null)
             } finally {
                 if (saving) {
@@ -2688,10 +2694,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val station = if (active.config.station == "https://station.agora.build") "" else
                     "\n\nThis app uses another Station, so first run this there:\n" +
                         "atem config set astation_relay_url '${active.config.station}'"
-                if (dialog("Pair host", "Run atem pair on the machine, then type its code.$station", "Continue", field)) {
+                if (dialog("Pair host", "Run atem pair on the host, then type its code.$station", "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     waiting = MobileSheet.Builder(this@MainActivity).setTitle("Pair host")
-                        .setMessage("Waiting for the machine…")
+                        .setMessage("Waiting for the host…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
                     // Held for the whole pairing: custody's keys wait here rather than finding the identity busy.
@@ -2716,7 +2722,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 dialog("Pair $name?", "Host ID: $id", "Pair")
                             }, { name, id, code, grantsKey ->
                                 val policy = if (grantsKey) " Pairing shares your account key with it." else ""
-                                dialog("Do the codes match?", "The machine must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
+                                dialog("Do the codes match?", "The host must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "This phone confirmed the code for ${requireNotNull(paired.paired).host}. Confirm it in atem pair too." +

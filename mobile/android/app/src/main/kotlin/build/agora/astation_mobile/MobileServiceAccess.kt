@@ -111,7 +111,7 @@ internal fun serviceChangesFor(row: Map<String, Any>, log: MembershipLog, stamp:
 
 internal data class MobileServiceAccess(
     val integration: String, val genesis: String, val head: String, val hosts: List<String>,
-    val sessions: List<String>, val projects: List<String>, val markTasks: Boolean,
+    val sessions: List<String>, val groups: List<String>, val markTasks: Boolean,
     val change: MobileIntegrationChange = MobileIntegrationChange.approve, val sdkPublicKey: String? = null
 ) {
     val service get() = "svc-" + integration
@@ -120,10 +120,10 @@ internal data class MobileServiceAccess(
         when (change) {
             MobileIntegrationChange.approve -> require(hosts.isNotEmpty())
             MobileIntegrationChange.enrollSDK -> require(hosts.isNotEmpty() && !markTasks && requireNotNull(sdkPublicKey).toByteArray().size <= 512)
-            MobileIntegrationChange.renew -> require(hosts.isEmpty() && sessions.isEmpty() && projects.isEmpty() && !markTasks)
-            MobileIntegrationChange.restrictSessions -> require(hosts.isEmpty() && sessions.isNotEmpty() && projects.isEmpty() && !markTasks)
+            MobileIntegrationChange.renew -> require(hosts.isEmpty() && sessions.isEmpty() && groups.isEmpty() && !markTasks)
+            MobileIntegrationChange.restrictSessions -> require(hosts.isEmpty() && sessions.isNotEmpty() && groups.isEmpty() && !markTasks)
         }
-        require(listOf(hosts, sessions, projects).all { it.size <= 64 && it.distinct().size == it.size })
+        require(listOf(hosts, sessions, groups).all { it.size <= 64 && it.distinct().size == it.size })
     }
 
     fun request(log: MembershipLog, manager: String, stamp: ULong): JSONObject {
@@ -134,19 +134,19 @@ internal data class MobileServiceAccess(
         require(change == MobileIntegrationChange.approve && hosts.all { log.host(it) != null } && log.member(service) == null)
         return body.put("hosts", JSONArray(hosts)).apply {
                 if (sessions.isNotEmpty()) put("sessions", JSONArray(sessions))
-                if (projects.isNotEmpty()) put("projects", JSONArray(projects))
+                if (groups.isNotEmpty()) put("projects", JSONArray(groups))
                 if (markTasks) put("markTasks", true)
             }
     }
 
     fun checkpoint() = JSONObject().put("integration", integration).put("genesis", genesis).put("head", head)
-        .put("hosts", JSONArray(hosts)).put("sessions", JSONArray(sessions)).put("projects", JSONArray(projects)).put("markTasks", markTasks)
+        .put("hosts", JSONArray(hosts)).put("sessions", JSONArray(sessions)).put("groups", JSONArray(groups)).put("markTasks", markTasks)
         .put("change", change.name).put("sdkPublicKey", sdkPublicKey)
 
     companion object {
         fun read(row: JSONObject) = MobileServiceAccess(row.getString("integration"), row.getString("genesis"), row.getString("head"),
             MobileDeviceEnrollment.strings(row.getJSONArray("hosts")), MobileDeviceEnrollment.strings(row.getJSONArray("sessions")),
-            MobileDeviceEnrollment.strings(row.getJSONArray("projects")), row.getBoolean("markTasks"),
+            MobileDeviceEnrollment.strings(row.getJSONArray("groups")), row.getBoolean("markTasks"),
             MobileIntegrationChange.valueOf(row.optString("change", "approve")), row.opt("sdkPublicKey") as? String)
 
         private fun signingKey(key: JSONObject): PublicKeyData {
@@ -175,7 +175,7 @@ internal data class MobileServiceAccess(
         val key = holderKey()
         val limit = minOf(record.policyExpiryMillis() / 1000 * 1000, stamp.toLong() + MAX_GRANT_MILLIS)
         require(limit > stamp.toLong())
-        val scope = ServiceScopeInfo(hosts.sorted(), projects.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, listOf("view"))
+        val scope = ServiceScopeInfo(hosts.sorted(), groups.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, listOf("view"))
         val action = serviceAddAction(service, key, scope, limit.toULong(), stamp)
         return JSONObject().put("bodyJSON", log.draftEntry(manager, stamp, action))
             .put("issuer", issuer).put("ownerAccount", owner).put("stationOrigin", station)
@@ -225,7 +225,7 @@ internal data class MobileServiceAccess(
             if (refusal is ChangeRefusalInfo.ServiceChangeTooSoon) throw MobileLoginFailure("renewal_too_soon")
             require(refusal == null && expiry.toLong() > now && log.draftEntry(manager, stamp, action) == body)
             return mapOf("integration" to integration, "name" to record.getValue("name"), "head" to head, "service" to service,
-                "hosts" to scope.hosts, "sessions" to scope.sessions.orEmpty(), "projects" to scope.projects.orEmpty(),
+                "hosts" to scope.hosts, "sessions" to scope.sessions.orEmpty(), "groups" to scope.projects.orEmpty(),
                 "operations" to scope.ops, "expiresAtMs" to expiry.toLong(), "previousExpiryMs" to grant.expiresAt.toLong(),
                 "change" to change.name, "fingerprint" to record.getValue("r9Svc"))
         }
@@ -242,11 +242,11 @@ internal data class MobileServiceAccess(
             expires <= MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) &&
             log.members().none { it.authKey.alg == publicKey.alg && it.authKey.raw.contentEquals(publicKey.raw) })
         val service = "svc-" + integration
-        val scope = ServiceScopeInfo(hosts.sorted(), projects.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, ops.sorted())
+        val scope = ServiceScopeInfo(hosts.sorted(), groups.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, ops.sorted())
         val action = serviceAddAction(service, publicKey, scope, expires.toULong(), stamp)
         require(log.draftEntry(manager, stamp, action) == body)
         return mapOf("integration" to integration, "name" to record.getValue("name"), "head" to head, "service" to service,
-            "hosts" to scope.hosts, "sessions" to sessions.sorted(), "projects" to projects.sorted(), "operations" to scope.ops,
+            "hosts" to scope.hosts, "sessions" to sessions.sorted(), "groups" to groups.sorted(), "operations" to scope.ops,
             "expiresAtMs" to expires, "fingerprint" to fingerprint, "change" to change.name)
     }
 }

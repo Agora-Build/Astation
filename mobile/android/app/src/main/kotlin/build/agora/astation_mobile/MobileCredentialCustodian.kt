@@ -152,26 +152,26 @@ internal open class MobileCredentialCore {
 internal object MobileCredentialScope {
     val global: CredScope get() = CredScope(CredScopeKind.GLOBAL, null)
     fun host(id: String) = CredScope(CredScopeKind.HOST, id)
-    fun project(id: String) = CredScope(CredScopeKind.PROJECT, id)
+    fun group(id: String) = CredScope(CredScopeKind.PROJECT, id)
     fun repo(key: String) = CredScope(CredScopeKind.REPO, key)
 
     /** A repo's scope from a picked or typed Git remote, by [MobileRepoKey]. A `local:` key is never a scope. */
     fun ofRemote(remote: String, core: MobileCredentialCore = MobileCredentialCore()): CredScope {
         val text = remote.trim()
-        if (text.startsWith("local:", ignoreCase = true)) throw MobileCredentialFailure(MobileCredentialFailure.LOCAL_PROJECT)
+        if (text.startsWith("local:", ignoreCase = true)) throw MobileCredentialFailure(MobileCredentialFailure.LOCAL_REPO)
         val scope = MobileRepoKey.read(text, core::repoKey)?.let(::repo)
         val accepted = scope != null && try { core.scopeHmac(ByteArray(32), scope); true } catch (_: AtemException) { false }
-        if (scope == null || !accepted) throw MobileCredentialFailure(MobileCredentialFailure.INVALID_PROJECT)
+        if (scope == null || !accepted) throw MobileCredentialFailure(MobileCredentialFailure.INVALID_REPO)
         return scope
     }
 
-    /** `Global`, or a host, a project or a repo by the [name] of its id, or by the id when it has none. */
+    /** `Global`, or a host, a group or a repo by the [name] of its id, or by the id when it has none. */
     fun plainName(scope: CredScope, name: (String) -> String?): String {
         val id = scope.id.orEmpty()
         return when (scope.kind) {
             CredScopeKind.GLOBAL -> "Global"
             CredScopeKind.HOST -> "host ${name(id) ?: id}"
-            CredScopeKind.PROJECT -> "project ${name(id) ?: id}"
+            CredScopeKind.PROJECT -> "group ${name(id) ?: id}"
             CredScopeKind.REPO -> name(id) ?: id
         }
     }
@@ -179,14 +179,14 @@ internal object MobileCredentialScope {
     fun kindName(scope: CredScope): String = when (scope.kind) {
         CredScopeKind.GLOBAL -> "global"
         CredScopeKind.HOST -> "host"
-        CredScopeKind.PROJECT -> "project"
+        CredScopeKind.PROJECT -> "group"
         CredScopeKind.REPO -> "repo"
     }
 
     fun of(kindName: String, id: String?): CredScope? = when (kindName) {
         "global" -> CredScope(CredScopeKind.GLOBAL, id)
         "host" -> CredScope(CredScopeKind.HOST, id)
-        "project" -> CredScope(CredScopeKind.PROJECT, id)
+        "group" -> CredScope(CredScopeKind.PROJECT, id)
         "repo" -> CredScope(CredScopeKind.REPO, id)
         else -> null
     }
@@ -258,12 +258,12 @@ internal class MobileCredentialOverview(val status: Status, val directoryCounter
  * the hosts the device list gives them to. Every format, seal, version, counter and check is the core's; this keeps
  * the keystore and talks to the Station.
  *
- * [listView] is the device list's part that decides who holds which key: its current hosts and its live projects with
- * their repos (by default the current hosts and no project); it throws when it can't tell. [handedKeys] gives the key
+ * [listView] is the device list's part that decides who holds which key: its current hosts and its live groups with
+ * their repos (by default the current hosts and no group); it throws when it can't tell. [handedKeys] gives the key
  * sets other managers handed to this phone, asked when a key of the Station's directory isn't here. [keysChanged] runs
  * after this phone's key set changed and was saved (a commit that made, replaced or deleted a key landed, or handed
  * keys were taken), so the app can hand the set on; it runs inside an operation, so it only starts that work.
- * [certificates] are the hosts' that this phone keeps from their pairings, and [name] a host's or project's name by its
+ * [certificates] are the hosts' that this phone keeps from their pairings, and [name] a host's or group's name by its
  * id, for what the owner confirms.
  */
 internal class MobileCredentialCustodian(
@@ -324,7 +324,7 @@ internal class MobileCredentialCustodian(
                 scopes += MobileCredentialOverview.Scope(scope, pin.scopeHmac, pin.kid, rows)
             }
         }
-        // Global first, then hosts, projects and repos by id.
+        // Global first, then groups, hosts and repos by id.
         scopes.sortBy { (if (it.scope.kind == CredScopeKind.GLOBAL) "" else MobileCredentialScope.kindName(it.scope)) + "/" + it.scope.id.orEmpty() }
         val keystore = loaded.keystore
         val called = if (holders) calledFor(loaded.log, keystore.scopes.values.mapNotNull { it.scope }) else emptyMap()
@@ -662,7 +662,7 @@ internal class MobileCredentialCustodian(
      * What this phone's entries call for from where the credentials stopped following to the list's first [until] ones
      * (null: all). The core is asked about each entry alone: over a range, a host removed and paired again would be in
      * both lists and keep its keys. Another device's entries are its own to follow. A scope that lost a holder gets a new
-     * key, a removed project's or host's scope is deleted, and a removed host's leaving replaces the index key. A manager
+     * key, a removed group's or host's scope is deleted, and a removed host's leaving replaces the index key. A manager
      * held them all: one that leaves, or is a manager no more, calls for every key. All of it is one
      * commit that carries the new keys' grants; then every grant still due is sent, once the Station has the certificates
      * they are sealed to. A change by another manager meanwhile starts it over. Nothing is called for while the account has
@@ -721,7 +721,7 @@ internal class MobileCredentialCustodian(
 
     /**
      * The list without the deleted scopes: a named value left with no scope goes, a connection stays with none, and a
-     * default goes with its credential or project.
+     * default goes with its credential or group.
      */
     fun removing(deleted: List<CredScope>, list: CredNamesList): CredNamesList {
         fun key(reference: String) = try { core.reference(reference).key } catch (_: AtemException) { reference }
@@ -731,8 +731,8 @@ internal class MobileCredentialCustodian(
             if (scopes.size == entry.scopes.size || scopes.isNotEmpty() || ':' in entry.reference) entry.copy(scopes = scopes) else null
         }
         val kept = entries.map { key(it.reference) }.toSet()
-        val projects = deleted.filter { it.kind == CredScopeKind.PROJECT }.mapNotNull { it.id }.toSet()
-        return CredNamesList(entries, list.defaults.filter { key(it.reference) in kept && it.projectId !in projects })
+        val groups = deleted.filter { it.kind == CredScopeKind.PROJECT }.mapNotNull { it.id }.toSet()
+        return CredNamesList(entries, list.defaults.filter { key(it.reference) in kept && it.projectId !in groups })
     }
 
     // The Station's state against the floor

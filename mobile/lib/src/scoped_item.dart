@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 
 const _invalid = FormatException('Invalid item.');
 
@@ -242,8 +242,8 @@ typedef ScopedRow = ({ScopedItem item, String detail, bool unused});
 
 /// `title` is "Everywhere" for Global, else the scope's name. `detail` is a
 /// row's description and detail, or what a closer scope does to it; `unused`
-/// when a closer scope has its own, so the project's agents never get it.
-typedef ScopedGroup = ({
+/// when a closer scope has its own, so the group's agents never get it.
+typedef ScopedPart = ({
   ConnectionPlace place,
   String title,
   String who,
@@ -269,7 +269,7 @@ abstract final class ScopedList {
   static const allCredentials =
       'Everything agents can ask to use. Every host sees the names and descriptions. Values go only where you give access.';
   static const unfinished =
-      'Credentials weren’t fully updated after a change to your hosts or projects.';
+      'Credentials weren’t fully updated after a change to your hosts or groups.';
   static const nothing = 'Nothing here yet.';
   static const fromConnections = 'From connections';
   static const connectionsNote = 'Agents use these and never see the key';
@@ -281,55 +281,55 @@ abstract final class ScopedList {
   /// isn't listed among the owner's vaults.
   static const repoDirectory = 'atem.repos';
 
-  /// "Git repo", "Project", "Host" or "Global".
+  /// "Git repo", "Group", "Host" or "Global".
   static String label(ConnectionPlace place) => switch (place.scope) {
     'repo' => 'Git repo',
-    'project' => 'Project',
+    'group' => 'Group',
     'host' => 'Host',
     _ => 'Global',
   };
 
-  /// "Everywhere", the project's or the host's name, or the repo's short
+  /// "Everywhere", the group's or the host's name, or the repo's short
   /// name.
   static String name(
     ConnectionPlace place,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => place == ConnectionPlace.global
       ? 'Everywhere'
-      : ConnectionRules.placeName(place, projects, hosts);
+      : ConnectionRules.placeName(place, groups, hosts);
 
-  /// Whether a project's agents get what is kept in [place].
-  static bool applies(ConnectionPlace place, AccountProject project) =>
+  /// Whether a group's agents get what is kept in [place].
+  static bool applies(ConnectionPlace place, AccountGroup group) =>
       switch (place.scope) {
-        'project' => place.id == project.id,
-        'host' => project.hosts.contains(place.id),
-        'repo' => project.repos.contains(place.id),
+        'group' => place.id == group.id,
+        'host' => group.hosts.contains(place.id),
+        'repo' => group.repos.contains(place.id),
         _ => true,
       };
 
   /// The hosts whose agents get what a scope holds. A repo's credentials go
-  /// to the hosts of every project that has the repo; its facts and vaults
+  /// to the hosts of every group that has the repo; its facts and vaults
   /// to any agent working in it.
   static String who(
     ConnectionPlace place,
     ScopedKind kind,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => switch (place.scope) {
     'global' => everyHost,
     'repo' when kind != ScopedKind.credential => 'Agents working in this repo',
-    _ => ConnectionRules.who(place, projects, hosts),
+    _ => ConnectionRules.who(place, groups, hosts),
   };
 
-  /// The items by scope: Git repos, projects, hosts, then Global. A project's
+  /// The items by scope: Git repos, groups, hosts, then Global. A group's
   /// list has only what applies to its agents. A scope with nothing is left
   /// out.
-  static List<ScopedGroup> groups(
+  static List<ScopedPart> parts(
     ScopedKind kind,
     List<ScopedItem> items, {
-    AccountProject? project,
-    required List<AccountProject> projects,
+    AccountGroup? group,
+    required List<AccountGroup> groups,
     required Map<String, String> hosts,
   }) {
     final all = [
@@ -338,23 +338,23 @@ abstract final class ScopedList {
             !(kind == ScopedKind.vault &&
                 item.scope == ConnectionPlace.global &&
                 item.name == repoDirectory) &&
-            (project == null || applies(item.scope, project)))
+            (group == null || applies(item.scope, group)))
           item,
     ];
     final repos =
-        project?.repos ??
+        group?.repos ??
         {
           for (final item in all)
             if (item.scope.scope == 'repo') item.scope.id!,
         };
     final places = [
       for (final repo in repos) ConnectionPlace.repo(repo),
-      for (final row in projects) ConnectionPlace.project(row.id),
+      for (final row in groups) ConnectionPlace.group(row.id),
       for (final id in hosts.keys) ConnectionPlace.host(id),
       ConnectionPlace.global,
     ];
     ScopedRow row(ScopedItem item) {
-      final closer = project == null ? null : hidden(item, all, project, hosts);
+      final closer = group == null ? null : hidden(item, all, group, hosts);
       return (
         item: item,
         detail: closer ?? item.summary,
@@ -367,8 +367,8 @@ abstract final class ScopedList {
         if (all.any((item) => item.scope == place))
           (
             place: place,
-            title: name(place, projects, hosts),
-            who: who(place, kind, projects, hosts),
+            title: name(place, groups, hosts),
+            who: who(place, kind, groups, hosts),
             rows: [
               for (final item in all)
                 if (item.scope == place) row(item),
@@ -377,14 +377,14 @@ abstract final class ScopedList {
     ];
   }
 
-  /// What a closer scope does to a credential in a project, where one of the
+  /// What a closer scope does to a credential in a group, where one of the
   /// same name is used instead: every closer scope that has its own, in the
-  /// order agents look (repo, project, host). Null when the project's agents
+  /// order agents look (repo, group, host). Null when the group's agents
   /// always get this one.
   static String? hidden(
     ScopedItem item,
     List<ScopedItem> among,
-    AccountProject project,
+    AccountGroup group,
     Map<String, String> hosts,
   ) {
     if (item.kind != ScopedKind.credential) return null;
@@ -393,30 +393,30 @@ abstract final class ScopedList {
         if (other.id != item.id &&
             other.kind == ScopedKind.credential &&
             sameName(other.name, item.name) &&
-            applies(other.scope, project))
+            applies(other.scope, group))
           other.scope,
     ];
     final scope = item.scope.scope;
     final repos = [
       if (scope != 'repo')
         for (final place in closer)
-          if (place.scope == 'repo') AccountProject.shortName(place.id!),
+          if (place.scope == 'repo') AccountGroup.shortName(place.id!),
     ];
     final own = [
       if (scope == 'global')
         for (final place in closer)
           if (place.scope == 'host') hosts[place.id] ?? place.id!,
     ];
-    // The project's own goes to every agent in the project, so this one is
+    // The group's own goes to every agent in the group, so this one is
     // never used here.
     if ((scope == 'host' || scope == 'global') &&
-        closer.any((place) => place.scope == 'project')) {
-      final names = [...repos, project.name, ...own];
-      return 'Not used here: ${ProjectRules.names(names)} ${names.length == 1 ? 'has its' : 'have their'} own';
+        closer.any((place) => place.scope == 'group')) {
+      final names = [...repos, group.name, ...own];
+      return 'Not used here: ${GroupRules.names(names)} ${names.length == 1 ? 'has its' : 'have their'} own';
     }
     if (repos.isEmpty && own.isEmpty) return null;
     final inRepos = 'in ${repos.join(' and ')}';
-    final onHosts = 'on ${ProjectRules.names(own)}';
+    final onHosts = 'on ${GroupRules.names(own)}';
     if (own.isEmpty) return 'Except $inRepos: the repo has its own';
     if (repos.isEmpty) return 'Except $onHosts: the host has its own';
     return 'Except $inRepos and $onHosts: each has its own';
@@ -427,45 +427,44 @@ abstract final class ScopedList {
   static bool sameName(String one, String other) =>
       one.toLowerCase() == other.toLowerCase();
 
-  /// What Atem sees of the connections, and in a project only what its agents
+  /// What Atem sees of the connections, and in a group only what its agents
   /// can use.
   static List<ConnectedRow> connected(
     List<AccountConnection> connections, {
-    AccountProject? project,
-    required List<AccountProject> projects,
+    AccountGroup? group,
+    required List<AccountGroup> groups,
     required Map<String, String> hosts,
   }) => [
     for (final connection in connections)
       for (final item in connection.shown)
-        if (ConnectionRules.places(item, projects, hosts) case final places
-            when project == null ||
-                places.any((place) => applies(place, project)))
+        if (ConnectionRules.places(item, groups, hosts) case final places
+            when group == null || places.any((place) => applies(place, group)))
           (
             connection: connection.id,
             item: item.id,
             title: connection.fullName(item),
-            pills: ConnectionRules.pills(item, projects, hosts),
+            pills: ConnectionRules.pills(item, groups, hosts),
             detail: item.description.isNotEmpty
                 ? item.description
                 : places.isEmpty
                 ? ConnectionRules.noAccessYet
                 : [
                     for (final place in places)
-                      ConnectionRules.placeName(place, projects, hosts),
+                      ConnectionRules.placeName(place, groups, hosts),
                   ].join(', '),
           ),
   ];
 
-  /// The credentials a project's hosts read because they are in it: its own
+  /// The credentials a group's hosts read because they are in it: its own
   /// and its repos', both what connections bring and the named ones.
-  static List<String> ofProject(
-    AccountProject project,
+  static List<String> ofGroup(
+    AccountGroup group,
     List<ScopedItem> items,
     List<AccountConnection> connections,
   ) {
     bool own(ConnectionPlace place) =>
-        place == ConnectionPlace.project(project.id) ||
-        place.scope == 'repo' && project.repos.contains(place.id);
+        place == ConnectionPlace.group(group.id) ||
+        place.scope == 'repo' && group.repos.contains(place.id);
     return [
       for (final connection in connections)
         for (final item in connection.shown)
@@ -475,14 +474,14 @@ abstract final class ScopedList {
     ];
   }
 
-  /// An item's own sheet: "Project: truck-genie. Claude Code in this project
+  /// An item's own sheet: "Group: truck-genie. Claude Code in this group
   /// · version 2".
   static String about(
     ScopedItem item,
-    List<AccountProject> projects,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
   ) => [
-    '${label(item.scope)}: ${name(item.scope, projects, hosts)}.',
+    '${label(item.scope)}: ${name(item.scope, groups, hosts)}.',
     if (item.summary.isNotEmpty) item.summary,
   ].join(' ');
 
@@ -515,36 +514,36 @@ typedef ScopeRow = ({
 /// The sheet that Add, Change scope and Copy to share: what it says, and the
 /// scopes it offers.
 class ScopePick {
-  /// [project] is the page's own, where a new item starts. [repos] are the
-  /// ones the hosts report; every project's are offered too.
+  /// [group] is the page's own, where a new item starts. [repos] are the
+  /// ones the hosts report; every group's are offered too.
   ScopePick.add(
     ScopedKind kind, {
-    AccountProject? project,
-    required List<AccountProject> projects,
+    AccountGroup? group,
+    required List<AccountGroup> groups,
     required Map<String, String> hosts,
     List<String> repos = const [],
-  }) : this._(ScopeMode.add, kind, null, project, projects, hosts, repos);
+  }) : this._(ScopeMode.add, kind, null, group, groups, hosts, repos);
 
   ScopePick.move(
     ScopedItem item, {
-    required List<AccountProject> projects,
+    required List<AccountGroup> groups,
     required Map<String, String> hosts,
     List<String> repos = const [],
-  }) : this._(ScopeMode.move, item.kind, item, null, projects, hosts, repos);
+  }) : this._(ScopeMode.move, item.kind, item, null, groups, hosts, repos);
 
   ScopePick.copy(
     ScopedItem item, {
-    required List<AccountProject> projects,
+    required List<AccountGroup> groups,
     required Map<String, String> hosts,
     List<String> repos = const [],
-  }) : this._(ScopeMode.copy, item.kind, item, null, projects, hosts, repos);
+  }) : this._(ScopeMode.copy, item.kind, item, null, groups, hosts, repos);
 
   ScopePick._(
     this.mode,
     this.kind,
     this.item,
-    AccountProject? project,
-    List<AccountProject> projects,
+    AccountGroup? group,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
     List<String> repos,
   ) : title = switch (mode) {
@@ -558,11 +557,11 @@ class ScopePick {
         ScopeMode.copy => 'It stays where it is. The copy is separate, so changing one later doesn’t change the other.',
       },
       button = mode == ScopeMode.copy ? 'Copy' : 'Save',
-      rows = _rows(kind, item?.scope, project, projects, hosts, repos),
+      rows = _rows(kind, item?.scope, group, groups, hosts, repos),
       initial = switch (mode) {
         ScopeMode.add =>
-          projects.isNotEmpty
-              ? 'project'
+          groups.isNotEmpty
+              ? 'group'
               : hosts.isNotEmpty
               ? 'host'
               : null,
@@ -620,7 +619,7 @@ class ScopePick {
   final List<ScopeRow> rows;
 
   /// The row picked when the sheet opens: the item's own, or for a new item
-  /// the project, else the host. Never Global, and none for a copy.
+  /// the group, else the host. Never Global, and none for a copy.
   final String? initial;
 
   bool get checked => kind == ScopedKind.credential;
@@ -628,8 +627,8 @@ class ScopePick {
   static List<ScopeRow> _rows(
     ScopedKind kind,
     ConnectionPlace? own,
-    AccountProject? project,
-    List<AccountProject> projects,
+    AccountGroup? group,
+    List<AccountGroup> groups,
     Map<String, String> hosts,
     List<String> repos,
   ) {
@@ -646,8 +645,8 @@ class ScopePick {
         for (final place in places)
           (
             place: place,
-            name: ScopedList.name(place, projects, hosts),
-            who: ScopedList.who(place, kind, projects, hosts),
+            name: ScopedList.name(place, groups, hosts),
+            who: ScopedList.who(place, kind, groups, hosts),
           ),
       ],
       empty: empty,
@@ -659,7 +658,7 @@ class ScopePick {
     );
     final offered = {
       ...repos,
-      for (final each in projects) ...each.repos,
+      for (final each in groups) ...each.repos,
       if (own?.scope == 'repo') own!.id!,
     }.toList()..sort();
     return [
@@ -667,11 +666,11 @@ class ScopePick {
         for (final repo in offered) ConnectionPlace.repo(repo),
       ], 'No repos yet'),
       offer(
-        'project',
-        'Project',
-        [for (final each in projects) ConnectionPlace.project(each.id)],
-        'No projects yet',
-        project == null ? null : ConnectionPlace.project(project.id),
+        'group',
+        'Group',
+        [for (final each in groups) ConnectionPlace.group(each.id)],
+        'No groups yet',
+        group == null ? null : ConnectionPlace.group(group.id),
       ),
       offer('host', 'Host', [
         for (final id in hosts.keys) ConnectionPlace.host(id),
@@ -732,8 +731,8 @@ class ScopePick {
       if (valueRefusal(value) case final refusal?) {
         return ScopedEdit.refused(refusal);
       }
-      final group = service.trim();
-      if (group.isNotEmpty && !_service.hasMatch(group)) {
+      final forService = service.trim();
+      if (forService.isNotEmpty && !_service.hasMatch(forService)) {
         return const ScopedEdit.refused(badService);
       }
       if (taken(named)) return const ScopedEdit.refused(inScope);
@@ -741,11 +740,12 @@ class ScopePick {
       final first =
           !among.any(
             (other) =>
-                other.service != null && sameService(other.service!, group),
+                other.service != null &&
+                sameService(other.service!, forService),
           ) &&
           !connections.any(
             (connection) =>
-                sameService(connection.service, group) &&
+                sameService(connection.service, forService) &&
                 connection.shown.isNotEmpty,
           );
       return ScopedEdit.save(
@@ -755,9 +755,9 @@ class ScopePick {
             name: named,
             description: ConnectionDescription.clean(description),
             scope: to,
-            service: group.isEmpty ? null : group,
+            service: forService.isEmpty ? null : forService,
             // The first key saved for a service is its default.
-            isDefault: group.isNotEmpty && first,
+            isDefault: forService.isNotEmpty && first,
           ),
           value: value,
         ),

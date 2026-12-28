@@ -234,7 +234,7 @@ final class PhoneAgentWorkspace {
   var sessionAgents: [String: RemoteAgentRequests.Agent]? {
     guard online, let sessionClient else { return nil }
     return sessionClient.registry.compactMapValues {
-      RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, project: $0.project_id, state: $0.state)
+      RemoteAgentRequests.Agent(provider: $0.provider, process: $0.process_gen, group: $0.group_id, state: $0.state)
     }
   }
 
@@ -366,10 +366,10 @@ final class PhoneAgentWorkspace {
     }
   }
 
-  /// `activity_list {project_id, after}`: one page of the project's messages and tasks as this host lists them.
-  func projectActivity(project: String, after: UInt64, completion: @escaping RemoteHostItems.Answer<ActivityPage>) {
+  /// `activity_list {group_id, after}`: one page of the group's messages and tasks as this host lists them.
+  func groupActivity(group: String, after: UInt64, completion: @escaping RemoteHostItems.Answer<ActivityPage>) {
     guard isCurrent, let items else { completion(.failure(.unavailable)); return }
-    items.list(project: project, after: after, completion: completion)
+    items.list(group: group, after: after, completion: completion)
   }
 
   /// The owner's Cancel, Resume (Try Again) or Mark Done on an item, by the request's name.
@@ -569,11 +569,11 @@ final class PhoneAgentWorkspace {
   }
 
   func launch(profile id: String, revision: UInt64, workspace: [String: String],
-              auth: String?, model: String?, project: String?) throws -> [String: Any] {
+              auth: String?, model: String?, group: String?) throws -> [String: Any] {
     guard online, welcome?.features.contains("host.workspaces") == true, let work = hostWork,
           !work.loadingProfiles, let profile = work.profiles.first(where: { $0.id == id && $0.revision == revision }),
           Set(workspace.keys) == ["id"] || Set(workspace.keys) == ["root", "path"],
-          let request = work.launch(profile, workspace: workspace, auth: auth, model: model, project: project),
+          let request = work.launch(profile, workspace: workspace, auth: auth, model: model, group: group),
           let record = work.currentLaunches.first(where: { $0.requestID == request }),
           let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
     return receipt

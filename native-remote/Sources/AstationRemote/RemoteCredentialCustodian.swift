@@ -29,10 +29,10 @@ extension CredScope {
     /// A repo's scope from a picked or typed Git remote, by `RemoteGroupRepo.key`. A `local:` key is never a scope.
     public static func repo(remote: String) throws -> CredScope {
         let text = remote.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localGroup }
+        if text.lowercased().hasPrefix("local:") { throw RemoteCredentialError.localRepo }
         guard let key = RemoteGroupRepo.key(text),
               (try? credScopeHmac(indexKey: Data(repeating: 0, count: 32), scope: .repo(key))) != nil else {
-            throw RemoteCredentialError.invalidGroup
+            throw RemoteCredentialError.invalidRepo
         }
         return .repo(key)
     }

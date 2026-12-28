@@ -43,7 +43,7 @@ private object RowsCore : MobileRowsCore() {
 
     override fun global() = RowScopeData("global", "", "", "")
     override fun host(id: String) = RowScopeData("host", id, "", "")
-    override fun project(id: String) = RowScopeData("project", "", id, "")
+    override fun group(id: String) = RowScopeData("project", "", id, "")
     override fun repo(key: AccountKey, repoKey: String) = RowScopeData("repo", "", "", hash(key, repoKey))
 
     override fun sealFact(key: AccountKey, id: String, scope: RowScopeData, content: String) =
@@ -124,7 +124,7 @@ class MobileRowsTest {
     private val phone = "dev-phone"
     private val truck = "dev-truck"
     private val genie = "atem-genie"
-    private val project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    private val group = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private val other = "7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
     private val atem = "github.com/agora-build/atem"
     private val astation = "github.com/agora-build/astation"
@@ -136,9 +136,9 @@ class MobileRowsTest {
     private val names = mapOf(truck to "Truck", genie to "Genie")
 
     private val global = RowsCore.global()
-    private val inProject = RowsCore.project(project)
+    private val inGroup = RowsCore.group(group)
     private val here = MobileConnectionPlace("global", null)
-    private val projectPlace = MobileConnectionPlace("project", project)
+    private val groupPlace = MobileConnectionPlace("group", group)
     private fun repoPlace(repo: String) = MobileConnectionPlace("repo", repo)
 
     private class Vault(val id: String, var scope: RowScopeData, var summary: String, val entries: MutableList<String> = mutableListOf(),
@@ -295,13 +295,13 @@ class MobileRowsTest {
     // The Station's calls
 
     @Test fun everyCallIsSignedForItsPathAndBodyAsSent() {
-        fact("mem_1", "Old", inProject)
+        fact("mem_1", "Old", inGroup)
         vault("Notes", global, "one")
         save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Run tests", here))
         facts()
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Plans", projectPlace))
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Plans", groupPlace))
         val listed = listed().first { it.name == "Notes" }
-        save(MobileScopedChange.Op.MOVE, listed, projectPlace)
+        save(MobileScopedChange.Op.MOVE, listed, groupPlace)
         save(MobileScopedChange.Op.DELETE, listed)
         assertEquals(setOf("GET", "POST", "DELETE"), station.methods.toSet())
         assertEquals(station.calls.size, signed.size)
@@ -364,7 +364,7 @@ class MobileRowsTest {
     @Test fun factsSayWhoSavedThemAndWhen() {
         fact("mem_1", "From Truck")
         fact("mem_2", "From here", RowsCore.host(genie), machine = phone, with = old)
-        fact("mem_3", "From a device that is gone", inProject, machine = "dev-gone", validAt = 1_700_000_000)
+        fact("mem_3", "From a device that is gone", inGroup, machine = "dev-gone", validAt = 1_700_000_000)
         fact("mem_4", "Deleted")
         fact("mem_5", "Outdated")
         facts.getValue("mem_4").put("deleted", true)
@@ -373,7 +373,7 @@ class MobileRowsTest {
             MobileScopedItem("mem_1", MobileScopedItem.Kind.FACT, "From Truck", detail = "Saved by Truck at 1798000000", scope = here),
             MobileScopedItem("mem_2", MobileScopedItem.Kind.FACT, "From here", detail = "Saved on this phone at 1798000000",
                 scope = MobileConnectionPlace("host", genie)),
-            MobileScopedItem("mem_3", MobileScopedItem.Kind.FACT, "From a device that is gone", detail = "Saved at 1700000000", scope = projectPlace),
+            MobileScopedItem("mem_3", MobileScopedItem.Kind.FACT, "From a device that is gone", detail = "Saved at 1700000000", scope = groupPlace),
         ), facts())
         assertTrue(logged.isEmpty())
     }
@@ -396,7 +396,7 @@ class MobileRowsTest {
     }
 
     @Test fun aNewFactIsSealedForItsOwnId() {
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Run tests before committing", projectPlace))
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Run tests before committing", groupPlace))
         val call = station.calls.single()
         assertEquals("POST /api/memory/batch", changes().single())
         val op = ops(call).single()
@@ -404,20 +404,20 @@ class MobileRowsTest {
         val row = op.getJSONObject("memory")
         val id = row.getString("id")
         assertEquals(id, UUID.fromString(id).toString())
-        assertEquals(inProject.fields() + mapOf("id" to id, "content" to RowsCore.sealFact(key, id, inProject, "Run tests before committing").content,
-            "content_hash" to RowsCore.sealFact(key, id, inProject, "Run tests before committing").contentHash, "confidence" to "medium",
+        assertEquals(inGroup.fields() + mapOf("id" to id, "content" to RowsCore.sealFact(key, id, inGroup, "Run tests before committing").content,
+            "content_hash" to RowsCore.sealFact(key, id, inGroup, "Run tests before committing").contentHash, "confidence" to "medium",
             "source_agent" to "astation", "source_machine" to phone, "created_at" to seconds.toInt()),
             members(row))
         assertEquals(listOf("Saved on this phone at $seconds"), facts().map { it.detail })
 
         // The same fact again is kept as the one that is there.
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Run tests before committing", projectPlace))
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Run tests before committing", groupPlace))
         assertEquals(1, facts.size)
     }
 
     @Test fun aMovedFactIsANewOneThatReplacesTheOld() {
-        fact("mem_1", "Ship on Fridays", inProject, with = old)
-        fact("mem_2", "Since long ago", inProject, validAt = 1_700_000_000)
+        fact("mem_1", "Ship on Fridays", inGroup, with = old)
+        fact("mem_2", "Since long ago", inGroup, validAt = 1_700_000_000)
         for (item in facts()) save(MobileScopedChange.Op.MOVE, item, here)
         assertEquals(List(4) { "POST /api/memory/batch" }, changes())
         assertEquals("the copy first", listOf("add", "invalidate"), station.calls.filter { it.method == "POST" }.take(2).map { ops(it).single().get("op") })
@@ -434,7 +434,7 @@ class MobileRowsTest {
     }
 
     @Test fun aFactMovedToWhereItsEqualIsPointsToThatOne() {
-        fact("mem_1", "Ship on Fridays", inProject)
+        fact("mem_1", "Ship on Fridays", inGroup)
         fact("mem_2", "Ship on Fridays")
         save(MobileScopedChange.Op.MOVE, facts().first { it.id == "mem_1" }, here)
         assertEquals("mem_2", facts.getValue("mem_1").get("superseded_by"))
@@ -445,16 +445,16 @@ class MobileRowsTest {
     }
 
     @Test fun aCopiedFactLeavesTheFirstAndADeletedOneIsGone() {
-        fact("mem_1", "Ship on Fridays", inProject)
+        fact("mem_1", "Ship on Fridays", inGroup)
         save(MobileScopedChange.Op.COPY, facts().single(), MobileConnectionPlace("host", genie))
-        assertEquals(listOf(projectPlace, MobileConnectionPlace("host", genie)), facts().map { it.scope })
+        assertEquals(listOf(groupPlace, MobileConnectionPlace("host", genie)), facts().map { it.scope })
         save(MobileScopedChange.Op.DELETE, facts().first())
         assertEquals("""{"op":"delete","id":"mem_1"}""".let(::JSONObject).toString(), ops(station.calls.last { it.method == "POST" }).single().toString())
         assertEquals(listOf(MobileConnectionPlace("host", genie)), facts().map { it.scope })
     }
 
     @Test fun aRefusedFactFailsTheSave() {
-        fact("mem_1", "Ship on Fridays", inProject)
+        fact("mem_1", "Ship on Fridays", inGroup)
         val item = facts().single()
         for ((error, reason) in listOf("out of scope" to "out_of_scope", "possible credential: content" to "refused")) {
             instead = { if (it.method == "POST") 200 to """{"results":[{"ok":false,"error":"$error"}]}""" else null }
@@ -469,14 +469,14 @@ class MobileRowsTest {
     // Vaults
 
     @Test fun vaultsSayWhatTheyHold() {
-        vault("Release notes", inProject, "one", "two")
+        vault("Release notes", inGroup, "one", "two")
         vault("Plans", global, "one", writer = "atem-gone", with = old)
         vault("Empty")
         vault("")
         vault("  ", RowsCore.host(genie))
         val at = MobilePortalIntegrations.expiryMillis("2026-12-25T10:00:00.250Z") / 1000
         assertEquals(listOf(
-            Triple("Release notes", "2 entries · last written by Genie at $at", projectPlace),
+            Triple("Release notes", "2 entries · last written by Genie at $at", groupPlace),
             Triple("Plans", "1 entry · last written at $at", here),
             Triple("Empty", "No entries yet", here),
             Triple("Untitled vault", "No entries yet", here),
@@ -486,11 +486,11 @@ class MobileRowsTest {
     }
 
     @Test fun aNewVaultGetsItsSummaryOnceItHasAnId() {
-        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Release notes", projectPlace))
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Release notes", groupPlace))
         assertEquals(listOf("POST /api/vault", "POST /api/vault/v-1/summary"), changes())
-        assertEquals(inProject.fields() + ("summary" to ""), members(JSONObject(String(station.calls[0].body))))
+        assertEquals(inGroup.fields() + ("summary" to ""), members(JSONObject(String(station.calls[0].body))))
         assertEquals(RowsCore.sealSummary(key, "v-1", "Release notes"), JSONObject(String(station.calls[1].body)).get("text"))
-        assertEquals(listOf("Release notes" to projectPlace), listed().map { it.name to it.scope })
+        assertEquals(listOf("Release notes" to groupPlace), listed().map { it.name to it.scope })
     }
 
     @Test fun aVaultMadeOnlyInPartIsDeletedAgain() {
@@ -500,12 +500,12 @@ class MobileRowsTest {
         assertTrue(vaults.isEmpty())
 
         instead = { if (it.method == "POST") 403 to """{"error":"out of scope"}""" else null }
-        assertEquals("out_of_scope", failure { save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Release notes", projectPlace)) }.reason)
+        assertEquals("out_of_scope", failure { save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.VAULT, "Release notes", groupPlace)) }.reason)
         assertEquals("nothing was made, so nothing is deleted", "POST /api/vault", changes().last())
     }
 
     @Test fun aMovedVaultKeepsItsIdAndADeletedOneIsGone() {
-        vault("Release notes", inProject, "one")
+        vault("Release notes", inGroup, "one")
         val item = listed().single()
         save(MobileScopedChange.Op.MOVE, item, here)
         assertEquals("POST /api/vault/v-1/scope", changes().single())
@@ -517,15 +517,15 @@ class MobileRowsTest {
     }
 
     @Test fun aCopiedVaultHoldsTheSameEntriesSealedForItself() {
-        vault("Release notes", inProject, "one", "", "three", with = old)
+        vault("Release notes", inGroup, "one", "", "three", with = old)
         save(MobileScopedChange.Op.COPY, listed().single(), here)
-        assertEquals(listOf("Release notes" to projectPlace, "Release notes" to here), listed().map { it.name to it.scope })
+        assertEquals(listOf("Release notes" to groupPlace, "Release notes" to here), listed().map { it.name to it.scope })
         assertEquals("in order", listOf("one", "", "three").map { RowsCore.sealEntry(key, "v-2", it) }, vaults.last().entries)
         assertEquals(3, vaults.first().entries.size)
     }
 
     @Test fun aVaultCopiedOnlyInPartIsDeletedAgain() {
-        vault("Release notes", inProject, "one", "two")
+        vault("Release notes", inGroup, "one", "two")
         val item = listed().single()
         instead = { if (it.method == "POST" && vaults.last().let { copy -> copy.id == "v-2" && copy.entries.size == 1 }) 503 to "" else null }
         assertEquals("unavailable", failure { save(MobileScopedChange.Op.COPY, item, here) }.reason)
@@ -548,10 +548,10 @@ class MobileRowsTest {
         vault("atem.repos", global, atem, with = old)
         vault("Notes", RowsCore.repo(key, astation))
         vault("atem.repos", global, astation)
-        vault("atem.repos", inProject, atem)
+        vault("atem.repos", inGroup, atem)
         assertEquals(listOf(repoPlace(atem), repoPlace(astation)), facts().map { it.scope })
-        assertEquals("the ones a project's sheets offer", mapOf(astation to astation, atem to atem), runBlocking { store().repoLabels() })
-        assertEquals("a directory isn't listed; only Global holds one", listOf("Notes" to repoPlace(astation), "atem.repos" to projectPlace),
+        assertEquals("the ones a group's sheets offer", mapOf(astation to astation, atem to atem), runBlocking { store().repoLabels() })
+        assertEquals("a directory isn't listed; only Global holds one", listOf("Notes" to repoPlace(astation), "atem.repos" to groupPlace),
             listed().map { it.name to it.scope })
     }
 
@@ -594,28 +594,28 @@ class MobileRowsTest {
         assertEquals(listOf(repoPlace(atem), repoPlace(atem)), facts().map { it.scope })
     }
 
-    // A project's memory to Global
+    // A group's memory to Global
 
-    private fun moveToGlobal() = runBlocking { store().moveToGlobal(project) }
+    private fun moveToGlobal() = runBlocking { store().moveToGlobal(group) }
 
     private fun opened(skill: JSONObject): Map<String, String> = skill.getJSONObject("files").let { files ->
         RowsCore.openSkill(key, scope(skill), skill.getString("name"), skill.getLong("version"),
             members(files).mapValues { it.value as String }).associate { it.path to String(it.bytes) }
     }
 
-    @Test fun everyRowOfAProjectMovesToGlobal() {
-        for (number in 1..40) fact("mem_$number", "Fact $number", inProject)
-        fact("mem_x", "Elsewhere", RowsCore.project(other))
-        vault("Release notes", inProject, "one")
-        vault("Elsewhere", RowsCore.project(other))
-        skills += skill(inProject, "deploy", 1, mapOf("SKILL.md" to "old"))
-        skills += skill(inProject, "deploy", 2, mapOf("SKILL.md" to "Run the checks", "run.sh" to ""), with = old)
-        skills += skill(inProject, "review", 1, mapOf("SKILL.md" to "Read it"))
+    @Test fun everyRowOfAGroupMovesToGlobal() {
+        for (number in 1..40) fact("mem_$number", "Fact $number", inGroup)
+        fact("mem_x", "Elsewhere", RowsCore.group(other))
+        vault("Release notes", inGroup, "one")
+        vault("Elsewhere", RowsCore.group(other))
+        skills += skill(inGroup, "deploy", 1, mapOf("SKILL.md" to "old"))
+        skills += skill(inGroup, "deploy", 2, mapOf("SKILL.md" to "Run the checks", "run.sh" to ""), with = old)
+        skills += skill(inGroup, "review", 1, mapOf("SKILL.md" to "Read it"))
         skills += skill(global, "review", 1, mapOf("SKILL.md" to "Global's own"))
         skills += skill(global, "review", 2, emptyMap(), deleted = true)
-        skills += skill(inProject, "gone", 1, mapOf("SKILL.md" to "x"))
-        skills += skill(inProject, "gone", 2, emptyMap(), deleted = true)
-        skills += skill(RowsCore.project(other), "deploy", 7, mapOf("SKILL.md" to "x"))
+        skills += skill(inGroup, "gone", 1, mapOf("SKILL.md" to "x"))
+        skills += skill(inGroup, "gone", 2, emptyMap(), deleted = true)
+        skills += skill(RowsCore.group(other), "deploy", 7, mapOf("SKILL.md" to "x"))
         val before = skills.size
 
         moveToGlobal()
@@ -624,7 +624,7 @@ class MobileRowsTest {
         assertEquals(listOf("mem_x"), valid.filter { scope(it) != global }.map { it.get("id") })
         assertEquals("batches of 32, each stored before the old ones end", listOf("add 32", "invalidate 32", "add 8", "invalidate 8"),
             station.calls.filter { it.target.startsWith("/api/memory/batch") }.map { call -> ops(call).let { "${it.first().get("op")} ${it.size}" } })
-        assertEquals(listOf(global, RowsCore.project(other)), vaults.map { it.scope })
+        assertEquals(listOf(global, RowsCore.group(other)), vaults.map { it.scope })
 
         val written = skills.drop(before)
         assertEquals(listOf("push deploy", "delete deploy", "push review", "delete review"),
@@ -636,18 +636,18 @@ class MobileRowsTest {
         assertEquals(mapOf("SKILL.md" to "Run the checks", "run.sh" to ""), opened(deploy))
         assertEquals("after Global's deleted one", listOf(global, 3L), listOf(scope(review), review.getLong("version")))
         assertEquals(listOf("claude", truck, "e1-text"), listOf(review.get("source_agent"), review.get("source_machine"), review.get("files_encoding")))
-        assertEquals(listOf(inProject, inProject), written.filter { it.getBoolean("deleted") }.map(::scope))
+        assertEquals(listOf(inGroup, inGroup), written.filter { it.getBoolean("deleted") }.map(::scope))
     }
 
     @Test fun aRowThatCantMoveEndsItAndAnotherTryMovesTheRest() {
-        fact("mem_1", "Opens", inProject)
-        fact("mem_2", "Sealed under a lost key", inProject, with = lost)
+        fact("mem_1", "Opens", inGroup)
+        fact("mem_2", "Sealed under a lost key", inGroup, with = lost)
         assertEquals("missing_key", failure { moveToGlobal() }.reason)
         assertTrue(changes().isEmpty())
 
         facts -= "mem_2"
-        vault("Release notes", inProject)
-        skills += skill(inProject, "deploy", 1, mapOf("SKILL.md" to "x"))
+        vault("Release notes", inGroup)
+        skills += skill(inGroup, "deploy", 1, mapOf("SKILL.md" to "x"))
         instead = { if (it.target.startsWith("/api/skills/batch")) 503 to "" else null }
         assertEquals("unavailable", failure { moveToGlobal() }.reason)
         assertEquals(listOf(global), vaults.map { it.scope })
@@ -824,7 +824,7 @@ class MobileRowsTest {
         assertEquals(shown to "The Station is unavailable. Retry later.", saving(MobileRowsFailure("unavailable")))
         assertEquals(shown to "This phone doesn’t hold the account key that memory is sealed with.", saving(MobileRowsFailure("missing_key")))
         assertEquals(shown to "This phone doesn’t hold the account key that a vault is sealed with.", saving(MobileRowsFailure("missing_key"), vault))
-        assertEquals(stale to "That host or project isn’t there any more.", saving(MobileRowsFailure("out_of_scope")))
+        assertEquals(stale to "That host or group isn’t there any more.", saving(MobileRowsFailure("out_of_scope")))
         assertEquals(stale to "That fact isn’t there any more.", saving(MobileRowsFailure("not_found")))
         assertEquals(stale to "That vault isn’t there any more.", saving(MobileRowsFailure("not_found"), vault))
         assertEquals(shown to "The Station didn’t save the memory. Try again.", saving(MobileRowsFailure("refused", 403)))

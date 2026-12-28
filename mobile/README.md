@@ -160,8 +160,8 @@ same ID cannot deliver keys missed after an earlier approval expired.
 
 A phone that isn't a manager shows **This phone isn't a manager** at the top of
 Account, with **Ask to be a manager**. It shows the groups in **Agents** to
-read, and can start an agent in one. After a device or host is removed, a group's repos
-can't be read there until the phone is a manager.
+read, and can start an agent in one. After a device or host is removed, a
+group's repos can't be read there until the phone is a manager.
 
 On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
@@ -359,8 +359,8 @@ the app started, or when the chat has them.
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
 and, on a phone that manages the account, in its group's **Activity** in
-**Agents**. That page connects to the group's hosts itself, and
-asks for your confirmation once.
+**Agents**. That page connects to the group's hosts itself, and asks for your
+confirmation once.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the

@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'models.dart';
 
 const _invalid = FormatException('Invalid host lock.');
@@ -18,26 +18,26 @@ DateTime _time(Object? value) {
 /// A session a host is unlocked for, or one that asks to be.
 @immutable
 class HostLockSession {
-  const HostLockSession({required this.id, required this.name, this.project});
+  const HostLockSession({required this.id, required this.name, this.group});
 
   final String id;
 
   /// Its agent and workspace: "Claude Code in Astation".
   final String name;
 
-  /// Its project's name, when it has one.
-  final String? project;
+  /// Its group's name, when it has one.
+  final String? group;
 
   factory HostLockSession.fromJson(Map<String, Object?> json) {
-    final id = json['id'], name = json['name'], project = json['project'];
+    final id = json['id'], name = json['name'], group = json['group'];
     if (id is! String ||
         id.isEmpty ||
         name is! String ||
         name.isEmpty ||
-        project is! String?) {
+        group is! String?) {
       throw _invalid;
     }
-    return HostLockSession(id: id, name: name, project: project);
+    return HostLockSession(id: id, name: name, group: group);
   }
 
   @override
@@ -45,13 +45,13 @@ class HostLockSession {
       other is HostLockSession &&
       other.id == id &&
       other.name == name &&
-      other.project == project;
+      other.group == group;
 
   @override
-  int get hashCode => Object.hash(id, name, project);
+  int get hashCode => Object.hash(id, name, group);
 
   @override
-  String toString() => 'HostLockSession($id, $name, $project)';
+  String toString() => 'HostLockSession($id, $name, $group)';
 }
 
 /// Whether a host's keys are open. The names are Atem's.
@@ -180,8 +180,8 @@ class HostUnlockRequest {
     if (change != null) return 'Atem on this host, after a restart';
     final session = this.session;
     if (session == null) return 'Someone in a terminal on this host';
-    final project = session.project;
-    return project == null ? session.name : '${session.name}, project $project';
+    final group = session.group;
+    return group == null ? session.name : '${session.name}, group $group';
   }
 
   /// What the card says of it.
@@ -280,14 +280,14 @@ abstract final class HostLockPage {
       'and memory doesn’t sync, until you unlock it here, on a Mac, or with '
       'atem cred unlock. Astation won’t unlock it by itself.';
   static const removeText =
-      'It leaves every project, its own credentials, memory and vaults are '
+      'It leaves every group, its own credentials, memory and vaults are '
       'deleted, and your account key changes. If it’s online, it locks at '
       'once. To use it again, pair it again.';
 
   /// Remove host, of a host that could use the Agora projects [named], or null
   /// when they couldn't be read.
   static String certificates(List<String>? named) =>
-      '${named == null ? 'Astation couldn’t check which Agora projects it could use' : 'It could use ${ProjectRules.names(named)}'}. '
+      '${named == null ? 'Astation couldn’t check which Agora projects it could use' : 'It could use ${GroupRules.names(named)}'}. '
       'If someone you don’t trust may have used this host while it was '
       'unlocked, also change the certificate in Agora Console.';
   static const denied = 'Denied. It stays locked.';
@@ -314,7 +314,7 @@ abstract final class HostLockPage {
       return 'Locked. Agents there can’t use credentials.';
     }
     final served = [for (final session in state!.sessions) session.name];
-    return 'Locked, except for ${ProjectRules.names(served)}. That ends when the agent stops.';
+    return 'Locked, except for ${GroupRules.names(served)}. That ends when the agent stops.';
   }
 
   /// What the sheet says under Unlock automatically.

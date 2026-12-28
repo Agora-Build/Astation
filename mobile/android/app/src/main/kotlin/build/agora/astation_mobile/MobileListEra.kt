@@ -7,8 +7,8 @@ import java.io.File
 import java.security.KeyStore
 
 /**
- * v0.20.0 starts a new device list (designs/projects/README.md, section 8). On its first launch the app deletes, unread,
- * everything bound to an earlier list, and opens as a signed-in phone that never set up or joined one.
+ * v0.20.0 with groups starts a new device list (designs/groups/README.md, section 8). On its first launch the app
+ * deletes, unread, everything bound to an earlier list, and opens as a signed-in phone that never set up or joined one.
  *
  * Kept: the sign-in, this phone's name, the selected servers, and `device-identities-v1` with its Keystore keys. An
  * identity record names no list, and its signing key is also the relay key the Station has for this phone.
@@ -43,6 +43,6 @@ internal class MobileListEra(private val settings: SharedPreferences, private va
 
     companion object {
         const val MARKER = "list_era"
-        const val ERA = 2
+        const val ERA = 3
     }
 }

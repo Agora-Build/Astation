@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'agent_request.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -18,7 +18,7 @@ class GatewayFailure implements Exception {
   /// on changed meanwhile, and nothing was written.
   static const stale = 'stale';
 
-  /// The code of a project that was saved while its credentials weren't
+  /// The code of a group that was saved while its credentials weren't
   /// changed. The message says so.
   static const credentialsUnchanged = 'credentials_unchanged';
 
@@ -126,6 +126,9 @@ abstract class AstationGateway {
   /// [name] restores the phone's own.
   Future<void> renameDevice(String context, String name);
 
+  /// Keeps on this phone whether the groups in Agents are folded.
+  Future<void> foldGroups(bool folded);
+
   /// Pairs a host in a native screen. Answers its ID once it is on the device
   /// list, null when the owner went back.
   Future<String?> pairHost(String context);
@@ -157,29 +160,29 @@ abstract class AstationGateway {
     String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
-    required List<String> projects,
+    required List<String> groups,
     required bool markTasks,
   });
 
-  /// The account's projects, from the signed device list, with the
+  /// The account's groups, from the signed device list, with the
   /// `revision` they were read at.
-  Future<AccountProjects> accountProjects(String context, String account);
+  Future<AccountGroups> accountGroups(String context, String account);
 
   /// What the shared core makes of a Git remote as the owner typed it: the
   /// repo key, `<host>/<path>`. Null when it has none, or the key isn't a
-  /// project repo's.
+  /// group repo's.
   Future<String?> repoKey(String remote);
 
-  /// `project_set`: a new project, or the live one with the same ID replaced.
+  /// `project_set`: a new group, or the live one with the same ID replaced.
   /// One signed change, made once the device's check showing [reason] passes.
-  /// [revision] is the read the change is based on; when the projects changed
-  /// since, the save fails as [GatewayFailure.stale]. When the project was
+  /// [revision] is the read the change is based on; when the groups changed
+  /// since, the save fails as [GatewayFailure.stale]. When the group was
   /// saved but the credentials that follow it weren't changed, it fails as
   /// [GatewayFailure.credentialsUnchanged].
-  Future<void> setAccountProject(
+  Future<void> setAccountGroup(
     String context,
     String account,
-    AccountProject project,
+    AccountGroup group,
     String reason,
     String revision,
   );
@@ -187,10 +190,10 @@ abstract class AstationGateway {
   /// `project_remove`, confirmed and based the same way. Its credentials go
   /// with it. Its memory and vaults move to Global first when [moveToGlobal],
   /// else they go too.
-  Future<void> removeAccountProject(
+  Future<void> removeAccountGroup(
     String context,
     String account,
-    String project,
+    String group,
     String reason,
     String revision, {
     required bool moveToGlobal,
@@ -217,7 +220,7 @@ abstract class AstationGateway {
   );
 
   /// Every credential, fact or vault on the account, in every scope. For
-  /// credentials, `unfinished` says a change to the hosts or projects hasn't
+  /// credentials, `unfinished` says a change to the hosts or groups hasn't
   /// fully reached them.
   Future<ScopedItemsAnswer> scopedItems(
     String context,
@@ -246,13 +249,13 @@ abstract class AstationGateway {
   );
 
   /// `activity_list {project_id, after}` on [host]'s channel: one page of
-  /// the project's messages and tasks as that host lists them. [after] is
+  /// the group's messages and tasks as that host lists them. [after] is
   /// the `seq` of the last entry read from that host, 0 at first.
-  Future<ActivityAnswer> projectActivity(
+  Future<ActivityAnswer> groupActivity(
     String context,
     String account,
     String host,
-    String project,
+    String group,
     int after,
   );
 
@@ -495,7 +498,7 @@ abstract class AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   });
   Future<LaunchReceipt> queryLaunch(
     String context,
@@ -579,7 +582,7 @@ class NativeGateway implements AstationGateway {
     String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
-    required List<String> projects,
+    required List<String> groups,
     required bool markTasks,
   }) async {
     final value = await _invoke<Map>('reviewIntegrationAccess', {
@@ -592,7 +595,7 @@ class NativeGateway implements AstationGateway {
       'sdkPublicKey': ?sdkPublicKey,
       'hosts': hosts,
       'sessions': sessions,
-      'projects': projects,
+      'groups': groups,
       'markTasks': markTasks,
     });
     return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value!));
@@ -629,22 +632,19 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<AccountProjects> accountProjects(
-    String context,
-    String account,
-  ) async {
-    final data = await _invoke<Map>('accountProjects', {
+  Future<AccountGroups> accountGroups(String context, String account) async {
+    final data = await _invoke<Map>('accountGroups', {
       'context': context,
       'account': account,
     });
     if (data == null) {
-      throw const GatewayFailure('context_changed', 'Open Projects again.');
+      throw const GatewayFailure('context_changed', 'Open the page again.');
     }
-    AccountProject.repoLabels = (data['names'] as Map).cast<String, String>();
+    AccountGroup.repoLabels = (data['names'] as Map).cast<String, String>();
     return (
-      projects: [
-        for (final row in (data['projects'] as List).cast<Map>())
-          AccountProject.fromJson(Map<String, Object?>.from(row)),
+      groups: [
+        for (final row in (data['groups'] as List).cast<Map>())
+          AccountGroup.fromJson(Map<String, Object?>.from(row)),
       ],
       keys: (data['keys'] as List).cast<String>().toSet(),
       repos: (data['repos'] as List).cast<String>(),
@@ -657,36 +657,36 @@ class NativeGateway implements AstationGateway {
       _invoke<String>('repoKey', {'remote': remote});
 
   @override
-  Future<void> setAccountProject(
+  Future<void> setAccountGroup(
     String context,
     String account,
-    AccountProject project,
+    AccountGroup group,
     String reason,
     String revision,
-  ) => _invoke<void>('setAccountProject', {
+  ) => _invoke<void>('setAccountGroup', {
     'context': context,
     'account': account,
-    // The repos go as Git spells them, which is how the project keeps them.
-    'project': {
-      ...project.toJson(),
-      'repos': project.repos.map(AccountProject.label).toList(),
+    // The repos go as Git spells them, which is how the group keeps them.
+    'group': {
+      ...group.toJson(),
+      'repos': group.repos.map(AccountGroup.label).toList(),
     },
     'reason': reason,
     'revision': revision,
   });
 
   @override
-  Future<void> removeAccountProject(
+  Future<void> removeAccountGroup(
     String context,
     String account,
-    String project,
+    String group,
     String reason,
     String revision, {
     required bool moveToGlobal,
-  }) => _invoke<void>('removeAccountProject', {
+  }) => _invoke<void>('removeAccountGroup', {
     'context': context,
     'account': account,
-    'id': project,
+    'id': group,
     'reason': reason,
     'revision': revision,
     'moveToGlobal': moveToGlobal,
@@ -782,18 +782,18 @@ class NativeGateway implements AstationGateway {
   });
 
   @override
-  Future<ActivityAnswer> projectActivity(
+  Future<ActivityAnswer> groupActivity(
     String context,
     String account,
     String host,
-    String project,
+    String group,
     int after,
   ) async {
-    final data = await _invoke<Map>('projectActivity', {
+    final data = await _invoke<Map>('groupActivity', {
       'context': context,
       'account': account,
       'host': host,
-      'project': project,
+      'group': group,
       'after': after,
     });
     if (data == null) {
@@ -1080,6 +1080,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> renameDevice(String context, String name) =>
       _invoke<void>('renameDevice', {'context': context, 'name': name});
+  @override
+  Future<void> foldGroups(bool folded) =>
+      _invoke<void>('foldGroups', {'folded': folded});
   @override
   Future<String> sendTask(
     String context,
@@ -1481,7 +1484,7 @@ class NativeGateway implements AstationGateway {
     LaunchWorkspace workspace, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   }) => _launchReceipt('launchAgent', {
     'context': scope.context,
     'host': scope.host,
@@ -1493,7 +1496,7 @@ class NativeGateway implements AstationGateway {
     'workspace': workspace.selection,
     'auth': ?auth,
     'model': ?model,
-    'project': ?project,
+    'group': ?group,
   });
   Map<String, Object?> _launch(
     String context,

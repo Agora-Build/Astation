@@ -39,13 +39,13 @@ class MobileCredentialCustodianTest {
 
     private val openRouter = "OpenRouter:work"
     private val dialf = "github.com/agora-build/dialf"
-    private val projectId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    private val groupId = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private val global = MobileCredentialScope.global
     private val repo = MobileCredentialScope.repo(dialf)
-    private val project = MobileCredentialScope.project(projectId)
+    private val group = MobileCredentialScope.group(groupId)
     private val host = MobileCredentialScope.host("dev-1")
-    /** dev-1 in the project, which holds the repo. */
-    private val projectView = CredListView(listOf("dev-1"), listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf))))
+    /** dev-1 in the group, which holds the repo. */
+    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf))))
 
     private fun run(block: suspend () -> Unit) = runBlocking { block() }
 
@@ -137,7 +137,7 @@ class MobileCredentialCustodianTest {
         assertEquals(0, signer.routine)
         assertEquals("value-global", station.hostValue("API_KEY"))
 
-        // A repo no live project holds: its key goes to no host.
+        // A repo no live group holds: its key goes to no host.
         custodian.save("REPO_TOKEN", "value-repo", repo)
         assertEquals(2uL, station.directoryStatement?.counter)
         assertEquals(listOf("Update the list of names."), signer.summaries[1].details)
@@ -160,7 +160,7 @@ class MobileCredentialCustodianTest {
         // Two spellings of one reference share a row.
         assertEquals(value("value-repo"), custodian.content(repo, "repo_token"))
         failure(MobileCredentialFailure.NOT_FOUND) { custodian.content(repo, "MISSING") }
-        failure(MobileCredentialFailure.NO_SCOPE) { custodian.content(project, "REPO_TOKEN") }
+        failure(MobileCredentialFailure.NO_SCOPE) { custodian.content(group, "REPO_TOKEN") }
     }
 
     @Test fun versionsRiseAndADeletedNameGoesFromItsScopeAndTheList() = run {
@@ -188,7 +188,7 @@ class MobileCredentialCustodianTest {
     @Test fun aDeletedScopesKeyGoesAndTheScopeComesBackUnderANewOne() = run {
         val station = certified()
         val storage = CredentialMemoryStorage()
-        val custodian = custodian(station, storage, view = { projectView })
+        val custodian = custodian(station, storage, view = { groupView })
         custodian.save("TOKEN", "one", repo)
         val old = custodian.overview().scopes.last()
         custodian.apply(listOf(MobileCredentialChange.DeleteScope(repo), MobileCredentialChange.Names(CredNamesList(emptyList(), emptyList()))))
@@ -208,7 +208,7 @@ class MobileCredentialCustodianTest {
     @Test fun oneWriteOfSeveralRowsIsOneConfirmationAndOneCommit() = run {
         val station = certified()
         val signer = CredentialTestSigner()
-        val custodian = custodian(station, signer = signer, view = { projectView })
+        val custodian = custodian(station, signer = signer, view = { groupView })
         custodian.save("TOKEN", "old")
         val list = custodian.names()
         val named = list.copy(entries = list.entries + CredListEntry("OTHER", null, "", listOf(global)) +
@@ -236,7 +236,7 @@ class MobileCredentialCustodianTest {
     @Test fun aConnectionInSeveralScopesIsOneCommitWithOneRowPerScope() = run {
         val station = certified()
         val signer = CredentialTestSigner()
-        val custodian = custodian(station, signer = signer, view = { projectView })
+        val custodian = custodian(station, signer = signer, view = { groupView })
         val content = connection("key-1")
         custodian.connect(openRouter, content, listOf(global, repo))
         assertEquals("one commit", 1, station.commitBodies.size)
@@ -383,7 +383,7 @@ class MobileCredentialCustodianTest {
         val station = certified()
         val signer = CredentialTestSigner()
         val storage = CredentialMemoryStorage()
-        val custodian = custodian(station, storage, signer, view = { projectView })
+        val custodian = custodian(station, storage, signer, view = { groupView })
         custodian.save("TOKEN", "one")
 
         // The Station holds the commit and answers 409, as it does to the same bytes sent twice.
@@ -409,7 +409,7 @@ class MobileCredentialCustodianTest {
     @Test fun anOlderOrWithheldStateKeepsThePendingCommit() = run {
         val station = certified()
         val storage = CredentialMemoryStorage()
-        val custodian = custodian(station, storage, view = { projectView })
+        val custodian = custodian(station, storage, view = { groupView })
         custodian.save("TOKEN", "one")
         val first = station.held
         custodian.save("TOKEN", "two")
@@ -463,7 +463,7 @@ class MobileCredentialCustodianTest {
     @Test fun overlappingWritesRunOneAtATimeAndBothLand() = runBlocking {
         val station = certified()
         val storage = CredentialMemoryStorage()
-        val custodian = custodian(station, storage, view = { projectView })
+        val custodian = custodian(station, storage, view = { groupView })
         custodian.save("TOKEN", "one")
         val held = custodian.names()
         val list = held.copy(entries = held.entries + CredListEntry("REPO_TOKEN", null, "", listOf(repo)))
@@ -751,22 +751,22 @@ class MobileCredentialCustodianTest {
 
     private fun views(vararg views: CredListView) { views.mapTo(core.entries) { CredentialStandIn.Entry(it) } }
 
-    @Test fun aHostThatLeavesAProjectLosesItsKeyAndTheOnesThatStayGetTheNewOne() = run {
+    @Test fun aHostThatLeavesAGroupLosesItsKeyAndTheOnesThatStayGetTheNewOne() = run {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
-        val both = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(projectId, listOf("dev-1", "dev-2"), listOf(dialf))))
+        val both = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
         views(both)
         val storage = CredentialMemoryStorage()
         val custodian = custodian(station, storage, view = { core.view() })
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
         custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
         custodian.save("TOKEN", "global")
-        custodian.save("PROJECT_KEY", "project", project)
+        custodian.save("GROUP_KEY", "group", group)
         custodian.save("REPO_TOKEN", "repo", repo)
-        assertEquals("project", station.hostValue("PROJECT_KEY", project, "dev-2"))
+        assertEquals("group", station.hostValue("GROUP_KEY", group, "dev-2"))
         val before = checkNotNull(station.directoryStatement)
 
-        views(CredListView(both.hosts, listOf(CredLiveProject(projectId, listOf("dev-1"), listOf(dialf)))))
+        views(CredListView(both.hosts, listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf)))))
         custodian.follow(1)
         assertNull(storage.keystore().behind)
         assertEquals("one commit", before.counter + 1uL, station.directoryStatement?.counter)
@@ -778,14 +778,14 @@ class MobileCredentialCustodianTest {
             assertEquals(setOf("dev-1"), station.grants.filter { it.grant.scopeHmac == scope.scopeHmac }.map { it.grant.deviceId }.toSet())
         }
         assertEquals(before.entries.first { it.scopeHmac == everywhere.scopeHmac }.kid, everywhere.kid)
-        assertEquals("project", station.hostValue("PROJECT_KEY", project))
+        assertEquals("group", station.hostValue("GROUP_KEY", group))
         assertEquals("repo", station.hostValue("REPO_TOKEN", repo))
-        assertEquals("no_scope_grant", unread { station.hostValue("PROJECT_KEY", project, "dev-2") })
+        assertEquals("no_scope_grant", unread { station.hostValue("GROUP_KEY", group, "dev-2") })
         assertEquals("global", station.hostValue("TOKEN", device = "dev-2"))
         assertEquals(0, overview.grantsDue)
     }
 
-    @Test fun aRemovedProjectsScopeGoesWithItsNamesAndAJoiningHostIsGranted() = run {
+    @Test fun aRemovedGroupsScopeGoesWithItsNamesAndAJoiningHostIsGranted() = run {
         val station = certified()
         val none = CredListView(listOf("dev-1"), emptyList())
         views(none)
@@ -793,23 +793,23 @@ class MobileCredentialCustodianTest {
         custodian.save("TOKEN", "global")
         val held = custodian.names()
         val agoraName = "Agora:Astation dev"
-        val list = CredNamesList(held.entries + CredListEntry("PROJECT_KEY", null, "", listOf(project)) +
-            CredListEntry(agoraName, null, "The dev project", listOf(project)) +
-            CredListEntry(openRouter, null, "", listOf(global, project)),
-            listOf(CredListDefault("Agora", agoraName, null), CredListDefault("OpenRouter", openRouter, projectId)))
+        val list = CredNamesList(held.entries + CredListEntry("GROUP_KEY", null, "", listOf(group)) +
+            CredListEntry(agoraName, null, "The dev project", listOf(group)) +
+            CredListEntry(openRouter, null, "", listOf(global, group)),
+            listOf(CredListDefault("Agora", agoraName, null), CredListDefault("OpenRouter", openRouter, groupId)))
         val agora = CredContent.Connection(listOf(CredField("app_id", "0a".repeat(16))), emptyList(), emptyList())
-        custodian.apply(listOf(MobileCredentialChange.Put(project, "PROJECT_KEY", value("project")),
-            MobileCredentialChange.Put(project, agoraName, agora),
+        custodian.apply(listOf(MobileCredentialChange.Put(group, "GROUP_KEY", value("group")),
+            MobileCredentialChange.Put(group, agoraName, agora),
             MobileCredentialChange.Put(global, openRouter, connection("key-1")),
-            MobileCredentialChange.Put(project, openRouter, connection("key-1")), MobileCredentialChange.Names(list)))
-        assertEquals("no host is in the project yet", "no_scope_grant", unread { station.hostRead(project, openRouter) })
+            MobileCredentialChange.Put(group, openRouter, connection("key-1")), MobileCredentialChange.Names(list)))
+        assertEquals("no host is in the group yet", "no_scope_grant", unread { station.hostRead(group, openRouter) })
 
-        // dev-1 joins the project: the project's key, with no new commit.
-        views(projectView)
+        // dev-1 joins the group: the group's key, with no new commit.
+        views(groupView)
         val commits = station.commitBodies.size
         custodian.follow(1)
         assertEquals(commits, station.commitBodies.size)
-        assertEquals(connection("key-1"), station.hostRead(project, openRouter))
+        assertEquals(connection("key-1"), station.hostRead(group, openRouter))
 
         // project_remove: its scope and rows go. A named value only it held goes from the list; a connection stays in it
         // with no places, with its description and its default everywhere.
@@ -822,7 +822,7 @@ class MobileCredentialCustodianTest {
             CredListEntry(openRouter, null, "", listOf(global))), overview.names.entries)
         assertEquals(listOf(CredListDefault("Agora", agoraName, null)), overview.names.defaults)
         assertEquals(connection("key-1"), station.hostRead(global, openRouter))
-        assertEquals("not_found", unread { station.hostRead(project, openRouter) })
+        assertEquals("not_found", unread { station.hostRead(group, openRouter) })
 
         // remove_host: global gets a new key, and the account a new index key.
         val old = checkNotNull(station.directoryStatement)
@@ -837,15 +837,15 @@ class MobileCredentialCustodianTest {
     @Test fun aMissedChangeIsMadeUpForByTheNextOne() = run {
         val station = certified()
         val none = CredListView(listOf("dev-1"), emptyList())
-        views(projectView)
+        views(groupView)
         val storage = CredentialMemoryStorage()
         val signer = CredentialTestSigner()
         val custodian = custodian(station, storage, signer, view = { core.view() })
-        custodian.save("PROJECT_KEY", "project", project)
+        custodian.save("GROUP_KEY", "group", group)
         custodian.save("REPO_TOKEN", "repo", repo)
         val kid = checkNotNull(station.directoryStatement).entries.first { it.scopeHmac == scopeHmac(custodian, repo) }.kid
 
-        // The project is removed, and the owner declines the credentials' change.
+        // The group is removed, and the owner declines the credentials' change.
         views(none)
         signer.cancel = true
         failure(MobileCredentialFailure.CANCELLED) { custodian.follow(1) }
@@ -861,8 +861,8 @@ class MobileCredentialCustodianTest {
         custodian.follow(2)
         assertEquals(counter + 1uL, station.directoryStatement?.counter)
         assertNull(storage.keystore().behind)
-        assertEquals(emptyList<String>(), custodian.overview().scopes.filter { it.scope == project }.map { it.kid })
-        assertNotEquals("the repo left the host with the project", kid,
+        assertEquals(emptyList<String>(), custodian.overview().scopes.filter { it.scope == group }.map { it.kid })
+        assertNotEquals("the repo left the host with the group", kid,
             checkNotNull(station.directoryStatement).entries.first { it.scopeHmac == scopeHmac(custodian, repo) }.kid)
 
         // Nothing is owed now, so nothing is asked or sent.
@@ -878,14 +878,14 @@ class MobileCredentialCustodianTest {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
         val storage = CredentialMemoryStorage()
-        val with = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(projectId, listOf("dev-1", "dev-2"), listOf(dialf))))
-        val without = CredListView(listOf("dev-2"), listOf(CredLiveProject(projectId, listOf("dev-2"), listOf(dialf))))
+        val with = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
+        val without = CredListView(listOf("dev-2"), listOf(CredLiveProject(groupId, listOf("dev-2"), listOf(dialf))))
         views(with)
         val signer = CredentialTestSigner()
         val custodian = custodian(station, storage, signer, view = { core.view() })
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
         custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
-        for ((name, scope) in listOf("TOKEN" to global, "PROJECT_KEY" to project, "REPO_TOKEN" to repo, "HOST_KEY" to host))
+        for ((name, scope) in listOf("TOKEN" to global, "GROUP_KEY" to group, "REPO_TOKEN" to repo, "HOST_KEY" to host))
             custodian.save(name, name, scope)
         val before = custodian.overview().scopes.associate { it.scope to it.kid }
 
@@ -901,24 +901,24 @@ class MobileCredentialCustodianTest {
 
         assertEquals("the list of names first, then the keys", commits + 2, station.commitBodies.size)
         val after = custodian.overview().scopes.associate { it.scope to it.kid }
-        assertEquals("the host's own scope went with it", setOf(global, project, repo), after.keys)
+        assertEquals("the host's own scope went with it", setOf(global, group, repo), after.keys)
         for ((scope, kid) in after) assertNotEquals(MobileCredentialScope.plainName(scope) { null }, before[scope], kid)
-        assertEquals(listOf("TOKEN", "PROJECT_KEY", "REPO_TOKEN"), custodian.names().entries.map { it.reference })
+        assertEquals(listOf("TOKEN", "GROUP_KEY", "REPO_TOKEN"), custodian.names().entries.map { it.reference })
         // Paired again, it reads at the new keys.
         assertEquals("TOKEN", station.hostValue("TOKEN"))
-        assertEquals("PROJECT_KEY", station.hostValue("PROJECT_KEY", project, "dev-2"))
+        assertEquals("GROUP_KEY", station.hostValue("GROUP_KEY", group, "dev-2"))
         assertNull(storage.keystore().behind)
     }
 
     // A removed host
 
     private val otherId = "9d2a41e7-5c38-4f06-8b1d-70c4e6a95f12"
-    private val other = MobileCredentialScope.project(otherId)
+    private val other = MobileCredentialScope.group(otherId)
     private val otherHost = MobileCredentialScope.host("dev-2")
 
-    /** dev-1 and dev-2 share a project with a repo; dev-2 alone is in the other project. */
+    /** dev-1 and dev-2 share a group with a repo; dev-2 alone is in the other group. */
     private fun shared(vararg hosts: String) = CredListView(hosts.toList(), listOf(
-        CredLiveProject(projectId, hosts.toList(), listOf(dialf)), CredLiveProject(otherId, listOf("dev-2"), emptyList())))
+        CredLiveProject(groupId, hosts.toList(), listOf(dialf)), CredLiveProject(otherId, listOf("dev-2"), emptyList())))
 
     /** Five credentials in six scopes, read by both hosts, and then dev-1's removal, which the credentials don't follow yet. */
     private suspend fun removing(station: CredentialMemoryStation, storage: CredentialMemoryStorage, signer: CredentialTestSigner): MobileCredentialCustodian {
@@ -928,7 +928,7 @@ class MobileCredentialCustodianTest {
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
         custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
         custodian.save("TOKEN", "old")
-        for ((name, scope) in listOf("TOKEN" to global, "PROJECT_KEY" to project, "REPO_TOKEN" to repo, "HOST_KEY" to host,
+        for ((name, scope) in listOf("TOKEN" to global, "GROUP_KEY" to group, "REPO_TOKEN" to repo, "HOST_KEY" to host,
             "OTHER_KEY" to other, "OTHER_HOST" to otherHost)) custodian.save(name, name, scope)
         core.hostIds = listOf("dev-2")
         views(shared("dev-2"))
@@ -940,8 +940,8 @@ class MobileCredentialCustodianTest {
         assertNull(storage.keystore().behind)
         assertNull(storage.keystore().pending)
         val after = custodian.overview()
-        assertEquals("the host's own scope went with it", setOf(global, project, repo, other, otherHost), after.scopes.map { it.scope }.toSet())
-        assertEquals(listOf("TOKEN", "PROJECT_KEY", "REPO_TOKEN", "OTHER_KEY", "OTHER_HOST"), after.names.entries.map { it.reference })
+        assertEquals("the host's own scope went with it", setOf(global, group, repo, other, otherHost), after.scopes.map { it.scope }.toSet())
+        assertEquals(listOf("TOKEN", "GROUP_KEY", "REPO_TOKEN", "OTHER_KEY", "OTHER_HOST"), after.names.entries.map { it.reference })
         assertNotEquals(beforeIndex, storage.keystore().index?.kid)
         for (scope in after.scopes) {
             val old = before.scopes.first { it.scope == scope.scope }
@@ -950,7 +950,7 @@ class MobileCredentialCustodianTest {
             assertEquals("only what dev-1 held gets a new key", scope.scope in setOf(other, otherHost), old.kid == scope.kid)
         }
         assertEquals("no floor under an old name is kept", after.scopes.map { it.scopeHmac }.toSet(), storage.keystore().manifests.keys)
-        for ((name, scope) in listOf("TOKEN" to global, "PROJECT_KEY" to project, "REPO_TOKEN" to repo, "OTHER_KEY" to other, "OTHER_HOST" to otherHost))
+        for ((name, scope) in listOf("TOKEN" to global, "GROUP_KEY" to group, "REPO_TOKEN" to repo, "OTHER_KEY" to other, "OTHER_HOST" to otherHost))
             assertEquals(name, station.hostValue(name, scope, "dev-2"))
         assertEquals("no_index_grant", unread { station.hostValue("TOKEN") })
         assertEquals(0, after.grantsDue)
@@ -1048,7 +1048,7 @@ class MobileCredentialCustodianTest {
 
         custodian.finish()
         assertFalse(custodian.unfinished())
-        assertEquals(listOf("TOKEN", "PROJECT_KEY", "REPO_TOKEN", "OTHER_HOST"), custodian.names().entries.map { it.reference })
+        assertEquals(listOf("TOKEN", "GROUP_KEY", "REPO_TOKEN", "OTHER_HOST"), custodian.names().entries.map { it.reference })
         assertEquals("no_index_grant", unread { station.hostValue("TOKEN") })
         assertEquals("TOKEN", station.hostValue("TOKEN", device = "dev-2"))
     }
@@ -1064,7 +1064,7 @@ class MobileCredentialCustodianTest {
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
         custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
         custodian.save("TOKEN", "one")
-        custodian.save("PROJECT_KEY", "project", project)
+        custodian.save("GROUP_KEY", "group", group)
         val before = custodian.overview()
         val index = storage.keystore().index?.kid
         val commits = station.commitBodies.size
@@ -1096,24 +1096,24 @@ class MobileCredentialCustodianTest {
         }
         assertEquals(0, after.grantsDue)
         for (host in core.hostIds) assertEquals("one", station.hostValue("TOKEN", device = host))
-        assertEquals("project", station.hostValue("PROJECT_KEY", project, "dev-2"))
+        assertEquals("group", station.hostValue("GROUP_KEY", group, "dev-2"))
     }
 
     @Test fun anotherDevicesEntriesAreItsOwnToFollow() = run {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
         val storage = CredentialMemoryStorage()
-        fun project(vararg hosts: String) = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(projectId, hosts.toList(), emptyList())))
-        views(project("dev-1", "dev-2"))
+        fun group(vararg hosts: String) = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, hosts.toList(), emptyList())))
+        views(group("dev-1", "dev-2"))
         val custodian = custodian(station, storage, view = { core.view() })
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
         custodian.uploadCertificate("dev-2", CredentialStandIn.certificate(ByteArray(32) { 0x42 }))
-        custodian.save("PROJECT_KEY", "project", project)
+        custodian.save("GROUP_KEY", "group", group)
         val counter = station.directoryStatement?.counter
 
-        // The other manager took dev-2 out and makes its new key itself; this phone's own entry only adds a project.
-        core.entries += CredentialStandIn.Entry(project("dev-1"), signer = "mgr-2")
-        views(CredListView(listOf("dev-1", "dev-2"), project("dev-1").projects + CredLiveProject("other", listOf("dev-1"), emptyList())))
+        // The other manager took dev-2 out and makes its new key itself; this phone's own entry only adds a group.
+        core.entries += CredentialStandIn.Entry(group("dev-1"), signer = "mgr-2")
+        views(CredListView(listOf("dev-1", "dev-2"), group("dev-1").projects + CredLiveProject("other", listOf("dev-1"), emptyList())))
         custodian.follow(1)
         assertEquals(counter, station.directoryStatement?.counter)
         assertNull(storage.keystore().behind)
@@ -1122,11 +1122,11 @@ class MobileCredentialCustodianTest {
     @Test fun finishingMakesUpForWhatWasMissedUpToTheListNow() = run {
         val station = certified()
         val none = CredListView(listOf("dev-1"), emptyList())
-        views(projectView)
+        views(groupView)
         val storage = CredentialMemoryStorage()
         val signer = CredentialTestSigner()
-        val custodian = custodian(station, storage, signer, name = { if (it == projectId) "Astation" else null }, view = { core.view() })
-        custodian.save("PROJECT_KEY", "project", project)
+        val custodian = custodian(station, storage, signer, name = { if (it == groupId) "Astation" else null }, view = { core.view() })
+        custodian.save("GROUP_KEY", "group", group)
         views(none)
         // The app was killed before the follow started: all that is left is where it stopped.
         storage.data = storage.keystore().owing(1).encode()
@@ -1137,8 +1137,8 @@ class MobileCredentialCustodianTest {
         failure(MobileCredentialFailure.CANCELLED) { custodian.finish() }
         assertTrue(custodian.unfinished())
         signer.cancel = false
-        assertEquals(listOf(project), custodian.finish())
-        assertEquals("Delete project Astation and its credentials.", signer.summaries.last().title)
+        assertEquals(listOf(group), custodian.finish())
+        assertEquals("Delete group Astation and its credentials.", signer.summaries.last().title)
         assertFalse(custodian.unfinished())
         assertEquals(listOf(global), custodian.overview().scopes.map { it.scope })
         assertNull(custodian.finish())
@@ -1146,11 +1146,11 @@ class MobileCredentialCustodianTest {
 
     @Test fun aFollowStartsOverWhenAnotherManagersChangeLandsFirst() = run {
         val station = certified()
-        views(projectView)
+        views(groupView)
         val storage = CredentialMemoryStorage()
         val signer = CredentialTestSigner()
         val custodian = custodian(station, storage, signer, view = { core.view() })
-        custodian.save("PROJECT_KEY", "project", project)
+        custodian.save("GROUP_KEY", "group", group)
         views(CredListView(listOf("dev-1"), emptyList()))
         // Directories 3 to 5, each to land as another manager's while this phone commits.
         val first = station.held
@@ -1170,7 +1170,7 @@ class MobileCredentialCustodianTest {
         assertEquals(1, storage.keystore().behind)
 
         // It holds still: the scope goes, and the other manager's change stays.
-        assertEquals(listOf(project), custodian.finish())
+        assertEquals(listOf(group), custodian.finish())
         assertEquals("four", station.hostValue("OTHER"))
         assertEquals(listOf("OTHER"), custodian.names().entries.map { it.reference })
     }
@@ -1199,21 +1199,21 @@ class MobileCredentialCustodianTest {
         assertNull(storage.keystore().behind)
     }
 
-    @Test fun theOwnersSummaryNamesProjectsAndHosts() = run {
+    @Test fun theOwnersSummaryNamesGroupsAndHosts() = run {
         val station = certified()
         val signer = CredentialTestSigner()
-        val names = mapOf(projectId to "Astation", "dev-1" to "Truck")
-        val custodian = custodian(station, signer = signer, name = names::get, view = { projectView })
-        custodian.save("PROJECT_KEY", "project", project)
-        assertEquals("Save PROJECT_KEY in project Astation. Update the list of names. " +
-            "Grants Truck: the credential index, project Astation, Global.", signer.summaries.last().text)
+        val names = mapOf(groupId to "Astation", "dev-1" to "Truck")
+        val custodian = custodian(station, signer = signer, name = names::get, view = { groupView })
+        custodian.save("GROUP_KEY", "group", group)
+        assertEquals("Save GROUP_KEY in group Astation. Update the list of names. " +
+            "Grants Truck: the credential index, group Astation, Global.", signer.summaries.last().text)
         custodian.save("HOST_KEY", "host", host)
         assertEquals("Save HOST_KEY in host Truck.", signer.summaries.last().title)
         val label = "github.com/Agora-Build/Dialf"
         assertEquals("a repo as Git spells it", label, MobileCredentialScope.plainName(repo, mapOf(dialf to label)::get))
         // One with no known name stays as it is.
-        assertEquals(listOf("Global", "host dev-2", "project other", dialf), listOf(global, MobileCredentialScope.host("dev-2"),
-            MobileCredentialScope.project("other"), repo).map { MobileCredentialScope.plainName(it, names::get) })
+        assertEquals(listOf("Global", "host dev-2", "group other", dialf), listOf(global, MobileCredentialScope.host("dev-2"),
+            MobileCredentialScope.group("other"), repo).map { MobileCredentialScope.plainName(it, names::get) })
     }
 
     @Test fun anEntryTheCredentialsCannotFollowIsRefused() = run {
@@ -1230,8 +1230,8 @@ class MobileCredentialCustodianTest {
         failure(MobileCredentialFailure.WAITING_FOR_KEYS) { custodian(station).follow(1) }
 
         // Who holds which key can't be told: no key is made on a guess.
-        val unread = custodian(station, held, view = { throw MobileProjectReposFailure("unavailable") })
-        assertEquals("unavailable", assertThrows(MobileProjectReposFailure::class.java) { runBlocking { unread.follow(1) } }.reason)
+        val unread = custodian(station, held, view = { throw MobileGroupReposFailure("unavailable") })
+        assertEquals("unavailable", assertThrows(MobileGroupReposFailure::class.java) { runBlocking { unread.follow(1) } }.reason)
         assertEquals(1, station.commitBodies.size)
         assertSame(directory, station.directory)
         assertEquals(1, held.keystore().behind)
@@ -1254,32 +1254,32 @@ class MobileCredentialCustodianTest {
         // A label is read as its remote.
         assertEquals(repo, MobileCredentialScope.ofRemote(dialf, core))
         fun refused(remote: String) = assertThrows(remote, MobileCredentialFailure::class.java) { MobileCredentialScope.ofRemote(remote, core) }.reason
-        assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused("local:scratch"))
-        assertEquals(MobileCredentialFailure.LOCAL_PROJECT, refused(" Local:scratch"))
-        assertEquals(MobileCredentialFailure.INVALID_PROJECT, refused("not a remote"))
+        assertEquals(MobileCredentialFailure.LOCAL_REPO, refused("local:scratch"))
+        assertEquals(MobileCredentialFailure.LOCAL_REPO, refused(" Local:scratch"))
+        assertEquals(MobileCredentialFailure.INVALID_REPO, refused("not a remote"))
         // A remote whose key would keep a user name or token gives no key to write in the list of names.
         for (remote in listOf("user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN")) {
-            assertEquals(remote, MobileCredentialFailure.INVALID_PROJECT, refused(remote))
+            assertEquals(remote, MobileCredentialFailure.INVALID_REPO, refused(remote))
         }
         // A key the core takes for no scope.
         core.refusedRepo = dialf
-        assertEquals(MobileCredentialFailure.INVALID_PROJECT, refused(dialf))
+        assertEquals(MobileCredentialFailure.INVALID_REPO, refused(dialf))
 
-        for (stored in listOf("global", "host", "project", "repo")) {
+        for (stored in listOf("global", "host", "group", "repo")) {
             assertEquals(stored, MobileCredentialScope.kindName(checkNotNull(MobileCredentialScope.of(stored, "x"))))
         }
         assertNull(MobileCredentialScope.of("account", null))
-        assertEquals(listOf("Global", "host dev-1", "project $projectId", dialf), listOf(global, host, project, repo).map { MobileCredentialScope.plainName(it) { null } })
+        assertEquals(listOf("Global", "host dev-1", "group $groupId", dialf), listOf(global, host, group, repo).map { MobileCredentialScope.plainName(it) { null } })
     }
 
     @Test fun aListLosesTheDeletedScopesAndWhatOnlyTheyHeld() {
         val station = CredentialMemoryStation(core)
-        val list = CredNamesList(listOf(CredListEntry("TOKEN", null, "", listOf(global)), CredListEntry("PROJECT_KEY", null, "", listOf(project)),
-            CredListEntry("Agora:Astation dev", null, "", listOf(project)), CredListEntry(openRouter, "OpenRouter", "Models", listOf(global, project)),
+        val list = CredNamesList(listOf(CredListEntry("TOKEN", null, "", listOf(global)), CredListEntry("GROUP_KEY", null, "", listOf(group)),
+            CredListEntry("Agora:Astation dev", null, "", listOf(group)), CredListEntry(openRouter, "OpenRouter", "Models", listOf(global, group)),
             CredListEntry("Ticked:whole", null, "", emptyList())),
-            listOf(CredListDefault("Agora", "agora:astation dev", null), CredListDefault("OpenRouter", openRouter, projectId),
+            listOf(CredListDefault("Agora", "agora:astation dev", null), CredListDefault("OpenRouter", openRouter, groupId),
                 CredListDefault("OpenRouter", openRouter, null)))
-        val without = custodian(station).removing(listOf(project), list)
+        val without = custodian(station).removing(listOf(group), list)
         assertEquals("a value left with no place goes, a connection stays with none",
             listOf(CredListEntry("TOKEN", null, "", listOf(global)), CredListEntry("Agora:Astation dev", null, "", emptyList()),
                 CredListEntry(openRouter, "OpenRouter", "Models", listOf(global)), CredListEntry("Ticked:whole", null, "", emptyList())),

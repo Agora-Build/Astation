@@ -34,7 +34,7 @@ internal interface MobileCustodyStationApi {
     suspend fun taskHints(genesis: String, device: String): List<String>
     /** K rotation v2's `key_needed` hints for this custodian. */
     suspend fun keyHints(genesis: String, device: String): List<String>
-    /** [host]'s newest lock statement, unchecked; null when it has none (designs/projects/host-lock-station.md). */
+    /** [host]'s newest lock statement, unchecked; null when it has none (designs/groups/host-lock-station.md). */
     suspend fun hostLock(genesis: String, host: String): MobileCredentialSigned?
     /** What the Station says of [host]'s link and of its newest lock statement, in one read. */
     suspend fun hostLink(genesis: String, host: String): MobileHostLink

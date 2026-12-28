@@ -862,7 +862,7 @@ void main() {
       ),
     );
 
-    // A host's page starts with All machines at the left, above its name.
+    // A host's page starts with Agents at the left, above its name.
     await tester.tap(
       find.descendant(
         of: find.byKey(const ValueKey('host-Genie-0fed436-b744b8c3')),
@@ -870,7 +870,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final back = find.byKey(const ValueKey('all-machines'));
+    final back = find.byKey(const ValueKey('host-back'));
     final heading = tester.getRect(find.text('Genie-0fed436-b744b8c3').first);
     final chevron = find.descendant(
       of: back,
@@ -880,7 +880,7 @@ void main() {
     expect(tester.getRect(back).width, lessThan(300));
     // The ID shows once, not again as a heading.
     expect(find.text('Genie-0fed436-b744b8c3'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('all-machines')));
+    await tester.tap(find.byKey(const ValueKey('host-back')));
     await tester.pumpAndSettle();
 
     // Searching the machine keeps all its hosts; searching an ID, just that.

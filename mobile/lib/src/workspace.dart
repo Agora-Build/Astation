@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'agent_auth.dart';
 import 'agent_requests.dart';
@@ -12,6 +12,7 @@ import 'chat.dart';
 import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart' show GatewayFailure;
+import 'groups.dart';
 import 'host_locks.dart';
 import 'device_access.dart';
 import 'devices_security.dart';
@@ -24,7 +25,6 @@ import 'theme.dart';
 import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
-import 'projects.dart';
 import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'session_accesses.dart';
@@ -208,7 +208,7 @@ class _ChatsHomeState extends State<ChatsHome> {
             ),
             if (state.canPairFirstHost) ...[
               const Text(
-                'Pair the machine where you want to run your first agent.',
+                'Pair the host where you want to run your first agent.',
                 style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
               const SizedBox(height: 12),
@@ -988,235 +988,567 @@ class AgentsHome extends StatefulWidget {
 }
 
 class _AgentsHomeState extends State<AgentsHome> {
-  String _query = '';
+  final _title = GlobalKey();
+  final _find = TextEditingController();
+
+  /// The device list the groups were last read on.
+  String? _read;
+
+  WorkspaceController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    controller.addListener(_follow);
+    _follow();
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_follow);
+    _find.dispose();
+    super.dispose();
+  }
+
+  /// Reads the groups when the tab first shows, when the device list changes
+  /// and when the app is back. A group's page reads them itself.
+  void _follow() {
+    final state = controller.snapshot, head = state?.deviceListHead;
+    if (!controller.foreground) _read = null;
+    if (!controller.foreground ||
+        head == null ||
+        head == _read ||
+        !state!.enrolled ||
+        controller.agentsPages.lastOrNull?.group != null) {
+      return;
+    }
+    _read = head;
+    unawaited(controller.readGroups());
+  }
+
+  /// The page Back returns to.
+  String get _back {
+    final pages = controller.agentsPages;
+    if (pages.length < 2) return 'Agents';
+    final (:host, :group) = pages[pages.length - 2];
+    return controller.host(host)?.shortName ??
+        controller.group(group)?.name ??
+        'Agents';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
-    final selectedHost = controller.host(controller.selectedHost);
-    final state = controller.snapshot!;
-    return HostListWatch(
-      controller: controller,
-      child: RefreshIndicator(
-        onRefresh: controller.refresh,
-        child: RevealNewContent(
-          child: ListView(
-            padding: const EdgeInsets.all(22),
-            children: [
-              if (selectedHost != null) ...[
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    key: const ValueKey('all-machines'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
-                    ),
-                    onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                    icon: const Icon(Icons.chevron_left),
-                    label: const Text('All machines'),
-                  ),
-                ),
-                // Atem names a host by its machine, so the name usually
-                // repeats the start of the ID shown below.
-                if (selectedHost.displayName != selectedHost.id) ...[
-                  Text(
-                    selectedHost.shortName,
-                    style: const TextStyle(
-                      fontFamily: 'PlexSerif',
-                      fontSize: 30,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                SelectableText(
-                  selectedHost.id,
-                  style: const TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 10,
-                    color: AppColors.muted,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                if (selectedHost.status case final HostStatus status)
-                  Row(
-                    key: const ValueKey('host-page-status'),
-                    children: [
-                      HostStatusDot(status: status),
-                      const SizedBox(width: 6),
-                      Text(
-                        status.label,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.muted,
+    final page = controller.agentsPages.lastOrNull;
+    if (page?.group case final group?) {
+      return GroupsPage(
+        key: ValueKey(group),
+        controller: controller,
+        group: group,
+        back: _back,
+      );
+    }
+    final host = controller.host(page?.host);
+    final chat = controller.selected != null;
+    return PopScope(
+      canPop: host == null || chat,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !chat) controller.closeAgentsPage();
+      },
+      child: HostListWatch(
+        controller: controller,
+        child: RefreshIndicator(
+          onRefresh: () {
+            _read = null;
+            return controller.refresh();
+          },
+          child: RevealNewContent(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(vertical: 22),
+              children: [
+                for (final child in host == null ? _list() : _host(host))
+                  // The group cards scroll to the edges of the screen.
+                  child is _GroupCards
+                      ? child
+                      : Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 22),
+                          child: child,
                         ),
-                      ),
-                    ],
-                  ),
-                const SectionLabel('Agents'),
-                if (selectedHost.connectionNotice case final String notice)
-                  Text(notice, style: const TextStyle(color: AppColors.muted)),
-                if (selectedHost.trustGeneration != null &&
-                    selectedHost.status?.canConnect == true)
-                  TextButton(
-                    onPressed: () => controller.selectHost(selectedHost),
-                    child: Text(
-                      selectedHost.status == HostStatus.disconnected
-                          ? 'Retry'
-                          : 'Connect to host',
-                    ),
-                  ),
-                if (selectedHost.status == HostStatus.connected &&
-                    !controller.recentAgents.any(
-                      (agent) => agent.target.host == selectedHost.id,
-                    ))
-                  const Text(
-                    'No running agents.',
-                    style: TextStyle(color: AppColors.muted),
-                  ),
-                for (final agent in controller.recentAgents.where(
-                  (agent) => agent.target.host == selectedHost.id,
-                ))
-                  AgentListTile(controller: controller, agent: agent),
-                const SizedBox(height: 14),
-                OutlinedButton.icon(
-                  onPressed:
-                      selectedHost.status.reachable && controller.foreground
-                      ? () => showLaunchAgent(context, controller, selectedHost)
-                      : null,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('New agent'),
-                ),
-              ] else ...[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Agents',
-                      style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
-                    ),
-                    if (state.enrolled &&
-                        (state.enrollmentAvailable ||
-                            state.hostPairingAvailable))
-                      IconButton(
-                        key: const ValueKey('agents-pair'),
-                        tooltip: 'Pair host',
-                        onPressed:
-                            !state.hostPairingAvailable ||
-                                controller.busy ||
-                                !controller.foreground
-                            ? null
-                            : () => pairHost(context, controller),
-                        icon: const Icon(Icons.add_link_rounded),
-                      ),
-                  ],
-                ),
-                if (state.hosts.isNotEmpty)
-                  const Text(
-                    'Choose a machine to find your agents.',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
-                  ),
-                if (state.enrolled &&
-                    (state.enrollmentAvailable ||
-                        state.hostPairingAvailable)) ...[
-                  if (!state.hostPairingAvailable) ...[
-                    const SizedBox(height: 8),
-                    Text(switch (state) {
-                      WorkspaceSnapshot(
-                        managerSetup: 'waitingForHandoff' || 'staleHandoff',
-                      ) =>
-                        'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
-                      WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. It can pair an Atem once it has the account keys, which it takes by itself.',
-                      WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
-                      _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
-                    }, style: const TextStyle(color: AppColors.muted)),
-                  ],
-                ],
-                if (controller.snapshot?.notice case final String notice) ...[
-                  const SizedBox(height: 12),
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      notice,
-                      style: const TextStyle(color: AppColors.muted),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                if (state.hosts.isNotEmpty)
-                  TextField(
-                    onChanged: (value) => setState(() => _query = value),
-                    decoration: const InputDecoration(
-                      hintText: 'Find a machine or ID',
-                      prefixIcon: Icon(Icons.search, size: 19),
-                    ),
-                  )
-                else if (state.access == DeviceAccess.notEnrolled ||
-                    state.access == DeviceAccess.pending)
-                  _EnrollmentCard(controller: controller)
-                else if (state.access == DeviceAccess.revoked)
-                  RemovedDeviceCard(controller: controller)
-                else
-                  QuietCard(
-                    child: Text(switch (state.access) {
-                      DeviceAccess.unavailable =>
-                        'Device access status is unavailable.',
-                      _ when state.hostPairingAvailable =>
-                        'Pair the machine where you want to run your agent.',
-                      _ => 'No paired hosts on this device list.',
-                    }),
-                  ),
-                if (_machines(state.hosts, _query) case final machines
-                    when machines.isNotEmpty) ...[
-                  SectionLabel(
-                    'Machines',
-                    trailing: Text(
-                      '${machines.length}',
-                      style: const TextStyle(
-                        fontFamily: 'PlexMono',
-                        fontSize: 10,
-                        color: AppColors.muted,
-                      ),
-                    ),
-                  ),
-                  for (final (machine, hosts) in machines)
-                    _MachineCard(
-                      controller: controller,
-                      machine: machine,
-                      hosts: hosts,
-                    ),
-                ],
-                const SizedBox(height: 8),
-                const Text(
-                  'Each device connects independently.',
-                  style: TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 11,
-                    height: 1.7,
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  List<Widget> _host(HostSummary host) => [
+    Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton.icon(
+        key: const ValueKey('host-back'),
+        style: TextButton.styleFrom(
+          padding: const EdgeInsetsDirectional.only(end: 12),
+        ),
+        onPressed: controller.closeAgentsPage,
+        icon: const Icon(Icons.chevron_left),
+        label: Text(_back),
+      ),
+    ),
+    // Atem names a host by its machine, so the name usually
+    // repeats the start of the ID shown below.
+    if (host.displayName != host.id) ...[
+      Text(
+        host.shortName,
+        style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+      ),
+      const SizedBox(height: 8),
+    ],
+    SelectableText(
+      host.id,
+      style: const TextStyle(
+        fontFamily: 'PlexMono',
+        fontSize: 10,
+        color: AppColors.muted,
+      ),
+    ),
+    const SizedBox(height: 10),
+    if (host.status case final HostStatus status)
+      Row(
+        key: const ValueKey('host-page-status'),
+        children: [
+          HostStatusDot(status: status),
+          const SizedBox(width: 6),
+          Text(
+            status.label,
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+        ],
+      ),
+    if (controller.groupsOf(host.id) case final groups when groups.isNotEmpty)
+      Wrap(
+        spacing: 8,
+        children: [
+          for (final group in groups)
+            TextButton.icon(
+              key: ValueKey('host-group-${group.id}'),
+              style: TextButton.styleFrom(
+                backgroundColor: AppColors.sage,
+                foregroundColor: AppColors.deep,
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                textStyle: const TextStyle(
+                  fontFamily: 'PlexSans',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onPressed: () => controller.openGroup(group.id),
+              icon: const Icon(Icons.layers_outlined, size: 15),
+              label: Text(
+                group.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    const SectionLabel('Agents'),
+    if (host.connectionNotice case final String notice)
+      Text(notice, style: const TextStyle(color: AppColors.muted)),
+    if (host.trustGeneration != null && host.status?.canConnect == true)
+      TextButton(
+        onPressed: () => controller.selectHost(host),
+        child: Text(
+          host.status == HostStatus.disconnected ? 'Retry' : 'Connect to host',
+        ),
+      ),
+    if (host.status == HostStatus.connected &&
+        !controller.recentAgents.any((agent) => agent.target.host == host.id))
+      const Text(
+        'No running agents.',
+        style: TextStyle(color: AppColors.muted),
+      ),
+    for (final agent in controller.recentAgents.where(
+      (agent) => agent.target.host == host.id,
+    ))
+      AgentListTile(controller: controller, agent: agent),
+    const SizedBox(height: 14),
+    OutlinedButton.icon(
+      onPressed: host.status.reachable && controller.foreground
+          ? () => showLaunchAgent(context, controller, host)
+          : null,
+      icon: const Icon(Icons.add, size: 18),
+      label: const Text('New agent'),
+    ),
+  ];
+
+  List<Widget> _list() {
+    final state = controller.snapshot!;
+    // The field shows only above some hosts.
+    final find = state.hosts.isEmpty ? '' : _find.text.trim().toLowerCase();
+    final finding = find.isNotEmpty;
+    bool found(String text) => text.toLowerCase().contains(find);
+    final agents = [
+      if (finding)
+        for (final chat in controller.recentChats)
+          if (found(
+            '${chat.name} ${providerName(chat.provider)} ${chat.provider} '
+            '${controller.host(chat.target.host)?.displayName ?? chat.target.host}',
+          ))
+            chat,
+    ];
+    final groups = [
+      for (final group in controller.accountGroups?.groups ?? <AccountGroup>[])
+        if (found(group.name)) group,
+    ];
+    final hosts = [
+      for (final host in state.hosts)
+        if (found('${host.name} ${host.displayName}')) host,
+    ];
+    // A new group is saved on top of the groups read last.
+    final canAdd =
+        !finding && controller.accountGroups != null && state.managesDeviceList;
+    return [
+      Row(
+        key: _title,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text(
+            'Agents',
+            style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+          ),
+          if (state.enrolled &&
+              (state.enrollmentAvailable || state.hostPairingAvailable))
+            IconButton(
+              key: const ValueKey('agents-pair'),
+              tooltip: 'Pair host',
+              onPressed:
+                  !state.hostPairingAvailable ||
+                      controller.busy ||
+                      !controller.foreground
+                  ? null
+                  : () => pairHost(context, controller),
+              icon: const Icon(Icons.add_link_rounded),
+            ),
+        ],
+      ),
+      if (state.hosts.isNotEmpty)
+        const Text(
+          'All your agents, working together.',
+          style: TextStyle(color: AppColors.muted, fontSize: 12),
+        ),
+      if (state.enrolled &&
+          (state.enrollmentAvailable || state.hostPairingAvailable)) ...[
+        if (!state.hostPairingAvailable) ...[
+          const SizedBox(height: 8),
+          Text(switch (state) {
+            WorkspaceSnapshot(
+              managerSetup: 'waitingForHandoff' || 'staleHandoff',
+            ) =>
+              'This phone has manager access. It can pair an Atem once it has the account keys, which it takes by itself.',
+            WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
+            WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. It can pair an Atem once it has the account keys, which it takes by itself.',
+            WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Devices and Security in Account and ask to be a manager to pair an Atem from this phone.',
+            _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
+          }, style: const TextStyle(color: AppColors.muted)),
+        ],
+      ],
+      if (controller.snapshot?.notice case final String notice) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: Text(notice, style: const TextStyle(color: AppColors.muted)),
+        ),
+      ],
+      const SizedBox(height: 20),
+      if (state.hosts.isNotEmpty)
+        TextField(
+          controller: _find,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(
+            hintText: 'Find your agents, groups, hosts',
+            prefixIcon: Icon(Icons.search, size: 19),
+          ),
+        )
+      else if (state.access == DeviceAccess.notEnrolled ||
+          state.access == DeviceAccess.pending)
+        _EnrollmentCard(controller: controller)
+      else if (state.access == DeviceAccess.revoked)
+        RemovedDeviceCard(controller: controller)
+      else
+        QuietCard(
+          child: Text(switch (state.access) {
+            DeviceAccess.unavailable => 'Device access status is unavailable.',
+            _ when state.hostPairingAvailable =>
+              'Pair the host where you want to run your agent.',
+            _ => 'No paired hosts on this device list.',
+          }),
+        ),
+      if (agents.isNotEmpty) ...[
+        SectionLabel('Agents', trailing: _count(agents.length)),
+        for (final chat in agents) ChatCard(controller: controller, chat: chat),
+      ],
+      if (finding && agents.isEmpty && groups.isEmpty && hosts.isEmpty)
+        const Padding(
+          padding: EdgeInsets.only(top: 24),
+          child: Text('Nothing found.', style: mutedText),
+        ),
+      if (groups.isNotEmpty || canAdd) ...[
+        _GroupsHeading(
+          count: groups.length,
+          folded: state.groupsFolded,
+          onFold: (folded) => controller.gateway.foldGroups(folded).ignore(),
+        ),
+        if (!state.groupsFolded)
+          _GroupCards(
+            groups: groups,
+            onOpen: controller.openGroup,
+            onAdd: canAdd
+                ? () => unawaited(newGroup(context, controller, _title))
+                : null,
+          ),
+      ],
+      if (hosts.isNotEmpty) ...[
+        SectionLabel('Hosts', trailing: _count(hosts.length)),
+        for (final (machine, hosts) in _machines(hosts))
+          _MachineCard(controller: controller, machine: machine, hosts: hosts),
+      ],
+      const SizedBox(height: 8),
+      const Text(
+        'Each host connects independently.',
+        style: TextStyle(color: AppColors.muted, fontSize: 11, height: 1.7),
+      ),
+    ];
+  }
 }
 
-/// Hosts grouped by machine, machines with a connected host first. The
-/// machine is part of each ID, so searching it keeps all its hosts.
-List<(String, List<HostSummary>)> _machines(
-  List<HostSummary> hosts,
-  String query,
-) {
-  final find = query.trim().toLowerCase();
+Widget _count(int count) => Text(
+  '$count',
+  style: const TextStyle(
+    fontFamily: 'PlexMono',
+    fontSize: 10,
+    color: AppColors.muted,
+  ),
+);
+
+/// Folds the groups under it, and unfolds them.
+class _GroupsHeading extends StatelessWidget {
+  const _GroupsHeading({
+    required this.count,
+    required this.folded,
+    required this.onFold,
+  });
+  final int count;
+  final bool folded;
+  final void Function(bool folded) onFold;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      button: true,
+      expanded: !folded,
+      child: InkWell(
+        key: const ValueKey('groups-fold'),
+        onTap: () {
+          RevealNewContent.skip(context);
+          onFold(!folded);
+        },
+        child: SectionLabel(
+          'Groups',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _count(count),
+              const SizedBox(width: 8),
+              Icon(
+                folded ? Icons.chevron_right : Icons.expand_more,
+                size: 15,
+                color: AppColors.muted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The groups in one row to scroll sideways, then New group for a manager.
+class _GroupCards extends StatelessWidget {
+  const _GroupCards({
+    required this.groups,
+    required this.onOpen,
+    required this.onAdd,
+  });
+  final List<AccountGroup> groups;
+  final void Function(String group) onOpen;
+
+  /// Null hides New group.
+  final VoidCallback? onAdd;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    key: const ValueKey('groups'),
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 22),
+    child: IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          for (final group in groups)
+            _GroupCard(
+              key: ValueKey('group-${group.id}'),
+              width: 148,
+              onTap: () => onOpen(group.id),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 2,
+                children: [
+                  Text(
+                    group.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 15,
+                    ),
+                  ),
+                  Text(
+                    group.summary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: smallText,
+                  ),
+                  Row(
+                    spacing: 6,
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        size: 8,
+                        color: group.messaging
+                            ? AppColors.live
+                            : AppColors.muted,
+                      ),
+                      Flexible(
+                        child: Text(
+                          'Messaging ${group.messaging ? 'on' : 'off'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: smallText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          if (onAdd != null)
+            CustomPaint(
+              foregroundPainter: const _DashedBorder(),
+              child: _GroupCard(
+                key: const ValueKey('add-group'),
+                width: 112,
+                filled: false,
+                onTap: onAdd,
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  spacing: 6,
+                  children: [
+                    Icon(Icons.add, size: 20, color: AppColors.deep),
+                    Text(
+                      'New group',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        color: AppColors.deep,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+const _groupCorners = BorderRadius.all(Radius.circular(16));
+
+class _GroupCard extends StatelessWidget {
+  const _GroupCard({
+    super.key,
+    required this.width,
+    required this.onTap,
+    required this.child,
+    this.filled = true,
+  });
+  final double width;
+  final VoidCallback? onTap;
+  final Widget child;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      button: true,
+      child: Material(
+        color: filled ? AppColors.surface : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: _groupCorners,
+          side: filled
+              ? const BorderSide(color: AppColors.line)
+              : BorderSide.none,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            // As wide as its text is large.
+            width: width * MediaQuery.textScalerOf(context).scale(12) / 12,
+            constraints: const BoxConstraints(minHeight: 86),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: child,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DashedBorder extends CustomPainter {
+  const _DashedBorder();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final line = Paint()
+      ..color = AppColors.line
+      ..style = PaintingStyle.stroke;
+    final edge = _groupCorners.toRRect(Offset.zero & size).deflate(.5);
+    for (final metric in (Path()..addRRect(edge)).computeMetrics()) {
+      for (var at = 0.0; at < metric.length; at += 7) {
+        canvas.drawPath(metric.extractPath(at, at + 4), line);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorder old) => false;
+}
+
+/// Hosts grouped by machine, machines with a connected host first.
+List<(String, List<HostSummary>)> _machines(List<HostSummary> hosts) {
   final groups = <String, List<HostSummary>>{};
   for (final host in hosts) {
-    final machine = host.machine;
-    if (find.isEmpty ||
-        '${host.name} ${host.id}'.toLowerCase().contains(find)) {
-      groups.putIfAbsent(machine, () => []).add(host);
-    }
+    groups.putIfAbsent(host.machine, () => []).add(host);
   }
   int rank(List<HostSummary> group) =>
       group.any((h) => h.status == HostStatus.connected)
@@ -1317,12 +1649,10 @@ class _HostRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final connected = host.status == HostStatus.connected;
-    final agents = controller.recentAgents
-        .where((agent) => agent.target.host == host.id)
-        .length;
+    final groups = [for (final row in controller.groupsOf(host.id)) row.name];
     final detail = [
       if (host.status case final HostStatus status) status.label,
-      if (connected) agents == 1 ? '1 agent' : '$agents agents',
+      if (connected) controller.agentCount(host.id),
       if (host.platform != 'Atem host') host.platform,
     ].join(' · ');
     return Column(
@@ -1373,6 +1703,28 @@ class _HostRow extends StatelessWidget {
             ],
           ),
         ),
+        if (groups.isNotEmpty)
+          Padding(
+            key: ValueKey('host-groups-${host.id}'),
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.layers_outlined,
+                  size: 15,
+                  color: AppColors.muted,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    groups.join(', '),
+                    semanticsLabel: 'Groups: ${groups.join(', ')}',
+                    style: smallText,
+                  ),
+                ),
+              ],
+            ),
+          ),
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
@@ -1434,7 +1786,7 @@ Future<void> showLaunchAgent(
   }
 
   if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
-  String? project;
+  String? group;
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1448,21 +1800,21 @@ Future<void> showLaunchAgent(
   var steps = 0;
   var touching = 0;
   var checking = false;
-  // Without the projects the field stays away, and the host goes by the folder.
-  final projects = !onAccount(controller, reviewed)
-      ? Future<List<AccountProject>?>.value()
+  // Without the groups the field stays away, and the host goes by the folder.
+  final groups = !onAccount(controller, reviewed)
+      ? Future<List<AccountGroup>?>.value()
       : controller.gateway
-            .accountProjects(reviewed.context, reviewed.account!.id)
-            .then<List<AccountProject>?>(
+            .accountGroups(reviewed.context, reviewed.account!.id)
+            .then<List<AccountGroup>?>(
               (read) => [
-                for (final project in read.projects)
-                  if (project.hosts.contains(host.id)) project,
+                for (final group in read.groups)
+                  if (group.hosts.contains(host.id)) group,
               ],
               onError: (_) => null,
             );
-  Future<(List<AccountProject>, List<ScopedItem>)?> readCredentials() async {
+  Future<(List<AccountGroup>, List<ScopedItem>)?> readCredentials() async {
     try {
-      final own = await projects;
+      final own = await groups;
       if (own == null || !managesAccount(controller, reviewed)) return null;
       final read = await controller.gateway.scopedItems(
         reviewed.context,
@@ -1874,7 +2226,7 @@ Future<void> showLaunchAgent(
                               profile.provider,
                               choice,
                               host.shortName,
-                              project,
+                              group,
                               own,
                               items,
                             ),
@@ -1886,11 +2238,11 @@ Future<void> showLaunchAgent(
                       ),
                     ),
                   if (profile != null)
-                    LaunchProject(
-                      projects: projects,
-                      selected: project,
+                    LaunchGroup(
+                      groups: groups,
+                      selected: group,
                       enabled: !submitted,
-                      onSelected: (id) => setState(() => project = id),
+                      onSelected: (id) => setState(() => group = id),
                     ),
                   const SizedBox(height: 20),
                   if (profile != null) ...[
@@ -2010,7 +2362,7 @@ Future<void> showLaunchAgent(
                                   scope,
                                   auth: auth,
                                   model: model,
-                                  project: project,
+                                  group: group,
                                 );
                                 if (context.mounted && sameManager()) {
                                   setState(() => receipt = result);
@@ -2050,8 +2402,8 @@ Future<void> showLaunchAgent(
                             'busy' =>
                               'Atem was busy when it received this launch.',
                             'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
-                            'several_projects' => 'Several projects hold this folder’s repo. Choose the one to use.',
-                            'other_project' => 'This folder’s repo isn’t in that project. Choose another project or folder.',
+                            'several_groups' => 'Several groups hold this folder’s repo. Choose the one to use.',
+                            'other_group' => 'This folder’s repo isn’t in that group. Choose another group or folder.',
                             'invalid_request' => 'Atem could not accept the launch request as sent.',
                             'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
                             _ => 'The host refused this launch.',
@@ -2349,9 +2701,6 @@ class _AccountHomeState extends State<AccountHome> {
   /// The manager's state Credentials opened on. Null shows Account.
   WorkspaceSnapshot? _credentials;
 
-  /// The same for Projects.
-  WorkspaceSnapshot? _projects;
-
   /// The same for Connections, and the item it opened on, if any.
   WorkspaceSnapshot? _connections;
   ({String connection, String item})? _connection;
@@ -2374,18 +2723,6 @@ class _AccountHomeState extends State<AccountHome> {
     checkOpenTarget(controller, WorkspaceTab.account, state);
     if (controller.securityTab != null) {
       return DevicesSecurityPage(controller: controller);
-    }
-    if (_projects case final reviewed?) {
-      return ProjectsPage(
-        controller: controller,
-        reviewed: reviewed,
-        onBack: () => setState(() => _projects = null),
-        onConnection: (connection, item) => setState(() {
-          _connection = (connection: connection, item: item);
-          _projects = null;
-          _connections = reviewed;
-        }),
-      );
     }
     if (_credentials case final reviewed?) {
       return ManagerScope<SessionAccesses>(
@@ -2486,12 +2823,6 @@ class _AccountHomeState extends State<AccountHome> {
             const SectionLabel('Your account'),
             if (state.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
-            if (state.enrolled)
-              _setting(
-                'Projects',
-                Icons.folder_outlined,
-                () => setState(() => _projects = state),
-              ),
             if (state.enrolled && state.managesDeviceList) ...[
               _setting(
                 'Credentials',

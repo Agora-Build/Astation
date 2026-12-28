@@ -1103,12 +1103,12 @@ class WorkspaceCatalog {
 class WorkspaceFolder {
   const WorkspaceFolder(
     this.name, {
-    this.project,
+    this.repo,
     this.workspaceId,
     this.inUse = false,
   });
   final String name;
-  final String? project;
+  final String? repo;
   final String? workspaceId;
   final bool inUse;
 
@@ -1126,7 +1126,7 @@ class WorkspaceFolder {
     }
     return WorkspaceFolder(
       name,
-      project: json['project'] == null ? null : _string(json, 'project'),
+      repo: json['project'] == null ? null : _string(json, 'project'),
       workspaceId: json['workspace_id'] as String?,
       inUse: _bool(json, 'in_use'),
     );
@@ -1155,7 +1155,7 @@ class WorkspaceDirectory {
             ? folder.name
             : '${workspace.path}/${folder.name}',
         id: folder.workspaceId,
-        repo: folder.project ?? repo,
+        repo: folder.repo ?? repo,
       );
 
   LaunchWorkspace? childNamed(
@@ -1528,13 +1528,13 @@ class ApprovedIntegrationAccess {
       hosts = List<String>.unmodifiable(json['hosts'] as List),
       operations = List<String>.unmodifiable(json['operations'] as List),
       sessions = List<String>.unmodifiable(json['sessions'] as List),
-      projects = List<String>.unmodifiable(json['projects'] as List),
+      groups = List<String>.unmodifiable(json['groups'] as List),
       expires = DateTime.fromMillisecondsSinceEpoch(
         _integer(json, 'expiresAtMs'),
         isUtc: true,
       );
   final String head;
-  final List<String> hosts, operations, sessions, projects;
+  final List<String> hosts, operations, sessions, groups;
   final DateTime expires;
 }
 
@@ -1565,7 +1565,7 @@ class IntegrationAccessReview {
       service = _string(json, 'service'),
       hosts = List<String>.unmodifiable(json['hosts'] as List),
       sessions = List<String>.unmodifiable(json['sessions'] as List),
-      projects = List<String>.unmodifiable(json['projects'] as List),
+      groups = List<String>.unmodifiable(json['groups'] as List),
       operations = List<String>.unmodifiable(json['operations'] as List),
       expires = DateTime.fromMillisecondsSinceEpoch(
         _integer(json, 'expiresAtMs'),
@@ -1579,7 +1579,7 @@ class IntegrationAccessReview {
   final DateTime? previousExpiry;
 
   final String integration, name, head, service, fingerprint;
-  final List<String> hosts, sessions, projects, operations;
+  final List<String> hosts, sessions, groups, operations;
   final DateTime expires;
 }
 
@@ -1755,6 +1755,7 @@ class WorkspaceSnapshot {
     this.account,
     this.access = DeviceAccess.notEnrolled,
     this.appVersion,
+    this.groupsFolded = false,
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
@@ -1800,6 +1801,9 @@ class WorkspaceSnapshot {
 
   /// The app's own version, "0.20.0".
   final String? appVersion;
+
+  /// Whether the owner folded the groups in Agents, as this phone keeps it.
+  final bool groupsFolded;
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
@@ -1920,6 +1924,7 @@ class WorkspaceSnapshot {
           : AccountSummary.fromJson(_object(json['account'])),
       access: access,
       appVersion: json['appVersion'] as String?,
+      groupsFolded: json['groupsFolded'] == true,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,

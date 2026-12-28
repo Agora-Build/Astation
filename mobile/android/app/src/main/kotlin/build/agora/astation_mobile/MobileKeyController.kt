@@ -44,10 +44,10 @@ internal class MobileKeyController(private val env: Environment, private val wor
         /** Runs [block] with this phone's routine signer (Android opens its identity per operation). */
         suspend fun <T> withSigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T): T
         /**
-         * Before this phone signs the `on` of [kid], the current key: every live project's repos document stored again
-         * under it (projects.md, section 3). Throws when one isn't.
+         * Before this phone signs the `on` of [kid], the current key: every live group's repos document stored again
+         * under it (groups.md, section 3). Throws when one isn't.
          */
-        suspend fun resealProjects(scope: MobileCustody.Scope, kid: String)
+        suspend fun resealGroups(scope: MobileCustody.Scope, kid: String)
         /**
          * Before the same `on`: every memory, skill and vault row still under an older key sealed again. [kids] are the
          * current one, then each older one no `on` has retired. Answers how many rows nobody can seal; when they are at most
@@ -498,11 +498,11 @@ internal class MobileKeyController(private val env: Environment, private val wor
         ((answer as? MobileKeyCustodian.Answer.Put)?.state?.item as? MobileKeyCustodian.Outcome.Item.State)
             ?.let { it.mode == KeyModeKind.ON && it.kid !in book.on } == true
 
-    /** Whether every row and every live project's repos are sealed under [log]'s current key, so its `on` may be signed. */
+    /** Whether every row and every live group's repos are sealed under [log]'s current key, so its `on` may be signed. */
     private suspend fun resealed(log: MembershipLog, session: Session): Boolean = try {
         // A list with one key has no row under an older one.
         val rows = keyListedKids(log).size == 1 || resealRows(log, session)
-        if (rows) env.resealProjects(session.scope, requireNotNull(keyCurrentKid(log)))
+        if (rows) env.resealGroups(session.scope, requireNotNull(keyCurrentKid(log)))
         rows
     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
 

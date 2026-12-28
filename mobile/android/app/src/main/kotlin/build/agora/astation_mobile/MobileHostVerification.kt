@@ -158,7 +158,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
     }
 
     companion object {
-        /** The machine proof a host reveals (Atem's projects.md, section 1). Only its form is checked. */
+        /** The machine proof a host reveals (Atem's groups.md, section 1). Only its form is checked. */
         private fun machineProof(proof: JSONObject): JSONObject {
             when (proof.get("kind")) {
                 "secure_enclave", "tpm2" -> {

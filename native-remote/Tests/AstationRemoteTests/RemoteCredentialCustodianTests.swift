@@ -115,11 +115,11 @@ final class RemoteCredentialCustodianTests: XCTestCase {
             XCTAssertEqual(try CredScope.repo(remote: same["label"]!), .repo(same["repo_key"]!))
             XCTAssertEqual(try credScopeHmac(indexKey: index, scope: .repo(remote: same["remote"]!)), same["scope_hmac"])
         }
-        XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localGroup) }
-        XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidGroup) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "local:scratch")) { XCTAssertEqual($0 as? RemoteCredentialError, .localRepo) }
+        XCTAssertThrowsError(try CredScope.repo(remote: "not a remote")) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidRepo) }
         // A remote that keeps a user name or token gives no key to write in the list of names.
         for remote in ["user:TOKEN@github.com/org/repo.git", "https://github.com/org/repo.git?token=TOKEN"] {
-            XCTAssertThrowsError(try CredScope.repo(remote: remote), remote) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidGroup) }
+            XCTAssertThrowsError(try CredScope.repo(remote: remote), remote) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidRepo) }
         }
         XCTAssertEqual(try CredScope.repo(remote: "https://user:TOKEN@github.com/Org/Repo.git"), .repo("github.com/org/repo"))
         // Two spellings of one reference share a row.

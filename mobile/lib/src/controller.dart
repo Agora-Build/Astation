@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'account_group.dart';
 import 'gateway.dart';
 import 'host_lock.dart';
 import 'message_status.dart';
@@ -51,6 +52,9 @@ enum OpenTarget {
   }
 }
 
+/// A page over the Agents tab's list: a host's, or a group's.
+typedef AgentsPage = ({String? host, String? group});
+
 /// How many hosts the phone's bridge keeps connected at once.
 const openHosts = 5;
 
@@ -74,6 +78,20 @@ class WorkspaceController extends ChangeNotifier {
   bool _openTargetChecked = false;
   AgentTarget? selected;
   String? selectedHost;
+
+  /// The pages open in Agents, the one that shows last. They are kept here
+  /// because an open chat can take the tab's place on the screen.
+  final agentsPages = <AgentsPage>[];
+
+  /// The account's groups as last read. Null until a read succeeds.
+  AccountGroups? accountGroups;
+
+  /// Why the newest read of them failed.
+  String? groupsProblem;
+
+  /// The reads begun, and the newest one answered: an older one's answer
+  /// never replaces a newer one's.
+  int _groupReads = 0, _groupsRead = 0;
 
   /// Devices and Security is open inside Account, on this tab.
   SecurityTab? securityTab;
@@ -126,6 +144,13 @@ class WorkspaceController extends ChangeNotifier {
       final date = b.updatedAt.compareTo(a.updatedAt);
       return date == 0 ? a.target.key.compareTo(b.target.key) : date;
     });
+
+  /// "2 agents", as a connected host reports them.
+  String agentCount(String host) => AccountGroup.counted(
+    recentAgents.where((agent) => agent.target.host == host).length,
+    'agent',
+  );
+
   List<ApprovalRequest> get pendingApprovals =>
       snapshot?.approvals
           .where((request) => request.isPending(now()))
@@ -260,7 +285,7 @@ class WorkspaceController extends ChangeNotifier {
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
-      selectedHost = null;
+      _clearAgents();
       if (changedAccount) {
         reportedLocks.clear();
         tab = WorkspaceTab.chats;
@@ -276,6 +301,9 @@ class WorkspaceController extends ChangeNotifier {
     }
     _showOpenTarget();
     if (host(selectedHost) == null) selectedHost = null;
+    agentsPages.removeWhere(
+      (page) => page.host != null && host(page.host) == null,
+    );
     final online = [
       for (final machine in next.hosts)
         if (machine.status == HostStatus.connected) machine.id,
@@ -425,7 +453,7 @@ class WorkspaceController extends ChangeNotifier {
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
-    selectedHost = null;
+    _clearAgents();
     securityTab = null;
     snapshot = null;
     _answerDeviceChecks();
@@ -433,6 +461,15 @@ class WorkspaceController extends ChangeNotifier {
     await operation();
     _accept(await gateway.readState());
   }, supersede: true);
+
+  void _clearAgents() {
+    selectedHost = null;
+    agentsPages.clear();
+    accountGroups = null;
+    groupsProblem = null;
+    _groupsRead = ++_groupReads;
+  }
+
   bool get canEnroll =>
       foreground &&
       !busy &&
@@ -825,7 +862,10 @@ class WorkspaceController extends ChangeNotifier {
     addingCredential = false;
     tab = value;
     securityTab = null;
-    if (value == WorkspaceTab.agents) selectedHost = null;
+    if (value == WorkspaceTab.agents) {
+      selectedHost = null;
+      agentsPages.clear();
+    }
     _leaveSelected();
     notifyListeners();
   }
@@ -1072,6 +1112,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     selectedHost = id;
+    if (agentsPages.lastOrNull?.host != id) {
+      agentsPages.add((host: id, group: null));
+    }
     _leaveSelected();
     notifyListeners();
     final trust = machine.trustGeneration;
@@ -1089,6 +1132,47 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
   }
+
+  void openGroup(String id) {
+    agentsPages.add((host: null, group: id));
+    notifyListeners();
+  }
+
+  /// Back to the page under the one that shows in Agents, or to the list.
+  void closeAgentsPage() {
+    if (agentsPages.isNotEmpty) agentsPages.removeLast();
+    selectedHost = agentsPages.lastOrNull?.host;
+    notifyListeners();
+  }
+
+  /// Reads the groups again. A failed read keeps the ones read before.
+  Future<void> readGroups() async {
+    final state = snapshot, account = state?.account?.id;
+    if (state == null || account == null || !state.enrolled) return;
+    final read = ++_groupReads;
+    try {
+      final loaded = await gateway.accountGroups(state.context, account);
+      if (_disposed || read < _groupsRead) return;
+      accountGroups = loaded;
+      groupsProblem = null;
+    } catch (failure) {
+      if (_disposed || read < _groupsRead) return;
+      groupsProblem = failure is GatewayFailure
+          ? failure.message
+          : 'Groups didn’t load.';
+    }
+    _groupsRead = read;
+    notifyListeners();
+  }
+
+  AccountGroup? group(String? id) =>
+      accountGroups?.groups.where((group) => group.id == id).firstOrNull;
+
+  /// The groups [host] is in.
+  List<AccountGroup> groupsOf(String host) => [
+    for (final group in accountGroups?.groups ?? const <AccountGroup>[])
+      if (group.hosts.contains(host)) group,
+  ];
 
   Future<void> selectConversation(AgentTarget target) async {
     if (!foreground || agent(target)?.canOpenChat != true) return;
@@ -1687,7 +1771,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// [auth] and [model] must be among the current profile's offered choices.
-  /// [project] is a project's ID: with none, the host takes the one that holds
+  /// [group] is a group's ID: with none, the host takes the one that holds
   /// the workspace's repo.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
@@ -1695,7 +1779,7 @@ class WorkspaceController extends ChangeNotifier {
     WorkspaceBrowseScope scope, {
     String? auth,
     String? model,
-    String? project,
+    String? group,
   }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
@@ -1724,7 +1808,7 @@ class WorkspaceController extends ChangeNotifier {
         choice,
         auth: auth,
         model: model,
-        project: project,
+        group: group,
       );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;

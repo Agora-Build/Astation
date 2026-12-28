@@ -90,8 +90,8 @@ internal class MobileUnlockOnlyChannel(private val channel: MobileUnlockChannel)
     }
 }
 
-/** A host's session, as the pages name it. [project] is its project's id. */
-internal data class MobileSessionName(val agent: String, val workspace: String, val project: String?)
+/** A host's session, as the pages name it. [group] is its group's id. */
+internal data class MobileSessionName(val agent: String, val workspace: String, val group: String?)
 
 /**
  * The phone as an unlock custodian (e2e-encryption.md "Unlock custody (#234)"), as native-remote's
@@ -166,8 +166,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         fun keyBook(scope: Scope): Store? = null
         /** Runs [block] with this phone's routine K rotation v2 signer. */
         suspend fun <T> withKeySigner(scope: Scope, block: (MobileKeySigner) -> T): T = throw MobileDeviceIdentityFailure("context_changed")
-        /** [MobileKeyController.Environment.resealProjects]. */
-        suspend fun resealProjects(scope: Scope, kid: String) { throw MobileDeviceIdentityFailure("context_changed") }
+        /** [MobileKeyController.Environment.resealGroups]. */
+        suspend fun resealGroups(scope: Scope, kid: String) { throw MobileDeviceIdentityFailure("context_changed") }
         /** [MobileKeyController.Environment.resealRows]. */
         suspend fun resealRows(scope: Scope, kids: List<String>, delete: Int): Int = throw MobileDeviceIdentityFailure("context_changed")
         fun keyStation(scope: Scope): MobileKeyStation =
@@ -578,15 +578,15 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         return row
     }
 
-    /** A session as Dart's `HostLockSession` reads it: "Claude Code in Astation", and its project's name. */
+    /** A session as Dart's `HostLockSession` reads it: "Claude Code in Astation", and its group's name. */
     private suspend fun sessionRow(host: String, id: String): Map<String, Any> {
         val known = env.session(host, id) ?: return mapOf("id" to id, "name" to "An agent")
-        val project = known.project?.let { project ->
-            try { env.log().projects().firstOrNull { it.id == project }?.name } catch (cancelled: CancellationException) { throw cancelled }
+        val group = known.group?.let { group ->
+            try { env.log().projects().firstOrNull { it.id == group }?.name } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
         }
         return mapOf("id" to id, "name" to display("${known.agent} in ${known.workspace}")) +
-            (project?.let { mapOf("project" to display(it)) } ?: emptyMap())
+            (group?.let { mapOf("group" to display(it)) } ?: emptyMap())
     }
 
     /** An offline host locks when it is back. */
@@ -1125,7 +1125,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         override fun writeBook(scope: Scope, book: MobileKeyBook) =
             (env.keyBook(scope) ?: throw MobileDeviceIdentityFailure("context_changed")).write(book.json().toByteArray(Charsets.UTF_8))
         override suspend fun <T> withSigner(scope: Scope, block: (MobileKeySigner) -> T) = env.withKeySigner(scope, block)
-        override suspend fun resealProjects(scope: Scope, kid: String) = env.resealProjects(scope, kid)
+        override suspend fun resealGroups(scope: Scope, kid: String) = env.resealGroups(scope, kid)
         override suspend fun resealRows(scope: Scope, kids: List<String>, delete: Int) = env.resealRows(scope, kids, delete)
         override fun station(scope: Scope) = env.keyStation(scope)
         override suspend fun hintKeys(scope: Scope): AppKeyProvider = env.keys(scope)

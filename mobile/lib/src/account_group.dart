@@ -4,12 +4,12 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
-/// A project on the account: one signed `project_set` entry in the device
-/// list. Its repos come from the project's sealed repo document, so Station
+/// A group on the account: one signed `project_set` entry in the device
+/// list. Its repos come from the group's sealed repo document, so Station
 /// sees only their digest.
 @immutable
-class AccountProject {
-  const AccountProject({
+class AccountGroup {
+  const AccountGroup({
     required this.id,
     required this.name,
     required this.address,
@@ -22,7 +22,7 @@ class AccountProject {
   static const reservedAddress = 'astation';
 
   /// A UUID that never changes. A `project_set` with a live ID replaces that
-  /// project, a rename included.
+  /// group, a rename included.
   final String id;
 
   /// 1 to 64 characters, under the core's display-name rule.
@@ -42,9 +42,11 @@ class AccountProject {
   /// is empty. Never so on a manager.
   final bool reposHidden;
 
-  /// "2 hosts · Messaging on"
-  String get summary =>
-      '${counted(hosts.length, 'host')} · Messaging ${messaging ? 'on' : 'off'}';
+  /// "2 hosts · 1 repo"
+  String get summary => [
+    counted(hosts.length, 'host'),
+    if (!reposHidden) counted(repos.length, 'repo'),
+  ].join(' · ');
 
   static String counted(int count, String noun) =>
       '$count $noun${count == 1 ? '' : 's'}';
@@ -66,7 +68,7 @@ class AccountProject {
         : address;
   }
 
-  /// The repos' names as Git spells them, by key, as the projects were last
+  /// The repos' names as Git spells them, by key, as the groups were last
   /// read. They are shown, and a save sends them.
   static Map<String, String> repoLabels = const {};
 
@@ -97,13 +99,13 @@ class AccountProject {
     ].join('-');
   }
 
-  AccountProject copyWith({
+  AccountGroup copyWith({
     String? name,
     String? address,
     List<String>? hosts,
     bool? messaging,
     List<String>? repos,
-  }) => AccountProject(
+  }) => AccountGroup(
     id: id,
     name: name ?? this.name,
     address: address ?? this.address,
@@ -112,11 +114,11 @@ class AccountProject {
     repos: repos ?? this.repos,
   );
 
-  factory AccountProject.fromJson(Map<String, Object?> json) {
+  factory AccountGroup.fromJson(Map<String, Object?> json) {
     List<String> strings(String key) {
       final value = json[key];
       if (value is! List || value.any((item) => item is! String)) {
-        throw const FormatException('Invalid project.');
+        throw const FormatException('Invalid group.');
       }
       return List.unmodifiable(value.cast<String>());
     }
@@ -131,9 +133,9 @@ class AccountProject {
         address is! String ||
         address.isEmpty ||
         messaging is! bool) {
-      throw const FormatException('Invalid project.');
+      throw const FormatException('Invalid group.');
     }
-    return AccountProject(
+    return AccountGroup(
       id: id,
       name: name,
       address: address,
@@ -155,7 +157,7 @@ class AccountProject {
 
   @override
   bool operator ==(Object other) =>
-      other is AccountProject &&
+      other is AccountGroup &&
       other.id == id &&
       other.name == name &&
       other.address == address &&
@@ -174,50 +176,47 @@ class AccountProject {
   );
 
   @override
-  String toString() => 'AccountProject(${toJson()})';
+  String toString() => 'AccountGroup(${toJson()})';
 }
 
-/// What the Projects page reads: the device list's projects, the hosts whose
+/// What a group's page reads: the device list's groups, the hosts whose
 /// messaging key is on the list, and the repos the hosts report. `revision`
-/// names this read; a save passes it back, and is refused when the projects
+/// names this read; a save passes it back, and is refused when the groups
 /// changed since.
-typedef AccountProjects = ({
-  List<AccountProject> projects,
+typedef AccountGroups = ({
+  List<AccountGroup> groups,
   Set<String> keys,
   List<String> repos,
   String revision,
 });
 
-/// What a sheet's fields give: a project to save, with the sentence the
+/// What a sheet's fields give: a group to save, with the sentence the
 /// device's check shows, or why not.
 @immutable
-class ProjectEdit {
-  const ProjectEdit.save(AccountProject this.project, this.text);
-  const ProjectEdit.refused(this.text) : project = null;
+class GroupEdit {
+  const GroupEdit.save(AccountGroup this.group, this.text);
+  const GroupEdit.refused(this.text) : group = null;
 
   /// Null when refused.
-  final AccountProject? project;
+  final AccountGroup? group;
 
   /// The check's reason, or the refusal.
   final String text;
 }
 
-/// The Projects page's wording and rules, the same as on the Mac.
-abstract final class ProjectRules {
-  static const lead =
-      'Group hosts and repos, and let those hosts message each other.';
-  static const noProjects = 'No projects yet.';
+/// The groups' wording and rules, the same as on the Mac.
+abstract final class GroupRules {
   static const reposHidden =
       'The account key changed, and only managers have the new one. Ask to be a manager to see the repos.';
   static const noName = 'Give it a name.';
-  static const nameTaken = 'A project with that name already exists.';
+  static const nameTaken = 'A group with that name already exists.';
   static const noAddress =
       'Senders type the name in --to, so it needs letters or digits from A to Z and 0 to 9, and it can’t be “astation”.';
   static const needsTwoHosts =
       'Pick at least two hosts to turn on messaging, or untick it.';
-  static const cannotJoin = 'Connect it once to add it to a project';
+  static const cannotJoin = 'Connect it once to add it to a group';
   static const hostsText =
-      'A host you add gets this project’s credentials, memory and vaults.';
+      'A host you add gets this group’s credentials, memory and vaults.';
   static const reposText = 'Pick from your hosts’ repos, or type another.';
   static const renameText =
       'Senders use this name in --to. Nothing else changes.';
@@ -227,22 +226,22 @@ abstract final class ProjectRules {
   static const deleteToo = 'Delete its memory and vaults too';
 
   /// The device list's bounds.
-  static const maxProjects = 64, maxHosts = 64, maxRepos = 256;
-  static const tooManyProjects =
-      'An account can have up to 64 projects. Delete one first.';
-  static const tooManyHosts = 'A project can have up to 64 hosts.';
-  static const tooManyRepos = 'A project can have up to 256 repos.';
+  static const maxGroups = 64, maxHosts = 64, maxRepos = 256;
+  static const tooManyGroups =
+      'An account can have up to 64 groups. Delete one first.';
+  static const tooManyHosts = 'A group can have up to 64 hosts.';
+  static const tooManyRepos = 'A group can have up to 256 repos.';
   static const nameTooLong = 'Use a name of up to 64 characters.';
   static const badName = 'Use a name on one line, with no control characters.';
   static const noRepoKey = 'Type a Git remote like github.com/owner/repo.';
 
   /// What the Hosts sheet says of the [hosts] that leave: [credentials] are
-  /// the project's, which they could read, or null when they didn't load.
+  /// the group's, which they could read, or null when they didn't load.
   static String leaving(List<String> hosts, List<String>? credentials) {
     if (credentials == null) {
       return hosts.length == 1
-          ? '${hosts.single} leaves the project. It stays paired.'
-          : '${names(hosts)} leave the project. They stay paired.';
+          ? '${hosts.single} leaves the group. It stays paired.'
+          : '${names(hosts)} leave the group. They stay paired.';
     }
     final one = credentials.length == 1;
     return '${names(hosts)} could read ${names(credentials)}. You can change ${one ? 'it' : 'them'} at ${one ? 'its' : 'their'} provider.';
@@ -253,39 +252,39 @@ abstract final class ProjectRules {
       ? names.join(' and ')
       : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
 
-  /// The Messaging row's sentence; [names] are the project's hosts.
-  static String messaging(AccountProject project, List<String> names) =>
-      project.messaging
-      ? '${ProjectRules.names(names)} can send each other messages and tasks'
-      : project.hosts.length < 2
+  /// The Messaging row's sentence; [names] are the group's hosts.
+  static String messaging(AccountGroup group, List<String> names) =>
+      group.messaging
+      ? '${GroupRules.names(names)} can send each other messages and tasks'
+      : group.hosts.length < 2
       ? 'Add at least two hosts first'
       : 'These hosts can’t message each other';
 
   static String enableText(List<String> names) =>
-      '${ProjectRules.names(names)} can send each other messages and tasks. They’re encrypted to the receiving host; Station only relays them.';
+      '${GroupRules.names(names)} can send each other messages and tasks. They’re encrypted to the receiving host; Station only relays them.';
 
-  /// Add project's Create.
-  static ProjectEdit create({
+  /// New group's Create.
+  static GroupEdit create({
     required String name,
     required List<String> hosts,
     required List<String> repos,
     required bool messaging,
-    required List<AccountProject> existing,
+    required List<AccountGroup> existing,
     String? id,
   }) {
     final named = _named(name, existing);
-    if (named.refusal case final refusal?) return ProjectEdit.refused(refusal);
-    if (existing.length >= maxProjects) {
-      return const ProjectEdit.refused(tooManyProjects);
+    if (named.refusal case final refusal?) return GroupEdit.refused(refusal);
+    if (existing.length >= maxGroups) {
+      return const GroupEdit.refused(tooManyGroups);
     }
-    if (hosts.length > maxHosts) return const ProjectEdit.refused(tooManyHosts);
-    if (repos.length > maxRepos) return const ProjectEdit.refused(tooManyRepos);
+    if (hosts.length > maxHosts) return const GroupEdit.refused(tooManyHosts);
+    if (repos.length > maxRepos) return const GroupEdit.refused(tooManyRepos);
     if (messaging && hosts.length < 2) {
-      return const ProjectEdit.refused(needsTwoHosts);
+      return const GroupEdit.refused(needsTwoHosts);
     }
-    return ProjectEdit.save(
-      AccountProject(
-        id: id ?? AccountProject.newId(),
+    return GroupEdit.save(
+      AccountGroup(
+        id: id ?? AccountGroup.newId(),
         name: named.name,
         address: named.address,
         hosts: hosts,
@@ -296,69 +295,68 @@ abstract final class ProjectRules {
     );
   }
 
-  /// Rename project: the address follows the name.
-  static ProjectEdit rename(
-    AccountProject project,
+  /// Rename group: the address follows the name.
+  static GroupEdit rename(
+    AccountGroup group,
     String name,
-    List<AccountProject> existing,
+    List<AccountGroup> existing,
   ) {
     final named = _named(name, [
       for (final other in existing)
-        if (other.id != project.id) other,
+        if (other.id != group.id) other,
     ]);
-    if (named.refusal case final refusal?) return ProjectEdit.refused(refusal);
-    return ProjectEdit.save(
-      project.copyWith(name: named.name, address: named.address),
-      'Rename ${project.name}',
+    if (named.refusal case final refusal?) return GroupEdit.refused(refusal);
+    return GroupEdit.save(
+      group.copyWith(name: named.name, address: named.address),
+      'Rename ${group.name}',
     );
   }
 
-  /// Hosts in the project: messaging needs two, so fewer turns it off.
-  static ProjectEdit hosts(AccountProject project, List<String> hosts) =>
+  /// Hosts in the group: messaging needs two, so fewer turns it off.
+  static GroupEdit hosts(AccountGroup group, List<String> hosts) =>
       hosts.length > maxHosts
-      ? const ProjectEdit.refused(tooManyHosts)
-      : ProjectEdit.save(
-          project.copyWith(
+      ? const GroupEdit.refused(tooManyHosts)
+      : GroupEdit.save(
+          group.copyWith(
             hosts: hosts,
-            messaging: project.messaging && hosts.length >= 2,
+            messaging: group.messaging && hosts.length >= 2,
           ),
-          'Change the hosts in ${project.name}',
+          'Change the hosts in ${group.name}',
         );
 
-  /// Repos in the project: the ticked ones and [added], the repo key the
+  /// Repos in the group: the ticked ones and [added], the repo key the
   /// shared core made of another the owner typed. A key is listed once.
-  static ProjectEdit repos(
-    AccountProject project,
+  static GroupEdit repos(
+    AccountGroup group,
     List<String> ticked, [
     String? added,
   ]) {
     final repos = {...ticked, ?added}.toList()..sort();
     return repos.length > maxRepos
-        ? const ProjectEdit.refused(tooManyRepos)
-        : ProjectEdit.save(
-            project.copyWith(repos: repos),
-            'Change the repos in ${project.name}',
+        ? const GroupEdit.refused(tooManyRepos)
+        : GroupEdit.save(
+            group.copyWith(repos: repos),
+            'Change the repos in ${group.name}',
           );
   }
 
-  /// [names] are the project's hosts.
-  static ProjectEdit enable(AccountProject project, List<String> names) =>
-      ProjectEdit.save(
-        project.copyWith(messaging: true),
-        'Let ${ProjectRules.names(names)} message each other',
+  /// [names] are the group's hosts.
+  static GroupEdit enable(AccountGroup group, List<String> names) =>
+      GroupEdit.save(
+        group.copyWith(messaging: true),
+        'Let ${GroupRules.names(names)} message each other',
       );
 
-  static ProjectEdit turnOff(AccountProject project) => ProjectEdit.save(
-    project.copyWith(messaging: false),
-    'Turn off messaging in ${project.name}',
+  static GroupEdit turnOff(AccountGroup group) => GroupEdit.save(
+    group.copyWith(messaging: false),
+    'Turn off messaging in ${group.name}',
   );
 
-  static String deleteReason(AccountProject project) =>
-      'Delete ${project.name}';
+  static String deleteReason(AccountGroup group) => 'Delete ${group.name}';
 
   static ({String name, String address, String? refusal}) _named(
     String input,
-    List<AccountProject> existing,
+    List<AccountGroup> existing,
   ) {
     final name = input.trim();
     ({String name, String address, String? refusal}) refused(String text) =>
@@ -372,7 +370,7 @@ abstract final class ProjectRules {
     if (name.characters.length > 64 || utf8.encode(name).length > 256) {
       return refused(nameTooLong);
     }
-    final address = AccountProject.addressFrom(name);
+    final address = AccountGroup.addressFrom(name);
     if (address == null) return refused(noAddress);
     // The device list compares addresses ignoring ASCII case.
     if (existing.any(

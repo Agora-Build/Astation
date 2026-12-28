@@ -27,7 +27,7 @@ internal class MobileDeviceCheckBlocked(val reason: Reason, val id: String = "")
 }
 
 /**
- * The automatic device check (designs/projects/README.md, 5.2) at one head of the device list: what this phone
+ * The automatic device check (designs/groups/README.md, 5.2) at one head of the device list: what this phone
  * remembers of each verifier's last answer, the rule a change waits for, and the round that asks member devices.
  * The answers are one map in the home checkpoint, kept for this list only and with no time limit. Free of the native
  * SDK, so a JVM test runs all of it.

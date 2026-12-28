@@ -357,6 +357,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? NSNull(),
+     "groupsFolded": UserDefaults.standard.bool(forKey: "mobile.groupsFolded"),
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { subject -> [String: Any] in
@@ -824,7 +825,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  /// A page of a project's Activity, or a decision on one of its items, on a host whose agents this phone isn't showing:
+  /// A page of a group's Activity, or a decision on one of its items, on a host whose agents this phone isn't showing:
   /// over a channel the owner confirms, as an agent's request opens one.
   private func otherHostActivity(_ method: String, _ args: [String: Any], reply: @escaping FlutterResult) {
     func failed(_ error: Error) {
@@ -837,12 +838,12 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     Task {
       do {
-        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this project's activity")) {
-          if method == "projectActivity" {
-            guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this group's activity")) {
+          if method == "groupActivity" {
+            guard let group = args["group"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
               throw RemoteHostReadError.unavailable
             }
-            return try await custody.projectActivity(host: host, project: project, after: after).presentation
+            return try await custody.groupActivity(host: host, group: group, after: after).presentation
           }
           guard let id = args["id"] as? String, let request = args["request"] as? String else { throw RemoteHostReadError.unavailable }
           try await custody.sendWorkRequest(request, id: id, host: host)
@@ -1096,11 +1097,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if reviewingAccess {
           guard let id = args["integration"] as? String, let head = args["head"] as? String,
                 let hosts = args["hosts"] as? [String], let marks = args["markTasks"] as? Bool,
-                let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String],
+                let sessions = args["sessions"] as? [String], let groups = args["groups"] as? [String],
                 let change = RemoteIntegrationChange(rawValue: args["change"] as? String ?? "approve")
           else { throw AccountLoginError.changed }
           let (record, approval) = try await device.reviewIntegration(id, genesis: genesis, head: head, hosts: hosts,
-            sessions: sessions.isEmpty ? nil : sessions, projects: projects.isEmpty ? nil : projects, markTasks: marks,
+            sessions: sessions.isEmpty ? nil : sessions, groups: groups.isEmpty ? nil : groups, markTasks: marks,
             change: change, sdkPublicKey: args["sdkPublicKey"] as? String, enrollmentStation: enrollmentStation,
             on: login.integrationStation(for: owner), current: current)
           let review = try RemoteServiceReview(approval: approval)
@@ -1108,7 +1109,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           self.integrationReview = (record, approval)
           var fields: [String: Any] = ["approvalId": approval.operationID, "change": approval.change.rawValue,
                   "integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
-                  "hosts": review.hosts, "sessions": review.sessions ?? [], "projects": review.projects ?? [],
+                  "hosts": review.hosts, "sessions": review.sessions ?? [], "groups": review.groups ?? [],
                   "operations": review.operations, "expiresAtMs": Int64((review.expiresAt.timeIntervalSince1970 * 1000).rounded()),
                   "fingerprint": approval.fingerprint]
           if let previous = approval.previousExpiry { fields["previousExpiryMs"] = Int64(previous) }
@@ -1137,7 +1138,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if let grant = grants[record.id] {
             row["canRestrictSessions"] = try record.canRestrictSessions(in: log, at: now.wallMs)
             row["approvedAccess"] = ["hosts": grant.scope.hosts, "operations": grant.scope.ops,
-              "sessions": grant.scope.sessions ?? [], "projects": grant.scope.projects ?? [],
+              "sessions": grant.scope.sessions ?? [], "groups": grant.scope.groups ?? [],
               "expiresAtMs": Int64(grant.expiresAt), "head": log.head().hash] as [String: Any]
           }
           if let removal = removals[record.id] {
@@ -1182,6 +1183,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Open This Phone again.", details: nil)); return
       }
       if let failure = renameDevice(name) { reply(failure); return }
+      revision += 1
+      reply(nil)
+      sink?(snapshot())
+    case "foldGroups":
+      UserDefaults.standard.set(args["folded"] as? Bool == true, forKey: "mobile.groupsFolded")
       revision += 1
       reply(nil)
       sink?(snapshot())
@@ -1637,9 +1643,9 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
               args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
-              args["project"] == nil || args["project"] is String,
+              args["group"] == nil || args["group"] is String,
               let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
-                auth: args["auth"] as? String, model: args["model"] as? String, project: args["project"] as? String) else {
+                auth: args["auth"] as? String, model: args["model"] as? String, group: args["group"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
@@ -1745,8 +1751,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
     case "repoKey":
-      reply((args["remote"] as? String).flatMap(RemoteProjectRepo.key))
-    case "projectActivity", "sendWorkRequest":
+      reply((args["remote"] as? String).flatMap(RemoteGroupRepo.key))
+    case "groupActivity", "sendWorkRequest":
       guard args["context"] as? String == contextID, let owner = accountLogin?.subject, args["account"] as? String == owner,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open the page again.", details: nil)); return
@@ -1758,11 +1764,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard let agents = connection(args["host"]), agents.owner == owner, agents.online else {
         otherHostActivity(call.method, args, reply: reply); return
       }
-      if call.method == "projectActivity" {
-        guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
+      if call.method == "groupActivity" {
+        guard let group = args["group"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
           failed(.unavailable); return
         }
-        agents.projectActivity(project: project, after: after) { answer in
+        agents.groupActivity(group: group, after: after) { answer in
           switch answer {
           case .success(let page): reply(page.presentation)
           case .failure(let error): failed(error)
@@ -1819,8 +1825,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
-    case "accountProjects", "setAccountProject", "removeAccountProject":
-      let saving = call.method != "accountProjects"
+    case "accountGroups", "setAccountGroup", "removeAccountGroup":
+      let saving = call.method != "accountGroups"
       guard enrollmentAvailable, enrollment == nil, args["context"] as? String == contextID, let login = accountLogin,
             let owner = login.subject, args["account"] as? String == owner,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
@@ -1846,25 +1852,25 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             defer { if self.accountLogin === login { self.publish() } }
             let credentials = RemotePhoneCredentialFollow(current: current)
             let confirm = { await self.confirmManagerAction(reason, current: current) }
-            if call.method == "removeAccountProject" {
+            if call.method == "removeAccountGroup" {
               guard let id = args["id"] as? String, let moveToGlobal = args["moveToGlobal"] as? Bool else {
                 throw RemoteChannelError.invalidInput
               }
-              try await device.removeAccountProject(id, revision: revision, moveToGlobal: moveToGlobal, current: current,
+              try await device.removeAccountGroup(id, revision: revision, moveToGlobal: moveToGlobal, current: current,
                 credentials: credentials, confirm: confirm)
-              try credentials.check("The project was deleted.")
+              try credentials.check("The group was deleted.")
             } else {
-              try await device.setAccountProject(args["project"], revision: revision, current: current,
+              try await device.setAccountGroup(args["group"], revision: revision, current: current,
                 credentials: credentials, confirm: confirm)
-              try credentials.check("The project was saved.")
+              try credentials.check("The group was saved.")
             }
           } else {
-            answer = try await device.accountProjects(current: current)
+            answer = try await device.accountGroups(current: current)
           }
           guard current() else { throw AccountLoginError.changed }
           reply(answer)
         } catch {
-          let failure = RemotePhoneProjectPage.failure(self?.named(error) ?? error)
+          let failure = RemotePhoneGroupPage.failure(self?.named(error) ?? error)
           reply(FlutterError(code: failure.code, message: failure.message, details: nil))
         }
       }
@@ -2154,7 +2160,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  /// A device check's refusal (designs/projects §5.2), with the names this phone shows in place of the ids.
+  /// A device check's refusal (designs/groups §5.2), with the names this phone shows in place of the ids.
   private func named(_ error: Error) -> Error {
     guard let blocker = error as? RemoteDeviceCheck.Blocker else { return error }
     return blocker.named { self.name(of: $0) }

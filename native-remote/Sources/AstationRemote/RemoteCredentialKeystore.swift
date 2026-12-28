@@ -237,8 +237,8 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
     case takeoverRequired(signer: String?)
     /// Another current manager made the keys and hasn't handed them to this device yet.
     case waitingForKeys(signer: String?)
-    case localGroup
-    case invalidGroup
+    case localRepo
+    case invalidRepo
     case invalidName
     case invalidValue
     case invalidURL
@@ -259,8 +259,8 @@ public enum RemoteCredentialError: LocalizedError, Equatable {
         case .invalidStation(let detail): return "The Station's credentials didn't verify (\(detail)). Nothing was trusted or changed."
         case .takeoverRequired: return "The devices that could open this account’s saved credentials are gone. Start over, then enter them again."
         case .waitingForKeys: return "This device is waiting for the credential keys from another manager of this account. Nothing was changed."
-        case .localGroup: return "A folder with no Git remote has no credential scope. Use Global, or a repository with a remote."
-        case .invalidGroup: return "Enter a Git remote such as github.com/owner/repo."
+        case .localRepo: return "A folder with no Git remote has no credential scope. Use Global, or a repository with a remote."
+        case .invalidRepo: return "Enter a Git remote such as github.com/owner/repo."
         case .invalidName: return "Use a name of 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."
         case .invalidValue: return "Enter a value of 1 to 65,536 bytes with no NUL character."
         case .invalidURL: return "ANTHROPIC_BASE_URL must be an https:// URL with a DNS host name, and no user info, query or fragment."

@@ -11,7 +11,7 @@ import uniffi.atem_client_ffi.CredLiveProject
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.ProjectInfo
 
-/** What the credentials take from the device-list change they follow: its confirmation and the list's projects. */
+/** What the credentials take from the device-list change they follow: its confirmation and the list's groups. */
 class MobileCredentialFollowTest {
     private var clock = HostClock(1_000_000uL, 1_000uL, "boot-1")
     private val asked = mutableListOf<String>()
@@ -53,7 +53,7 @@ class MobileCredentialFollowTest {
         assertNull(follow.missed)
         assertThrows(CancellationException::class.java) { runBlocking { follow.attempt { throw CancellationException() } } }
         assertNull("the work ended; nothing is said", follow.missed)
-        follow.attempt { throw MobileProjectReposFailure("unavailable") }
+        follow.attempt { throw MobileGroupReposFailure("unavailable") }
         assertEquals(MobileCredentialFollow.UNCHANGED, follow.missed)
         follow.attempt { throw MobileCredentialFailure(MobileCredentialFailure.KEYS_TOO_LARGE) }
         assertEquals(MobileCredentialFollow.KEYS_TOO_LARGE, follow.missed)
@@ -64,13 +64,13 @@ class MobileCredentialFollowTest {
 
     @Test fun onlyTheOwnerOrAnUnreachableStationHoldsARemovalBack() {
         assertTrue(listOf(CancellationException(), MobileCredentialFailure(MobileCredentialFailure.CANCELLED),
-            MobileCredentialStationFailure(MobileCredentialStationFailure.UNAVAILABLE), MobileProjectReposFailure("unavailable"))
+            MobileCredentialStationFailure(MobileCredentialStationFailure.UNAVAILABLE), MobileGroupReposFailure("unavailable"))
             .all(MobileCredentialFollow::holdsBack))
         assertFalse(listOf(MobileCredentialFailure(MobileCredentialFailure.REFUSED), MobileCredentialFailure(MobileCredentialFailure.INVALID_STATION),
             MobileCredentialFailure(MobileCredentialFailure.WAITING_FOR_KEYS), MobileCredentialFailure(MobileCredentialFailure.TAKEOVER_REQUIRED),
             MobileCredentialFailure(MobileCredentialFailure.STATION_KEPT_CHANGING),
             MobileCredentialStationFailure(MobileCredentialStationFailure.TOO_LARGE),
-            MobileCredentialStationFailure(MobileCredentialStationFailure.REFUSED, 400), MobileProjectReposFailure("refused", 404),
+            MobileCredentialStationFailure(MobileCredentialStationFailure.REFUSED, 400), MobileGroupReposFailure("refused", 404),
             IllegalStateException()).any(MobileCredentialFollow::holdsBack))
     }
 
@@ -92,20 +92,20 @@ class MobileCredentialFollowTest {
         assertFalse(MobileCredentialFollow.follows(JSONObject().put("action", "set_roles")) { true })
     }
 
-    @Test fun aProjectComesWithTheReposOfItsDocument() = runBlocking<Unit> {
+    @Test fun aGroupComesWithTheReposOfItsDocument() = runBlocking<Unit> {
         val hash = "ab".repeat(32)
-        val with = ProjectInfo("project-1", "Astation", "astation-dev", listOf("dev-1"), true, hash)
-        val without = ProjectInfo("project-2", "Atem", "atem", listOf("dev-1", "dev-2"), false, null)
+        val with = ProjectInfo("group-1", "Astation", "astation-dev", listOf("dev-1"), true, hash)
+        val without = ProjectInfo("group-2", "Atem", "atem", listOf("dev-1", "dev-2"), false, null)
         val hosts = listOf("dev-1", "dev-2")
-        assertEquals(CredListView(hosts, listOf(CredLiveProject("project-1", listOf("dev-1"), listOf("github.com/agora-build/atem")),
-            CredLiveProject("project-2", listOf("dev-1", "dev-2"), emptyList()))),
-            MobileCredentialFollow.view(hosts, listOf(with, without)) { project, reposHash ->
-                assertEquals("project-1" to hash, project to reposHash)
+        assertEquals(CredListView(hosts, listOf(CredLiveProject("group-1", listOf("dev-1"), listOf("github.com/agora-build/atem")),
+            CredLiveProject("group-2", listOf("dev-1", "dev-2"), emptyList()))),
+            MobileCredentialFollow.view(hosts, listOf(with, without)) { group, reposHash ->
+                assertEquals("group-1" to hash, group to reposHash)
                 listOf("github.com/agora-build/atem")
             })
 
-        // A document the Station doesn't hold is never a project without repos.
-        val missing = assertThrows(MobileProjectReposFailure::class.java) {
+        // A document the Station doesn't hold is never a group without repos.
+        val missing = assertThrows(MobileGroupReposFailure::class.java) {
             runBlocking { MobileCredentialFollow.view(hosts, listOf(with)) { _, _ -> null } }
         }
         assertEquals(404, missing.status)

@@ -177,7 +177,7 @@ void main() {
           'kind': 'task',
           'from': 'host:truck',
           'host': 'host',
-          'project': 'p1',
+          'group': 'p1',
           'status': 'completed',
           'n': 5,
           'createdAt': 1793264004000,
@@ -249,6 +249,15 @@ void main() {
       WorkspaceSnapshot.fromJson(workspace()..['appVersion'] = '0.20.0')
           .appVersion,
       '0.20.0',
+    );
+  });
+
+  test('the groups are folded only when said', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).groupsFolded, isFalse);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['groupsFolded'] = true)
+          .groupsFolded,
+      isTrue,
     );
   });
 

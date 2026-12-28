@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'theme.dart';
@@ -38,22 +38,22 @@ String authModeLine(String mode, String provider) => switch (mode) {
 
 /// Where a launch with Atem Credentials gets its key: "Uses ANTHROPIC_API_KEY
 /// from truck-genie." The first scope that has one, in the host's own order:
-/// the workspace's repo, the project, the host, then Global. [projects] are
-/// those the host is in, and [project] is the one picked, if any.
+/// the workspace's repo, the group, the host, then Global. [groups] are
+/// those the host is in, and [group] is the one picked, if any.
 String launchKeyLine(
   String provider,
   LaunchWorkspace workspace,
   String hostName,
-  String? project,
-  List<AccountProject> projects,
+  String? group,
+  List<AccountGroup> groups,
   List<ScopedItem> credentials,
 ) {
   final repo = workspace.repo;
-  final holding = projects.where((row) => row.repos.contains(repo));
-  final own = project ?? holding.singleOrNull?.id;
+  final holding = groups.where((row) => row.repos.contains(repo));
+  final own = group ?? holding.singleOrNull?.id;
   final scopes = [
     if (repo != null && holding.isNotEmpty) ConnectionPlace.repo(repo),
-    if (own != null) ConnectionPlace.project(own),
+    if (own != null) ConnectionPlace.group(own),
     ConnectionPlace.host(workspace.host),
     ConnectionPlace.global,
   ];
@@ -76,9 +76,7 @@ String launchKeyLine(
     if (keys.length != 1) break;
     final from = scope == ConnectionPlace.global
         ? 'Global'
-        : ConnectionRules.placeName(scope, projects, {
-            workspace.host: hostName,
-          });
+        : ConnectionRules.placeName(scope, groups, {workspace.host: hostName});
     return 'Uses ${keys.single} from $from. The agent never sees the key.';
   }
   return launchRefusalMessage(
@@ -168,39 +166,39 @@ const _attention = Color(0xFFFBF8EF);
 
 /// Sign-in mode and model for a selected launch profile. A choice appears
 /// only when the profile offers more than one.
-/// New agent's Project: one of the host's, or the one its folder is in. A host
-/// in no project shows nothing.
-class LaunchProject extends StatelessWidget {
-  const LaunchProject({
+/// New agent's Group: one of the host's, or the one its folder is in. A host
+/// in no group shows nothing.
+class LaunchGroup extends StatelessWidget {
+  const LaunchGroup({
     super.key,
-    required this.projects,
+    required this.groups,
     required this.selected,
     required this.enabled,
     required this.onSelected,
   });
-  final Future<List<AccountProject>?> projects;
+  final Future<List<AccountGroup>?> groups;
   final String? selected;
   final bool enabled;
   final ValueChanged<String?> onSelected;
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
-    future: projects,
+    future: groups,
     builder: (context, read) {
-      final projects = read.data ?? const [];
-      if (projects.isEmpty) return const SizedBox.shrink();
+      final groups = read.data ?? const [];
+      if (groups.isEmpty) return const SizedBox.shrink();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionLabel('Project'),
+          const SectionLabel('Group'),
           Wrap(
-            key: const ValueKey('launch-project'),
+            key: const ValueKey('launch-group'),
             spacing: 8,
             runSpacing: 8,
             children: [
               for (final (id, name) in [
                 (null, 'By folder'),
-                for (final project in projects) (project.id, project.name),
+                for (final group in groups) (group.id, group.name),
               ])
                 ChoiceChip(
                   label: Text(name),
@@ -213,8 +211,8 @@ class LaunchProject extends StatelessWidget {
             padding: const EdgeInsets.only(top: 6),
             child: Text(
               selected == null
-                  ? 'Atem uses the project that holds the folder’s repo, if there is one.'
-                  : 'Uses this project’s credentials, memory and vaults, and the repo’s own.',
+                  ? 'Atem uses the group that holds the folder’s repo, if there is one.'
+                  : 'Uses this group’s credentials, memory and vaults, and the repo’s own.',
               style: _quiet,
             ),
           ),

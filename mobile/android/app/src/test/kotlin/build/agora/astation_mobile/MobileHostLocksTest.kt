@@ -168,7 +168,7 @@ class MobileHostLocksTest {
         val first = cred(LockState.Locked, HostDefault("Agora", "Agora:Playground", DefaultScope.Project("p")))
         locks.heard(host, first)
         assertEquals(first, locks.cred(host))
-        assertEquals(listOf(mapOf("host" to host, "ref" to "Agora:Playground", "project" to "p")), locks.defaults())
+        assertEquals(listOf(mapOf("host" to host, "ref" to "Agora:Playground", "group" to "p")), locks.defaults())
         assertEquals(listOf("locked", "manager", emptyList<String>()),
             listOf(MobileHostCred.state(first), MobileHostCred.cause(first), MobileHostCred.sessions(first)))
 
@@ -176,7 +176,7 @@ class MobileHostLocksTest {
             HostDefault("Agora", "Agora:Astation dev", DefaultScope.Host))
         locks.heard(host, session)
         assertEquals("not the one an agent set for its session",
-            listOf(mapOf("host" to host, "ref" to "Agora:Astation dev", "project" to null)), locks.defaults())
+            listOf(mapOf("host" to host, "ref" to "Agora:Astation dev", "group" to null)), locks.defaults())
         assertEquals(listOf("session", listOf("s-1")), listOf(MobileHostCred.state(session), MobileHostCred.sessions(session)))
         assertNull(locks.cred("dev-2"))
 

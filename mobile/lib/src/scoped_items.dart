@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account_connection.dart';
-import 'account_project.dart';
+import 'account_group.dart';
 import 'account_widgets.dart';
 import 'controller.dart';
 import 'gateway.dart';
@@ -47,7 +47,7 @@ class CredentialsPage extends StatefulWidget {
 
 class _CredentialsPageState extends State<CredentialsPage> {
   final _title = GlobalKey();
-  AccountProjects? _loaded;
+  AccountGroups? _loaded;
   String? _problem;
 
   WorkspaceController get controller => widget.controller;
@@ -64,7 +64,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
     if (!_current) return;
     final reviewed = widget.reviewed;
     try {
-      final loaded = await controller.gateway.accountProjects(
+      final loaded = await controller.gateway.accountGroups(
         reviewed.context,
         reviewed.account!.id,
       );
@@ -212,8 +212,8 @@ class _SessionRowsState extends State<_SessionRows> {
   );
 }
 
-/// The one list of credentials, facts or vaults by scope: what a project's
-/// agents can use, or with no project everything on the account. A
+/// The one list of credentials, facts or vaults by scope: what a group's
+/// agents can use, or with no group everything on the account. A
 /// credential's change is one checked save; a fact's or a vault's is saved at
 /// once.
 class ScopedItems extends StatefulWidget {
@@ -222,7 +222,7 @@ class ScopedItems extends StatefulWidget {
     required this.controller,
     required this.reviewed,
     required this.kind,
-    this.project,
+    this.group,
     required this.loaded,
     required this.hosts,
     required this.title,
@@ -233,10 +233,10 @@ class ScopedItems extends StatefulWidget {
   /// The manager's state the page opened on.
   final WorkspaceSnapshot reviewed;
   final ScopedKind kind;
-  final AccountProject? project;
+  final AccountGroup? group;
 
-  /// The account's projects, and the repos the hosts report.
-  final AccountProjects loaded;
+  /// The account's groups, and the repos the hosts report.
+  final AccountGroups loaded;
 
   /// Every paired host's name by its ID.
   final Map<String, String> hosts;
@@ -254,7 +254,7 @@ class _ScopedItemsState extends State<ScopedItems> {
   List<ScopedItem>? _items;
   List<AccountConnection> _connections = const [];
 
-  /// A change to the hosts or projects hasn't fully reached the credentials.
+  /// A change to the hosts or groups hasn't fully reached the credentials.
   /// Only the account's own list says so.
   bool _unfinished = false;
 
@@ -270,7 +270,7 @@ class _ScopedItemsState extends State<ScopedItems> {
   int _reads = 0;
 
   ScopedKind get kind => widget.kind;
-  List<AccountProject> get projects => widget.loaded.projects;
+  List<AccountGroup> get groups => widget.loaded.groups;
 
   bool get _current =>
       mounted && managesAccount(widget.controller, widget.reviewed);
@@ -305,7 +305,7 @@ class _ScopedItemsState extends State<ScopedItems> {
       if (!_current || read != _reads) return;
       setState(() {
         _items = answer.items;
-        _unfinished = answer.unfinished && widget.project == null;
+        _unfinished = answer.unfinished && widget.group == null;
         _connections = connections;
         _problem = null;
       });
@@ -387,8 +387,8 @@ class _ScopedItemsState extends State<ScopedItems> {
   Future<void> _add() => _pick(
     ScopePick.add(
       kind,
-      project: widget.project,
-      projects: projects,
+      group: widget.group,
+      groups: groups,
       hosts: widget.hosts,
       repos: widget.loaded.repos,
     ),
@@ -461,7 +461,7 @@ class _ScopedItemsState extends State<ScopedItems> {
               Text(item.name, style: sheetTitleText),
               const SizedBox(height: 8),
               Text(
-                ScopedList.about(item, projects, widget.hosts),
+                ScopedList.about(item, groups, widget.hosts),
                 key: const ValueKey('item-about'),
                 style: mutedText,
               ),
@@ -493,7 +493,7 @@ class _ScopedItemsState extends State<ScopedItems> {
         await _pick(
           ScopePick.move(
             item,
-            projects: projects,
+            groups: groups,
             hosts: widget.hosts,
             repos: repos,
           ),
@@ -502,7 +502,7 @@ class _ScopedItemsState extends State<ScopedItems> {
         await _pick(
           ScopePick.copy(
             item,
-            projects: projects,
+            groups: groups,
             hosts: widget.hosts,
             repos: repos,
           ),
@@ -523,16 +523,16 @@ class _ScopedItemsState extends State<ScopedItems> {
     final items = _items;
     final problem = [
       if (_problem != null && _lost)
-        // It deletes the credentials of every scope, so a project's tab only
+        // It deletes the credentials of every scope, so a group's tab only
         // says why there are none.
-        widget.project == null
+        widget.group == null
             ? StartOver(
                 controller: widget.controller,
                 reviewed: widget.reviewed,
                 title: widget.title,
                 onDone: _load,
               )
-            : const Text(StartOver.inProject, style: mutedText)
+            : const Text(StartOver.inGroup, style: mutedText)
       else if (_problem case final problem?) ...[
         Text(problem, style: mutedText),
         Align(
@@ -550,18 +550,18 @@ class _ScopedItemsState extends State<ScopedItems> {
         ],
       );
     }
-    final hosts = widget.hosts, project = widget.project;
+    final hosts = widget.hosts, group = widget.group;
     final connected = ScopedList.connected(
       _connections,
-      project: project,
-      projects: projects,
+      group: group,
+      groups: groups,
       hosts: hosts,
     );
-    final groups = ScopedList.groups(
+    final parts = ScopedList.parts(
       kind,
       items,
-      project: project,
-      projects: projects,
+      group: group,
+      groups: groups,
       hosts: hosts,
     );
     final open = widget.onConnection;
@@ -614,21 +614,21 @@ class _ScopedItemsState extends State<ScopedItems> {
           onPressed: !_idle ? null : _add,
           child: Text(kind.addButton),
         ),
-        if (groups.isEmpty)
+        if (parts.isEmpty)
           const Padding(
             padding: EdgeInsets.only(top: 14),
             child: Text(ScopedList.nothing, style: mutedText),
           ),
-        for (final group in groups) ...[
+        for (final part in parts) ...[
           _Heading(
-            key: ValueKey('scope-${group.place.scope}-${group.place.id ?? ''}'),
-            pill: ScopedList.label(group.place),
-            title: group.title,
-            sub: group.who,
+            key: ValueKey('scope-${part.place.scope}-${part.place.id ?? ''}'),
+            pill: ScopedList.label(part.place),
+            title: part.title,
+            sub: part.who,
           ),
           AccountCard(
             rows: [
-              for (final row in group.rows)
+              for (final row in part.rows)
                 Opacity(
                   opacity: row.unused ? .55 : 1,
                   child: AccountRow(
@@ -657,7 +657,7 @@ class _ScopedItemsState extends State<ScopedItems> {
   }
 }
 
-/// A group's heading: its scope, its name, and who gets what it holds.
+/// A part's heading: its scope, its name, and who gets what it holds.
 class _Heading extends StatelessWidget {
   const _Heading({super.key, this.pill, required this.title, this.sub});
   final String? pill, sub;
