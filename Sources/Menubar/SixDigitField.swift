@@ -54,7 +54,8 @@ final class SixDigitField: NSView, NSTextFieldDelegate {
     override func mouseDown(with event: NSEvent) { if isEnabled { window?.makeFirstResponder(input) } }
 
     func controlTextDidChange(_ notification: Notification) {
-        let digits = String(code.filter { ("0"..."9").contains($0) }.prefix(6))
+        // By scalar: a digit with a combining mark is one Character between "0" and "9".
+        let digits = String(String.UnicodeScalarView(code.unicodeScalars.filter { ("0"..."9").contains($0) }.prefix(6)))
         if digits != code {
             code = digits
             input.currentEditor()?.selectedRange = NSRange(location: digits.count, length: 0)
