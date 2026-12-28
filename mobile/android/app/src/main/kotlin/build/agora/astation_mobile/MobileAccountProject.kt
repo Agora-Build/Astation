@@ -18,7 +18,8 @@ internal class MobileProjectMemoryNotMoved(cause: Exception) : Exception("Projec
 
 /**
  * A project as the Projects page reads and saves it (mobile/lib/src/account_project.dart): the signed `project_set`
- * entry's fields, with the repos of its repos document in place of their hash.
+ * entry's fields, with the repos of its repos document in place of their hash. The page reads [repos] by key, and
+ * saves them as Git spells them.
  */
 internal data class MobileAccountProject(val id: String, val name: String, val address: String, val hosts: List<String>,
     val messaging: Boolean, val repos: List<String>) {
@@ -121,7 +122,7 @@ internal class MobileProjectSaving(
     /** Signs and appends one host's `host_enc_key`. */
     private val setKey: suspend (MobileHostMessagingKey) -> Unit,
     /** The repos of a project's document by its hash ([MobileProjectRepos.read]). */
-    private val readRepos: suspend (String, String) -> List<String>?,
+    private val readRepos: suspend (String, String) -> Map<String, String>?,
     /** Stores a project's new repos document and answers its hash ([MobileProjectRepos.save]). */
     private val saveRepos: suspend (String, List<String>) -> String,
     /** Signs and appends the `project_set`. */
@@ -148,12 +149,12 @@ internal class MobileProjectSaving(
 
     /**
      * The entry's `repos_hash`: none without repos. The document the list already names for this project is kept
-     * when it holds exactly these repos. Anything else gets a new document.
+     * when it holds exactly these repos, spelled the same. Anything else gets a new document.
      */
     private suspend fun reposHash(project: MobileAccountProject, list: MobileProjectList): String? {
         if (project.repos.isEmpty()) return null
         val named = list.projects.firstOrNull { it.id == project.id }?.reposHash
-        if (named != null && readRepos(project.id, named)?.sorted() == project.repos.sorted()) return named
+        if (named != null && readRepos(project.id, named)?.values?.toSet() == project.repos.toSet()) return named
         return saveRepos(project.id, project.repos)
     }
 }
@@ -196,28 +197,32 @@ internal object MobileProjectsPage {
     const val UNAVAILABLE = "projects_unavailable"
 
     /**
-     * `accountProjects`: `{projects, keys, repos, revision}`. Each live project comes with the repos [readRepos] opens
-     * from its document; one with no `repos_hash` has none, and nothing is read for it. A document the Station doesn't
-     * hold fails the read: a project shown without its repos would lose them at its next save. `repos` are
-     * [repoLabels], the names of the repos seen on the hosts by their keys, or none when they can't be read.
+     * `accountProjects`: `{projects, keys, repos, names, revision}`. Each live project comes with the repos [readRepos]
+     * opens from its document; one with no `repos_hash` has none, and nothing is read for it. A document the Station
+     * doesn't hold fails the read: a project shown without its repos would lose them at its next save. `repos` are the
+     * keys of [repoLabels], the repos seen on the hosts, or none when they can't be read. `names` are the repos of both
+     * as Git spells them, by key.
      *
      * A device that isn't a manager ([manages]) isn't given an account key made after it joined. A project whose repos
      * need one comes with null for them there; such a device saves nothing.
      */
     suspend fun read(list: MobileProjectList, manages: Boolean, repoLabels: suspend () -> Map<String, String>,
-        readRepos: suspend (String, String) -> List<String>?): Map<String, Any> = mapOf(
-        "projects" to list.projects.map { project ->
+        readRepos: suspend (String, String) -> Map<String, String>?): Map<String, Any> {
+        val seen = try { repoLabels() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyMap() }
+        var names = seen
+        val projects = list.projects.map { project ->
             try {
-                val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
-                MobileAccountProject(project, repos.orEmpty()).json()
+                val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }.orEmpty()
+                names = MobileProjectRepos.merged(names, repos)
+                MobileAccountProject(project, repos.keys.sorted()).json()
             } catch (sealed: MobileProjectReposFailure) {
                 if (manages || sealed.reason != "missing_key") throw sealed
                 MobileAccountProject(project, emptyList()).json() + ("repos" to null)
             }
-        },
-        "keys" to list.keys.sorted(),
-        "repos" to try { repoLabels() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyMap() },
-        "revision" to list.head)
+        }
+        return mapOf("projects" to projects, "keys" to list.keys.sorted(), "repos" to seen.keys.sorted(), "names" to names,
+            "revision" to list.head)
+    }
 
     /**
      * Why a read or a save ([saving]) didn't go through, as the gateway's code and the sentence the page shows.

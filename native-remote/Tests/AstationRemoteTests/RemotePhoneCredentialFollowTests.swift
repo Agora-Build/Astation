@@ -31,7 +31,7 @@ private final class FollowFixture {
             try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
                 "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
         }
-        let built = try projectReposBuild(projectId: projectID, repos: [repo])
+        let built = try projectReposBuild(projectId: projectID, labels: [repo])
         reposHash = built.reposHash
         documents.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
         let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: ["host-b", "host-c"], messaging: false,

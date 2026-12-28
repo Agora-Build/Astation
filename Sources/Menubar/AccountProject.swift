@@ -47,8 +47,8 @@ struct AccountProject: Equatable, Identifiable {
     /// remote.
     static func repo(_ input: String) -> String? { RemoteProjectRepo.key(input) }
 
-    /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until the account's directory is read,
-    /// or when it isn't there.
+    /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until that is read, or when neither its
+    /// project nor the account's directory has it.
     static func label(repo: String) -> String { RepoLabels.shared.byKey[repo] ?? repo }
 
     /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
@@ -57,12 +57,17 @@ struct AccountProject: Equatable, Identifiable {
     }
 }
 
-/// The repos' names as Git spells them, by key, from the account's directory of repos. Only for showing: a view that
-/// uses one follows it.
+/// The repos' names as Git spells them, by key, from the projects' documents and the account's directory of repos. For
+/// showing, and for a project's next document: a view that uses one follows it.
 @Observable
 final class RepoLabels {
     static let shared = RepoLabels()
     var byKey: [String: String] = [:]
+
+    func add(_ names: [String: String]) {
+        let all = byKey.merging(names, uniquingKeysWith: RemoteProjectRepo.spelling)
+        if all != byKey { byKey = all }
+    }
 }
 
 /// What a save throws when the `revision` it was given is no longer the newest: another device changed it first.

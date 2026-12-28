@@ -664,11 +664,11 @@ on. Turning it off in Astation, or removing a host, takes effect when each host 
   | `repos_hash` | A salted SHA-256 of the repo list |
 
 - **Repo names stay hidden from Station,** as they are today for memory and vaults. The repo list is a small
-  document, `{v, project_id, salt, repos}`, encrypted with the account key: up to 256 repos in lowercase form
-  (`github.com/org/repo`), sorted. The signed entry holds only its digest, so a host can't add a repo to a
-  project by itself. Station serves the document by its digest, so an entry and its list can't be out of step.
-  A host that can't fetch or open it treats the project as having no repos, says so in `atem status`, and
-  tries again. Station can see the project's name and hosts, as it does today.
+  document, `{v, project_id, salt, repos}`, encrypted with the account key: up to 256 repos as Git spells them
+  (`github.com/Org/Repo`), sorted, and compared in lowercase. The signed entry holds only its digest, so a host
+  can't add a repo to a project by itself. Station serves the document by its digest, so an entry and its list
+  can't be out of step. A host that can't fetch or open it treats the project as having no repos, says so in
+  `atem status`, and tries again. Station can see the project's name and hosts, as it does today.
 - **Blocking and readmitting a sender are gone,** with nothing in their place. Removing a host from a project,
   or turning messaging off, is the stop.
 - **Services** (integrations) are scoped by the signed device list alone. A service's projects are project

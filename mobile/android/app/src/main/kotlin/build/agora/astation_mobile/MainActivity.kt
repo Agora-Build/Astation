@@ -2469,7 +2469,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, ::confirmConnections,
                                 credentials, ::confirm)
                             null
-                        } else manager.accountProjects(::current).also { repoLabels = it["repos"] as Map<*, *> }
+                        } else manager.accountProjects(::current).also { repoLabels = it["names"] as Map<*, *> }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")

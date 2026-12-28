@@ -65,24 +65,24 @@ public final class RemoteProjectReposHTTP: @unchecked Sendable {
 
     deinit { session.invalidateAndCancel() }
 
-    /// Stores the document of `repos` (1 to 256 repo keys, any order) sealed under `key`, and returns its
-    /// `repos_hash` for the `project_set` signed after it. The core refuses an empty list (a project with no
-    /// repos has no document), so nothing is sent for one. Only a manager's device stores a document. `sign`
+    /// Stores the document of `labels` (1 to 256 repos as Git spells them, any order) sealed under `key`, and
+    /// returns its `repos_hash` for the `project_set` signed after it. The core refuses an empty list (a project
+    /// with no repos has no document), so nothing is sent for one. Only a manager's device stores a document. `sign`
     /// is the routine `auth_key` signature of a rows request, `time` milliseconds since the Unix epoch.
-    public func save(projectID: String, repos: [String], key: AccountKey, genesis: String, device: String,
+    public func save(projectID: String, labels: [String], key: AccountKey, genesis: String, device: String,
         time: UInt64, sign: (Data) throws -> Data) async throws -> String {
-        let built = try projectReposBuild(projectId: projectID, repos: repos)
+        let built = try projectReposBuild(projectId: projectID, labels: labels)
         try await put(built.document, reposHash: built.reposHash, key: key, genesis: genesis, device: device,
             time: time, sign: sign)
         return built.reposHash
     }
 
-    /// The repo keys of the document `reposHash` names, opened with the one of `keys` the copy names and
-    /// accepted against the hash and the project; nil when the Station keeps no copy of it.
+    /// The repos of the document `reposHash` names, each as Git spells it by its key, opened with the one of `keys`
+    /// the copy names and accepted against the hash and the project; nil when the Station keeps no copy of it.
     public func read(projectID: String, reposHash: String, keys: [AccountKey], genesis: String,
-        device: String) async throws -> [String]? {
+        device: String) async throws -> [String: String]? {
         try await accepted(projectID: projectID, reposHash: reposHash, keys: keys, genesis: genesis, device: device)
-            .map { try projectReposRead(document: $0).repos }
+            .map { RemoteProjectRepo.names(try projectReposRead(document: $0).labels) }
     }
 
     /// Before the `on` of a new account key: the same document stored again, sealed under `key`. Its bytes

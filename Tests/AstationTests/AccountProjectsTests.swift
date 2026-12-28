@@ -14,7 +14,7 @@ final class ProjectListFixture {
     let now: HostClock
     private(set) var log: MembershipLog
     private var channels: [String: Curve25519.Signing.PrivateKey] = [:]
-    /// The documents the Station keeps, by `repos_hash`.
+    /// The documents the Station keeps, by `repos_hash`: their repos as they spell them.
     var documents: [String: [String]] = [:]
     /// Why the Station can't be read; nil while it can.
     var unreachable: Error?
@@ -96,13 +96,13 @@ final class ProjectListFixture {
             readRepos: { [unowned self] _, hash, _ in
                 events.append("read repos")
                 if let unreachable { throw unreachable }
-                return documents[hash]
+                return documents[hash].map(RemoteProjectRepo.names)
             },
-            saveRepos: { [unowned self] project, repos, _ in
-                events.append("save repos " + repos.joined(separator: " "))
+            saveRepos: { [unowned self] project, labels, _ in
+                events.append("save repos " + labels.joined(separator: " "))
                 if let unreachable { throw unreachable }
-                let hash = try projectReposBuild(projectId: project, repos: repos).reposHash
-                documents[hash] = repos
+                let hash = try projectReposBuild(projectId: project, labels: labels).reposHash
+                documents[hash] = labels
                 return hash
             },
             hostKey: { [unowned self] host, head in
@@ -158,7 +158,7 @@ final class AccountProjectsTests: XCTestCase {
 
         // Saved on another device: the page shows them when it appears again, by name.
         let web = try created("Web", hosts: ["dev-1", "truck"], repos: [atem, astation]).project
-        let hash = try projectReposBuild(projectId: web.id, repos: web.repos).reposHash
+        let hash = try projectReposBuild(projectId: web.id, labels: web.repos).reposHash
         list.documents[hash] = web.repos
         try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: web.id, name: "Web", address: "Web",
             hosts: ["dev-1", "truck"], messaging: false, reposHash: hash)).action(in: list.log, signedAt: list.now.wallMs))
@@ -267,6 +267,37 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(projects.projects.first?.repos, [])
     }
 
+    /// The account's directory names a repo as Git spells it: the next save keeps that in the project, and a device that
+    /// can't read the directory shows it from there.
+    func testASaveKeepsTheReposAsGitSpellsThem() async throws {
+        RepoLabels.shared.byKey = [:]
+        defer { RepoLabels.shared.byKey = [:] }
+        let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
+        await projects.refresh()
+        let (web, reason) = try created("Web", hosts: ["truck"], repos: [astation, atem])
+        try await projects.saving.set(web, reason)
+        let first = try XCTUnwrap(list.log.project(projectId: web.id)?.reposHash)
+        XCTAssertEqual(list.documents[first], [astation, atem], "no name is known yet")
+
+        RepoLabels.shared.add([astation: "github.com/Agora-Build/Astation"])
+        var shown = try XCTUnwrap(projects.projects.first)
+        shown.name = "Site"
+        try await projects.saving.set(shown, "rename Web to Site")
+        let second = try XCTUnwrap(list.log.project(projectId: web.id)?.reposHash)
+        XCTAssertEqual(list.documents[second], ["github.com/Agora-Build/Astation", atem])
+        XCTAssertEqual(projects.projects.first?.repos, [astation, atem], "the page and the credentials use the keys")
+
+        // Another Mac, whose directory isn't read: the project's own names show, and a save keeps them.
+        RepoLabels.shared.byKey = [:]
+        let other = AccountProjects(access: list.access)
+        await other.refresh()
+        XCTAssertEqual(AccountProject.shortName(repo: astation), "Agora-Build/Astation")
+        shown = try XCTUnwrap(other.projects.first)
+        shown.hosts = ["genie", "truck"]
+        try await other.saving.set(shown, "add Genie")
+        XCTAssertEqual(list.log.project(projectId: web.id)?.reposHash, second)
+    }
+
     func testAHostReadsItsProjectsScopesAndTheirRepos() async throws {
         let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
         await projects.refresh()
@@ -295,7 +326,7 @@ final class AccountProjectsTests: XCTestCase {
     func testReposThatCannotBeReadFailTheReadSoASaveNeverDropsThem() async throws {
         let list = try ProjectListFixture()
         let web = try created("Web", hosts: ["truck"], repos: [astation]).project
-        let hash = try projectReposBuild(projectId: web.id, repos: web.repos).reposHash
+        let hash = try projectReposBuild(projectId: web.id, labels: web.repos).reposHash
         list.documents[hash] = web.repos
         try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: web.id, name: "Web", address: "Web", hosts: ["truck"],
             messaging: false, reposHash: hash)).action(in: list.log, signedAt: list.now.wallMs))

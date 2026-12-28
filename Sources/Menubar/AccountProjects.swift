@@ -28,10 +28,10 @@ final class AccountProjects: ObservableObject {
     struct Access {
         /// The device list this Mac last committed, read without the account lock.
         var list: @MainActor () throws -> MembershipLog
-        /// The repos of a project's document; nil when the Station keeps no copy of it.
-        var readRepos: @MainActor (_ projectID: String, _ reposHash: String, MembershipLog) async throws -> [String]?
-        /// Stores the document of `repos` and gives its `repos_hash`.
-        var saveRepos: @MainActor (_ projectID: String, _ repos: [String], MembershipLog) async throws -> String
+        /// The repos of a project's document as Git spells them, by key; nil when the Station keeps no copy of it.
+        var readRepos: @MainActor (_ projectID: String, _ reposHash: String, MembershipLog) async throws -> [String: String]?
+        /// Stores the document of `labels`, repos as Git spells them, and gives its `repos_hash`.
+        var saveRepos: @MainActor (_ projectID: String, _ labels: [String], MembershipLog) async throws -> String
         /// Asks a host for its messaging key over its verified link at `head`.
         var hostKey: @MainActor (_ host: String, _ head: LogHead) async throws -> RemotePairingHostKey
         /// Asks the owner with `reason`, for an answer that `owner` then holds. False when they didn't confirm.
@@ -58,7 +58,7 @@ final class AccountProjects: ObservableObject {
     /// The head of the list shown, which a new project's save is checked against. nil while none could be read.
     private(set) var revision: String?
     /// By `repos_hash`: a document never changes under its hash.
-    private var documents: [String: [String]] = [:]
+    private var documents: [String: [String: String]] = [:]
     private var shows = 0
 
     init(access: Access) { self.access = access }
@@ -113,10 +113,11 @@ final class AccountProjects: ObservableObject {
     }
 
     private func project(_ project: ProjectInfo, in log: MembershipLog) async throws -> AccountProject {
-        var repos: [String] = []
+        var repos: [String: String] = [:]
         if let hash = project.reposHash { repos = try await document(hash, of: project.id, in: log) }
+        RepoLabels.shared.add(repos)
         return AccountProject(id: project.id, name: project.name, address: project.address, hosts: project.hosts,
-            messaging: project.messaging, repos: repos.sorted(), revision: log.head().hash)
+            messaging: project.messaging, repos: repos.keys.sorted(), revision: log.head().hash)
     }
 
     /// The time on the first `project_set` of each project. A later one, such as a rename, keeps the project's ID.
@@ -132,7 +133,7 @@ final class AccountProjects: ObservableObject {
         return created
     }
 
-    func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String] {
+    func document(_ hash: String, of project: String, in log: MembershipLog) async throws -> [String: String] {
         if let known = documents[hash] { return known }
         guard let repos = try await access.readRepos(project, hash, log) else { throw RemoteProjectReposError.refused(404) }
         documents[hash] = repos
@@ -156,14 +157,15 @@ final class AccountProjects: ObservableObject {
         let log = try access.list()
         guard log.head().hash == (project.revision ?? revision) else { throw StaleRevision() }
         let hosts = Array(Set(project.hosts)).sorted()
+        let labels = project.repos.map(AccountProject.label(repo:))
         var reposHash: String?
         if let hash = log.project(projectId: project.id)?.reposHash {
-            // The same repos keep their document, since a new one has a new hash.
-            if Set(try await document(hash, of: project.id, in: log)) == Set(project.repos) { reposHash = hash }
+            // The same repos, spelled the same, keep their document, since a new one has a new hash.
+            if Set(try await document(hash, of: project.id, in: log).values) == Set(labels) { reposHash = hash }
         }
-        if reposHash == nil, !project.repos.isEmpty {
-            let hash = try await access.saveRepos(project.id, project.repos, log)
-            documents[hash] = project.repos
+        if reposHash == nil, !labels.isEmpty {
+            let hash = try await access.saveRepos(project.id, labels, log)
+            documents[hash] = RemoteProjectRepo.names(labels)
             reposHash = hash
         }
         var keys: [RemotePairingHostKey] = []
@@ -222,7 +224,7 @@ extension AccountProjects {
                 return try await documents(coordinator).read(projectID: project, reposHash: hash, keys: keys(coordinator),
                     genesis: log.genesisHash(), device: coordinator.managerID)
             },
-            saveRepos: { project, repos, log in
+            saveRepos: { project, labels, log in
                 let coordinator = try coordinator(), identity = hub.atemE2EIdentity
                 // Sealed under the account key the list has now.
                 let kid = keyCurrentKid(log: log) ?? ""
@@ -230,7 +232,7 @@ extension AccountProjects {
                     throw RemoteProjectReposError.missingKey(kid)
                 }
                 let signing = try identity.remotePublicKeys(create: false).signing
-                return try await documents(coordinator).save(projectID: project, repos: repos, key: key,
+                return try await documents(coordinator).save(projectID: project, labels: labels, key: key,
                     genesis: log.genesisHash(), device: coordinator.managerID, time: RemoteSystemClock.now().wallMs,
                     sign: { try identity.signRowsRequest($0, expectedPublicKey: signing) })
             },

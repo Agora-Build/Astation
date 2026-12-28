@@ -32,7 +32,7 @@ internal class MobileProjectReposFailure(val reason: String, val status: Int? = 
 internal class MobileProjectRepos(
     private val station: String,
     private val token: suspend () -> String,
-    private val build: (String, List<String>) -> ProjectReposData = { project, repos -> projectReposBuild(project, repos) },
+    private val build: (String, List<String>) -> ProjectReposData = { project, labels -> projectReposBuild(project, labels) },
     private val seal: (String, ByteArray, ByteArray) -> String = { kid, key, document -> projectReposSeal(kid, key, document) },
     private val sealedKid: (String) -> String = { fieldKid(it) },
     private val open: (String, ByteArray, String, String) -> ByteArray =
@@ -42,24 +42,24 @@ internal class MobileProjectRepos(
     private val parse: (ByteArray) -> ProjectReposData = { projectReposRead(it) },
 ) {
     /**
-     * Stores the document of [repos] (1 to 256 repo keys, any order) sealed under [key], and returns its `repos_hash`
-     * for the `project_set` signed after it. The core refuses an empty list (a project with no repos has no document),
-     * so nothing is sent for one. Only a manager's device stores a document. [sign] is the routine `auth_key`
+     * Stores the document of [labels] (1 to 256 repos as Git spells them, any order) sealed under [key], and returns its
+     * `repos_hash` for the `project_set` signed after it. The core refuses an empty list (a project with no repos has no
+     * document), so nothing is sent for one. Only a manager's device stores a document. [sign] is the routine `auth_key`
      * signature of a rows request, [time] milliseconds since the Unix epoch.
      */
-    suspend fun save(project: String, repos: List<String>, key: AccountKey, genesis: String, device: String, time: Long,
+    suspend fun save(project: String, labels: List<String>, key: AccountKey, genesis: String, device: String, time: Long,
         sign: (ByteArray) -> ByteArray): String {
-        val built = build(project, repos)
+        val built = build(project, labels)
         put(built.document, built.reposHash, key, genesis, device, time, sign)
         return built.reposHash
     }
 
     /**
-     * The repo keys of the document [reposHash] names, opened with the one of [keys] the copy names and accepted
-     * against the hash and the project; null when the Station keeps no copy of it.
+     * The repos of the document [reposHash] names, each as Git spells it by its key, opened with the one of [keys] the
+     * copy names and accepted against the hash and the project; null when the Station keeps no copy of it.
      */
-    suspend fun read(project: String, reposHash: String, keys: List<AccountKey>, genesis: String, device: String): List<String>? =
-        accepted(project, reposHash, keys, genesis, device)?.let { parse(it).repos }
+    suspend fun read(project: String, reposHash: String, keys: List<AccountKey>, genesis: String,
+        device: String): Map<String, String>? = accepted(project, reposHash, keys, genesis, device)?.let { names(parse(it).labels) }
 
     /**
      * Before the `on` of a new account key: the same document stored again, sealed under [under]. Its bytes and so
@@ -162,5 +162,16 @@ internal class MobileProjectRepos(
     companion object {
         /** The Station's and the core's limit on the sealed text. */
         const val MAXIMUM_SEALED = 128 shl 10
+
+        /** Repos as Git spells them, by key: the core makes one's key by putting its `A`-`Z` in lowercase. */
+        fun names(labels: List<String>): Map<String, String> =
+            labels.associateBy { label -> String(CharArray(label.length) { if (label[it] in 'A'..'Z') label[it] + 0x20 else label[it] }) }
+
+        /**
+         * The names of [one] and [other]. A repo the two spell differently has the one every device shows: the lesser, as
+         * the core picks, since capitals come first.
+         */
+        fun merged(one: Map<String, String>, other: Map<String, String>): Map<String, String> =
+            one + other.mapValues { (key, label) -> minOf(label, one[key] ?: label) }
     }
 }

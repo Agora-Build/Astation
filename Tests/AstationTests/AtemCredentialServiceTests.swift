@@ -101,7 +101,7 @@ final class AtemCredentialServiceTests: XCTestCase {
         XCTAssertEqual(seen, CredListView(hosts: ["dev-1", "genie", "truck"], projects: []))
 
         for (project, hosts) in [(id, ["dev-1", "truck"]), (other, ["genie"])] {
-            let hash = project == id ? try projectReposBuild(projectId: project, repos: [repo]).reposHash : nil
+            let hash = project == id ? try projectReposBuild(projectId: project, labels: [repo]).reposHash : nil
             if let hash { list.documents[hash] = [repo] }
             try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: project, name: project == id ? "Web" : "Api",
                 address: project == id ? "Web" : "Api", hosts: hosts, messaging: false, reposHash: hash))
