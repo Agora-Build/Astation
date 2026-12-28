@@ -8,16 +8,14 @@ typealias NativePairingSession = AstationRemote.NativePairingSession
 extension NativePairingState {
     var message: String {
         switch self {
-        case .idle: return "Enter the code shown by Atem. Service credentials are not required."
-        case .preparing: return "Checking your Agora.Build account and selected Station..."
-        case .connecting: return "Connecting to the selected Station..."
-        case .waitingForHost: return "Waiting for Atem's pairing introduction..."
-        case .waitingForVerification: return "Connected to Atem. Follow the pairing and safety-code prompts on both devices."
-        case .confirmingPairing: return "Confirm the Atem pairing request on this Mac."
-        case .verifying: return "Compare the safety codes, then confirm with Touch ID or your password."
-        case .verified: return "Atem is verified and ready for permitted agent operations."
+        case .idle: return "Enter the code atem pair shows."
+        case .preparing, .connecting: return "Connecting…"
+        case .waitingForHost, .waitingForVerification: return "Waiting for the host…"
+        case .confirmingPairing: return "Checking the pairing request…"
+        case .verifying: return "Confirm the code in atem pair too."
+        case .verified: return "The host is paired."
         case .failed(let message): return message
-        case .cancelled: return "Pairing cancelled. No service credentials were shared."
+        case .cancelled: return "Pairing cancelled."
         }
     }
 }

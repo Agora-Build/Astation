@@ -16,7 +16,9 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
     private lazy var projectsWindowController = ProjectsWindowController(hubManager: hubManager)
     private lazy var joinChannelWindowController = JoinChannelWindowController(hubManager: hubManager)
-    private lazy var pairingWindowController = MainActor.assumeIsolated { PairRemoteAtemWindowController(hub: hubManager) }
+    private lazy var pairingWindowController = MainActor.assumeIsolated {
+        PairRemoteAtemWindowController(hub: hubManager) { [weak self] in self?.agentsWindowController.showAndFocus() }
+    }
     private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
         pairHost: { [weak self] in self?.pairRemoteAtem() }, showProjects: { [weak self] in self?.showProjects() })
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)

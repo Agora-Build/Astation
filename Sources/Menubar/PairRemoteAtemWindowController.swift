@@ -5,71 +5,62 @@ import Combine
 @MainActor
 final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let hub: AstationHubManager
-    private var window: NSWindow?
-    private let code = NSTextField()
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let paired: () -> Void
+    private(set) var step: PairingStepWindow?
+    let code = NSTextField()
+    let status = NSTextField(wrappingLabelWithString: "")
     private let progress = NSProgressIndicator()
-    private let connect = NSButton(title: "Continue", target: nil, action: nil)
-    private let cancel = NSButton(title: "Cancel", target: nil, action: nil)
     private var subscription: AnyCancellable?
 
-    init(hub: AstationHubManager) { self.hub = hub; super.init() }
-
-    func showWindow(code initialCode: String? = nil) {
-        if window == nil { buildWindow() }
-        render(hub.pairingState)
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        if !hub.pairingState.active { window?.makeFirstResponder(code) }
-        if let initialCode { code.stringValue = initialCode; begin() }
+    /// `paired` runs once a host is paired and this window has closed.
+    init(hub: AstationHubManager, paired: @escaping () -> Void = {}) {
+        self.hub = hub; self.paired = paired
+        super.init()
     }
 
-    private func buildWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 230),
-            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Pair Host"
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.center()
-        let title = NSTextField(labelWithString: "Pair a host")
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
-        let detail = NSTextField(wrappingLabelWithString: "On the machine you want to add, run atem pair. Enter the code it shows.")
-        detail.textColor = .secondaryLabelColor
-        let codeLabel = NSTextField(labelWithString: "Pairing code")
-        codeLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+    func showWindow() {
+        let step = step ?? makeStep()
+        if !hub.pairingState.active, !step.window.isVisible {
+            code.stringValue = ""
+            render(.idle)
+        }
+        step.show()
+        if !hub.pairingState.active { step.window.makeFirstResponder(code) }
+    }
+
+    private func makeStep() -> PairingStepWindow {
+        let label = NSTextField(labelWithString: "Pairing code")
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
         code.placeholderString = "ABCD-2345"
-        code.font = .monospacedSystemFont(ofSize: 18, weight: .medium)
-        code.setAccessibilityLabel("Atem pairing code")
+        code.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+        code.controlSize = .large
+        code.bezelStyle = .roundedBezel
+        code.setAccessibilityLabel("Pairing code")
         code.delegate = self
-        connect.target = self; connect.action = #selector(begin)
-        connect.keyEquivalent = "\r"
-        cancel.target = self; cancel.action = #selector(cancelPairing)
+        code.widthAnchor.constraint(equalToConstant: PairingStepWindow.contentWidth).isActive = true
+        let entry = NSStackView(views: [label, code])
+        entry.orientation = .vertical; entry.alignment = .leading; entry.spacing = 6
         progress.style = .spinning; progress.controlSize = .small
         progress.isDisplayedWhenStopped = false
-        let entry = NSStackView(views: [codeLabel, code])
-        entry.orientation = .vertical; entry.alignment = .leading; entry.spacing = 6
-        let actions = NSStackView(views: [NSView(), cancel, connect]); actions.spacing = 10
-        let feedback = NSStackView(views: [progress, status]); feedback.spacing = 10
-        feedback.alignment = .top
-        let stack = NSStackView(views: [title, detail, entry, feedback, actions])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
-        guard let content = window.contentView else { return }
-        content.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24),
-            entry.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            feedback.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            detail.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            code.widthAnchor.constraint(equalTo: entry.widthAnchor),
-            actions.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        self.window = window
-        subscription = hub.$pairingState.receive(on: DispatchQueue.main).sink { [weak self] state in
-            self?.render(state)
-        }
+        status.font = .systemFont(ofSize: 11.5)
+        status.preferredMaxLayoutWidth = 240
+        let step = PairingStepWindow(heading: "Pair a host",
+            detail: "On the machine you want to add, run `atem pair`. Enter the code it shows.",
+            content: [entry], notes: [progress, status], action: "Continue", leave: "Cancel")
+        step.buttons[0].target = self; step.buttons[0].action = #selector(begin)
+        step.buttons[1].target = self; step.buttons[1].action = #selector(leave)
+        step.buttons[1].keyEquivalent = "\u{1b}"
+        step.window.delegate = self
+        self.step = step
+        subscription = hub.$pairingState.receive(on: DispatchQueue.main).sink { [weak self] state in self?.changed(state) }
+        return step
+    }
+
+    private func changed(_ state: NativePairingState) {
+        render(state)
+        guard state == .verified, let step, step.window.isVisible else { return }
+        step.close()
+        paired()
     }
 
     private func render(_ state: NativePairingState) {
@@ -77,7 +68,8 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
         if case .failed = state { status.textColor = .systemRed }
         else { status.textColor = .secondaryLabelColor }
         code.isEnabled = !state.active
-        connect.isEnabled = !state.active
+        step?.buttons[0].isEnabled = !state.active
+        progress.isHidden = !state.active
         if state.active { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
     }
 
@@ -90,8 +82,6 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
         code.stringValue = formatted
         code.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
     }
-    @objc private func cancelPairing() {
-        if hub.pairingState.active { hub.cancelRemotePairing() } else { window?.close() }
-    }
+    @objc private func leave() { step?.window.close() }
     func windowWillClose(_ notification: Notification) { hub.cancelRemotePairing() }
 }
