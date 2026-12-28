@@ -343,7 +343,7 @@ If the keys can't arrive, the phone says what it's waiting for, such as "Open As
 ### 3.2 Agents
 
 The Connections window is renamed **Agents**, like the phones' tab for the same machines and agents (decided by the
-owner, 2026-12-23). Tools › Agents opens it. It shows hosts and agents only, with no tabs.
+owner, 2026-12-23). The menu's Agents group opens it, and has Pair Host. It shows hosts and agents only, with no tabs.
 
 - **Host list.** The same five statuses and "Paired on <device>" as today, best status first. A host shows
   how many agents are running, or that one **needs you**: it's waiting for approval, or has a paused task.

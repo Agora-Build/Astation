@@ -11,7 +11,7 @@ shared-terminal support. Run `atem --version` and `atem status` on the host to
 check the runtime's protocol and device list. If a verified host has no pinned
 list, run `atem pair verify` on that host. Compare the safety codes, confirm on
 the host, and approve on the paired Mac. If the session does not reconnect,
-select the host in **Tools > Agents** and click **Try Again**.
+select the host in the **Agents** window and click **Try Again**.
 
 Launch the agent on the serving machine with the same Atem binary.
 
@@ -28,7 +28,7 @@ page addresses its own original session.
 
 ## Open and control
 
-1. Open **Tools > Agents** and select the online host. A connected host's row
+1. Open **Agents** from the menu bar and select the online host. A connected host's row
    shows how many agents it runs, or that something there needs you: an approval,
    a paused task, or the host itself asking to be unlocked. **Pair Host…**, under
    the list, adds a host.
@@ -179,7 +179,7 @@ list gives the Astation that last paired it (the signer of its newest `add_host`
 This Mac falls back to its own name, and is marked "(this Mac)". A device Station doesn't list reads
 "another device".
 
-**Host page.** Selecting a host in **Tools > Agents** shows its page: the host's
+**Host page.** Selecting a host in the **Agents** window shows its page: the host's
 name, its status and "Paired on", the folders its agents start in, its projects,
 **New Agent…**, tasks that wait for your decision, its agents, and a ⋯ menu with
 **Copy Host ID**, the host's lock and **Revoke Host from Account…**.
