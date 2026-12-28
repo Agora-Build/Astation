@@ -929,6 +929,16 @@ void main() {
           .data,
       '\u2068Brents-Working-Truck\u2069 · Brents-Worki-14021bef',
     );
+    // Its own page is headed by the name too, over the ID.
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('host-Brents-Worki-14021bef')),
+        matching: find.text('View agents'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('\u2068Brents-Working-Truck\u2069'), findsOneWidget);
+    expect(find.text('Brents-Worki-14021bef'), findsOneWidget);
     await gateway.dispose();
   });
 

@@ -1021,7 +1021,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                 // repeats the start of the ID shown below.
                 if (selectedHost.displayName != selectedHost.id) ...[
                   Text(
-                    selectedHost.name,
+                    selectedHost.shortName,
                     style: const TextStyle(
                       fontFamily: 'PlexSerif',
                       fontSize: 30,

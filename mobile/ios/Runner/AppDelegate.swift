@@ -309,7 +309,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             }
             return row
           }
-          if UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable,
+          // Not only while active: the chats would leave the list during Face ID.
+          if UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable,
              let store = try? chatStore(login: login, owner: owner, log: membership, device: localDeviceID) {
             let current = store.entries.compactMap { chat -> PhoneRecentChat? in
               let target = chat.target
