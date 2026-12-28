@@ -14,13 +14,12 @@ disabled Connect button and starts browser sign-in directly. **Generate Token...
 (including its context-menu item), **Refresh Projects**, and Connect stay disabled
 until sign-in is available. An interrupted refresh or a rejected grant asks for
 sign-in again; the normal signed-out prompt uses secondary text, not a red error.
-Settings > General groups the editable environment settings and direct
-WebSocket addresses in one **Servers & Connections** block:
+Settings > General has the servers' addresses under **Servers**:
 
 | Setting | Current default | Override |
 | --- | --- | --- |
 | Portal URL | `https://agora.build` | `ASTATION_PORTAL_URL` |
-| Relay URL | `https://station.agora.build` | `ASTATION_RELAY_URL` |
+| Station | `https://station.agora.build` | `ASTATION_RELAY_URL` |
 
 Each field has a short description. **Save Servers** applies the account and
 relay settings together; changing only the relay keeps the account signed in.

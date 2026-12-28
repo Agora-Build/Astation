@@ -179,9 +179,9 @@ final class AgentTerminalController: NSObject, ObservableObject {
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
-            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            controls.topAnchor.constraint(equalTo: content.topAnchor),
+            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),
+            controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),
             renderer.webView.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 10),
             renderer.webView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             renderer.webView.trailingAnchor.constraint(equalTo: content.trailingAnchor),

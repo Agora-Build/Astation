@@ -248,7 +248,7 @@ struct ProjectsView: View {
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .foregroundStyle(item.id == project?.id ? Color.white : Color.primary)
-                            .background(item.id == project?.id ? Color(SettingsLook.chosenItem) : Color.clear)
+                            .background(item.id == project?.id ? Color(WindowLook.chosenItem) : Color.clear)
                             .cornerRadius(6)
                             .contentShape(Rectangle())
                         }
@@ -263,7 +263,7 @@ struct ProjectsView: View {
                 .disabled(busy)
                 .padding(8)
         }
-        .background(Color(SettingsLook.list))
+        .background(Color(WindowLook.list))
     }
 
     // MARK: - Project page

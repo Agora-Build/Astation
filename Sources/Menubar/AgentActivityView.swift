@@ -26,7 +26,7 @@ struct AgentChatView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(.horizontal, 22).padding(.vertical, 4)
         }
         .task(id: client?.welcome?.attachment_gen) {
             _ = client?.readChat(target)
@@ -140,7 +140,8 @@ private struct AgentActivityMessageView: View, Equatable {
             }
             .padding(.horizontal, 11).padding(.vertical, 7)
             .foregroundStyle(own ? Color.white : Color.primary)
-            .background(own ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary.opacity(0.4)), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(own ? WindowLook.chosenItem : WindowLook.card), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(own ? .clear : Color(WindowLook.line)))
             if own, let date = message.createdAt?.date {
                 Text(ActivityListView.when(date)).font(.caption).foregroundStyle(.secondary)
             }
@@ -192,8 +193,8 @@ struct AgentTasksView: View {
                     row(task, words: words[task.id] ?? activity.words[task.id])
                 }
             }
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
-            .padding(16)
+            .card()
+            .padding(.horizontal, 22).padding(.vertical, 4)
         }
         .task(id: client?.welcome?.attachment_gen) { if let target { _ = client?.readChat(target) } }
     }

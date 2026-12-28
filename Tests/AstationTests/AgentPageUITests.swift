@@ -37,7 +37,7 @@ final class AgentPageUITests: XCTestCase {
             ["View", "Take Control", "Release", "Paste & Go"], "prompts, activity and Stop Agent live on the page, not in the terminal")
         let picker = try XCTUnwrap(controls.arrangedSubviews.compactMap { $0 as? NSPopUpButton }.last)
         XCTAssertTrue(picker.isHidden, "one agent has one process to show")
-        XCTAssertLessThanOrEqual(controls.fittingSize.width, 520 - 24, "the controls fit the page at its narrowest")
+        XCTAssertLessThanOrEqual(controls.fittingSize.width, 520 - 44, "the controls fit the page at its narrowest")
 
         controller.open(clientId: fixture.clientId, agent: try agent("ses-bbbbbbbbbbbb"), tab: .tasks)
         XCTAssertEqual(controller.tab, .tasks, "a paused task's Review opens the agent at its tasks")

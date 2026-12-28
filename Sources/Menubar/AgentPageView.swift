@@ -37,7 +37,6 @@ struct AgentPageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider()
             ZStack {
                 // The terminal stays in the window while another tab shows, so it keeps its size and its screen.
                 AgentTerminalHost(view: terminal.terminalView)
@@ -58,7 +57,7 @@ struct AgentPageView: View {
                         } else {
                             Text("Waiting for this agent's session on \(hostName). The Terminal tab shows what the host reports.")
                                 .foregroundStyle(.secondary)
-                                .padding(16)
+                                .padding(.horizontal, 22)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
                         if tab == .chat {
@@ -67,18 +66,17 @@ struct AgentPageView: View {
                                 VStack(spacing: 8) {
                                     ForEach(approvals) { ApprovalRequestCard(entry: $0, inbox: inbox, inChat: true) }
                                 }
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 22)
                                 .padding(.bottom, 10)
                             }
                             Divider()
                             composer
                         }
                     }
-                    .background(Color(NSColor.windowBackgroundColor))
+                    .background(Color(WindowLook.page))
                 }
             }
         }
-        .background(Color(NSColor.windowBackgroundColor))
         // A terminal out of sight must not keep taking the keyboard.
         .onChange(of: tab) { _, tab in
             if tab != .terminal, let view = terminal.terminalView, let window = view.window,
@@ -96,7 +94,7 @@ struct AgentPageView: View {
             HStack(alignment: .top, spacing: 10) {
                 AgentIcon(kind: opened.kind)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(opened.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(opened.agentID)
+                    Text(opened.name).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(opened.agentID)
                     HStack(spacing: 8) {
                         AgentStatusView(agent: agent)
                         Text(agent?.detail ?? opened.kind).foregroundColor(.secondary).lineLimit(1)
@@ -122,9 +120,8 @@ struct AgentPageView: View {
             .labelsHidden()
             .fixedSize()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor))
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
     }
 
     private var taskField: some View {
@@ -144,8 +141,8 @@ struct AgentPageView: View {
                 Text(failure).font(.caption).foregroundStyle(.red)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
     }
 
     private var composer: some View {
@@ -168,8 +165,8 @@ struct AgentPageView: View {
                     .help(terminal.composer.receiptID ?? terminal.composer.receipt)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
     }
 }
 

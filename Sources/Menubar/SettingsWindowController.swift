@@ -19,7 +19,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     private var window: NSWindow?
-    private var fittedScreen: NSRect?
+    /// Narrower, a project's page runs over the sidebar.
+    private var screenFit = ScreenFit(smallestWidth: 810)
     private var tabView: NSTabView?
     private var sidebarTable: NSTableView?
     private let hubManager: AstationHubManager
@@ -126,7 +127,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             renderEncryptionState()
             renderRelayIdentityKeyState()
             hubManager.requestRelayEncryptionState()
-            if !existingWindow.isVisible { fitToScreen(existingWindow) }
+            if !existingWindow.isVisible { screenFit.fit(existingWindow) }
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             securityShown()
@@ -141,8 +142,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         )
         window.title = "General"
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = SettingsLook.title
-        window.contentMinSize = NSSize(width: Self.smallestWidth, height: 520)
+        window.backgroundColor = WindowLook.title
+        window.contentMinSize = NSSize(width: screenFit.smallestWidth, height: 520)
         window.delegate = self
         window.isReleasedWhenClosed = false
 
@@ -187,7 +188,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         about.label = "About"
         about.view = makeAboutView()
         tabs.addTabViewItem(about)
-        let sidebar = FillView(SettingsLook.sidebar)
+        let sidebar = FillView(WindowLook.sidebar)
         let table = NSTableView()
         table.headerView = nil
         table.style = .plain
@@ -209,7 +210,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         sidebarScroll.drawsBackground = false
         sidebarScroll.documentView = table
         sidebar.addSubview(sidebarScroll)
-        let divider = FillView(SettingsLook.line), page = FillView(SettingsLook.page), topLine = FillView(SettingsLook.line)
+        let divider = FillView(WindowLook.line), page = FillView(WindowLook.page), topLine = FillView(WindowLook.line)
         let root = window.contentView!
         for child in [sidebar, page, divider, tabs, topLine] as [NSView] {
             child.translatesAutoresizingMaskIntoConstraints = false
@@ -244,79 +245,18 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         ])
         table.reloadData()
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        fitToScreen(window)
+        screenFit.fit(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         self.window = window
     }
 
-    /// Sizes the window for the screen it opens on. A size the owner chose stays until it opens on another screen.
-    private func fitToScreen(_ window: NSWindow) {
-        guard let screen = NSScreen.main, screen.frame != fittedScreen else { return }
-        fittedScreen = screen.frame
-        window.setFrame(Self.defaultFrame(on: screen.visibleFrame), display: false)
-    }
-
-    /// Narrower, a project's page runs over the sidebar.
-    static let smallestWidth: CGFloat = 810
-
-    /// Two thirds of the screen's width and three quarters of its height, in the middle.
-    static func defaultFrame(on screen: NSRect) -> NSRect {
-        let size = NSSize(width: max((screen.width * 2 / 3).rounded(.up), smallestWidth), height: (screen.height * 3 / 4).rounded(.up))
-        return NSRect(x: (screen.midX - size.width / 2).rounded(), y: (screen.midY - size.height / 2).rounded(),
-            width: size.width, height: size.height)
-    }
-
     private func makeAboutView() -> NSView {
-        let view = NSView()
-        let icon = NSImageView(image: NSApplication.shared.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        let title = NSTextField(labelWithString: "Astation")
-        title.font = .systemFont(ofSize: 24, weight: .semibold)
-        let version = Bundle.main.object(forInfoDictionaryKey: "AstationBuildVersion") as? String
-            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? "Development"
-        let timestamp = Bundle.main.object(forInfoDictionaryKey: "AstationBuildTimestamp") as? String
-            ?? "Unavailable in this build"
-        let rows = [("Version", version), ("Build timestamp", timestamp)].map { entry -> [NSView] in
-            let label = NSTextField(labelWithString: entry.0)
-            label.font = .systemFont(ofSize: 12)
-            label.textColor = .secondaryLabelColor
-            let value = NSTextField(wrappingLabelWithString: entry.1)
-            value.font = .systemFont(ofSize: 12)
-            value.isSelectable = true
-            value.toolTip = entry.1
-            value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            value.setContentCompressionResistancePriority(.required, for: .vertical)
-            return [label, value]
-        }
-        let buildInfo = NSGridView(views: rows)
-        buildInfo.columnSpacing = 16
-        buildInfo.rowSpacing = 8
-        buildInfo.rowAlignment = .firstBaseline
-        buildInfo.column(at: 0).width = 105
-        buildInfo.column(at: 0).xPlacement = .trailing
-        buildInfo.column(at: 1).xPlacement = .fill
-        let stack = NSStackView(views: [icon, title, buildInfo])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 16
-        view.addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let preferredInfoWidth = buildInfo.widthAnchor.constraint(equalToConstant: 410)
-        preferredInfoWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 64),
-            icon.heightAnchor.constraint(equalToConstant: 64),
-            preferredInfoWidth,
-            buildInfo.widthAnchor.constraint(lessThanOrEqualToConstant: 410),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
-            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 48)
-        ])
-        return view
+        let info = { Bundle.main.object(forInfoDictionaryKey: $0) as? String }
+        return NSHostingView(rootView: AboutView(
+            version: info("AstationBuildVersion") ?? info("CFBundleShortVersionString") ?? "Development",
+            built: info("AstationBuildTimestamp")))
     }
 
     func showAccount() {
@@ -343,22 +283,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     func makeGeneralView() -> NSView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true; scroll.drawsBackground = false
-        let document = FlippedSettingsView()
-        let content = NSStackView()
-        content.orientation = .vertical; content.alignment = .leading; content.spacing = 16
-        document.addSubview(content); scroll.documentView = document
-        for view in [document, content] { view.translatesAutoresizingMaskIntoConstraints = false }
-        NSLayoutConstraint.activate([
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-        content.addArrangedSubview(sectionTitle("Servers & Connections"))
-        content.addArrangedSubview(wrappingInfo("Account services and Atem connections. Account server changes require sign-in again."))
+        let (scroll, content) = pageColumn(top: 20)
+        let title = NSTextField(labelWithString: "Servers")
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        add(title, labelled("Where Astation signs in and reaches your hosts. After you change the Portal, sign in again.", size: 12), to: content)
         let settings = hubManager.portalSettings
         portalUrlField.stringValue = settings?.portalURL ?? ""
         let origin = Self.currentAstationRelayUrl
@@ -378,22 +306,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         portalUrlField.isBezeled = false
         portalUrlField.drawsBackground = false
         #endif
-        let fields: [(String, String, NSTextField, String)] = [
-            ("Portal URL", "Account and linked projects", portalUrlField, "ASTATION_PORTAL_URL")
-        ]
-        var rows = fields.map { title, hint, field, env -> [NSView] in
-            field.setAccessibilityLabel(title)
-            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            if ProcessInfo.processInfo.environment[env] != nil {
-                field.isEditable = false; field.toolTip = "Set by " + env
-            }
-            let description = NSTextField(wrappingLabelWithString: hint)
-            description.font = .systemFont(ofSize: 11); description.textColor = .secondaryLabelColor
-            let input = NSStackView(views: [field, description])
-            input.orientation = .vertical; input.alignment = .leading; input.spacing = 4
-            field.widthAnchor.constraint(equalTo: input.widthAnchor).isActive = true
-            description.widthAnchor.constraint(equalTo: input.widthAnchor).isActive = true
-            return [NSTextField(labelWithString: title), input]
+        portalUrlField.setAccessibilityLabel("Portal URL")
+        portalUrlField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if ProcessInfo.processInfo.environment["ASTATION_PORTAL_URL"] != nil {
+            portalUrlField.isEditable = false; portalUrlField.toolTip = "Set by ASTATION_PORTAL_URL"
         }
         #if DEBUG
         previewBuiltInStation = AccountServerEnvironment.allCases.first { $0.stationURL == origin }?.stationURL
@@ -412,24 +328,20 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             stationUrlField.isEditable = false; stationUrlField.toolTip = "Set by ASTATION_RELAY_URL"
         }
         stationSelectionHint.font = .systemFont(ofSize: 11); stationSelectionHint.textColor = .secondaryLabelColor
-        let stationInput = NSStackView(views: [stationChoice, stationUrlField, stationSelectionHint])
-        stationInput.orientation = .vertical; stationInput.alignment = .leading; stationInput.spacing = 4
-        for field in [stationUrlField!, stationSelectionHint] {
-            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            field.widthAnchor.constraint(equalTo: stationInput.widthAnchor).isActive = true
+        stationUrlField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stationInput = NSStackView(views: [stationChoice, stationUrlField])
+        stationInput.orientation = .vertical; stationInput.alignment = .leading; stationInput.spacing = 6
+        for view in [portalUrlField, stationChoice, stationUrlField, stationInput] as [NSView] {
+            view.widthAnchor.constraint(equalToConstant: 280).isActive = true
         }
-        rows.append([NSTextField(labelWithString: "Station"), stationInput])
         renderStationSelection()
-        let grid = NSGridView(views: rows)
-        grid.columnSpacing = 12; grid.rowSpacing = 10
-        grid.yPlacement = .top
-        grid.column(at: 0).width = 90; grid.column(at: 1).xPlacement = .fill
-        content.addArrangedSubview(grid)
-        grid.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        add(group([
+            actionRow(title: rowTitle("Portal URL"), detail: labelled("Account and linked projects"), trailing: [portalUrlField]),
+            actionRow(title: rowTitle("Station"), detail: stationSelectionHint, trailing: [stationInput])
+        ]).box, to: content)
         let save = NSButton(title: "Save Servers", target: self, action: #selector(saveAccountServers))
         save.bezelStyle = .rounded; content.addArrangedSubview(save)
         accountServerStatus.font = .systemFont(ofSize: 11); accountServerStatus.textColor = .secondaryLabelColor
-        accountServerStatus.stringValue = "Environment overrides are read-only."
         content.addArrangedSubview(accountServerStatus)
         return scroll
     }
@@ -460,7 +372,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         stationUrlField.isHidden = builtIn
         stationSelectionHint.stringValue = builtIn
             ? "Built-in relay. No server registration required."
-            : "Register your server in Agora.Build. Connections stay on this Station."
+            : "Register your server in Agora.Build. Your hosts are reached only through it."
     }
 
     @objc private func saveAccountServers(_ sender: NSButton) {
@@ -562,8 +474,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return container
     }
 
-    /// One tab's scrolling column, with the other pages' margins.
-    private func securityColumn() -> (pane: NSView, content: NSStackView) {
+    /// A page's scrolling column, with the other pages' margins.
+    private func pageColumn(top: CGFloat = 12) -> (pane: NSView, content: NSStackView) {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -579,7 +491,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
             content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: top),
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
         ])
         return (scroll, content)
@@ -624,8 +536,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         setRows(rows, in: stack)
         let card = NSBox()
         card.boxType = .custom
-        card.fillColor = SettingsLook.card
-        card.borderColor = SettingsLook.line
+        card.fillColor = WindowLook.card
+        card.borderColor = WindowLook.line
         card.cornerRadius = 9
         return (boxed(stack, in: card), stack)
     }
@@ -777,7 +689,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     // MARK: Devices
 
     private func makeDevicesPane() -> NSView {
-        let (pane, content) = securityColumn()
+        let (pane, content) = pageColumn()
         let requests = column(spacing: 8)
         requests.isHidden = true
         managerRequestStack = requests
@@ -797,7 +709,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     // MARK: Encryption
 
     private func makeEncryptionPane() -> NSView {
-        let (pane, content) = securityColumn()
+        let (pane, content) = pageColumn()
         let detail = labelled("")
         encryptionDetailLabel = detail
         let on = state("On")
@@ -827,7 +739,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     // MARK: Recovery
 
     private func makeRecoveryPane() -> NSView {
-        let (pane, content) = securityColumn()
+        let (pane, content) = pageColumn()
         let kitSaved = state("Saved"), keySaved = state("Saved")
         recoveryKitSavedState = kitSaved
         recoveryKeySavedState = keySaved
@@ -864,7 +776,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     // MARK: This Mac
 
     private func makeThisMacPane() -> NSView {
-        let (pane, content) = securityColumn()
+        let (pane, content) = pageColumn()
         let name = rowTitle("")
         thisMacNameLabel = name
         let rename = roundedButton("Rename…", #selector(renameThisMac))
@@ -1033,21 +945,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(record.resetCommand, forType: .string)
         }
-    }
-
-    private func sectionTitle(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.boldSystemFont(ofSize: 14)
-        return label
-    }
-
-    private func wrappingInfo(_ text: String) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
-        label.font = NSFont.systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 410).isActive = true
-        return label
     }
 
     @objc private func relayEncryptionChanged() {
@@ -1854,7 +1751,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [.white])))!
         return NSImage(size: NSSize(width: 20, height: 20), flipped: false) { tile in
-            SettingsLook.rgb(color).setFill()
+            WindowLook.rgb(color).setFill()
             NSBezierPath(roundedRect: tile, xRadius: 5, yRadius: 5).fill()
             let scale = min(1, 14 / max(glyph.size.width, glyph.size.height))
             let size = NSSize(width: glyph.size.width * scale, height: glyph.size.height * scale)
@@ -1867,7 +1764,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private final class SidebarRow: NSTableRowView {
         override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
         override func drawSelection(in dirtyRect: NSRect) {
-            SettingsLook.chosenPage.setFill()
+            WindowLook.chosenPage.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
     }
