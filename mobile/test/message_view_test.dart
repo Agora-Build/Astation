@@ -83,7 +83,7 @@ void main() {
     ]);
     // One heading and one copy button, for the answer.
     expect(find.text('Claude'), findsOneWidget);
-    expect(find.byTooltip('Copy reply'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
     expect(find.text(command), findsOneWidget);
     expect(find.text('…/src/chat.dart'), findsOneWidget);
     // A command without the folder it moves to, unless that is all it does.

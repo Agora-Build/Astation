@@ -580,6 +580,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         Router::new()
             .route("/api/rtc-sessions", post(create_rtc_session_handler))
@@ -931,6 +932,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         state
             .rtc_sessions
@@ -989,6 +991,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         state
             .rtc_sessions
@@ -1056,6 +1059,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         state
             .rtc_sessions
@@ -1112,6 +1116,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         let app = Router::new()
             .route("/api/rtc-sessions", post(create_rtc_session_handler))
@@ -1238,6 +1243,7 @@ mod tests {
             knowledge: std::sync::Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: std::sync::Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: std::sync::Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         state
             .rtc_sessions

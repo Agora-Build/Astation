@@ -94,6 +94,9 @@ class DeviceVerifierCheck {
 int _integrationOperation = 0;
 int nextIntegrationOperation() => ++_integrationOperation;
 
+/// "Reply with AI" and "Explain with AI" under an agent's reply.
+enum AiAction { reply, explain }
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -140,6 +143,15 @@ abstract class AstationGateway {
     AgentTarget target,
     String text, {
     required Duration deadline,
+  });
+
+  /// What the Station's AI writes about [message], one chat message. A
+  /// failure's code says why there is nothing.
+  Future<String> askAi(
+    String context,
+    AiAction action,
+    String message, {
+    required String language,
   });
 
   /// This phone stops showing a Completed or Cancelled task.
@@ -1083,6 +1095,18 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> foldGroups(bool folded) =>
       _invoke<void>('foldGroups', {'folded': folded});
+  @override
+  Future<String> askAi(
+    String context,
+    AiAction action,
+    String message, {
+    required String language,
+  }) async => (await _invoke<String>('askAI', {
+    'context': context,
+    'action': action.name,
+    'message': message,
+    'language': language,
+  }))!;
   @override
   Future<String> sendTask(
     String context,

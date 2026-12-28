@@ -1,4 +1,5 @@
 mod admin;
+mod ai;
 mod account_identity;
 mod account_store;
 mod auth;
@@ -64,6 +65,8 @@ pub struct AppState {
     /// Verified login registration and explicit Astation-to-data-account mapping.
     pub accounts: Arc<dyn account_store::AccountStore>,
     pub recovery: Arc<remote_api::recovery::RecoveryStore>,
+    /// What the Station asks an AI with; `None` when no key is set.
+    pub ai: Option<Arc<ai::StationAi>>,
 }
 
 fn redis_url() -> Option<String> {
@@ -881,6 +884,7 @@ async fn serve() {
         knowledge,
         identity,
         accounts,
+        ai: ai::StationAi::from_env(),
     };
 
     let shutdown_hub = state.relay.clone();
@@ -947,6 +951,7 @@ mod tests {
                 Arc::new(knowledge_store::InMemoryKnowledgeStore::new()),
                 Arc::new(vault_store::InMemoryVaultStore::new()),
             )),
+            ai: None,
         }
     }
 

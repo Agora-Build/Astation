@@ -18,6 +18,7 @@ fn state(recovery: Arc<RecoveryStore>) -> AppState {
     let vault = Arc::new(crate::vault_store::InMemoryVaultStore::new());
     let knowledge = Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new());
     AppState {
+        ai: None,
         recovery,
         relay: crate::relay::RelayHub::new(),
         rtc_sessions: crate::rtc_session::RtcSessionStore::new(),

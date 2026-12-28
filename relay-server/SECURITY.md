@@ -8,6 +8,10 @@ do not replace application authentication.
 
 - HTTPS/WSS is supported through the deployment reverse proxy.
 - API requests are rate limited by client IP.
+- Chats are encrypted between the phone and the host. "Reply with AI" and
+  "Explain with AI" are the exception their owner asks for: a tap sends that
+  one message to the Station's AI (`STATION_AI_*`), and the Station keeps
+  nothing of it.
 - Pairing rooms expire after 10 minutes when no Astation is connected.
 - Atem messages carry a stable, sanitized `atem_id` envelope.
 - Astations prove a per-installation P-256 key before they may own a keyed

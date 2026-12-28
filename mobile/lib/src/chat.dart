@@ -359,6 +359,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 provider: agent.provider,
                                 controller: controller,
                                 target: agent.target,
+                                writing:
+                                    index + 1 == messages.length &&
+                                    agent.connected &&
+                                    agent.activity == AgentActivity.working,
+                                onReplyWithAi:
+                                    agent.canControl &&
+                                        controller.snapshot?.access ==
+                                            DeviceAccess.control
+                                    ? () => _replyWithAi(message)
+                                    : null,
                               ),
                             for (final request
                                 in controller.snapshot?.approvals.where(
@@ -578,6 +588,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (_draft.text == original && controller.draft(target).isEmpty) {
       _draft.clear();
     }
+  }
+
+  Future<void> _replyWithAi(ChatMessage message) async {
+    final problem = await widget.controller.draftReply(widget.target, message);
+    if (problem == null || !mounted) return;
+    showNote(context, problem, problem: true, below: _title);
   }
 
   /// One request about a task. A failure shows as a note, and the task stays
@@ -1333,6 +1349,8 @@ class MessageView extends StatelessWidget {
     this.previous,
     this.next,
     this.target,
+    this.writing = false,
+    this.onReplyWithAi,
   });
   final ChatMessage message;
   final ChatMessage? previous;
@@ -1340,6 +1358,12 @@ class MessageView extends StatelessWidget {
   final String provider;
   final WorkspaceController controller;
   final AgentTarget? target;
+
+  /// The agent is still working on this message.
+  final bool writing;
+
+  /// Null where this phone can't write to the agent.
+  final VoidCallback? onReplyWithAi;
 
   static bool _wordless(ChatMessage message) => message.markdown.trim().isEmpty;
 
@@ -1381,7 +1405,7 @@ class MessageView extends StatelessWidget {
                       ),
                     ),
             ),
-          if (words) _markdown(context, message.markdown),
+          if (words) _markdown(context, controller, message.markdown),
           if (message.tools.isNotEmpty)
             Container(
               margin: EdgeInsets.only(top: words ? 10 : 0),
@@ -1401,29 +1425,30 @@ class MessageView extends StatelessWidget {
               child: Column(
                 children: [for (final tool in message.tools) _ToolRow(tool)],
               ),
-            )
-          // Words before the agent's next step need no button: they can be selected.
-          else if (role == MessageRole.assistant &&
+            ),
+          // A step on the way to the answer needs no buttons: holding its words
+          // copies them.
+          if (role == MessageRole.assistant &&
               words &&
-              (next == null || !_wordless(next)))
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Transform.translate(
-                offset: const Offset(-8, 2),
-                child: IconButton(
-                  tooltip: 'Copy reply',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 28,
-                  ),
-                  color: AppColors.muted,
-                  icon: const Icon(Icons.copy_outlined, size: 15),
-                  onPressed: () =>
-                      Clipboard.setData(ClipboardData(text: message.markdown)),
-                ),
-              ),
+              (message.tools.isEmpty
+                  ? next == null || !_wordless(next)
+                  : next == null && !writing))
+            _MessageActions(
+              text: message.markdown,
+              drafting:
+                  target != null &&
+                  controller.draftingReply ==
+                      (target: target!, message: message.id),
+              busy: controller.draftingReply != null,
+              onReply: writing ? null : onReplyWithAi,
+              onExplain: writing
+                  ? null
+                  : () => showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      useSafeArea: true,
+                      builder: (_) => _Explanation(controller, message),
+                    ),
             ),
         ],
       ),
@@ -1435,7 +1460,12 @@ class MessageView extends StatelessWidget {
     final framed = FramedPrompt.parse(message.markdown);
     final body = _LongText(
       framed?.text ?? message.markdown,
-      builder: (text) => _markdown(context, text),
+      builder: (text) => _markdown(
+        context,
+        controller,
+        text,
+        whole: framed?.text ?? message.markdown,
+      ),
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 22),
@@ -1462,68 +1492,6 @@ class MessageView extends StatelessWidget {
       ),
     );
   }
-
-  Widget _markdown(BuildContext context, String text) => SelectionArea(
-    child: MarkdownBody(
-      data: text,
-      imageBuilder: (_, _, alt) => Text(
-        alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
-        style: const TextStyle(
-          color: AppColors.muted,
-          fontStyle: FontStyle.italic,
-        ),
-      ),
-      onTapLink: (_, href, _) => _openLink(context, controller, href),
-      styleSheet: MarkdownStyleSheet(
-        p: const TextStyle(fontSize: 15.5, height: 1.5, color: AppColors.ink),
-        pPadding: EdgeInsets.zero,
-        blockSpacing: 9,
-        listBullet: const TextStyle(
-          fontSize: 15.5,
-          height: 1.5,
-          color: AppColors.olive,
-        ),
-        code: const TextStyle(
-          fontFamily: 'PlexMono',
-          fontSize: 13,
-          height: 1.5,
-          color: AppColors.deep,
-          backgroundColor: AppColors.paper,
-        ),
-        codeblockPadding: const EdgeInsets.all(12),
-        codeblockDecoration: BoxDecoration(
-          color: AppColors.paper,
-          border: Border.all(color: AppColors.line),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
-        blockquoteDecoration: const BoxDecoration(
-          border: Border(left: BorderSide(color: AppColors.line, width: 3)),
-        ),
-        tableHead: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-        tableHeadAlign: TextAlign.left,
-        tableBody: const TextStyle(fontSize: 14, height: 1.4),
-        tableCellsPadding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 8,
-        ),
-        tableBorder: TableBorder.all(
-          color: AppColors.line,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        horizontalRuleDecoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: AppColors.line)),
-        ),
-        h1: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
-        h2: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-        h3: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        a: const TextStyle(
-          color: AppColors.deep,
-          decoration: TextDecoration.underline,
-        ),
-      ),
-    ),
-  );
 
   /// What Atem brought shows its words under a label: a task's with its status
   /// and a way to its card when Tasks lists it, a message's with its sender.
@@ -1633,6 +1601,245 @@ class _AgentLine extends StatelessWidget {
         ),
       ],
     ],
+  );
+}
+
+/// [whole]: the message a folded [text] is part of.
+Widget _markdown(
+  BuildContext context,
+  WorkspaceController controller,
+  String text, {
+  String? whole,
+}) => SelectionArea(
+  contextMenuBuilder: (_, selection) =>
+      AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: selection.contextMenuAnchors,
+        buttonItems: [
+          // Second, so a narrow menu doesn't fold it away.
+          ...selection.contextMenuButtonItems.take(1),
+          ContextMenuButtonItem(
+            label: 'Copy message',
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: whole ?? text));
+              selection.hideToolbar();
+            },
+          ),
+          ...selection.contextMenuButtonItems.skip(1),
+        ],
+      ),
+  child: MarkdownBody(
+    data: text,
+    imageBuilder: (_, _, alt) => Text(
+      alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
+      style: const TextStyle(
+        color: AppColors.muted,
+        fontStyle: FontStyle.italic,
+      ),
+    ),
+    onTapLink: (_, href, _) => _openLink(context, controller, href),
+    styleSheet: MarkdownStyleSheet(
+      p: const TextStyle(fontSize: 15.5, height: 1.5, color: AppColors.ink),
+      pPadding: EdgeInsets.zero,
+      blockSpacing: 9,
+      listBullet: const TextStyle(
+        fontSize: 15.5,
+        height: 1.5,
+        color: AppColors.olive,
+      ),
+      code: const TextStyle(
+        fontFamily: 'PlexMono',
+        fontSize: 13,
+        height: 1.5,
+        color: AppColors.deep,
+        backgroundColor: AppColors.paper,
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      codeblockDecoration: BoxDecoration(
+        color: AppColors.paper,
+        border: Border.all(color: AppColors.line),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
+      blockquoteDecoration: const BoxDecoration(
+        border: Border(left: BorderSide(color: AppColors.line, width: 3)),
+      ),
+      tableHead: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      tableHeadAlign: TextAlign.left,
+      tableBody: const TextStyle(fontSize: 14, height: 1.4),
+      tableCellsPadding: const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 8,
+      ),
+      tableBorder: TableBorder.all(
+        color: AppColors.line,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      horizontalRuleDecoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppColors.line)),
+      ),
+      h1: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+      h2: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+      h3: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      a: const TextStyle(
+        color: AppColors.deep,
+        decoration: TextDecoration.underline,
+      ),
+    ),
+  ),
+);
+
+/// Under an agent's reply: Copy, Reply with AI, which drafts an answer in the
+/// message box, and Explain with AI, which opens [_Explanation].
+class _MessageActions extends StatefulWidget {
+  const _MessageActions({
+    required this.text,
+    required this.drafting,
+    required this.busy,
+    this.onReply,
+    this.onExplain,
+  });
+  final String text;
+
+  /// The AI is writing the answer to this message.
+  final bool drafting;
+
+  /// The AI is writing one to some message.
+  final bool busy;
+  final VoidCallback? onReply;
+  final VoidCallback? onExplain;
+  @override
+  State<_MessageActions> createState() => _MessageActionsState();
+}
+
+class _MessageActionsState extends State<_MessageActions> {
+  Timer? _copied;
+
+  @override
+  void dispose() {
+    _copied?.cancel();
+    super.dispose();
+  }
+
+  void _copy() {
+    Clipboard.setData(ClipboardData(text: widget.text));
+    _copied?.cancel();
+    setState(() {
+      _copied = Timer(
+        const Duration(seconds: 2),
+        () => setState(() => _copied = null),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Transform.translate(
+    offset: const Offset(-8, 2),
+    child: Wrap(
+      children: [
+        _action(
+          icon: Icon(
+            _copied == null ? Icons.copy_outlined : Icons.check,
+            size: 15,
+          ),
+          label: _copied == null ? 'Copy' : 'Copied',
+          onPressed: _copy,
+        ),
+        if (widget.drafting)
+          _action(
+            icon: const SizedBox.square(
+              dimension: 13,
+              child: CircularProgressIndicator(strokeWidth: 1.5),
+            ),
+            label: 'Writing a reply…',
+          )
+        else if (widget.onReply case final reply?)
+          _action(
+            icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+            label: 'Reply with AI',
+            onPressed: widget.busy ? null : reply,
+          ),
+        if (widget.onExplain case final explain?)
+          _action(
+            icon: const Icon(Icons.lightbulb_outline, size: 16),
+            label: 'Explain with AI',
+            onPressed: explain,
+          ),
+      ],
+    ),
+  );
+
+  Widget _action({
+    required Widget icon,
+    required String label,
+    VoidCallback? onPressed,
+  }) => TextButton.icon(
+    onPressed: onPressed,
+    icon: icon,
+    label: Text(
+      label,
+      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+    ),
+    style: TextButton.styleFrom(
+      foregroundColor: AppColors.muted,
+      disabledForegroundColor: AppColors.muted,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 32),
+      visualDensity: VisualDensity.compact,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+  );
+}
+
+class _Explanation extends StatefulWidget {
+  const _Explanation(this.controller, this.message);
+  final WorkspaceController controller;
+  final ChatMessage message;
+  @override
+  State<_Explanation> createState() => _ExplanationState();
+}
+
+class _ExplanationState extends State<_Explanation> {
+  late final _answer = widget.controller.explain(widget.message);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _answer,
+    builder: (context, answer) => AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      alignment: Alignment.topCenter,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'In plain words',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+            ),
+            const SizedBox(height: 14),
+            if (answer.data?.text case final text?)
+              _markdown(context, widget.controller, text)
+            else if (answer.data?.problem case final problem?)
+              Text(problem, style: const TextStyle(color: AppColors.muted))
+            else
+              const Row(
+                children: [
+                  SizedBox.square(
+                    dimension: 15,
+                    child: CircularProgressIndicator(strokeWidth: 1.5),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Reading the message…',
+                    style: TextStyle(color: AppColors.muted),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ),
   );
 }
 

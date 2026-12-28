@@ -661,6 +661,7 @@ pub(crate) mod tests {
             knowledge: Arc::new(crate::knowledge_store::InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         }
     }
 
