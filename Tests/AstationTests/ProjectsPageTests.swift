@@ -33,8 +33,8 @@ final class ProjectsPageTests: XCTestCase {
     // MARK: - The project
 
     func testAProjectSaysItsHostsAndMessaging() {
-        XCTAssertEqual(project().summary, "2 hosts · Messaging on")
-        XCTAssertEqual(project(hosts: ["Truck-1a2b"], messaging: false).summary, "1 host · Messaging off")
+        XCTAssertEqual(project().summary, "2 hosts · 1 repo · Messaging on")
+        XCTAssertEqual(project(hosts: ["Truck-1a2b"], messaging: false).summary, "1 host · 1 repo · Messaging off")
         XCTAssertEqual(project().detail, "2 hosts · 1 repo")
         XCTAssertEqual(project(hosts: [], repos: []).detail, "0 hosts · 0 repos")
         let utc = TimeZone(identifier: "UTC")!

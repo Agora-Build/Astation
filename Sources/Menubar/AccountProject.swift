@@ -25,8 +25,8 @@ struct AccountProject: Equatable, Identifiable {
     /// nil for a project that isn't saved yet.
     var revision: String?
 
-    /// "2 hosts · Messaging on"
-    var summary: String { "\(Self.counted(hosts.count, "host")) · Messaging \(messaging ? "on" : "off")" }
+    /// "2 hosts · 1 repo · Messaging on"
+    var summary: String { "\(detail) · Messaging \(messaging ? "on" : "off")" }
 
     /// "2 hosts · 1 repo"
     var detail: String { "\(Self.counted(hosts.count, "host")) · \(Self.counted(repos.count, "repo"))" }
