@@ -49,7 +49,7 @@ enum PhoneOpenTarget {
 }
 
 @MainActor
-private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
+final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var contextID = UUID().uuidString
   private var revision: Int64 = 0
   private var sink: FlutterEventSink?
@@ -57,7 +57,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private let developmentBuild: Bool
   /// The development launch's `--astation-open` screen, handed to Flutter once.
   private var openTarget: String?
-  private var accountLogin: MobileAccountLogin?
+  var accountLogin: MobileAccountLogin?
   private var changingServer = false
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
@@ -483,7 +483,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             station: login.configuration.resource) == .enrolled else { return }
           applicant = try login.phoneEnrollment()
         }
-        guard !applicant.wasRemoved(), try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        guard !applicant.wasRemoved(), try applicant.hasEnrollmentCheckpoint(), try applicant.hasManagerSetup() else { return }
         homeApplicant = applicant
         homeOwner = owner
       }
@@ -1727,7 +1727,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let failure = RemoteHostItems.failure(error)
         reply(FlutterError(code: failure.code, message: failure.message, details: nil))
       }
-      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id else {
+      guard let agents, agents.owner == owner, args["host"] as? String == agents.host.atem_device_id, agents.online else {
         otherHostActivity(call.method, args, reply: reply); return
       }
       if call.method == "projectActivity" {
@@ -1907,10 +1907,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
-    enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
-      ?? (homeOwner == owner ? homeApplicant : nil)
-      ?? (agents?.owner == owner ? agentApplicant : nil)
-      ?? managerKeys.flatMap { $0.owner == owner ? $0.applicant : nil }
+    if let enrollment, enrollment.isCurrent { return enrollment.applicant }
+    if homeOwner == owner, let homeApplicant { return homeApplicant }
+    if agents?.owner == owner, let agentApplicant { return agentApplicant }
+    if let managerKeys, managerKeys.owner == owner { return managerKeys.applicant }
+    // A phone that isn't a manager keeps none: share the one a running check or the closing setup screen still uses.
+    guard let accountLogin, accountLogin.subject == owner else { return nil }
+    return accountLogin.openEnrollment
   }
 
   @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
