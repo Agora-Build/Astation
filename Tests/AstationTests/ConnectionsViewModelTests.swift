@@ -22,75 +22,21 @@ final class ConnectionsViewModelTests: XCTestCase {
         }
     }
 
-    func testOnlineClientsCollapseSameDeviceAndPreferDirectConnection() {
-        let connectedAt = Date()
-        let relay = ConnectedClient(
-            id: "relay-atem-office",
-            clientType: "Atem",
-            connectedAt: connectedAt.addingTimeInterval(10),
-            hostname: "office-mac",
-            atemId: "atem-office"
-        )
-        let direct = ConnectedClient(
-            id: "direct-socket",
-            clientType: "Atem",
-            connectedAt: connectedAt,
-            hostname: "office-mac",
-            atemId: "atem-office"
-        )
-
-        let result = AtemClientListModel.onlineClients([relay, direct])
-
-        XCTAssertEqual(result.map(\.id), ["direct-socket"])
-    }
-
-    func testOnlineClientsPreferPinnedConnectionForSameDevice() {
-        let direct = ConnectedClient(
-            id: "direct-socket",
-            clientType: "Atem",
-            connectedAt: Date(),
-            atemId: "atem-office"
-        )
-        let relay = ConnectedClient(
-            id: "relay-atem-office",
-            clientType: "Atem",
-            connectedAt: Date(),
-            atemId: "atem-office"
-        )
-
-        let result = AtemClientListModel.onlineClients(
-            [direct, relay],
-            preferredClientId: relay.id
-        )
-
-        XCTAssertEqual(result.map(\.id), ["relay-atem-office"])
-    }
-
-    func testOnlineClientsKeepLegacyConnectionsDistinct() {
-        let first = ConnectedClient(
-            id: "legacy-1",
-            clientType: "Atem",
-            connectedAt: Date(),
-            hostname: "shared-hostname"
-        )
-        let second = ConnectedClient(
-            id: "legacy-2",
-            clientType: "Atem",
-            connectedAt: Date(),
-            hostname: "shared-hostname"
-        )
-
-        let result = AtemClientListModel.onlineClients([second, first])
-
-        XCTAssertEqual(result.map(\.id), ["legacy-1", "legacy-2"])
+    func testOnlineClientsAreTheAtemsByHostnameThenID() {
+        func client(_ id: String, _ hostname: String, type: String = "Atem") -> ConnectedClient {
+            ConnectedClient(id: id, clientType: type, connectedAt: Date(), hostname: hostname)
+        }
+        let result = AtemClientListModel.onlineClients([client("relay-b", "studio"), client("relay-c", "Office"),
+            client("relay-a", "Studio"), client("other", "Office", type: "Other")])
+        XCTAssertEqual(result.map(\.id), ["relay-c", "relay-a", "relay-b"])
     }
 
     func testEachHostShowsOnceWithItsRouteAndBestStatusFirst() {
         let connected = [
-            ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online"),
+            ConnectedClient(id: "relay-atem-online", clientType: "Atem", connectedAt: Date(), atemId: "atem-online"),
             ConnectedClient(id: "relay-atem-relay", clientType: "Atem", connectedAt: Date(), atemId: "atem-relay"),
         ]
-        let statuses: [String: RemoteHostStatus] = ["socket-1": .available, "relay-atem-relay": .connected,
+        let statuses: [String: RemoteHostStatus] = ["relay-atem-online": .available, "relay-atem-relay": .connected,
             "station-alpha-listed": .offline, "station-zeta-listed": .disconnected]
         let rows = AtemClientListModel.hostRows(online: connected, listed: ["zeta-listed", "atem-online", "alpha-listed"],
             displayName: { $0 == "alpha-listed" ? "Studio" : nil },
@@ -98,17 +44,17 @@ final class ConnectionsViewModelTests: XCTestCase {
             status: { statuses[$0] ?? .offline })
 
         XCTAssertEqual(rows.map(\.atemId), ["atem-relay", "zeta-listed", "atem-online", "alpha-listed"])
-        XCTAssertEqual(rows.map(\.id), ["relay-atem-relay", "station-zeta-listed", "socket-1", "station-alpha-listed"],
+        XCTAssertEqual(rows.map(\.id), ["relay-atem-relay", "station-zeta-listed", "relay-atem-online", "station-alpha-listed"],
             "A listed host this Mac is linked to shows once, through its own link")
         XCTAssertEqual(rows.map(\.status), [.connected, .disconnected, .available, .offline])
         XCTAssertEqual(rows.map(\.pairing), [nil, "Paired on another device", "Paired on Truck", "Paired on another device"],
             "a host off the list has no pairing label")
-        XCTAssertEqual(rows.map(\.route), [.relay, .station, .thisMac, .station])
+        XCTAssertEqual(rows.map(\.route), [.relay, .station, .relay, .station])
         XCTAssertEqual(rows.last?.label, HostDisplayName.isolated("Studio"))
     }
 
     func testARowShowsTheHostsIDOnlyWithoutANameOfItsOwn() {
-        let linked = ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), displayName: "Genie", atemId: "a")
+        let linked = ConnectedClient(id: "relay-atem-online", clientType: "Atem", connectedAt: Date(), displayName: "Genie", atemId: "a")
         let names = ["b": "Genie", "c": "Truck", "d": "a\u{202E}b"]
         let rows = AtemClientListModel.hostRows(online: [linked], listed: ["a", "b", "c", "d"], displayName: { names[$0] },
             status: { _ in .available })

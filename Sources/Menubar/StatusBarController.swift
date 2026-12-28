@@ -5,7 +5,6 @@ import AstationRemote
 class StatusBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let hubManager: AstationHubManager
-    private let webSocketServer: AstationWebSocketServer
     private let androidDeviceManager: AndroidDeviceManager
     private var statusMenu: NSMenu!
     private lazy var settingsWindowController: SettingsWindowController = {
@@ -29,11 +28,10 @@ class StatusBarController: NSObject, NSMenuDelegate {
     var approvalNotificationSettings: (() -> Void)?
     var approvalPendingCount: (() -> Int)?
 
-    init(hubManager: AstationHubManager, webSocketServer: AstationWebSocketServer, androidDeviceManager: AndroidDeviceManager,
+    init(hubManager: AstationHubManager, androidDeviceManager: AndroidDeviceManager,
          hotkeyManager: HotkeyManager, recordingManager: AudioRecordingManager = AudioRecordingManager(),
          dictationManager: VoiceDictationManager? = nil) {
         self.hubManager = hubManager
-        self.webSocketServer = webSocketServer
         self.androidDeviceManager = androidDeviceManager
         self.hotkeyManager = hotkeyManager
         self.recordingManager = recordingManager
@@ -431,13 +429,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
         serverHeader.isEnabled = false
         statusMenu.addItem(serverHeader)
 
-        if let port = webSocketServer.listeningPort {
-            let wsServerItem = NSMenuItem(title: "🌐 WebSocket: ws://127.0.0.1:\(port)/ws",
-                action: #selector(copyWebSocketURL), keyEquivalent: "")
-            wsServerItem.target = self
-            statusMenu.addItem(wsServerItem)
-        }
-
         let stationUrl = SettingsWindowController.currentAstationRelayUrl
         let stationItem = NSMenuItem(
             title: "📡 Station: \(stationUrl)",
@@ -513,22 +504,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
 
     @MainActor @objc private func pairRemoteAtem() {
         pairingWindowController.showWindow()
-    }
-
-    @objc private func copyWebSocketURL() {
-        guard let port = webSocketServer.listeningPort else { return }
-        let url = "ws://127.0.0.1:\(port)/ws"
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(url, forType: .string)
-
-        Log.info(" WebSocket URL copied to clipboard: \(url)")
-
-        let alert = NSAlert()
-        alert.messageText = "URL Copied"
-        alert.informativeText = "WebSocket URL has been copied to clipboard:\n\(url)"
-        alert.alertStyle = .informational
-        alert.runModal()
     }
 
     @objc private func copyStationURL() {

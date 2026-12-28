@@ -134,34 +134,6 @@ class SessionStore {
         return authenticated
     }
 
-    /// Return one stable device session for a locally authenticated Atem.
-    func createOrRefreshLocal(hostname: String, atemId: String, displayName: String? = nil) -> SessionInfo {
-        let local = queue.sync(flags: .barrier) { () -> SessionInfo in
-            if var session = sessions.values.first(where: { $0.atemId == atemId && $0.isValid }) {
-                session.lastActivity = Date()
-                if let displayName { session.displayName = displayName }
-                sessions[session.id] = session
-                saveToDisk()
-                return session
-            }
-
-            let session = SessionInfo(
-                id: UUID().uuidString,
-                hostname: hostname,
-                atemId: atemId,
-                lastActivity: Date(),
-                token: generateToken(),
-                createdAt: Date(),
-                displayName: displayName
-            )
-            sessions[session.id] = session
-            saveToDisk()
-            return session
-        }
-        notifyGranted(local.id)
-        return local
-    }
-
     /// Remember a host's welcomed name for every session of that host; a welcome without one clears it.
     func setDisplayName(_ name: String?, atemId: String) {
         queue.async(flags: .barrier) {

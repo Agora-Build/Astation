@@ -93,10 +93,6 @@ enum DeviceAuthentication {
         isBoundedText(value, maxBytes: maxPairingCodeBytes)
     }
 
-    static func isValidBootstrapToken(_ value: String) -> Bool {
-        isValidProof(value)
-    }
-
     private static func canonicalMessage(
         challenge: String,
         astationId: String,
@@ -138,7 +134,7 @@ enum DeviceAuthentication {
         return count == 64
     }
 
-    fileprivate static func randomHex(byteCount: Int) -> String {
+    private static func randomHex(byteCount: Int) -> String {
         var bytes = [UInt8](repeating: 0, count: byteCount)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             fatalError("Secure random generation failed")
@@ -268,88 +264,4 @@ struct IdentityRelayAuthenticationState {
         authenticatedConnectionIds.removeAll()
         challenges.removeAll()
     }
-}
-
-/// A same-user secret shared by Astation and local Atem processes. It removes
-/// interactive pairing on loopback without trusting arbitrary browser pages.
-final class LocalBootstrapStore {
-    static let filename = "local-bootstrap-token"
-
-    let token: String
-    let fileURL: URL
-
-    init(directory: URL? = nil) throws {
-        let fileManager = FileManager.default
-        let baseDirectory = directory ?? fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first!.appendingPathComponent("Astation", isDirectory: true)
-
-        try fileManager.createDirectory(
-            at: baseDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let directoryValues = try baseDirectory.resourceValues(forKeys: [
-            .isDirectoryKey,
-            .isSymbolicLinkKey
-        ])
-        let directoryAttributes = try fileManager.attributesOfItem(atPath: baseDirectory.path)
-        guard directoryValues.isDirectory == true,
-              directoryValues.isSymbolicLink != true,
-              Self.isOwnedByCurrentUser(directoryAttributes) else {
-            throw LocalBootstrapStoreError.insecureDirectory
-        }
-        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: baseDirectory.path)
-
-        fileURL = baseDirectory.appendingPathComponent(Self.filename)
-        if Self.itemExists(at: fileURL, fileManager: fileManager) {
-            let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
-            if let attributes,
-               Self.isSecureTokenFile(fileURL, attributes: attributes),
-               let existing = try? String(contentsOf: fileURL, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               DeviceAuthentication.isValidBootstrapToken(existing) {
-                token = existing
-                try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-                return
-            }
-
-            Log.warn("Replacing insecure or malformed local bootstrap token")
-            try fileManager.removeItem(at: fileURL)
-        }
-
-        let generated = DeviceAuthentication.randomHex(byteCount: 32)
-        try Data((generated + "\n").utf8).write(to: fileURL, options: .atomic)
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        token = generated
-    }
-
-    private static func itemExists(at url: URL, fileManager: FileManager) -> Bool {
-        fileManager.fileExists(atPath: url.path) ||
-            (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) != nil
-    }
-
-    private static func isSecureTokenFile(
-        _ url: URL,
-        attributes: [FileAttributeKey: Any]
-    ) -> Bool {
-        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue else {
-            return false
-        }
-        return values?.isRegularFile == true &&
-            values?.isSymbolicLink != true &&
-            isOwnedByCurrentUser(attributes) &&
-            permissions & 0o077 == 0
-    }
-
-    private static func isOwnedByCurrentUser(_ attributes: [FileAttributeKey: Any]) -> Bool {
-        guard let owner = attributes[.ownerAccountID] as? NSNumber else { return false }
-        return owner.uint32Value == getuid()
-    }
-}
-
-private enum LocalBootstrapStoreError: Error {
-    case insecureDirectory
 }

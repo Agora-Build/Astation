@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class RemoteStationRouteTests: XCTestCase {
-    func testDirectSelectionOffersTheSelectedStationAndReportsTheAcceptedRevision() throws {
+    func testSelectionOffersTheSelectedStationAndReportsTheAcceptedRevision() throws {
         let f = StationRouteFixture()
         f.controller.receive(try f.request(), context: f.context)
         XCTAssertEqual(f.offers.map(\.station), [f.context.station])
@@ -12,8 +12,8 @@ final class RemoteStationRouteTests: XCTestCase {
         XCTAssertEqual(f.accepted, [.init(revision: 8)])
     }
 
-    func testRelaySelectionUsesTheCurrentCustomOriginAndNeverTheRequestAsAnEndpoint() throws {
-        let f = StationRouteFixture(direct: false)
+    func testSelectionUsesTheCurrentCustomOriginAndNeverTheRequestAsAnEndpoint() throws {
+        let f = StationRouteFixture()
         f.controller.receive(try f.request(), context: f.context)
         XCTAssertEqual(f.offers.first?.station, "https://custom.example:8443")
         XCTAssertEqual(f.offers.first?.secret, "synthetic-session-token")
@@ -158,10 +158,10 @@ private final class StationRouteFixture {
         send: { [unowned self] bytes, _ in sent.append(bytes) },
         accepted: { [unowned self] _, value in accepted.append(value) }, now: { [unowned self] in clock })
 
-    init(direct: Bool = true, anchored: Bool = false) {
+    init(anchored: Bool = false) {
         context = RemoteStationRoute.Context(client: "client-test", connection: "connection-test", transport: "transport-test",
             accountGeneration: UUID(), account: "account-test", astation: "native-test", atem: "host-test", session: "session-test",
-            station: "https://custom.example:8443", direct: direct,
+            station: "https://custom.example:8443",
             anchor: anchored ? RemoteStationRoute.Anchor(account: "account-test", genesis: String(repeating: "12", count: 32),
                 host: "host-test", trust: 15) : nil)
     }
@@ -173,7 +173,7 @@ private final class StationRouteFixture {
             account: context.account, astation: context.astation, atem: context.atem,
             session: field == "session" ? "new-session" : context.session,
             station: field == "station" ? "https://new.example" : context.station,
-            direct: context.direct, anchor: context.anchor)
+            anchor: context.anchor)
     }
 
     func request(hostChanges: [String: Any] = [:]) throws -> Data {

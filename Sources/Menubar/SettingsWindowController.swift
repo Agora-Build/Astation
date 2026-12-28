@@ -45,7 +45,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     #if DEBUG
     private var serverEnvironmentChoice: NSSegmentedControl?
     #endif
-    private var serverInfoLabel: NSTextField!
     private var recoveryStatusLabel: NSTextField?
     private var recoverySetupButton: NSButton?
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
@@ -97,9 +96,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         self.dictationController = dictationManager.map { VoiceDictationViewController(manager: $0) }
         super.init()
         dictationController?.onConfigureTranscription = { [weak self] in self?.tabView?.selectTabViewItem(withIdentifier: "transcription") }
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(networkChanged),
-            name: .networkChanged, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(relayAccountChanged),
             name: .relayAccountChanged, object: nil)
@@ -396,11 +392,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         }
         rows.append([NSTextField(labelWithString: "Station"), stationInput])
         renderStationSelection()
-        serverInfoLabel = NSTextField(wrappingLabelWithString: "")
-        serverInfoLabel.font = .systemFont(ofSize: 11); serverInfoLabel.textColor = .secondaryLabelColor
-        serverInfoLabel.isSelectable = true
-        serverInfoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        rows.append([NSTextField(labelWithString: "WebSocket"), serverInfoLabel])
         let grid = NSGridView(views: rows)
         grid.columnSpacing = 12; grid.rowSpacing = 10
         grid.yPlacement = .top
@@ -412,7 +403,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         accountServerStatus.font = .systemFont(ofSize: 11); accountServerStatus.textColor = .secondaryLabelColor
         accountServerStatus.stringValue = "Environment overrides are read-only."
         content.addArrangedSubview(accountServerStatus)
-        updateServerStatus()
         return scroll
     }
 
@@ -500,21 +490,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             accountServerStatus.stringValue = "Enter valid HTTPS base URLs (HTTP is allowed only for local development)."
             accountServerStatus.textColor = .systemRed
         }
-    }
-
-    private func updateServerStatus() {
-        guard serverInfoLabel != nil else { return }
-        if AstationApp.relayOnlyTest {
-            serverInfoLabel.stringValue = "Relay-only test instance"
-            return
-        }
-        let localIP = getLocalNetworkIP() ?? "127.0.0.1"
-        serverInfoLabel.stringValue = "Direct Atem connections\nLocal: ws://127.0.0.1:8080/ws\nLAN: ws://\(localIP):8080/ws\nVPN: ws://<vpn-ip>:8080/ws"
-    }
-
-    @objc private func networkChanged() {
-        updateServerStatus()
-        Log.info("Network changed - IP updated in settings UI")
     }
 
     // MARK: - Devices and Security
@@ -1713,48 +1688,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 } catch { self.setRecoveryStatus(error.localizedDescription, isError: true) }
             }
         }
-    }
-
-    // MARK: - Helper Methods
-
-    /// Get the local network IP address (e.g., 192.168.1.5) for LAN connections.
-    private func getLocalNetworkIP() -> String? {
-        var address: String?
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-
-        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
-            return nil
-        }
-
-        defer { freeifaddrs(ifaddr) }
-
-        for ifptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
-            let interface = ifptr.pointee
-            let addrFamily = interface.ifa_addr.pointee.sa_family
-
-            // Check for IPv4
-            if addrFamily == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-
-                // Look for en0 (WiFi) or en1 (Ethernet) - skip loopback
-                if name == "en0" || name == "en1" {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(
-                        interface.ifa_addr,
-                        socklen_t(interface.ifa_addr.pointee.sa_len),
-                        &hostname,
-                        socklen_t(hostname.count),
-                        nil,
-                        socklen_t(0),
-                        NI_NUMERICHOST
-                    )
-                    address = String(cString: hostname)
-                    break
-                }
-            }
-        }
-
-        return address
     }
 
     // MARK: - NSWindowDelegate

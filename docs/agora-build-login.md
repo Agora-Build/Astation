@@ -24,11 +24,9 @@ WebSocket addresses in one **Servers & Connections** block:
 
 Each field has a short description. **Save Servers** applies the account and
 relay settings together; changing only the relay keeps the account signed in.
-The read-only WebSocket details show direct Atem connections through this Mac,
-the LAN or a VPN.
 
 The menu's **Server Info** also shows the effective Portal URL alongside
-WebSocket and Station. Click a URL to copy it. The current local test setup
+Station. Click a URL to copy it. The current local test setup
 keeps `https://dev.agora.build` as its saved Portal URL; the production default
 applies when no saved setting or override is present.
 

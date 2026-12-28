@@ -8,46 +8,11 @@ enum AtemClientListModel {
         return HostDisplayName.label(name: displayName, atemID: atemId)
     }
 
-    static func onlineClients(
-        _ connectedClients: [ConnectedClient],
-        preferredClientId: String? = nil
-    ) -> [ConnectedClient] {
-        var preferredByDevice: [String: ConnectedClient] = [:]
-
-        for client in connectedClients where client.clientType == "Atem" {
-            let deviceKey = client.atemId.map { "atem:\($0)" } ?? "client:\(client.id)"
-            guard let existing = preferredByDevice[deviceKey] else {
-                preferredByDevice[deviceKey] = client
-                continue
-            }
-
-            if prefersClient(client, over: existing, preferredClientId: preferredClientId) {
-                preferredByDevice[deviceKey] = client
-            }
-        }
-
-        return preferredByDevice.values.sorted {
+    static func onlineClients(_ connectedClients: [ConnectedClient]) -> [ConnectedClient] {
+        connectedClients.filter { $0.clientType == "Atem" }.sorted {
             let left = $0.hostname.localizedCaseInsensitiveCompare($1.hostname)
             return left == .orderedSame ? $0.id < $1.id : left == .orderedAscending
         }
-    }
-
-    private static func prefersClient(
-        _ candidate: ConnectedClient,
-        over existing: ConnectedClient,
-        preferredClientId: String?
-    ) -> Bool {
-        if candidate.id == preferredClientId { return true }
-        if existing.id == preferredClientId { return false }
-        if candidate.isFocused != existing.isFocused { return candidate.isFocused }
-
-        let candidateIsDirect = !candidate.id.hasPrefix("relay-")
-        let existingIsDirect = !existing.id.hasPrefix("relay-")
-        if candidateIsDirect != existingIsDirect { return candidateIsDirect }
-        if candidate.connectedAt != existing.connectedAt {
-            return candidate.connectedAt > existing.connectedAt
-        }
-        return candidate.id < existing.id
     }
 
     /// One host, however this Mac reaches it: its own link's client, else its Station session's.
@@ -180,10 +145,7 @@ struct ConnectionsView: View {
     }
 
     private func selectAvailableClientIfNeeded() {
-        let onlineClients = AtemClientListModel.onlineClients(
-            hubManager.supportedAtemClients,
-            preferredClientId: hubManager.pinnedClientId
-        )
+        let onlineClients = AtemClientListModel.onlineClients(hubManager.supportedAtemClients)
         let onlineIds = Set(onlineClients.map(\.id))
         if let selectedClientId, onlineIds.contains(selectedClientId) {
             return
@@ -215,7 +177,7 @@ private struct ClientListPanel: View {
 
     private var rows: [AtemClientListModel.HostRow] {
         AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
+            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients),
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName,
             pairedOn: hubManager.pairedOnLabel(host:),

@@ -449,10 +449,7 @@ The host accepts the second challenge after native authentication.
 
 ## Station links
 
-A paired host reaches the Station only through the relay. Its local `:8080` or
-paired LAN link to Astation carries pairing and ordinary local traffic, never
-Station traffic: Astation forwards no host route proofs, control calls, custody
-puts or Station channels over it.
+A host reaches Astation and the Station only through the relay, for pairing too.
 
 ## Gates and remaining work
 

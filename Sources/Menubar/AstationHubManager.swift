@@ -25,7 +25,6 @@ struct ReminderCache<Book> {
 class AstationHubManager: ObservableObject {
     @Published var connectedClients: [ConnectedClient] = [] {
         didSet {
-            refreshDirectMigrationContexts()
             refreshSessionConnections()
             MainActor.assumeIsolated { closeLinkedStationSessions() }
             terminalConnectionsDidChange?()
@@ -344,8 +343,6 @@ class AstationHubManager: ObservableObject {
     private var unlocksSeen = 0
     private var systemIsSleeping = false
     private var resumeRelayAfterSleep = false
-    /// Installed once; relay sends resolve identityRelayTask when they execute.
-    private var identityRelaySendHandlerInstalled = false
     /// True once the relay answered `relayAuthResult` registered|verified on
     /// `identityRelayTask`. Binding messages are only sent while verified. Main thread.
     private(set) var identityRelayVerified = false
@@ -364,15 +361,12 @@ class AstationHubManager: ObservableObject {
     private var sessionExpiryTimer: Timer?
     /// Relay identity problem shown in the menu (nil when fine).
     @Published var relayIdentityStatusMessage: String?
-    @Published private(set) var relayAccountDevices: [RelayAccountDevice] = [] {
-        didSet { refreshDirectMigrationContexts() }
-    }
+    @Published private(set) var relayAccountDevices: [RelayAccountDevice] = []
     /// Devices asking to be managers, as the request watcher last read them.
     @Published var managerRequests: [ManagerRequestNotice] = []
     @Published private(set) var relayAccountStatusMessage: String?
     @Published private(set) var relayEncryptionState: RelayEncryptionState? {
         didSet {
-            refreshDirectMigrationContexts()
             if relayEncryptionState != nil, stationRouteAccountDuringTransition != nil {
                 stationRouteAccountDuringTransition = nil
                 MainActor.assumeIsolated { for bridge in retainedRouteRelays.values { bridge.wakeHosts() } }
@@ -384,8 +378,6 @@ class AstationHubManager: ObservableObject {
         let account: String
         let route: AtemVerificationRoute
     }
-    private let migrationContextLock = NSLock()
-    private var directMigrationContexts: [String: MigrationContext] = [:]
     let atemE2EIdentity: AtemE2EIdentity
     @MainActor private var accountRecovery: AstationRecoveryCoordinator? {
         didSet {
@@ -661,7 +653,7 @@ class AstationHubManager: ObservableObject {
             sendLink: { [weak self] message, route in
                 guard let self, self.verificationRoute(clientId: route.clientId,
                     relayConnectionId: self.identityRelayAuthentication.connectionId(for: route.clientId)) == route else { return }
-                self.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
+                self.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.connectionId)
             },
             sendChannel: { [weak self] host, operation in
                 self?.r9Connections(to: host).lazy.compactMap { $0.sendUnlock(operation) }.first
@@ -1298,7 +1290,7 @@ class AstationHubManager: ObservableObject {
         },
         isCurrent: { [weak self] route in self?.verificationRoute(clientId: route.clientId, relayConnectionId: self?.identityRelayAuthentication.connectionId(for: route.clientId)) == route },
         send: { [weak self] message, route in
-            self?.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
+            self?.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.connectionId)
             if case .deviceVerified = message {
                 self?.remoteVerificationDidComplete(on: route)
             } else if case .verifyAbort = message {
@@ -1380,11 +1372,6 @@ class AstationHubManager: ObservableObject {
         StationRelayURL.normalizedBase(_testRelayUrlOverride ?? SettingsWindowController.currentAstationRelayUrl)
     }
 
-    /// Callback for sending a message to a specific client by ID.
-    /// Set by AstationApp after wiring up the WebSocket server.
-    var sendHandler: ((AstationMessage, String) -> Void)?
-    var sendDirectChannel: ((Data, String, @escaping (Error?) -> Void) -> Void)?
-    var disconnectDirectClient: ((String) -> Void)?
     var terminalMessageHandler: ((RemoteTerminalMessage, RemoteTerminalConnection) -> Void)?
     var sessionMessageHandler: ((AtemSessionMessage, RemoteTerminalConnection) -> Void)?
     var sessionStateDidChange: ((String) -> Void)?
@@ -1395,7 +1382,6 @@ class AstationHubManager: ObservableObject {
     private var approvalPushUnregistration: ApprovalPushPlatform?
     var terminalConnectionsDidChange: (() -> Void)?
     var remoteAgentInputHandler: ((RemoteTerminalConnection, String?, String, String) -> Bool)?
-    var sessionsRemovedHandler: (([String]) -> Void)?
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
@@ -1517,7 +1503,6 @@ class AstationHubManager: ObservableObject {
         }
         deviceSessionStore.onSessionsRemoved = { [weak self] sessionIds in
             self?.sendRelayUnbind(sessionIds: sessionIds)
-            self?.sessionsRemovedHandler?(sessionIds)
             self?.terminalConnectionsDidChange?()
         }
         setupCore()
@@ -1879,9 +1864,6 @@ class AstationHubManager: ObservableObject {
         relayIdentityRepairReconnectRequested = false
         startIdentityRelay()
         for bridge in retainedRouteRelays.values { bridge.wakeHosts() }
-        for client in connectedClients where !client.id.hasPrefix("relay-") {
-            if let route = stationRouteContext(clientID: client.id, connectionID: client.id) { stationRoutes?.selectionChanged(route) }
-        }
         NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
         NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
     }
@@ -2136,24 +2118,22 @@ class AstationHubManager: ObservableObject {
     
     // MARK: - Client Management
 
-    func addClient(_ client: ConnectedClient, relayConnectionId: String? = nil) {
+    func addClient(_ client: ConnectedClient, relayConnectionId: String) {
         DispatchQueue.main.async {
-            if let relayConnectionId {
-                guard self.identityRelayAuthentication.isAuthenticated(
-                    clientId: client.id,
-                    connectionId: relayConnectionId
-                ) else {
-                    Log.warn("[AstationHub] Ignored stale relay client registration")
-                    return
-                }
+            guard self.identityRelayAuthentication.isAuthenticated(
+                clientId: client.id,
+                connectionId: relayConnectionId
+            ) else {
+                Log.warn("[AstationHub] Ignored stale relay client registration")
+                return
             }
             self.connectedClients.append(client)
             Log.info(" Client connected: \(client.id) (\(client.clientType))")
 
             MainActor.assumeIsolated {
-                if let route = self.stationRouteContext(clientID: client.id, connectionID: relayConnectionId ?? client.id) {
+                if let route = self.stationRouteContext(clientID: client.id, connectionID: relayConnectionId) {
                     self.stationRoutes?.selectionChanged(route)
-                    if !route.direct { for bridge in self.retainedRouteRelays.values { bridge.remove(host: route.atem) } }
+                    for bridge in self.retainedRouteRelays.values { bridge.remove(host: route.atem) }
                 }
             }
 
@@ -2193,7 +2173,7 @@ class AstationHubManager: ObservableObject {
     func handleMessage(
         _ message: AstationMessage,
         from clientId: String,
-        relayConnectionId: String? = nil
+        relayConnectionId: String
     ) -> AstationMessage? {
         switch message {
         case .statusUpdate(let status, let data):
@@ -2349,15 +2329,13 @@ class AstationHubManager: ObservableObject {
               let client = connectedClients.first(where: { $0.id == clientID && $0.clientType == "Atem" }),
               let host = client.atemId, let sessionID = client.authenticationSessionId,
               let session = deviceSessionStore.get(sessionId: sessionID), session.atemId == host,
-              let route = verificationRoute(clientId: clientID,
-                relayConnectionId: clientID.hasPrefix("relay-") ? connectionID : nil),
-              route.connectionId == connectionID else { return nil }
+              verificationRoute(clientId: clientID, relayConnectionId: connectionID) != nil else { return nil }
         do {
             return RemoteStationRoute.Context(client: clientID, connection: connectionID,
-                transport: clientID.hasPrefix("relay-") ? identityRelaySocketGeneration : clientID,
+                transport: identityRelaySocketGeneration,
                 accountGeneration: accountGeneration, account: stationRouteDataAccount, astation: AstationIdentity.shared.id,
                 atem: host, session: sessionID, station: stationRelayUrl,
-                direct: !clientID.hasPrefix("relay-"), anchor: try stationRouteAnchor(host: host))
+                anchor: try stationRouteAnchor(host: host))
         } catch { return nil }
     }
 
@@ -2370,7 +2348,7 @@ class AstationHubManager: ObservableObject {
             return RemoteStationRoute.Context(client: "route-\(bridge.generation)-\(host)", connection: connection,
                 transport: bridge.generation, accountGeneration: accountGeneration, account: stationRouteDataAccount,
                 astation: AstationIdentity.shared.id, atem: host, session: session, station: stationRelayUrl,
-                direct: false, anchor: try stationRouteAnchor(host: host))
+                anchor: try stationRouteAnchor(host: host))
         } catch { return nil }
     }
 
@@ -2390,8 +2368,6 @@ class AstationHubManager: ObservableObject {
         guard stationRouteIsCurrent(context) else { return }
         if let bridge = retainedRouteRelays[context.transport] {
             bridge.sendPayload(bytes, host: context.atem, connection: context.connection)
-        } else if context.direct {
-            sendDirectChannel?(bytes, context.client, { _ in })
         } else {
             guard let socket = identityRelayTask,
                   let envelope = try? RemoteRelayEnvelope.wrap(bytes, host: context.atem, connection: context.connection),
@@ -2415,7 +2391,7 @@ class AstationHubManager: ObservableObject {
         let generation = identityRelaySocketGeneration, account = stationRouteDataAccount, issuer = portalSettings?.issuer
         let bridge = StationRouteRelayBridge(generation: generation, account: account, issuer: issuer,
             socket: task, verified: identityRelayVerified, authentication: identityRelayAuthentication,
-            clients: connectedClients.filter { $0.id.hasPrefix("relay-") }, store: deviceSessionStore,
+            clients: connectedClients, store: deviceSessionStore,
             genesis: { [weak self] in self?.relaySessionGenesis() },
             astation: AstationIdentity.shared.id, key: { [weak self] in
                 guard case .loaded(let key) = self?.relayIdentityKeyManager.state else { return nil }
@@ -2699,24 +2675,17 @@ class AstationHubManager: ObservableObject {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !systemIsSleeping else { return nil }
         if StationHostSessions.host(clientID: clientId) != nil { return stationSessionContext(clientId, atemId: atemId)?.route }
-        let sameTransport: (ConnectedClient) -> Bool = {
-            $0.id.hasPrefix("relay-") == clientId.hasPrefix("relay-")
-        }
-        guard let client = connectedClients.first(where: { $0.id == clientId })
-                ?? connectedClients.first(where: { atemId != nil && $0.atemId == atemId && sameTransport($0) }),
+        guard let client = connectedClients.first(where: { $0.id == clientId }),
               client.clientType == "Atem", atemId == nil || client.atemId == atemId,
               let sessionId = client.authenticationSessionId,
               let authenticatedSession = deviceSessionStore.get(sessionId: sessionId),
               authenticatedSession.isValid, authenticatedSession.atemId == client.atemId,
               let deviceId = client.atemId,
               (try? atemE2EIdentity.isVerified(account: e2eDataAccount, deviceId: deviceId)) == true else { return nil }
-        if client.id.hasPrefix("relay-") {
-            guard identityRelayVerified,
-                  let generation = identityRelayAuthentication.connectionId(for: client.id),
-                  identityRelayAuthentication.isAuthenticated(clientId: client.id, connectionId: generation) else { return nil }
-            return RemoteTerminalConnection(clientId: client.id, connectionId: generation)
-        }
-        return RemoteTerminalConnection(clientId: client.id, connectionId: client.id)
+        guard identityRelayVerified,
+              let generation = identityRelayAuthentication.connectionId(for: client.id),
+              identityRelayAuthentication.isAuthenticated(clientId: client.id, connectionId: generation) else { return nil }
+        return RemoteTerminalConnection(clientId: client.id, connectionId: generation)
     }
 
     func remoteAccessBlockReason(for clientId: String) -> RemoteAccessBlockReason? {
@@ -2734,7 +2703,6 @@ class AstationHubManager: ObservableObject {
     }
 
     private func remoteTrustDidChange() {
-        refreshDirectMigrationContexts()
         refreshSessionConnections()
         for client in connectedClients where client.clientType == "Atem" {
             _ = sessionClient(for: client.id)
@@ -2746,8 +2714,7 @@ class AstationHubManager: ObservableObject {
 
     func remoteVerificationDidComplete(on route: AtemVerificationRoute) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard verificationRoute(clientId: route.clientId,
-                  relayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil) == route,
+        guard verificationRoute(clientId: route.clientId, relayConnectionId: route.connectionId) == route,
               let context = sessionContext(for: route.clientId), context.device == route.deviceId else { return }
         remoteTrustDidChange()
         requestRelayEncryptionState()
@@ -2767,7 +2734,6 @@ class AstationHubManager: ObservableObject {
 
     private func remotePairingConnectionClosed(clientId: String, connectionId: String) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard clientId.hasPrefix("relay-") else { return }
         MainActor.assumeIsolated {
             pairingSession?.identityConnectionClosed(device: String(clientId.dropFirst("relay-".count)), connection: connectionId)
         }
@@ -2776,7 +2742,7 @@ class AstationHubManager: ObservableObject {
     @discardableResult
     func sendTerminalMessage(_ message: RemoteTerminalMessage, to route: RemoteTerminalConnection) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard terminalConnection(for: route.clientId) == route, sendHandler != nil else { return false }
+        guard terminalConnection(for: route.clientId) == route else { return false }
         guard case .bound(_, let binding) = message,
               let client = nativeSessionClients[route.clientId], client.phase == .ready,
               binding.attachment_gen == client.welcome?.attachment_gen,
@@ -2790,20 +2756,20 @@ class AstationHubManager: ObservableObject {
               let client = connectedClients.first(where: { $0.id == route.clientId }),
               let device = client.atemId, let session = client.authenticationSessionId else { return nil }
         return AtemSessionContext(route: route, account: e2eDataAccount, device: device, pairingSession: session,
-            transportGeneration: clientId.hasPrefix("relay-") ? identityRelaySocketGeneration : route.connectionId)
+            transportGeneration: identityRelaySocketGeneration)
     }
 
     @discardableResult
     func sendSessionMessage(_ message: AtemSessionMessage, to route: RemoteTerminalConnection) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard sessionContext(for: route.clientId)?.route == route, sendHandler != nil,
+        guard sessionContext(for: route.clientId)?.route == route,
               (try? message.validate()) != nil else { return false }
         return MainActor.assumeIsolated { r9Connections[route.clientId]?.send(.session(message)) ?? false }
     }
 
     private func sendSessionChatMessage(_ message: AgentChatWire, to route: RemoteTerminalConnection) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard sessionContext(for: route.clientId)?.route == route, sendHandler != nil else { return false }
+        guard sessionContext(for: route.clientId)?.route == route else { return false }
         return MainActor.assumeIsolated { r9Connections[route.clientId]?.send(.agentChat(message)) ?? false }
     }
 
@@ -2872,7 +2838,7 @@ class AstationHubManager: ObservableObject {
                     let entry = ActivityEntry(entry)
                     self.activity.take(entry, from: context.device)
                     self.activityChanges.send((entry, context.device))
-                }, transport: StationHostSessions.host(clientID: context.route.clientId) != nil ? .relay : nil,
+                },
                 generation: generation)
             r9Connections[context.route.clientId] = link
             nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context)
@@ -2889,14 +2855,13 @@ class AstationHubManager: ObservableObject {
                                             completion: @escaping (Error?) -> Void) {
         if let host = StationHostSessions.host(clientID: context.route.clientId) {
             stationSessions.write(bytes, host: host, generation: context.route.connectionId, link: link, completion: completion)
-        } else if context.route.clientId.hasPrefix("relay-") {
+        } else {
             guard let socket = identityRelayTask, identityRelayVerified,
                   identityRelayAuthentication.isAuthenticated(clientId: context.route.clientId, connectionId: context.route.connectionId),
                   let wrapped = try? RemoteRelayEnvelope.wrap(bytes, host: context.device, connection: context.route.connectionId),
                   let text = String(data: wrapped, encoding: .utf8) else { completion(RemoteChannelError.staleLink); return }
             socket.send(.string(text), completionHandler: { completion($0) })
-        } else if let send = sendDirectChannel { send(bytes, context.route.clientId, completion) }
-        else { completion(RemoteChannelError.staleLink) }
+        }
     }
 
     @MainActor private func channelPreparation(_ context: AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner) {
@@ -3135,7 +3100,7 @@ class AstationHubManager: ObservableObject {
         stationSessionsChanged()
     }
 
-    /// A host's own direct or relay connection replaces its Station session.
+    /// A host's own relay connection replaces its Station session.
     @MainActor private func closeLinkedStationSessions() {
         guard !stationSessionHosts.isEmpty else { return }
         let linked = Set(connectedClients.filter { $0.clientType == "Atem" }.compactMap(\.atemId))
@@ -3338,15 +3303,10 @@ class AstationHubManager: ObservableObject {
             guard MainActor.assumeIsolated({ stationSessions.renew(host) }) else { return false }
             // The session client is mid-reconnect; it reads the renewed route afterwards.
             DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.stationSessionsChanged() } }
-        } else if expected.route.clientId.hasPrefix("relay-") {
+        } else {
             Log.info("[Sessions] Resetting the relay transport for fresh session authentication")
             pauseIdentityRelay()
             startIdentityRelay()
-        } else {
-            guard let disconnectDirectClient else { return false }
-            Log.info("[Sessions] Closing the direct transport for fresh session authentication")
-            disconnectDirectClient(expected.route.clientId)
-            removeClient(withId: expected.route.clientId)
         }
         return true
     }
@@ -3366,10 +3326,6 @@ class AstationHubManager: ObservableObject {
         Log.info("[Sessions] Mac sleeping; closing session transports and releasing local authority")
         refreshSessionConnections()
         pauseIdentityRelay()
-        for client in connectedClients where !client.id.hasPrefix("relay-") {
-            disconnectDirectClient?(client.id)
-            removeClient(withId: client.id)
-        }
     }
 
     /// The Recovery Kit's protected storage reads again once the screen unlocks.
@@ -3452,54 +3408,36 @@ class AstationHubManager: ObservableObject {
         identityRelayVerified = false
         pendingRelayChallenge = nil
         startSessionExpiryTimerIfNeeded()
-        installIdentityRelaySendHandlerIfNeeded()
 
         Log.info("[AstationHub] Identity relay connecting: \(url.absoluteString)")
         readIdentityRelayMessages(task: task)
     }
 
-    private func installIdentityRelaySendHandlerIfNeeded() {
-        guard !identityRelaySendHandlerInstalled else { return }
-        identityRelaySendHandlerInstalled = true
-        let localSend = sendHandler
-        sendHandler = { [weak self] message, targetId in
-            if targetId.hasPrefix("relay-") {
-                guard let message = message.outerSocketMessage else { return }
-                let sendToRelay = { [weak self] in
-                    let atemId = String(targetId.dropFirst(6)) // strip "relay-" prefix
-                    guard let self,
-                          let task = self.identityRelayTask,
-                          let connectionId = self.identityRelayAuthentication.connectionId(for: targetId) else {
-                        Log.warn("[AstationHub] Cannot route to relay client without an active connection")
-                        return
-                    }
-                    guard self.identityRelayAuthentication.isAuthenticated(
-                        clientId: targetId,
-                        connectionId: connectionId
-                    ) || Self.isRelayAuthenticationControl(message) else {
-                        Log.warn("[AstationHub] Dropped application message for unauthenticated relay client")
-                        return
-                    }
-                    guard let payloadData = try? JSONEncoder().encode(message),
-                          let payloadObj = try? JSONSerialization.jsonObject(with: payloadData),
-                          let envelope = try? JSONSerialization.data(withJSONObject: [
-                            "atem_id": atemId,
-                            "connection_id": connectionId,
-                            "payload": payloadObj
-                          ]),
-                          let envelopeStr = String(data: envelope, encoding: .utf8) else { return }
-                    NetworkDebugLogger.logWebSocket(direction: "send", context: "identity-relay:\(atemId)", message: envelopeStr)
-                    task.send(.string(envelopeStr)) { _ in }
-                }
-                if Thread.isMainThread {
-                    sendToRelay()
-                } else {
-                    DispatchQueue.main.async(execute: sendToRelay)
-                }
-            } else {
-                localSend?(message, targetId)
-            }
+    /// Sends a message to a paired Atem over this Mac's identity relay.
+    func sendToRelayClient(_ message: AstationMessage, clientId: String) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let message = message.outerSocketMessage else { return }
+        guard let task = identityRelayTask,
+              let connectionId = identityRelayAuthentication.connectionId(for: clientId) else {
+            Log.warn("[AstationHub] Cannot route to relay client without an active connection")
+            return
         }
+        guard identityRelayAuthentication.isAuthenticated(clientId: clientId, connectionId: connectionId)
+            || Self.isRelayAuthenticationControl(message) else {
+            Log.warn("[AstationHub] Dropped application message for unauthenticated relay client")
+            return
+        }
+        let atemId = String(clientId.dropFirst("relay-".count))
+        guard let payloadData = try? JSONEncoder().encode(message),
+              let payloadObj = try? JSONSerialization.jsonObject(with: payloadData),
+              let envelope = try? JSONSerialization.data(withJSONObject: [
+                "atem_id": atemId,
+                "connection_id": connectionId,
+                "payload": payloadObj
+              ]),
+              let envelopeStr = String(data: envelope, encoding: .utf8) else { return }
+        NetworkDebugLogger.logWebSocket(direction: "send", context: "identity-relay:\(atemId)", message: envelopeStr)
+        task.send(.string(envelopeStr)) { _ in }
     }
 
     /// Start the network path monitor if not already running.
@@ -3642,14 +3580,12 @@ class AstationHubManager: ObservableObject {
                 "code=\(closeDescription)\(reasonDescription)\(errorDescription)"
         )
 
-        for client in connectedClients where client.id.hasPrefix("relay-") {
+        for client in connectedClients {
             if let connection = identityRelayAuthentication.connectionId(for: client.id) {
                 remotePairingConnectionClosed(clientId: client.id, connectionId: connection)
             }
         }
-        connectedClients
-            .filter { $0.id.hasPrefix("relay-") }
-            .forEach { removeClient(withId: $0.id) }
+        connectedClients.forEach { removeClient(withId: $0.id) }
         identityRelayAuthentication.removeAll()
         terminalConnectionsDidChange?()
         let wasVerified = identityRelayVerified
@@ -3863,7 +3799,7 @@ class AstationHubManager: ObservableObject {
         identityRelayActive = false
         pendingRelayChallenge = nil
         identityRelayReconnectGeneration &+= 1
-        for client in connectedClients where client.id.hasPrefix("relay-") {
+        for client in connectedClients {
             if let connection = identityRelayAuthentication.connectionId(for: client.id) {
                 remotePairingConnectionClosed(clientId: client.id, connectionId: connection)
             }
@@ -4093,39 +4029,13 @@ class AstationHubManager: ObservableObject {
 
     private var e2eDataAccount: String { relayEncryptionState?.dataAccount ?? currentDataAccount }
 
-    private static func directVerificationRoute(_ client: ConnectedClient) -> AtemVerificationRoute? {
-        guard let deviceId = client.atemId else { return nil }
-        return AtemVerificationRoute(clientId: client.id, connectionId: client.id,
-            deviceId: deviceId, deviceName: DeviceAuthentication.deviceLabel(client.hostname))
-    }
-
-    private func refreshDirectMigrationContexts() {
-        let account = e2eDataAccount
-        var contexts: [String: MigrationContext] = [:]
-        for client in connectedClients where !client.id.hasPrefix("relay-") {
-            if let route = Self.directVerificationRoute(client) {
-                contexts[client.id] = MigrationContext(account: account, route: route)
-            }
-        }
-        migrationContextLock.lock()
-        directMigrationContexts = contexts
-        migrationContextLock.unlock()
-    }
-
-    private func captureMigrationContext(clientId: String, relayConnectionId: String?) -> MigrationContext? {
-        if Thread.isMainThread {
-            guard let route = verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
-            return MigrationContext(account: e2eDataAccount, route: route)
-        }
-        // Main may be waiting for this socket's event loop; never synchronously hop back.
-        guard !clientId.hasPrefix("relay-"), relayConnectionId == nil else { return nil }
-        migrationContextLock.lock(); defer { migrationContextLock.unlock() }
-        return directMigrationContexts[clientId]
+    private func captureMigrationContext(clientId: String, relayConnectionId: String) -> MigrationContext? {
+        verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId)
+            .map { MigrationContext(account: e2eDataAccount, route: $0) }
     }
 
     private func verificationRoute(clientId: String, relayConnectionId: String?) -> AtemVerificationRoute? {
         guard let client = connectedClients.first(where: { $0.id == clientId }), let deviceId = client.atemId else { return nil }
-        guard clientId.hasPrefix("relay-") else { return Self.directVerificationRoute(client) }
         guard identityRelayVerified, let relayConnectionId,
               identityRelayAuthentication.isAuthenticated(clientId: clientId, connectionId: relayConnectionId) else { return nil }
         return AtemVerificationRoute(
@@ -4244,7 +4154,7 @@ class AstationHubManager: ObservableObject {
         finishStationRegistration(.failure(AccountLoginError.changed))
     }
 
-    /// Bind a granted pairing session on the relay (any grant path: relay, LAN, loopback).
+    /// Bind a granted pairing session on the relay.
     /// While unverified this is a no-op; the next verification's resync includes it.
     func sendRelayBind(sessionId: String) {
         guard let session = deviceSessionStore.get(sessionId: sessionId),
@@ -4331,13 +4241,13 @@ class AstationHubManager: ObservableObject {
                 return
             }
         }
-        sendHandler?(.statusUpdate(status: "auth_required", data: [
+        sendToRelayClient(.statusUpdate(status: "auth_required", data: [
             "astation_id": AstationIdentity.shared.id,
             "challenge": challenge,
             "transport": "relay",
             "protocol": DeviceAuthentication.protocolVersion,
             "hostname": hostname
-        ]), clientId)
+        ]), clientId: clientId)
         Log.info("[AstationHub] Relay authentication required for \(hostname)")
     }
 
@@ -4356,7 +4266,7 @@ class AstationHubManager: ObservableObject {
                 clientId: clientId,
                 connectionId: connectionId
             ) else {
-                sendHandler?(.error(message: "Relay client is already authenticated"), clientId)
+                sendToRelayClient(.error(message: "Relay client is already authenticated"), clientId: clientId)
                 Log.warn("[AstationHub] Ignored repeated hello from authenticated relay client \(clientId)")
                 return
             }
@@ -4404,7 +4314,7 @@ class AstationHubManager: ObservableObject {
 
         guard let atemId = data["atem_id"],
               DeviceAuthentication.relayClientMatchesAtemId(clientId: clientId, atemId: atemId) else {
-            sendHandler?(.error(message: "Relay identity does not match authentication proof"), clientId)
+            sendToRelayClient(.error(message: "Relay identity does not match authentication proof"), clientId: clientId)
             Log.warn("[AstationHub] Rejected mismatched relay authentication identity for \(clientId)")
             return
         }
@@ -4436,14 +4346,14 @@ class AstationHubManager: ObservableObject {
         }
 
         if data["session_id"] != nil {
-            sendHandler?(.error(message: "Session proof invalid - pairing required"), clientId)
+            sendToRelayClient(.error(message: "Session proof invalid - pairing required"), clientId: clientId)
             return
         }
 
         guard let pairingCode = data["pairing_code"], let pairingAttemptID = data["pairing_attempt_id"],
               let rawHostname = data["hostname"],
               DeviceAuthentication.isValidPairingCode(pairingCode) else {
-            sendHandler?(.error(message: "Invalid relay authentication credentials"), clientId)
+            sendToRelayClient(.error(message: "Invalid relay authentication credentials"), clientId: clientId)
             return
         }
 
@@ -4452,7 +4362,7 @@ class AstationHubManager: ObservableObject {
         dispatchPrecondition(condition: .onQueue(.main))
         guard MainActor.assumeIsolated({ pairingSession?.beginAuthentication(code: pairingCode,
             attemptID: pairingAttemptID, device: atemId, connection: connectionId) == true }) else {
-            sendHandler?(.error(message: "Start a current token-free pairing attempt in Astation first"), clientId)
+            sendToRelayClient(.error(message: "Start a current token-free pairing attempt in Astation first"), clientId: clientId)
             return
         }
         let alert = NSAlert()
@@ -4472,7 +4382,7 @@ class AstationHubManager: ObservableObject {
         guard response == .alertFirstButtonReturn else {
             MainActor.assumeIsolated { pairingSession?.reject() }
             identityRelayAuthentication.reject(clientId: clientId, connectionId: connectionId)
-            sendHandler?(.auth(info: ["status": "denied", "message": "Pairing denied by user"]), clientId)
+            sendToRelayClient(.auth(info: ["status": "denied", "message": "Pairing denied by user"]), clientId: clientId)
             return
         }
         let session = deviceSessionStore.create(hostname: hostname, atemId: atemId, displayName: displayName)
@@ -4511,11 +4421,11 @@ class AstationHubManager: ObservableObject {
             atemId: atemId,
             connectionId: connectionId
         ) else {
-            sendHandler?(.error(message: "Relay identity does not match authentication proof"), clientId)
+            sendToRelayClient(.error(message: "Relay identity does not match authentication proof"), clientId: clientId)
             Log.warn("[AstationHub] Refused stale or mismatched relay authentication for \(clientId)")
             return
         }
-        sendHandler?(response, clientId)
+        sendToRelayClient(response, clientId: clientId)
         addClient(
             ConnectedClient(
                 id: clientId,
@@ -4534,20 +4444,15 @@ class AstationHubManager: ObservableObject {
     private func sendMessage(
         _ message: AstationMessage,
         to clientId: String,
-        expectedRelayConnectionId: String?
+        expectedRelayConnectionId: String
     ) {
-        guard clientId.hasPrefix("relay-"), let expectedRelayConnectionId else {
-            sendHandler?(message, clientId)
-            return
-        }
-
         let sendIfCurrent = { [weak self] in
             guard let self,
                   self.identityRelayAuthentication.connectionId(for: clientId) == expectedRelayConnectionId else {
                 Log.warn("[AstationHub] Dropped response for replaced relay connection")
                 return
             }
-            self.sendHandler?(message, clientId)
+            self.sendToRelayClient(message, clientId: clientId)
         }
         if Thread.isMainThread {
             sendIfCurrent()

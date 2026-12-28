@@ -144,7 +144,7 @@ final class StationHostChannels {
             welcomed: { [weak self] _ in self?.welcomed(host, generation: generation) },
             receive: { _ in },
             failed: { [weak self] message, _ in self?.failed(host, generation: generation, message: message) },
-            refreshMembership: { _ in }, transport: .relay, generation: generation)
+            refreshMembership: { _ in }, generation: generation)
         channels[host] = Channel(connection: connection, socket: transport)
         do { try connection.start(identity: identity(), log: log, signer: signer, deviceCheck: deviceCheck) }
         catch { close(host); throw error }

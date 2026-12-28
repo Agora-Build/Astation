@@ -150,7 +150,7 @@ final class RemotePhoneHomeLink {
         guard anchor.account == home.account, anchor.host == peer.device else { return nil }
         return .init(client: peer.device, connection: peer.connection, transport: link.uuidString,
             accountGeneration: home.accountGeneration, account: home.account, astation: home.astationID,
-            atem: peer.device, session: peer.session, station: home.station, direct: false, anchor: anchor)
+            atem: peer.device, session: peer.session, station: home.station, anchor: anchor)
     }
 
     private func receiveAuthenticated(_ payload: Data, peer: NativePairingSession.Peer, link: UUID) async throws {

@@ -650,7 +650,7 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.string(forKey: SettingsWindowController.astationRelayUrlKey), originalStation,
             "Previewing the selection cannot change the active Station before Save")
         XCTAssertTrue(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Servers & Connections" })
-        XCTAssertTrue(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("Direct Atem connections") })
+        XCTAssertFalse(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("ws://") })
         XCTAssertTrue(all.compactMap { $0 as? NSButton }.contains { $0.title == "Save Servers" })
         XCTAssertFalse(all.compactMap { $0 as? NSButton }.contains { $0.title.hasPrefix("Sign in") || $0.title == "Refresh Projects" })
         let scroll = try XCTUnwrap(general as? NSScrollView)

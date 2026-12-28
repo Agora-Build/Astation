@@ -123,8 +123,7 @@ reuses one client, so opening it never sends a second hello. A missing response 
 Atem build or a connection problem. No shared terminals means the host must
 launch an agent through Atem. Unsupported versions/width profiles, malformed
 frames and restore failures disable input and show an actionable status.
-Removing the pairing disables terminal access; direct sockets authenticated
-by that pairing close as well.
+Removing the pairing disables terminal access.
 
 ### Session welcome failures
 
@@ -223,7 +222,7 @@ agent terminal output cannot request the native clipboard. Terminal input/output
 is redacted from network debug logs and is not saved by this feature.
 
 Terminal input and output travel inside the authenticated, end-to-end
-encrypted r9 channel on both LAN and relay connections. The signed device list
+encrypted r9 channel. The signed device list
 identifies the host and authorizes the client. See the
 [r9 client protocol](../designs/protocol/r9-client.md).
 

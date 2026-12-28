@@ -484,7 +484,7 @@ Implement the protocol above: challenge on open, intercept the Astation control 
 **Hub manager, on the relay identity socket:**
 - Handle raw frames whose `type` is `relayAuthChallenge` by sending `relayAuth`.
 - On `relayAuthResult` `registered` or `verified`, send `relaySessions` with the IDs from `SessionStore.getAllActive()`.
-- When a session is granted (any path, including local and LAN), send `relayBind` if the relay socket is verified.
+- When a session is granted, send `relayBind` if the relay socket is verified.
 - When a session is deleted or expires in `SessionStore`, send `relayUnbind`.
 - On `rejected`, log it and surface it in the menu status: "Relay rejected this Astation's key".
 

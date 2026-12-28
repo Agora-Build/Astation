@@ -89,7 +89,7 @@ Native WebKit checks exercise actual xterm rendering, selection and paste.
 Synthesized keyboard events verify Control-B followed by `[` and the view-only
 input gate; they do not verify physical keyboard delivery or a live tmux pane.
 Live tests must use a separately owned test session, never inject prompts or
-approvals into the user's existing agent. Cross-machine relay/LAN, physical
+approvals into the user's existing agent. Cross-machine relay, physical
 IME/clipboard, real provider approvals and latency validation are recorded
 separately from synthetic protocol tests.
 

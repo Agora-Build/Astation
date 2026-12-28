@@ -34,20 +34,20 @@ Quit the old app and open the provisioned bundle with the opt-in:
 
 ```sh
 open --env "ASTATION_LOCAL_API_TOKEN_FILE=$HOME/Library/Application Support/Astation/local-api-token" \
-  '/Users/brent/Dev/Agora.Build/Astation/.build/Astation Local.app'
+  '.build/Astation Local.app'
 ```
 
 The file must be a same-user regular file, mode 0600, with one hard link;
 symlinks are rejected. It contains 64 lowercase hexadecimal characters and
 an optional final newline. The app loads it at startup. Quit/relaunch to
 rotate it or disable the API; launching without the environment variable
-leaves the routes disabled. Never share the token with a web page, put it in
+leaves the server off. A start that fails, for example because another
+program uses the port, is logged and the app runs without the API. Never share the token with a web page, put it in
 argv, or publish it in docs/memory. It grants local session control to
 processes that can read it.
 
-Requests use port 8080 and require the actual peer to be loopback, exactly
-one matching Authorization: Bearer header, and no Origin. Forwarded addresses
-are ignored. No CORS, caching or redirects are supported. POST requires
+The server listens on 127.0.0.1 port 8080 only. Requests require exactly one
+matching Authorization: Bearer header and no Origin. No CORS, caching or redirects are supported. POST requires
 Content-Type: application/json, at most 64 KiB, no duplicate JSON keys, and
 protocol-safe integers. Responses close the HTTP connection. Keys and request
 bodies are excluded from network debug logs.

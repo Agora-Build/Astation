@@ -14,7 +14,7 @@ network connections from the page.
 ## Verification
 
 ```sh
-swift test --filter 'AgentChatWireTests|RemoteTerminalHubTests|DirectConnectionTests'
+swift test --filter 'AgentChatWireTests|RemoteTerminalHubTests'
 node --test webapp/tests/agent-chat.test.mjs webapp/tests/agent-markdown.test.mjs
 # Against the local webapp test container
 CHROME_BIN=google-chrome WEBAPP_TEST_ORIGIN=http://localhost:8080 node --test webapp/tests/hosting.test.mjs

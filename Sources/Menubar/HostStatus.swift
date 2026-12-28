@@ -36,12 +36,11 @@ extension HostPairing {
     }
 }
 
-/// How this Mac reaches a host: its own direct or relay link, or a session through Station.
+/// How this Mac reaches a host: its own relay link, or a session through Station.
 enum HostRoute: Equatable {
-    case thisMac, relay, station
+    case relay, station
 
     static func of(clientID: String) -> HostRoute {
-        if StationHostSessions.host(clientID: clientID) != nil { return .station }
-        return clientID.hasPrefix("relay-") ? .relay : .thisMac
+        StationHostSessions.host(clientID: clientID) != nil ? .station : .relay
     }
 }

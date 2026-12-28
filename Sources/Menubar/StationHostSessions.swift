@@ -3,7 +3,7 @@ import AstationRemote
 import Foundation
 
 /// Sessions the owner opens from the Agents window, through Station, to listed hosts this Mac has no other
-/// connection to. A session is one client id whose r9 links the hub owns as it owns direct and relay ones; each
+/// connection to. A session is one client id whose r9 links the hub owns as it owns relay ones; each
 /// link gets its own Station socket when it writes its first frame, since Station drops a socket that stays
 /// silent for 10 s and a link may wait longer than that for the owner's confirmation.
 @MainActor

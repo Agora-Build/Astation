@@ -62,7 +62,6 @@ final class AstationR9Connection {
          keyEvent: @escaping (KeyEvent) -> Void = { _ in },
          credChanged: @escaping () -> Void = {},
          activityChanged: @escaping (AtemClient.ActivityEntry) -> Void = { _ in },
-         transport: RemoteChannelTransport? = nil,
          generation: UUID = UUID()) {
         self.context = context
         self.generation = generation
@@ -81,11 +80,10 @@ final class AstationR9Connection {
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
         })
-        router = RemoteChannelRouter(generation: generation,
-            transport: transport ?? (context.route.clientId.hasPrefix("relay-") ? .relay : .direct)) { [weak self] bytes in
-                guard let self, !self.closed, self.current() else { throw RemoteChannelError.staleLink }
-                try self.queue.enqueue(bytes)
-            }
+        router = RemoteChannelRouter(generation: generation) { [weak self] bytes in
+            guard let self, !self.closed, self.current() else { throw RemoteChannelError.staleLink }
+            try self.queue.enqueue(bytes)
+        }
     }
 
     /// `deviceCheck` remembers what the host's welcome says it reads (designs/projects §5.2).

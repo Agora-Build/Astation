@@ -50,7 +50,7 @@ public final class RemoteRelayClient {
             }
             self.socket.send(.string(text)) { completion($0) }
         }, failed: { [weak self] _ in self?.disconnect() })
-        router = RemoteChannelRouter(generation: generation, transport: .relay) { [weak self] frame in
+        router = RemoteChannelRouter(generation: generation) { [weak self] frame in
             guard let self, self.connected else { throw RemoteChannelError.staleLink }
             try self.queue.enqueue(frame)
         }

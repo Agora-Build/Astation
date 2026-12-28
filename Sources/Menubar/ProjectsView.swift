@@ -23,7 +23,7 @@ struct ProjectsPage: View {
 
     private var rows: [AtemClientListModel.HostRow] {
         AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
+            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients),
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName, pairedOn: hubManager.pairedOnLabel(host:),
             agents: { id in

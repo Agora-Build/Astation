@@ -58,7 +58,7 @@ Sources/
     AstationApp.swift              # App lifecycle, wires handlers
     AstationHubManager.swift       # Business logic, Atem connections and sessions
     AstationMessage.swift          # Codable message types (encode/decode)
-    AstationWebSocketServer.swift  # NIO-based WebSocket server
+    LocalAPIServer.swift           # Opt-in local control API on 127.0.0.1:8080
     AstationAccountAuth.swift      # Agora.Build sign-in (OIDC, Keychain session)
     RTCManager.swift               # Agora RTC audio management
     HotkeyManager.swift            # Global hotkeys (Ctrl+V, Ctrl+Shift+V)
@@ -123,16 +123,15 @@ Message types:
 - `custodyUnlockRequest/Grant/Denied` - credential custody
 - `session`, `terminal`, `agentChat` - agent traffic, only inside an r9 channel
 
-On the local and relay links a message whose type isn't in the enum is ignored.
+On the relay link a message whose type isn't in the enum is ignored.
 
-**AstationWebSocketServer** (`AstationWebSocketServer.swift`):
-- NIO-based WebSocket server with HTTP upgrade handler
-- `sendMessageToClient(_:clientId:)` - targeted send
-- Listens on configurable host/port (default: 0.0.0.0:8080)
+**LocalAPIServer** (`LocalAPIServer.swift`):
+- Serves `LocalControlAPI` over HTTP on 127.0.0.1:8080, only when the app starts with `ASTATION_LOCAL_API_TOKEN_FILE`
+- A failed start is logged and never stops the app; Atem hosts connect only through the Station
 
 ### Dependencies
 
-- **Swift Package Manager**: WebSocketKit (Vapor), SwiftNIO
+- **Swift Package Manager**: SwiftNIO
 - **C++ Core**: CMake build, links against Agora RTC SDK
 - **Rust Server**: Axum, Tokio, Serde
 - **Agora SDKs**: RTC + RTM macOS frameworks (vendored in `third_party/`, gitignored)

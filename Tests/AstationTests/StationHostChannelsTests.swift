@@ -470,7 +470,7 @@ final class StationHostSessionRoutingTests: XCTestCase {
 
         f.hub.openStationHost(host)
         XCTAssertEqual(f.hub.stationSessionHosts, [host], "It reopens on the owner's next click")
-        f.hub.connectedClients.append(ConnectedClient(id: "direct-socket", clientType: "Atem", connectedAt: Date(), atemId: host))
+        f.hub.connectedClients.append(ConnectedClient(id: "relay-" + host, clientType: "Atem", connectedAt: Date(), atemId: host))
         XCTAssertTrue(f.hub.stationSessionHosts.isEmpty, "The host's own connection replaces it")
         f.hub.openStationHost(host)
         XCTAssertTrue(f.hub.stationSessionHosts.isEmpty, "A host with its own connection is not opened through Station")
