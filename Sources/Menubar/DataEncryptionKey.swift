@@ -32,7 +32,9 @@ enum DataEncryptionKeyError: LocalizedError {
 /// receives or decrypts stored memory, skill, or vault content.
 final class DataEncryptionKeyManager {
     static let shared = DataEncryptionKeyManager()
-    static let service = "build.agora.astation.data-encryption"
+    /// The keys of the lists before v0.20.0 stay under the name without `.v2`, unread: the login Keychain lets only the
+    /// build that saved an item delete it.
+    static let service = "build.agora.astation.data-encryption.v2"
     private static let recoveryPrefix = "AEK1-"
     private static let wrapDomain = "astation-data-key-wrap-v1"
 

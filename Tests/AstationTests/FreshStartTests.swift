@@ -4,13 +4,13 @@ import Security
 import XCTest
 @testable import Menubar
 
-/// Service, then account. Stands in for the login and the protected Keychain.
+/// Service, then account. Stands in for the Keychain.
 private final class MemoryKeychain: @unchecked Sendable {
     var items: [String: [String: Data]] = [:]
     var refuses: String?
     var emptied: [String] = []
 
-    func empty(_ service: String, _ protected: Bool) throws {
+    func empty(_ service: String) throws {
         if refuses == service { throw AtemIdentityError.keychain(errSecInteractionNotAllowed) }
         emptied.append(service)
         items[service] = nil
@@ -61,6 +61,7 @@ final class FreshStartTests: XCTestCase {
 
     private let keptServices = ["build.agora.astation.portal-account-v1.a", "build.agora.astation.station-account-v1.a",
         "build.agora.astation.integrations-v1.a", "build.agora.astation.portal-projects-v1.a",
+        "build.agora.astation.data-encryption", // before v0.20.0; not read any more
         RelayIdentityKey.keychainService, "build.agora.astation.transcription", "build.agora.astation.dictation-llm"]
     private let keptFiles = ["identity.txt", LocalBootstrapStore.filename, "Models/model.bin", "Transcripts/one/transcript.txt"]
     private let keptDefaults = [RemotePhoneName.defaultsKey, SettingsWindowController.astationRelayUrlKey,
@@ -99,7 +100,7 @@ final class FreshStartTests: XCTestCase {
 
     /// What a Mac of an earlier list holds, beside what isn't the list's.
     private func fillStores() throws {
-        for (service, _) in FreshStart.keychainServices + keptServices.map({ ($0, true) }) {
+        for service in FreshStart.keychainServices + keptServices {
             for account in ["one", "two"] { try item(service, account).write(Data("saved".utf8)) }
         }
         _ = try identity.remotePublicKeys()
@@ -139,7 +140,7 @@ final class FreshStartTests: XCTestCase {
         XCTAssertEqual(try identity.hostPins(account: "account-a"), [:])
         XCTAssertEqual(AtemSessionJournal.persistent(at: receipts).snapshot, .init())
         XCTAssertNil(HostNameCache(defaults: defaults).name(for: "host-a"))
-        for (service, _) in FreshStart.keychainServices where service != AtemIdentityKeychainStorage.service {
+        for service in FreshStart.keychainServices where service != AtemIdentityKeychainStorage.service {
             XCTAssertNil(keychain.items[service], service)
         }
         for name in FreshStart.files {
@@ -176,13 +177,13 @@ final class FreshStartTests: XCTestCase {
     func testARefusedKeychainDeletesNothingAndTheNextLaunchTriesAgain() throws {
         try fillStores()
         let items = keychain.items
-        keychain.refuses = DataEncryptionKeyManager.service
+        keychain.refuses = FreshStart.keychainServices[0]
         XCTAssertThrowsError(try start.run())
         XCTAssertEqual(keychain.items, items)
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("sessions.json").path))
         XCTAssertNil(try marker.read())
         keychain.refuses = nil
         XCTAssertTrue(try start.run())
-        XCTAssertNil(keychain.items[DataEncryptionKeyManager.service])
+        XCTAssertNil(keychain.items[FreshStart.keychainServices[0]])
     }
 }
