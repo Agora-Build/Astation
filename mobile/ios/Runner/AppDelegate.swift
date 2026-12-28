@@ -1646,7 +1646,8 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       reply(nil)
     case "watchConversation", "loadEarlier":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
-            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+            // A host can connect while the Face ID sheet is still closing, when the app is only inactive.
+            UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to open this chat.", details: nil)); return
       }
       do {

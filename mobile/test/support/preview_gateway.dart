@@ -1319,8 +1319,12 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> watchHostPresence(String context, bool visible) async =>
       presenceWatches.add((context, visible));
+  Object? watchFailure;
   @override
-  Future<void> watchConversation(String context, AgentTarget target) async {}
+  Future<void> watchConversation(String context, AgentTarget target) async {
+    if (watchFailure case final failure?) throw failure;
+  }
+
   @override
   Future<void> leaveConversation(String context, AgentTarget target) async {}
   @override

@@ -1088,6 +1088,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!foreground || agent(target)?.canOpenChat != true) return;
     _reopenChat = false;
     selected = target;
+    error = null;
     notifyListeners();
     await _watchSelected(target);
   }

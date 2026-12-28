@@ -1,8 +1,10 @@
 import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 
+import 'package:astation_mobile/src/adaptive.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
@@ -1207,6 +1209,47 @@ void main() {
     );
     expect(reconnect.onPressed, isNull);
     expect(gateway.connects, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('opening a chat takes down the last failure\'s banner', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 62);
+    addTearDown(tester.view.reset);
+    const message = 'Reconnect to the host to open this chat.';
+    final gateway = PreviewGateway(signedIn: true)
+      ..watchFailure = const GatewayFailure('context_changed', message);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<WorkspaceMaster>(find.byType(WorkspaceMaster))
+        .controller;
+    final target = controller.snapshot!.agents
+        .firstWhere((agent) => agent.canOpenChat)
+        .target;
+    await controller.selectConversation(target);
+    await tester.pumpAndSettle();
+    expect(controller.selected, isNull);
+    final banner = find.byType(MaterialBanner);
+    expect(
+      find.descendant(of: banner, matching: find.text(message)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getRect(find.byType(AdaptiveWorkspace)).top,
+      tester.getRect(banner).bottom,
+      reason: 'no second gap for the status bar under the banner',
+    );
+    gateway.watchFailure = null;
+    await controller.selectConversation(target);
+    await tester.pumpAndSettle();
+    expect(controller.selected, target);
+    expect(banner, findsNothing);
+    expect(tester.getRect(find.byType(AdaptiveWorkspace)).top, 62);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });

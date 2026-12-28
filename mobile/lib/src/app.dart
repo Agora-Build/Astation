@@ -95,23 +95,28 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
                     ),
                   ),
                 Expanded(
-                  child: controller.loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : controller.snapshot?.account == null
-                      ? WelcomeScreen(controller: controller)
-                      : SafeArea(
-                          child: AdaptiveWorkspace(
-                            hasSelection: controller.selected != null,
-                            master: WorkspaceMaster(controller: controller),
-                            detail: controller.selected == null
-                                ? const EmptyConversation()
-                                : ConversationPane(
-                                    key: ValueKey(controller.selected),
-                                    controller: controller,
-                                    target: controller.selected!,
-                                  ),
+                  // The banner above already keeps clear of the status bar.
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: controller.error != null,
+                    child: controller.loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : controller.snapshot?.account == null
+                        ? WelcomeScreen(controller: controller)
+                        : SafeArea(
+                            child: AdaptiveWorkspace(
+                              hasSelection: controller.selected != null,
+                              master: WorkspaceMaster(controller: controller),
+                              detail: controller.selected == null
+                                  ? const EmptyConversation()
+                                  : ConversationPane(
+                                      key: ValueKey(controller.selected),
+                                      controller: controller,
+                                      target: controller.selected!,
+                                    ),
+                            ),
                           ),
-                        ),
+                  ),
                 ),
               ],
             ),
