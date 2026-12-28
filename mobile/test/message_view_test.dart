@@ -1,0 +1,138 @@
+import 'package:astation_mobile/src/chat.dart';
+import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
+
+ChatMessage _message(
+  String id,
+  MessageRole role,
+  String markdown, [
+  List<ToolActivity> tools = const [],
+]) => ChatMessage(
+  id: id,
+  role: role,
+  markdown: markdown,
+  createdAt: DateTime(2026, 12, 28, 12, 51),
+  tools: tools,
+);
+
+/// Shows [messages] as one chat; the answer closes it.
+Future<Future<void> Function()> _show(
+  WidgetTester tester,
+  List<ChatMessage> messages,
+) async {
+  final gateway = PreviewGateway(signedIn: true);
+  final controller = WorkspaceController(gateway);
+  await controller.start();
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: astationTheme(),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: Column(
+            children: [
+              for (final (index, message) in messages.indexed)
+                MessageView(
+                  message: message,
+                  previous: index == 0 ? null : messages[index - 1],
+                  next: index + 1 < messages.length
+                      ? messages[index + 1]
+                      : null,
+                  provider: 'claude',
+                  controller: controller,
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return () async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+    await gateway.dispose();
+  };
+}
+
+void main() {
+  const command = 'grep "welcomed member" ~/.config/atem/runtime.log | tail -3';
+
+  testWidgets('an agent\'s steps read as one reply, each tool with a preview', (
+    tester,
+  ) async {
+    final close = await _show(tester, [
+      _message('u', MessageRole.user, 'Why is it disconnected?'),
+      _message('a', MessageRole.assistant, 'I will look at the log.', const [
+        ToolActivity(title: 'Bash', detail: command),
+      ]),
+      _message('b', MessageRole.assistant, '', const [
+        ToolActivity(title: 'Read', detail: '/home/dev/app/lib/src/chat.dart'),
+        ToolActivity(title: 'TodoWrite', detail: ''),
+      ]),
+      _message('c', MessageRole.assistant, 'Fixed.'),
+    ]);
+    // One heading and one copy button, for the answer.
+    expect(find.text('Claude'), findsOneWidget);
+    expect(find.byTooltip('Copy reply'), findsOneWidget);
+    expect(find.text(command), findsOneWidget);
+    expect(find.text('…/src/chat.dart'), findsOneWidget);
+    // The tools of both messages are rows of one panel, one right after another.
+    final bash = tester.getRect(find.text('Bash'));
+    final read = tester.getRect(find.text('Read'));
+    final todo = tester.getRect(find.text('TodoWrite'));
+    expect(read.top - bash.top, lessThan(40));
+    expect(todo.top - read.top, read.top - bash.top);
+
+    await tester.tap(find.text('Read'));
+    await tester.pumpAndSettle();
+    expect(find.text('/home/dev/app/lib/src/chat.dart'), findsOneWidget);
+    expect(find.text('…/src/chat.dart'), findsNothing);
+    await tester.tap(find.text('Read'));
+    await tester.pumpAndSettle();
+    expect(find.text('…/src/chat.dart'), findsOneWidget);
+    await close();
+  });
+
+  testWidgets('a long message starts folded', (tester) async {
+    final long = '${'word ' * 400}end of it';
+    final close = await _show(tester, [
+      _message('u', MessageRole.user, long),
+      _message('v', MessageRole.user, 'A short one'),
+    ]);
+    expect(find.textContaining('end of it'), findsNothing);
+    expect(find.text('Show all'), findsOneWidget);
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('end of it'), findsOneWidget);
+    await tester.ensureVisible(find.text('Show less'));
+    await tester.tap(find.text('Show less'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('end of it'), findsNothing);
+    await close();
+  });
+
+  testWidgets('another agent\'s message shows its sender and words only', (
+    tester,
+  ) async {
+    const tag = '[atem ABAB-RYEP-CREZ]';
+    final close = await _show(tester, [
+      _message(
+        'u',
+        MessageRole.user,
+        '$tag Atem message b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+            '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from host:far-away\n'
+            '$tag This tag changes with every prompt.\n'
+            '$tag begin prompt (12 bytes)\nTell me time\n$tag end prompt',
+      ),
+    ]);
+    expect(find.text('Message from far-away'), findsOneWidget);
+    expect(find.text('Tell me time'), findsOneWidget);
+    expect(find.textContaining('This tag changes'), findsNothing);
+    await close();
+  });
+}
