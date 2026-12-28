@@ -28,7 +28,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     static func isOnlyCopy(in directory: URL) -> Bool {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        let file = Darwin.open(directory.appendingPathComponent("running.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        let file = Darwin.open(directory.appendingPathComponent("running.lock").path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o600)
         guard file >= 0 else { return true }
         return flock(file, LOCK_EX | LOCK_NB) == 0
     }
