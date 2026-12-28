@@ -8,6 +8,7 @@ import java.util.Date
 import java.util.UUID
 import android.os.SystemClock
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -37,10 +38,23 @@ internal object MobileHostRecoveryWait {
             "or sooner once a trusted manager approves the recovery."
 }
 
+/**
+ * What arrived, in order. When the app falls behind, the socket's thread waits for it: a chat's history comes as one
+ * burst of up to 50 frames, and refusing a frame would end the connection.
+ */
+internal class MobileFrameInbox : Closeable {
+    private val frames = Channel<ByteArray>(8)
+    fun put(frame: ByteArray) = check(frames.trySendBlocking(frame).isSuccess)
+    suspend fun take(): ByteArray = frames.receive()
+    /** What already arrived is still read. */
+    fun end(cause: Throwable? = null) { frames.close(cause) }
+    override fun close() = frames.cancel()
+}
+
 /** A member socket carries one independently authenticated SDK channel to the selected host. */
 internal class MobileMemberRelay(station: String, genesis: String, host: String, token: String) : Closeable {
     private val handle = "native_" + UUID.randomUUID().toString().replace("-", "")
-    private val incoming = Channel<ByteArray>(8)
+    private val incoming = MobileFrameInbox()
     private val socket: WebSocket
     @Volatile var ended = false
         private set
@@ -57,18 +71,18 @@ internal class MobileMemberRelay(station: String, genesis: String, host: String,
                 private fun receive(ws: WebSocket, bytes: ByteString) {
                     try {
                         val frame = readFrame(bytes, handle) ?: return
-                        check(incoming.trySend(frame).isSuccess)
-                    } catch (_: Exception) { ended = true; incoming.close(IOException("Station channel closed")); ws.cancel() }
+                        incoming.put(frame)
+                    } catch (_: Exception) { ended = true; incoming.end(IOException("Station channel closed")); ws.cancel() }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (text.length > maximumBytes) { ended = true; incoming.close(IOException("Frame too large")); webSocket.cancel(); return }
+                    if (text.length > maximumBytes) { ended = true; incoming.end(IOException("Frame too large")); webSocket.cancel(); return }
                     receive(webSocket, Buffer().writeUtf8(text).readByteString())
                 }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) = receive(webSocket, bytes)
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    ended = true; incoming.close(); webSocket.close(code, null)
+                    ended = true; incoming.end(); webSocket.close(code, null)
                 }
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { ended = true; incoming.close(t) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { ended = true; incoming.end(t) }
             })
     }
 
@@ -79,8 +93,8 @@ internal class MobileMemberRelay(station: String, genesis: String, host: String,
         val size = text.toByteArray().size
         if (size > maximumBytes || socket.queueSize() + size > 2L * maximumBytes || !socket.send(text)) throw IOException("Station channel unavailable")
     }
-    suspend fun receive(): ByteArray = incoming.receive()
-    override fun close() { ended = true; incoming.cancel(); socket.cancel() }
+    suspend fun receive(): ByteArray = incoming.take()
+    override fun close() { ended = true; incoming.close(); socket.cancel() }
 
     data class Welcome(val info: WelcomeInfo, val receivedAt: Long)
 
