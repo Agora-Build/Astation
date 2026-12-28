@@ -1640,12 +1640,19 @@ class _ToolRowState extends State<_ToolRow> {
     _ => Icons.build_outlined,
   };
 
-  /// A long path starts like every other, so its end is what tells.
+  // What a command begins with to set itself up: a folder or a variable.
+  static final _setup = RegExp(
+    r'^(?:(?:cd\s+\S+|(?:export\s+)?\w+=[^\s;&]*)\s*(?:&&|;)\s*)+(?=\S)',
+  );
+  static final _home = RegExp(r'/(?:home|Users)/[^/\s]+(?=/)');
+
+  /// What tells it from the others: a command without its setup, or the end
+  /// of a long path.
   static String _preview(String detail) {
     final parts = detail.split('/');
     return detail.startsWith('/') && parts.length > 3 && !detail.contains(' ')
         ? '…/${parts.sublist(parts.length - 2).join('/')}'
-        : detail;
+        : detail.replaceFirst(_setup, '').replaceAll(_home, '~');
   }
 
   @override
