@@ -1907,12 +1907,13 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
-    enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
-      ?? (homeOwner == owner ? homeApplicant : nil)
-      ?? (agents?.owner == owner ? agentApplicant : nil)
-      ?? managerKeys.flatMap { $0.owner == owner ? $0.applicant : nil }
-      // A phone that isn't a manager keeps none: share the one a running check or the closing setup screen still uses.
-      ?? accountLogin.flatMap { $0.subject == owner ? $0.openEnrollment : nil }
+    if let enrollment, enrollment.isCurrent { return enrollment.applicant }
+    if homeOwner == owner, let homeApplicant { return homeApplicant }
+    if agents?.owner == owner, let agentApplicant { return agentApplicant }
+    if let managerKeys, managerKeys.owner == owner { return managerKeys.applicant }
+    // A phone that isn't a manager keeps none: share the one a running check or the closing setup screen still uses.
+    guard let accountLogin, accountLogin.subject == owner else { return nil }
+    return accountLogin.openEnrollment
   }
 
   @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
