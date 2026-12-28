@@ -252,6 +252,15 @@ void main() {
     );
   });
 
+  test('the groups are folded only when said', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).groupsFolded, isFalse);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['groupsFolded'] = true)
+          .groupsFolded,
+      isTrue,
+    );
+  });
+
   test('a native screen over the app is reported only when said', () {
     expect(WorkspaceSnapshot.fromJson(workspace()).nativeScreen, isFalse);
     expect(

@@ -634,7 +634,7 @@ void main() {
       final sheet = _review(_agentAsks, 'Truck');
       expect(sheet.title, 'Unlock Truck?');
       expect(_lines(sheet), [
-        'Asked by: Claude Code in Astation, project truck-genie',
+        'Asked by: Claude Code in Astation, group truck-genie',
         'Locked: By you at 9:40 PM',
         'What changed: Nothing',
       ]);
@@ -821,7 +821,7 @@ void main() {
     expect(
       _in(
         _key('unlock-line-Asked by'),
-        'Claude Code in Astation, project truck-genie',
+        'Claude Code in Astation, group truck-genie',
       ),
       findsOneWidget,
     );

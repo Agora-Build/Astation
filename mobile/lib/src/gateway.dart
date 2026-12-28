@@ -126,6 +126,9 @@ abstract class AstationGateway {
   /// [name] restores the phone's own.
   Future<void> renameDevice(String context, String name);
 
+  /// Keeps on this phone whether the groups in Agents are folded.
+  Future<void> foldGroups(bool folded);
+
   /// Pairs a host in a native screen. Answers its ID once it is on the device
   /// list, null when the owner went back.
   Future<String?> pairHost(String context);
@@ -638,7 +641,7 @@ class NativeGateway implements AstationGateway {
       'account': account,
     });
     if (data == null) {
-      throw const GatewayFailure('context_changed', 'Open Projects again.');
+      throw const GatewayFailure('context_changed', 'Open the page again.');
     }
     AccountProject.repoLabels = (data['names'] as Map).cast<String, String>();
     return (
@@ -1080,6 +1083,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> renameDevice(String context, String name) =>
       _invoke<void>('renameDevice', {'context': context, 'name': name});
+  @override
+  Future<void> foldGroups(bool folded) =>
+      _invoke<void>('foldGroups', {'folded': folded});
   @override
   Future<String> sendTask(
     String context,

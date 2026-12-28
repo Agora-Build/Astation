@@ -505,7 +505,7 @@ abstract final class ConnectionRules {
     _ => everyHost,
   };
 
-  /// "Project: truck-genie", "Every host"
+  /// "Group: truck-genie", "Every host"
   static String placeTitle(
     ConnectionPlace place,
     List<AccountProject> projects,
@@ -514,7 +514,7 @@ abstract final class ConnectionRules {
     final name = placeName(place, projects, hosts);
     return switch (place.scope) {
       'repo' => 'Git repo: $name',
-      'project' => 'Project: $name',
+      'project' => 'Group: $name',
       'host' => 'Host: $name',
       _ => name,
     };
@@ -542,7 +542,7 @@ abstract final class ConnectionRules {
             if (project.repos.contains(place.id)) ...project.hosts,
         };
         return ids.isEmpty
-            ? '$noHosts: add the repo to a project'
+            ? '$noHosts: add the repo to a group'
             : ProjectRules.names([for (final id in ids) hosts[id] ?? id]);
       case 'project':
         final project = _project(place.id!, projects);
@@ -767,7 +767,7 @@ class ConnectionAccess {
           ],
         ),
         (
-          title: 'Projects',
+          title: 'Groups',
           rows: [
             for (final project in projects)
               (
@@ -870,7 +870,7 @@ class ConnectionDefault {
         (
           project: null,
           title: 'Everywhere',
-          detail: 'Unless a project has its own',
+          detail: 'Unless a group has its own',
           reason: 'Make ${item.name} the default ${connection.service}',
         ),
         for (final project in projects)

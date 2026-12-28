@@ -159,9 +159,9 @@ manager can close that invitation immediately. A fresh invitation to the
 same ID cannot deliver keys missed after an earlier approval expired.
 
 A phone that isn't a manager shows **This phone isn't a manager** at the top of
-Account, with **Ask to be a manager**. It shows **Projects** to read, and can
-start an agent in one. After a device or host is removed, a project's repos
-can't be read there until the phone is a manager.
+Account, with **Ask to be a manager**. It shows the groups in **Agents** to
+read, and can start an agent in one. After a device or host is removed, a
+group's repos can't be read there until the phone is a manager.
 
 On a managing iPhone or Android phone, open **Account → Devices and Security** and tap **Add a device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
@@ -198,7 +198,7 @@ receives the updated signed list.
 
 To remove a paired Atem, open the menu beside it under **Account → Paired
 hosts**, choose **Remove host** and confirm on the phone. The host leaves every
-project, its own credentials, memory and vaults are deleted, and the account
+group, its own credentials, memory and vaults are deleted, and the account
 key changes. To use it again, pair it again.
 
 When another device saves a change, an enrolled phone confirms by itself that
@@ -320,7 +320,7 @@ search by folder or root. If Atem lists only the first 256 subfolders, enter
 the exact name in **Open a subfolder by name**. The phone asks Atem to open
 that directory before offering **Use this folder**. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
-The phone waits when Atem needs to read a folder's project on first use. Each
+The phone waits when Atem needs to read a folder's group on first use. Each
 retry keeps the selected profile, workspace, launch ID and original expiry.
 Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the
@@ -358,9 +358,9 @@ the app started, or when the chat has them.
 
 A task that needs a decision is paused. It offers **Try again** when it failed,
 else **Resume** or **Mark done**, and **Cancel**, on the agent's **Tasks** page
-and, on a phone that manages the account, in its project's **Activity** under
-**Account → Projects**. That page connects to the project's hosts itself, and
-asks for your confirmation once.
+and, on a phone that manages the account, in its group's **Activity** in
+**Agents**. That page connects to the group's hosts itself, and asks for your
+confirmation once.
 
 **Account → Devices and Security → This Phone** shows the name this phone gives Station and new
 device-list entries; the Mac's host list reads "Paired on" with it. Tap the

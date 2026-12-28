@@ -644,7 +644,7 @@ void main() {
           [
             'Git repo: agora-build/astation',
             'Git repo: git.example.com/team/tool',
-            'Project: Astation app',
+            'Group: Astation app',
             'Host: Studio',
             'Host: Truck',
             'Every host',
@@ -657,7 +657,7 @@ void main() {
           ],
           [
             'Truck and Genie',
-            'No hosts yet: add the repo to a project',
+            'No hosts yet: add the repo to a group',
             'No hosts yet',
             'Only Studio',
             'Only Truck',
@@ -806,7 +806,7 @@ void main() {
       expect(access.reason, 'Change where agents can use Agora: Astation dev');
       expect(
         [for (final group in access.groups) group.title],
-        ['', 'Projects', 'Hosts', 'Git repos'],
+        ['', 'Groups', 'Hosts', 'Git repos'],
       );
       expect(access.groups[0].rows, [
         (
@@ -938,7 +938,7 @@ void main() {
         (
           project: null,
           title: 'Everywhere',
-          detail: 'Unless a project has its own',
+          detail: 'Unless a group has its own',
           reason: 'Make Playground the default Agora',
         ),
         (
@@ -1092,7 +1092,7 @@ void main() {
       findsOneWidget,
     );
     final place = _key('place-project-p1');
-    expect(_in(place, 'Project: truck-genie'), findsOneWidget);
+    expect(_in(place, 'Group: truck-genie'), findsOneWidget);
     expect(_in(place, 'Truck and Genie'), findsOneWidget);
 
     await _tap(tester, _key('connections-back'));
@@ -1277,7 +1277,7 @@ void main() {
     expect(_in(_key('place-host-$_truck'), 'Host: Truck'), findsOneWidget);
     expect(_in(_key('place-host-$_truck'), 'Only Truck'), findsOneWidget);
     expect(
-      _in(_key('place-repo-$_atem'), 'No hosts yet: add the repo to a project'),
+      _in(_key('place-repo-$_atem'), 'No hosts yet: add the repo to a group'),
       findsOneWidget,
     );
 
@@ -1308,7 +1308,7 @@ void main() {
     await _tap(tester, _key('make-default'));
     expect(find.text('Make Production the default Agora?'), findsOneWidget);
     expect(
-      _in(_key('default-in-'), 'Unless a project has its own'),
+      _in(_key('default-in-'), 'Unless a group has its own'),
       findsOneWidget,
     );
     expect(_in(_key('default-in-p1'), 'Truck and Genie'), findsOneWidget);
@@ -1709,26 +1709,6 @@ void main() {
       // Account's own row still opens the list.
       await _tap(tester, row);
       expect(_key('connection-agora-a1'), findsOneWidget);
-      await gateway.dispose();
-    });
-
-    testWidgets('Projects is the row above Credentials, and opens', (
-      tester,
-    ) async {
-      final gateway = _gateway();
-      await launch(tester, gateway, null);
-      await tapTab(tester, 'Account');
-      final projects = find.widgetWithText(ListTile, 'Projects');
-      expect(
-        tester.getBottomLeft(projects).dy,
-        tester.getTopLeft(find.widgetWithText(ListTile, 'Credentials')).dy,
-      );
-      await _tap(tester, projects);
-      expect(_key('projects-back'), findsOneWidget);
-      expect(row, findsNothing);
-
-      await _tap(tester, _key('projects-back'));
-      expect(row, findsOneWidget);
       await gateway.dispose();
     });
 

@@ -1138,7 +1138,7 @@ class MobileCredentialCustodianTest {
         assertTrue(custodian.unfinished())
         signer.cancel = false
         assertEquals(listOf(project), custodian.finish())
-        assertEquals("Delete project Astation and its credentials.", signer.summaries.last().title)
+        assertEquals("Delete group Astation and its credentials.", signer.summaries.last().title)
         assertFalse(custodian.unfinished())
         assertEquals(listOf(global), custodian.overview().scopes.map { it.scope })
         assertNull(custodian.finish())
@@ -1205,14 +1205,14 @@ class MobileCredentialCustodianTest {
         val names = mapOf(projectId to "Astation", "dev-1" to "Truck")
         val custodian = custodian(station, signer = signer, name = names::get, view = { projectView })
         custodian.save("PROJECT_KEY", "project", project)
-        assertEquals("Save PROJECT_KEY in project Astation. Update the list of names. " +
-            "Grants Truck: the credential index, project Astation, Global.", signer.summaries.last().text)
+        assertEquals("Save PROJECT_KEY in group Astation. Update the list of names. " +
+            "Grants Truck: the credential index, group Astation, Global.", signer.summaries.last().text)
         custodian.save("HOST_KEY", "host", host)
         assertEquals("Save HOST_KEY in host Truck.", signer.summaries.last().title)
         val label = "github.com/Agora-Build/Dialf"
         assertEquals("a repo as Git spells it", label, MobileCredentialScope.plainName(repo, mapOf(dialf to label)::get))
         // One with no known name stays as it is.
-        assertEquals(listOf("Global", "host dev-2", "project other", dialf), listOf(global, MobileCredentialScope.host("dev-2"),
+        assertEquals(listOf("Global", "host dev-2", "group other", dialf), listOf(global, MobileCredentialScope.host("dev-2"),
             MobileCredentialScope.project("other"), repo).map { MobileCredentialScope.plainName(it, names::get) })
     }
 
@@ -1269,7 +1269,7 @@ class MobileCredentialCustodianTest {
             assertEquals(stored, MobileCredentialScope.kindName(checkNotNull(MobileCredentialScope.of(stored, "x"))))
         }
         assertNull(MobileCredentialScope.of("account", null))
-        assertEquals(listOf("Global", "host dev-1", "project $projectId", dialf), listOf(global, host, project, repo).map { MobileCredentialScope.plainName(it) { null } })
+        assertEquals(listOf("Global", "host dev-1", "group $projectId", dialf), listOf(global, host, project, repo).map { MobileCredentialScope.plainName(it) { null } })
     }
 
     @Test fun aListLosesTheDeletedScopesAndWhatOnlyTheyHeld() {

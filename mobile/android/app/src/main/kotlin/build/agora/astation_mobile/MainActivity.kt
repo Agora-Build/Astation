@@ -32,7 +32,7 @@ import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 /** What the owner is asked before Activity connects to a host whose agents aren't shown. */
-private const val READ_ACTIVITY = "Read this project's activity"
+private const val READ_ACTIVITY = "Read this group's activity"
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var events: EventChannel.EventSink? = null
@@ -220,6 +220,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val access = workspaces.mapNotNull { it.access }
         return mapOf(
             "bridgeVersion" to 1, "context" to contextId, "revision" to revision, "appVersion" to appVersion,
+            "groupsFolded" to getPreferences(MODE_PRIVATE).getBoolean("groupsFolded", false),
             "canChangeEnvironment" to developmentBuild,
             "station" to (account?.config?.station ?: savedStation(environment)),
             "environment" to environment, "account" to account?.let { active ->
@@ -656,6 +657,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val active = account
                 val owner = active?.subject
                 if (active != null && owner != null && homeJob?.isActive == true) startHome(active, owner, homeHosts, relink = true)
+                publish()
+                result.success(null)
+            }
+            "foldGroups" -> {
+                getPreferences(MODE_PRIVATE).edit().putBoolean("groupsFolded", call.argument<Boolean>("folded") == true).apply()
                 publish()
                 result.success(null)
             }
@@ -2469,7 +2475,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             !managerSetupAvailable || (saving && !managesList) || managerAccess != "enrolled" ||
             (removing && (removed == null || moveToGlobal == null)) ||
             (saving && ((project == null && !removing) || reason == null || revision == null || managerJob != null))) {
-            result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open Projects again.", null); return
+            result.error(MobileProjectsPage.CONTEXT_CHANGED, "Open the page again.", null); return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
@@ -2486,7 +2492,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         suspend fun confirmConnections() =
                             current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                        suspend fun confirm() = current() && foreground && confirmOwner("Change projects", requireNotNull(reason))
+                        suspend fun confirm() = current() && foreground && confirmOwner("Change groups", requireNotNull(reason))
                         if (removing) {
                             manager.removeProject(requireNotNull(removed), requireNotNull(revision), requireNotNull(moveToGlobal),
                                 ::current, ::confirmConnections, credentials, ::confirm)
@@ -2500,7 +2506,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
                 val missed = credentials.missed
-                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The project was ${if (removing) "deleted" else "saved"}. $missed", null)
+                if (missed != null) result.error(MobileProjectsPage.CREDENTIALS_UNCHANGED, "The group was ${if (removing) "deleted" else "saved"}. $missed", null)
                 else result.success(answer)
             } catch (error: Exception) {
                 val (code, message) = MobileProjectsPage.failure(error, saving, ::deviceCheckSentence)
@@ -2688,10 +2694,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val station = if (active.config.station == "https://station.agora.build") "" else
                     "\n\nThis app uses another Station, so first run this there:\n" +
                         "atem config set astation_relay_url '${active.config.station}'"
-                if (dialog("Pair host", "Run atem pair on the machine, then type its code.$station", "Continue", field)) {
+                if (dialog("Pair host", "Run atem pair on the host, then type its code.$station", "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     waiting = MobileSheet.Builder(this@MainActivity).setTitle("Pair host")
-                        .setMessage("Waiting for the machine…")
+                        .setMessage("Waiting for the host…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
                     // Held for the whole pairing: custody's keys wait here rather than finding the identity busy.
@@ -2716,7 +2722,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 dialog("Pair $name?", "Host ID: $id", "Pair")
                             }, { name, id, code, grantsKey ->
                                 val policy = if (grantsKey) " Pairing shares your account key with it." else ""
-                                dialog("Do the codes match?", "The machine must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
+                                dialog("Do the codes match?", "The host must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "This phone confirmed the code for ${requireNotNull(paired.paired).host}. Confirm it in atem pair too." +

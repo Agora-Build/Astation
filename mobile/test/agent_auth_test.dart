@@ -378,12 +378,12 @@ void main() {
     expect(find.text('elsewhere'), findsNothing);
     expect(
       find.text(
-        'Atem uses the project that holds the folder’s repo, if there is one.',
+        'Atem uses the group that holds the folder’s repo, if there is one.',
       ),
       findsOneWidget,
     );
     await tapText(tester, 'truck-genie');
-    expect(find.textContaining('Uses this project’s'), findsOneWidget);
+    expect(find.textContaining('Uses this group’s'), findsOneWidget);
     await tapText(tester, 'Create agent');
     await tester.pumpAndSettle();
     expect(gateway.lastProject, 'one');

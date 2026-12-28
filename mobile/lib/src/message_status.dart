@@ -260,7 +260,7 @@ class ActivityList {
   static const none = 'No messages or tasks yet.';
   static const messagingOff =
       'Enable messaging to let these hosts talk to each other.';
-  static const unread = 'Couldn’t read this project’s messages and tasks.';
+  static const unread = 'Couldn’t read this group’s messages and tasks.';
 
   /// The project's [hosts] whose items this phone can't read now.
   static String notShown(List<String> hosts) =>

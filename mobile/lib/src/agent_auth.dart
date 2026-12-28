@@ -168,7 +168,7 @@ const _attention = Color(0xFFFBF8EF);
 
 /// Sign-in mode and model for a selected launch profile. A choice appears
 /// only when the profile offers more than one.
-/// New agent's Project: one of the host's, or the one its folder is in. A host
+/// New agent's Group: one of the host's, or the one its folder is in. A host
 /// in no project shows nothing.
 class LaunchProject extends StatelessWidget {
   const LaunchProject({
@@ -192,7 +192,7 @@ class LaunchProject extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionLabel('Project'),
+          const SectionLabel('Group'),
           Wrap(
             key: const ValueKey('launch-project'),
             spacing: 8,
@@ -213,8 +213,8 @@ class LaunchProject extends StatelessWidget {
             padding: const EdgeInsets.only(top: 6),
             child: Text(
               selected == null
-                  ? 'Atem uses the project that holds the folder’s repo, if there is one.'
-                  : 'Uses this project’s credentials, memory and vaults, and the repo’s own.',
+                  ? 'Atem uses the group that holds the folder’s repo, if there is one.'
+                  : 'Uses this group’s credentials, memory and vaults, and the repo’s own.',
               style: _quiet,
             ),
           ),

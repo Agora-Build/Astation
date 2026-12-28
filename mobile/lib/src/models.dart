@@ -1755,6 +1755,7 @@ class WorkspaceSnapshot {
     this.account,
     this.access = DeviceAccess.notEnrolled,
     this.appVersion,
+    this.groupsFolded = false,
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
@@ -1800,6 +1801,9 @@ class WorkspaceSnapshot {
 
   /// The app's own version, "0.20.0".
   final String? appVersion;
+
+  /// Whether the owner folded the groups in Agents, as this phone keeps it.
+  final bool groupsFolded;
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
@@ -1920,6 +1924,7 @@ class WorkspaceSnapshot {
           : AccountSummary.fromJson(_object(json['account'])),
       access: access,
       appVersion: json['appVersion'] as String?,
+      groupsFolded: json['groupsFolded'] == true,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,

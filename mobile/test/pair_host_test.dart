@@ -69,7 +69,7 @@ void main() {
       ..pairedHost = _truck
       ..projects = [_project];
     await _pair(tester, gateway);
-    expect(find.text('Add Truck to a project?'), findsOneWidget);
+    expect(find.text('Add Truck to a group?'), findsOneWidget);
     expect(find.text(ProjectRules.hostsText), findsOneWidget);
     expect(find.text('Done'), findsOneWidget, reason: 'Not now is picked');
 

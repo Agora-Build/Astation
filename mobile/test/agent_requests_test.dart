@@ -420,7 +420,7 @@ void main() {
         [
           'This session',
           'This Git repo: agora-build/astation',
-          'This project: truck-genie',
+          'This group: truck-genie',
           'This host: Genie',
           'Every host',
         ],
@@ -648,7 +648,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      _in(_key('answer-project'), 'This project: truck-genie'),
+      _in(_key('answer-project'), 'This group: truck-genie'),
       findsOneWidget,
     );
     expect(_in(_key('answer-project'), 'Truck and Genie'), findsOneWidget);

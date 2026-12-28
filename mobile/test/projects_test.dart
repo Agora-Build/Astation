@@ -11,6 +11,8 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart'
+    show AgentListTile, AgentsHome, ChatCard;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,12 +42,11 @@ AccountProject _project({
   repos: repos,
 );
 
-/// The page as Account would show it, on a manager phone with Genie
-/// (connected), Studio (offline) and Truck (available).
+/// The Agents tab on a manager phone with Genie (connected), Studio (offline)
+/// and Truck (available).
 class _Page extends StatefulWidget {
-  const _Page(this.gateway, this.backs);
+  const _Page(this.gateway);
   final ManagerGateway gateway;
-  final List<String> backs;
 
   @override
   State<_Page> createState() => _PageState();
@@ -53,7 +54,6 @@ class _Page extends StatefulWidget {
 
 class _PageState extends State<_Page> {
   late final controller = WorkspaceController(widget.gateway);
-  WorkspaceSnapshot? reviewed;
 
   @override
   void initState() {
@@ -74,17 +74,9 @@ class _PageState extends State<_Page> {
       body: SafeArea(
         child: ListenableBuilder(
           listenable: controller,
-          builder: (context, _) {
-            reviewed ??= controller.snapshot;
-            final opened = reviewed;
-            return opened == null
-                ? const SizedBox.shrink()
-                : ProjectsPage(
-                    controller: controller,
-                    reviewed: opened,
-                    onBack: () => widget.backs.add('account'),
-                  );
-          },
+          builder: (context, _) => controller.snapshot == null
+              ? const SizedBox.shrink()
+              : AgentsHome(controller: controller),
         ),
       ),
     ),
@@ -154,15 +146,13 @@ ManagerGateway _gateway({
   ..projects = projects
   ..seenRepos = [_astation, _atem];
 
-Future<List<String>> _open(WidgetTester tester, ManagerGateway gateway) async {
+Future<void> _open(WidgetTester tester, ManagerGateway gateway) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final backs = <String>[];
-  await tester.pumpWidget(_Page(gateway, backs));
+  await tester.pumpWidget(_Page(gateway));
   await tester.pumpAndSettle();
-  return backs;
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
@@ -181,13 +171,22 @@ CheckboxListTile _tickBox(WidgetTester tester, Finder tick) => tester.widget(
 );
 
 void main() {
-  group('a project', () {
-    test('says how many hosts it has and whether messaging is on', () {
-      expect(_project().summary, '2 hosts · Messaging on');
+  group('a group', () {
+    test('says how many hosts and repos it has', () {
+      expect(_project().summary, '2 hosts · 1 repo');
       expect(
-        _project(hosts: const [_genie], messaging: false).summary,
-        '1 host · Messaging off',
+        _project(hosts: const [_genie], repos: const []).summary,
+        '1 host · 0 repos',
       );
+      const hidden = AccountProject(
+        id: 'p1',
+        name: 'Portal',
+        address: 'Portal',
+        hosts: [_genie],
+        messaging: false,
+        reposHidden: true,
+      );
+      expect(hidden.summary, '1 host');
     });
 
     test('gets its address from the name’s ASCII letters and digits', () {
@@ -499,11 +498,11 @@ void main() {
       );
       expect(
         ProjectRules.leaving(const ['Truck'], null),
-        'Truck leaves the project. It stays paired.',
+        'Truck leaves the group. It stays paired.',
       );
       expect(
         ProjectRules.leaving(const ['Truck', 'Genie'], null),
-        'Truck and Genie leave the project. They stay paired.',
+        'Truck and Genie leave the group. They stay paired.',
       );
     });
 
@@ -535,42 +534,296 @@ void main() {
     });
   });
 
-  testWidgets('the list names each project, and Account is one tap back', (
+  testWidgets('the row has a card for each group, then New group', (
     tester,
   ) async {
     final gateway = _gateway();
-    final backs = await _open(tester, gateway);
-    expect(find.text('Projects'), findsOneWidget);
-    expect(find.text(ProjectRules.lead), findsOneWidget);
-    expect(find.text(ProjectRules.noProjects), findsOneWidget);
-
-    await _tap(tester, _key('projects-back'));
-    expect(backs, ['account']);
-    await gateway.dispose();
-
-    final filled = _gateway(
-      projects: [
-        _project(),
-        _project(id: 'p2', name: 'Astation app', messaging: false),
-      ],
-    );
+    await _open(tester, gateway);
+    // A manager has the row before the first group.
+    expect(_key('add-project').hitTestable(), findsOneWidget);
+    gateway.projects = [
+      _project(),
+      _project(id: 'p2', name: 'Astation app', messaging: false),
+    ];
     await tester.pumpWidget(const SizedBox.shrink());
-    await _open(tester, filled);
-    expect(find.text(ProjectRules.noProjects), findsNothing);
+    await _open(tester, gateway);
     expect(_in(_key('project-p1'), 'truck-genie'), findsOneWidget);
-    expect(_in(_key('project-p1'), '2 hosts · Messaging on'), findsOneWidget);
-    expect(_in(_key('project-p2'), '2 hosts · Messaging off'), findsOneWidget);
-    await filled.dispose();
+    expect(_in(_key('project-p1'), '2 hosts · 1 repo'), findsOneWidget);
+    expect(_in(_key('project-p1'), 'Messaging on'), findsOneWidget);
+    expect(_in(_key('project-p2'), 'Messaging off'), findsOneWidget);
+    double left(String key) => tester.getRect(_key(key)).left;
+    expect(left('project-p1'), 22);
+    expect(left('project-p2'), greaterThan(left('project-p1')));
+    expect(left('add-project'), greaterThan(left('project-p2')));
+    expect(_in(_key('add-project'), 'New group'), findsOneWidget);
+
+    // The cards scroll sideways to both edges of the screen.
+    expect(tester.getRect(_key('groups')).width, 390);
+    await tester.dragFrom(
+      tester.getRect(_key('groups')).centerRight - const Offset(4, 0),
+      const Offset(-120, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(left('project-p1'), lessThan(0));
+    await gateway.dispose();
   });
 
-  testWidgets('Add project saves one change and opens the new project', (
+  testWidgets('Agents shows Find, then the groups, then the hosts', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()]);
+    await launch(tester, gateway, 'agents');
+    expect(find.text('All your agents, working together.'), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.decoration!.hintText, 'Find your agents, groups, hosts');
+    double top(Finder finder) => tester.getRect(finder).top;
+    final order = [
+      find.byType(TextField),
+      find.text('GROUPS'),
+      _key('project-p1'),
+      find.text('HOSTS'),
+      _key('host-$_genie'),
+    ];
+    for (final (index, finder) in order.indexed.skip(1)) {
+      expect(top(order[index - 1]), lessThan(top(finder)));
+    }
+    expect(find.text('MACHINES'), findsNothing);
+    // Each host names its groups.
+    expect(_in(_key('host-groups-$_genie'), 'truck-genie'), findsOneWidget);
+    expect(_key('host-groups-$_studio'), findsNothing);
+
+    // The groups are here, and no longer in Account.
+    await tapTab(tester, 'Account');
+    expect(find.widgetWithText(ListTile, 'Credentials'), findsOneWidget);
+    expect(find.text('Projects'), findsNothing);
+    expect(find.text('Groups'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('the GROUPS heading folds the row, and the phone keeps it', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()]);
+    // Small enough to scroll.
+    await launch(tester, gateway, 'agents', size: const Size(390, 520));
+    final heading = _key('groups-fold');
+    void folded(bool value) {
+      expect(gateway.groupsFolded, value);
+      expect(_key('groups'), value ? findsNothing : findsOneWidget);
+      expect(
+        tester.getSemantics(heading),
+        isSemantics(
+          label: 'GROUPS\n1',
+          isButton: true,
+          hasExpandedState: true,
+          isExpanded: !value,
+          hasTapAction: true,
+        ),
+      );
+    }
+
+    folded(false);
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    folded(true);
+    expect(find.text('HOSTS'), findsOneWidget);
+
+    // The app starts again.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await launch(tester, gateway, 'agents', size: const Size(390, 520));
+    folded(true);
+    final before = tester.getRect(heading);
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    folded(false);
+    expect(tester.getRect(heading), before);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('Find looks in the agents, the groups and the hosts', (
+    tester,
+  ) async {
+    final gateway = _gateway(
+      projects: [
+        _project(),
+        _project(id: 'p2', name: 'Astation app'),
+      ],
+    );
+    await launch(tester, gateway, 'agents', size: const Size(390, 1600));
+    Future<void> type(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pumpAndSettle();
+    }
+
+    final agents = find.byType(ChatCard);
+    double top(Finder finder) => tester.getRect(finder).top;
+    expect(agents, findsNothing);
+
+    await type('GENIE');
+    expect(agents, findsNWidgets(2));
+    expect(
+      find.widgetWithText(SectionLabel, 'AGENTS').evaluate(),
+      hasLength(1),
+    );
+    expect(_key('project-p1'), findsOneWidget);
+    expect(_key('project-p2'), findsNothing);
+    expect(_key('add-project'), findsNothing);
+    expect(_key('host-$_genie'), findsOneWidget);
+    expect(_key('host-$_studio'), findsNothing);
+    expect(top(find.text('AGENTS')), lessThan(top(agents.first)));
+    expect(top(agents.last), lessThan(top(find.text('GROUPS'))));
+    expect(top(_key('project-p1')), lessThan(top(find.text('HOSTS'))));
+
+    await type('studio');
+    expect(agents, findsNothing);
+    expect(find.text('GROUPS'), findsNothing);
+    expect(_key('host-$_studio'), findsOneWidget);
+
+    await type('nowhere');
+    expect(find.text('Nothing found.'), findsOneWidget);
+    expect(find.text('HOSTS'), findsNothing);
+
+    // The words stay while a group shows.
+    await type('astation app');
+    await _tap(tester, _key('project-p2'));
+    await _tap(tester, _key('projects-back'));
+    expect(find.text('astation app'), findsOneWidget);
+    expect(_key('project-p1'), findsNothing);
+
+    await type('codex');
+    final controller = controllerOf(tester);
+    await tester.tap(agents);
+    await tester.pump(const Duration(seconds: 1));
+    expect(controller.selected, PreviewGateway.codex);
+    expect(find.byType(ConversationPane), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a host’s page has its groups, and goes back where it opened', (
+    tester,
+  ) async {
+    final gateway = _gateway(projects: [_project()]);
+    await launch(tester, gateway, 'agents');
+    await _tap(
+      tester,
+      find.descendant(
+        of: _key('host-$_genie'),
+        matching: find.text('View agents'),
+      ),
+    );
+    expect(_in(_key('host-back'), 'Agents'), findsOneWidget);
+    await _tap(tester, _key('host-group-p1'));
+    expect(_in(_key('projects-back'), 'Genie'), findsOneWidget);
+
+    // Truck, from the group: back to it, to Genie, then to the list.
+    await _tap(tester, _key('project-host-$_truck'));
+    expect(_in(_key('host-back'), 'truck-genie'), findsOneWidget);
+    await _tap(tester, _key('host-back'));
+    expect(_key('project-messaging'), findsOneWidget);
+    await _tap(tester, _key('projects-back'));
+    expect(_in(_key('host-back'), 'Agents'), findsOneWidget);
+
+    // A chat takes the page's place, and gives it back.
+    final controller = controllerOf(tester);
+    await tester.tap(find.byType(AgentListTile).last);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ConversationPane), findsOneWidget);
+    controller.closeConversation();
+    await tester.pumpAndSettle();
+    expect(_key('host-group-p1'), findsOneWidget);
+    await _tap(tester, _key('host-back'));
+    expect(find.text('GROUPS'), findsOneWidget);
+
+    // The tab goes back to its list from any page.
+    await _tap(tester, _key('project-p1'));
+    await tapTab(tester, 'Agents');
+    expect(find.text('GROUPS'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets(
+    'a phone that isn’t a manager has the row once there is a group',
+    (tester) async {
+      final gateway = _gateway()..managesList = false;
+      await launch(tester, gateway, 'agents');
+      expect(find.text('HOSTS'), findsOneWidget);
+      expect(find.text('GROUPS'), findsNothing);
+
+      gateway.projects = [_project()];
+      await tester.pumpWidget(const SizedBox.shrink());
+      await launch(tester, gateway, 'agents');
+      expect(_key('project-p1'), findsOneWidget);
+      expect(_key('add-project'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets('a slow or failed read of the groups leaves the hosts', (
+    tester,
+  ) async {
+    final gateway = _HeldGateway();
+    _gateway(projects: [_project()], gateway: gateway);
+    await launch(tester, gateway, null);
+    final reads = gateway.reads = [];
+    final connects = [...gateway.connects];
+    await tapTab(tester, 'Agents');
+    expect(reads, hasLength(1));
+    expect(_key('host-$_genie'), findsOneWidget);
+    expect(find.text('GROUPS'), findsNothing);
+    reads.single.completeError(
+      const GatewayFailure('preview', 'Station didn’t answer.'),
+    );
+    await tester.pumpAndSettle();
+    expect(_key('host-$_genie'), findsOneWidget);
+    expect(find.text('GROUPS'), findsNothing);
+    expect(find.text('Station didn’t answer.'), findsNothing);
+    expect(gateway.connects, connects);
+
+    // The next one is made once the app is back, and a later failure keeps
+    // what it gave.
+    gateway.reads = null;
+    final controller = controllerOf(tester);
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(_key('project-p1'), findsOneWidget);
+    gateway.projectReadFailure = 'Station didn’t answer.';
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(controller.groupsProblem, 'Station didn’t answer.');
+    expect(_key('project-p1'), findsOneWidget);
+    expect(find.text('Station didn’t answer.'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a group deleted on another device says so', (tester) async {
+    final gateway = _gateway(projects: [_project()]);
+    await launch(tester, gateway, 'agents');
+    gateway.projects = [];
+    await _tap(tester, _key('project-p1'));
+    expect(find.text('This group was deleted.'), findsOneWidget);
+    await _tap(tester, _key('projects-back'));
+    expect(_key('project-p1'), findsNothing);
+    expect(_key('add-project'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('New group saves one change and opens the new group', (
     tester,
   ) async {
     final gateway = _gateway()
       ..repoLabels = {_atem: 'github.com/Agora-Build/Atem'};
     await _open(tester, gateway);
     await _tap(tester, _key('add-project'));
-    expect(find.text('Add project'), findsNWidgets(2));
+    expect(find.text('New group'), findsNWidgets(2));
     expect(_in(_key('tick-host-$_genie'), 'Connected'), findsOneWidget);
     expect(_in(_key('tick-repo-$_atem'), 'Seen on your hosts'), findsOneWidget);
     // Shown as Git spells it, and saved below by its key.
@@ -638,19 +891,21 @@ void main() {
     await keyed.dispose();
   });
 
-  testWidgets('a project’s page shows its messaging, hosts and repos', (
+  testWidgets('a group’s page shows its messaging, hosts and repos', (
     tester,
   ) async {
     final gateway = _gateway(projects: [_project()]);
     await _open(tester, gateway);
     await _tap(tester, _key('project-p1'));
     expect(find.text('truck-genie'), findsOneWidget);
-    expect(find.text('Projects'), findsOneWidget); // the way back
+    expect(_in(_key('projects-back'), 'Agents'), findsOneWidget);
     final truck = _key('project-host-$_truck');
     expect(_in(truck, 'Truck'), findsOneWidget);
     expect(_in(truck, 'Paired on this phone'), findsOneWidget);
     expect(_in(truck, 'Available'), findsOneWidget);
+    // A connected host says how many agents it has instead.
     expect(_in(_key('project-host-$_genie'), 'Connected'), findsOneWidget);
+    expect(_in(_key('project-host-$_genie'), '2 agents'), findsOneWidget);
     final repo = _key('project-repo-$_astation');
     expect(_in(repo, 'agora-build/astation'), findsOneWidget);
     expect(_in(repo, 'Hosts use their own checkout'), findsOneWidget);
@@ -670,7 +925,7 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('a phone that isn’t a manager reads projects and changes none', (
+  testWidgets('a phone that isn’t a manager reads groups and changes none', (
     tester,
   ) async {
     final gateway = _gateway(
@@ -702,6 +957,8 @@ void main() {
       expect(_key(change), findsNothing);
     }
     expect(find.text('Credentials'), findsNothing);
+    const only = 'Only a manager can change this group.';
+    expect(find.text(only), findsOneWidget);
 
     await _tap(tester, _key('projects-back'));
     await _tap(tester, _key('project-p2'));
@@ -728,14 +985,16 @@ void main() {
     expect(find.text('Connections'), findsNothing);
     await _tap(tester, _key('manager-access'));
     expect(gateway.actions, ['requestManagerAccess']);
-    await _tap(tester, find.text('Projects'));
-    expect(_key('project-p1'), findsOneWidget);
+    await tapTab(tester, 'Agents');
+    await _tap(tester, _key('project-p1'));
 
     gateway.managesList = true;
     gateway.emit();
     await tester.pumpAndSettle();
-    expect(find.text('Go back and open Projects again.'), findsOneWidget);
+    expect(find.text('Go back and open this group again.'), findsOneWidget);
     await _tap(tester, _key('projects-back'));
+    expect(_key('add-project'), findsOneWidget);
+    await tapTab(tester, 'Account');
     expect(find.byType(ManagerAccessCard), findsNothing);
     expect(find.text('Credentials'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -747,7 +1006,7 @@ void main() {
   ) async {
     final gateway = _gateway(projects: [_project()]);
     await launch(tester, gateway, null, size: const Size(390, 520));
-    await tapTab(tester, 'Account');
+    await tapTab(tester, 'Agents');
     var left = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
@@ -761,9 +1020,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await _tap(tester, find.text('Projects'));
-    await tester.tap(_key('project-p1'));
-    await tester.pumpAndSettle();
+    await _tap(tester, _key('project-p1'));
     final page = tester.state<ScrollableState>(
       find
           .ancestor(
@@ -775,11 +1032,17 @@ void main() {
     expect(page.position.maxScrollExtent, greaterThan(0));
     expect(page.position.pixels, 0);
     expect(_key('projects-back').hitTestable(), findsOneWidget);
+
+    // A host opened from the group goes back to it.
+    await _tap(tester, _key('project-host-$_genie'));
+    expect(_in(_key('host-back'), 'truck-genie'), findsOneWidget);
     await back();
-    expect(_key('project-p1'), findsOneWidget);
+    expect(find.byType(ProjectsPage), findsOneWidget);
     await back();
     expect(find.byType(ProjectsPage), findsNothing);
+    expect(_key('project-p1'), findsOneWidget);
 
+    await tapTab(tester, 'Account');
     for (final (row, link) in const [
       ('Credentials', 'credentials-back'),
       ('Connections', 'connections-back'),
@@ -801,8 +1064,8 @@ void main() {
   testWidgets('Back closes a chat beside a page first', (tester) async {
     final gateway = _gateway(projects: [_project()]);
     await launch(tester, gateway, null, size: const Size(1024, 768));
-    await tapTab(tester, 'Account');
-    await _tap(tester, find.text('Projects'));
+    await tapTab(tester, 'Agents');
+    await _tap(tester, _key('project-p1'));
     final controller = controllerOf(tester);
     unawaited(controller.selectConversation(PreviewGateway.claude));
     // A chat being read animates, so nothing settles beside it.
@@ -1059,7 +1322,7 @@ void main() {
     expect(gateway.projects.map((row) => row.id), ['p2']);
     expect(gateway.projectReasons.last, 'Delete Night shift');
     expect(gateway.projectRemovals, [true]);
-    // Back on the list, without the deleted project.
+    // Back in Agents, without the deleted group.
     expect(_key('project-p1'), findsNothing);
     expect(_key('project-p2'), findsOneWidget);
     await tester.pumpAndSettle(const Duration(seconds: 2));
@@ -1077,7 +1340,7 @@ void main() {
     await gateway.dispose();
   });
 
-  testWidgets('Add project sends one project however often it is sent', (
+  testWidgets('New group sends one group however often it is sent', (
     tester,
   ) async {
     final gateway = _SentGateway();
@@ -1161,45 +1424,47 @@ void main() {
     },
   );
 
-  testWidgets('an older read’s answer never replaces a newer one’s', (
-    tester,
-  ) async {
-    final gateway = _HeldGateway()
-      ..projectReadFailure = 'Station didn’t answer.';
-    await _open(tester, _gateway(gateway: gateway));
+  test('an older read’s answer never replaces a newer one’s', () async {
+    final gateway = _gateway(gateway: _HeldGateway()) as _HeldGateway;
+    final controller = WorkspaceController(gateway);
+    await controller.start();
     final reads = gateway.reads = [];
-    await tester.tap(find.text('Try again'));
-    await tester.tap(find.text('Try again'));
-    expect(reads, hasLength(2));
     AccountProjects answer(String name) => (
       projects: [_project(name: name)],
       keys: const {},
       repos: const [],
       revision: name,
     );
+    unawaited(controller.readGroups());
+    unawaited(controller.readGroups());
     reads[1].complete(answer('newer'));
-    await tester.pumpAndSettle();
-    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
+    await pumpEventQueue();
+    expect(controller.group('p1')?.name, 'newer');
     reads[0].complete(answer('older'));
-    await tester.pumpAndSettle();
-    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
-    expect(find.text('older'), findsNothing);
+    await pumpEventQueue();
+    expect(controller.group('p1')?.name, 'newer');
 
     // Nor does an older read's failure hide what the newer one gave.
-    await tester.pumpWidget(const SizedBox.shrink());
-    final failing = _HeldGateway()
-      ..projectReadFailure = 'Station didn’t answer.';
-    await _open(tester, _gateway(gateway: failing));
-    final next = failing.reads = [];
-    await tester.tap(find.text('Try again'));
-    await tester.tap(find.text('Try again'));
-    next[1].complete(answer('newer'));
-    next[0].completeError(const FormatException('late'));
-    await tester.pumpAndSettle();
-    expect(_in(_key('project-p1'), 'newer'), findsOneWidget);
-    expect(find.text('Try again'), findsNothing);
+    unawaited(controller.readGroups());
+    unawaited(controller.readGroups());
+    reads[3].complete(answer('newest'));
+    reads[2].completeError(const FormatException('late'));
+    await pumpEventQueue();
+    expect(controller.group('p1')?.name, 'newest');
+    expect(controller.groupsProblem, isNull);
+
+    // A read begun on another account gives nothing.
+    unawaited(controller.readGroups());
+    gateway
+      ..accountId = 'other-account'
+      ..emit();
+    await pumpEventQueue();
+    expect(controller.groups, isNull);
+    reads[4].complete(answer('theirs'));
+    await pumpEventQueue();
+    expect(controller.groups, isNull);
+    controller.dispose();
     await gateway.dispose();
-    await failing.dispose();
   });
 
   testWidgets(
@@ -1258,9 +1523,9 @@ void main() {
   );
 
   testWidgets(
-    'a project saved without its credentials closes its sheet and says so',
+    'a group saved without its credentials closes its sheet and says so',
     (tester) async {
-      const said = 'The project was saved. The credentials weren’t changed.';
+      const said = 'The group was saved. The credentials weren’t changed.';
       final gateway = _gateway(projects: [_project()])
         ..projectCredentialsUnchanged = true;
       await _open(tester, gateway);
@@ -1461,7 +1726,7 @@ void main() {
     await _tap(tester, _key('tick-host-$_truck'));
     expect(
       tester.widget<Text>(_key('hosts-leaving')).data,
-      'Truck leaves the project. It stays paired.',
+      'Truck leaves the group. It stays paired.',
     );
     await _tap(tester, _saveButton);
     expect(gateway.projects.single.hosts, [_genie]);

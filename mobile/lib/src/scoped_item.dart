@@ -269,7 +269,7 @@ abstract final class ScopedList {
   static const allCredentials =
       'Everything agents can ask to use. Every host sees the names and descriptions. Values go only where you give access.';
   static const unfinished =
-      'Credentials weren’t fully updated after a change to your hosts or projects.';
+      'Credentials weren’t fully updated after a change to your hosts or groups.';
   static const nothing = 'Nothing here yet.';
   static const fromConnections = 'From connections';
   static const connectionsNote = 'Agents use these and never see the key';
@@ -281,10 +281,10 @@ abstract final class ScopedList {
   /// isn't listed among the owner's vaults.
   static const repoDirectory = 'atem.repos';
 
-  /// "Git repo", "Project", "Host" or "Global".
+  /// "Git repo", "Group", "Host" or "Global".
   static String label(ConnectionPlace place) => switch (place.scope) {
     'repo' => 'Git repo',
-    'project' => 'Project',
+    'project' => 'Group',
     'host' => 'Host',
     _ => 'Global',
   };
@@ -475,7 +475,7 @@ abstract final class ScopedList {
     ];
   }
 
-  /// An item's own sheet: "Project: truck-genie. Claude Code in this project
+  /// An item's own sheet: "Group: truck-genie. Claude Code in this group
   /// · version 2".
   static String about(
     ScopedItem item,
@@ -668,9 +668,9 @@ class ScopePick {
       ], 'No repos yet'),
       offer(
         'project',
-        'Project',
+        'Group',
         [for (final each in projects) ConnectionPlace.project(each.id)],
-        'No projects yet',
+        'No groups yet',
         project == null ? null : ConnectionPlace.project(project.id),
       ),
       offer('host', 'Host', [

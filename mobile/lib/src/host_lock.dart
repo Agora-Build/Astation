@@ -181,7 +181,7 @@ class HostUnlockRequest {
     final session = this.session;
     if (session == null) return 'Someone in a terminal on this host';
     final project = session.project;
-    return project == null ? session.name : '${session.name}, project $project';
+    return project == null ? session.name : '${session.name}, group $project';
   }
 
   /// What the card says of it.
@@ -280,7 +280,7 @@ abstract final class HostLockPage {
       'and memory doesn’t sync, until you unlock it here, on a Mac, or with '
       'atem cred unlock. Astation won’t unlock it by itself.';
   static const removeText =
-      'It leaves every project, its own credentials, memory and vaults are '
+      'It leaves every group, its own credentials, memory and vaults are '
       'deleted, and your account key changes. If it’s online, it locks at '
       'once. To use it again, pair it again.';
 

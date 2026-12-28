@@ -23,7 +23,7 @@ Future<void> pairHost(
       state.account!.id,
     );
   } catch (_) {
-    // It is paired, and Projects can add it later.
+    // It is paired, and a group can take it later.
     return;
   }
   if (loaded.projects.isEmpty ||
@@ -44,7 +44,7 @@ Future<void> pairHost(
   );
 }
 
-/// "Add Truck to a project?", which is Not now until one is picked.
+/// "Add Truck to a group?", which is Not now until one is picked.
 class _ProjectSheet extends StatefulWidget {
   const _ProjectSheet({
     required this.controller,
@@ -97,7 +97,7 @@ class _ProjectSheetState extends State<_ProjectSheet> with SheetSaving {
           });
         }
       } catch (_) {}
-      return 'Your projects changed on another device. Check them and try again.';
+      return 'Your groups changed on another device. Check them and try again.';
     }
   }
 
@@ -111,7 +111,7 @@ class _ProjectSheetState extends State<_ProjectSheet> with SheetSaving {
         for (final project in loaded.projects) (project.id, project.name),
       ];
       return AccountSheet(
-        title: 'Add ${host?.shortName ?? widget.host} to a project?',
+        title: 'Add ${host?.shortName ?? widget.host} to a group?',
         text: ProjectRules.hostsText,
         problem: problem,
         button: picked.isEmpty ? 'Done' : 'Add with $deviceCheck',

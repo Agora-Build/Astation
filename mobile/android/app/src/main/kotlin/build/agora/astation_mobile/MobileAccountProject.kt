@@ -231,20 +231,20 @@ internal object MobileProjectsPage {
     fun failure(error: Throwable, saving: Boolean,
         blocked: (MobileDeviceCheckBlocked) -> String = { it.sentence(it.id) }): Pair<String, String> {
         val reason = (error as? MobileDeviceIdentityFailure)?.reason
-        val unknown = if (saving) "The change wasn’t saved. Try again." else "Projects didn’t load."
+        val unknown = if (saving) "The change wasn’t saved. Try again." else "Groups didn’t load."
         return when {
             error is MobileProjectStale -> STALE to "This changed on another device. Check it and try again."
             error is MobileProjectMemoryNotMoved -> UNAVAILABLE to
-                "The project wasn’t deleted because its memory couldn’t be moved to Global. Try again."
+                "The group wasn’t deleted because its memory couldn’t be moved to Global. Try again."
             error is MobileDeviceCheckBlocked -> UNAVAILABLE to blocked(error)
             error is CancellationException || reason == "context_changed" || (error as? MobileLoginFailure)?.code == "changed" ->
-                CONTEXT_CHANGED to "Open Projects again."
+                CONTEXT_CHANGED to "Open the page again."
             error is MobileProjectReposFailure -> UNAVAILABLE to when (error.reason) {
                 "unauthorized" -> "Sign in to Agora.Build again."
                 "unavailable" -> "The Station is unavailable. Retry later."
-                "missing_key" -> "This phone doesn’t hold the account key that a project’s repos are sealed with."
-                else -> if (saving) "The Station didn’t save the project’s repos. Try again."
-                    else "The Station didn’t give a project’s repos."
+                "missing_key" -> "This phone doesn’t hold the account key that a group’s repos are sealed with."
+                else -> if (saving) "The Station didn’t save the group’s repos. Try again."
+                    else "The Station didn’t give a group’s repos."
             }
             reason != null -> UNAVAILABLE to when (reason) {
                 "confirmation_required" -> "Confirmation cancelled."

@@ -171,7 +171,7 @@ internal object MobileCredentialScope {
         return when (scope.kind) {
             CredScopeKind.GLOBAL -> "Global"
             CredScopeKind.HOST -> "host ${name(id) ?: id}"
-            CredScopeKind.PROJECT -> "project ${name(id) ?: id}"
+            CredScopeKind.PROJECT -> "group ${name(id) ?: id}"
             CredScopeKind.REPO -> name(id) ?: id
         }
     }

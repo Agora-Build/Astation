@@ -275,7 +275,7 @@ class AgentRequestReview {
       answer: answer,
       title: switch (answer) {
         AgentAnswer.repo => 'This Git repo: $name',
-        AgentAnswer.project => 'This project: $name',
+        AgentAnswer.project => 'This group: $name',
         AgentAnswer.host => 'This host: $name',
         _ => ConnectionRules.everyHost,
       },

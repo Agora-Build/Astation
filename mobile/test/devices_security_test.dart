@@ -221,7 +221,7 @@ void main() {
       'Can control agents',
       'Chats with agents and answers approvals',
       'Manager',
-      'Also changes devices, hosts, projects and credentials',
+      'Also changes devices, hosts, groups and credentials',
     ]) {
       expect(_in(_sheet, text), findsOneWidget, reason: text);
     }

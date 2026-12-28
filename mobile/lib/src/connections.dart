@@ -30,6 +30,7 @@ class ConnectionsPage extends StatefulWidget {
     required this.reviewed,
     required this.onBack,
     this.open,
+    this.back,
   });
   final WorkspaceController controller;
 
@@ -39,7 +40,11 @@ class ConnectionsPage extends StatefulWidget {
   /// The item whose page shows first; null for the list.
   final ({String connection, String item})? open;
 
-  /// Back to Account.
+  /// The page [open] was opened from, which Back returns to. Null for
+  /// Account.
+  final String? back;
+
+  /// Back to [back].
   final VoidCallback onBack;
 
   @override
@@ -230,8 +235,8 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
         controller: controller,
         page: item?.id,
         backKey: const ValueKey('connections-back'),
-        back: item == null ? 'Account' : 'Connections',
-        onBack: item == null
+        back: widget.back ?? (item == null ? 'Account' : 'Connections'),
+        onBack: item == null || widget.back != null
             ? widget.onBack
             : () => setState(() => _open = null),
         children: [

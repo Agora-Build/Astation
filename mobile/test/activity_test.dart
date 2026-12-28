@@ -6,8 +6,8 @@ import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/message_status.dart';
 import 'package:astation_mobile/src/models.dart';
-import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart' show AgentsHome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -132,8 +132,7 @@ final _listed = [
   ),
 ];
 
-/// Projects as Account would show it, on a manager phone with Genie, Studio
-/// (offline) and Truck.
+/// The Agents tab on a manager phone with Genie, Studio (offline) and Truck.
 class _Page extends StatefulWidget {
   const _Page(this.gateway);
   final ManagerGateway gateway;
@@ -144,7 +143,6 @@ class _Page extends StatefulWidget {
 
 class _PageState extends State<_Page> {
   late final controller = WorkspaceController(widget.gateway);
-  WorkspaceSnapshot? reviewed;
 
   @override
   void initState() {
@@ -165,17 +163,9 @@ class _PageState extends State<_Page> {
       body: SafeArea(
         child: ListenableBuilder(
           listenable: controller,
-          builder: (context, _) {
-            reviewed ??= controller.snapshot;
-            final opened = reviewed;
-            return opened == null
-                ? const SizedBox.shrink()
-                : ProjectsPage(
-                    controller: controller,
-                    reviewed: opened,
-                    onBack: () {},
-                  );
-          },
+          builder: (context, _) => controller.snapshot == null
+              ? const SizedBox.shrink()
+              : AgentsHome(controller: controller),
         ),
       ),
     ),
@@ -1071,7 +1061,7 @@ void main() {
     const truck = 'Not shown: Truck. This phone isn’t connected to it.';
     expect(find.text(truck), findsOneWidget);
     expect(
-      find.text('Couldn’t read this project’s messages and tasks.'),
+      find.text('Couldn’t read this group’s messages and tasks.'),
       findsOneWidget,
     );
     expect(find.text('No messages or tasks yet.'), findsNothing);
@@ -1082,7 +1072,7 @@ void main() {
       ..activityPages['$_genie 0'] = _page(_listed, 40);
     await _tap(tester, find.widgetWithText(TextButton, 'Try again'));
     expect(
-      find.text('Couldn’t read this project’s messages and tasks.'),
+      find.text('Couldn’t read this group’s messages and tasks.'),
       findsNothing,
     );
     expect(find.text(truck), findsOneWidget);

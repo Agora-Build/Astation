@@ -226,7 +226,7 @@ void main() {
     }
 
     Future<void> back() async {
-      await tester.tap(find.byKey(const ValueKey('all-machines')));
+      await tester.tap(find.byKey(const ValueKey('host-back')));
       await settle(tester);
     }
 

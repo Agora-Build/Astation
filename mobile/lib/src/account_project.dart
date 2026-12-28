@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
-/// A project on the account: one signed `project_set` entry in the device
+/// A group on the account: one signed `project_set` entry in the device
 /// list. Its repos come from the project's sealed repo document, so Station
 /// sees only their digest.
 @immutable
@@ -42,9 +42,11 @@ class AccountProject {
   /// is empty. Never so on a manager.
   final bool reposHidden;
 
-  /// "2 hosts · Messaging on"
-  String get summary =>
-      '${counted(hosts.length, 'host')} · Messaging ${messaging ? 'on' : 'off'}';
+  /// "2 hosts · 1 repo"
+  String get summary => [
+    counted(hosts.length, 'host'),
+    if (!reposHidden) counted(repos.length, 'repo'),
+  ].join(' · ');
 
   static String counted(int count, String noun) =>
       '$count $noun${count == 1 ? '' : 's'}';
@@ -177,7 +179,7 @@ class AccountProject {
   String toString() => 'AccountProject(${toJson()})';
 }
 
-/// What the Projects page reads: the device list's projects, the hosts whose
+/// What a group's page reads: the device list's projects, the hosts whose
 /// messaging key is on the list, and the repos the hosts report. `revision`
 /// names this read; a save passes it back, and is refused when the projects
 /// changed since.
@@ -202,22 +204,19 @@ class ProjectEdit {
   final String text;
 }
 
-/// The Projects page's wording and rules, the same as on the Mac.
+/// The groups' wording and rules, the same as on the Mac.
 abstract final class ProjectRules {
-  static const lead =
-      'Group hosts and repos, and let those hosts message each other.';
-  static const noProjects = 'No projects yet.';
   static const reposHidden =
       'The account key changed, and only managers have the new one. Ask to be a manager to see the repos.';
   static const noName = 'Give it a name.';
-  static const nameTaken = 'A project with that name already exists.';
+  static const nameTaken = 'A group with that name already exists.';
   static const noAddress =
       'Senders type the name in --to, so it needs letters or digits from A to Z and 0 to 9, and it can’t be “astation”.';
   static const needsTwoHosts =
       'Pick at least two hosts to turn on messaging, or untick it.';
-  static const cannotJoin = 'Connect it once to add it to a project';
+  static const cannotJoin = 'Connect it once to add it to a group';
   static const hostsText =
-      'A host you add gets this project’s credentials, memory and vaults.';
+      'A host you add gets this group’s credentials, memory and vaults.';
   static const reposText = 'Pick from your hosts’ repos, or type another.';
   static const renameText =
       'Senders use this name in --to. Nothing else changes.';
@@ -229,9 +228,9 @@ abstract final class ProjectRules {
   /// The device list's bounds.
   static const maxProjects = 64, maxHosts = 64, maxRepos = 256;
   static const tooManyProjects =
-      'An account can have up to 64 projects. Delete one first.';
-  static const tooManyHosts = 'A project can have up to 64 hosts.';
-  static const tooManyRepos = 'A project can have up to 256 repos.';
+      'An account can have up to 64 groups. Delete one first.';
+  static const tooManyHosts = 'A group can have up to 64 hosts.';
+  static const tooManyRepos = 'A group can have up to 256 repos.';
   static const nameTooLong = 'Use a name of up to 64 characters.';
   static const badName = 'Use a name on one line, with no control characters.';
   static const noRepoKey = 'Type a Git remote like github.com/owner/repo.';
@@ -241,8 +240,8 @@ abstract final class ProjectRules {
   static String leaving(List<String> hosts, List<String>? credentials) {
     if (credentials == null) {
       return hosts.length == 1
-          ? '${hosts.single} leaves the project. It stays paired.'
-          : '${names(hosts)} leave the project. They stay paired.';
+          ? '${hosts.single} leaves the group. It stays paired.'
+          : '${names(hosts)} leave the group. They stay paired.';
     }
     final one = credentials.length == 1;
     return '${names(hosts)} could read ${names(credentials)}. You can change ${one ? 'it' : 'them'} at ${one ? 'its' : 'their'} provider.';
@@ -264,7 +263,7 @@ abstract final class ProjectRules {
   static String enableText(List<String> names) =>
       '${ProjectRules.names(names)} can send each other messages and tasks. They’re encrypted to the receiving host; Station only relays them.';
 
-  /// Add project's Create.
+  /// New group's Create.
   static ProjectEdit create({
     required String name,
     required List<String> hosts,
@@ -296,7 +295,7 @@ abstract final class ProjectRules {
     );
   }
 
-  /// Rename project: the address follows the name.
+  /// Rename group: the address follows the name.
   static ProjectEdit rename(
     AccountProject project,
     String name,

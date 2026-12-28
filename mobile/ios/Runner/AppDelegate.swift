@@ -357,6 +357,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? NSNull(),
+     "groupsFolded": UserDefaults.standard.bool(forKey: "mobile.groupsFolded"),
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { subject -> [String: Any] in
@@ -837,7 +838,7 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     Task {
       do {
-        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this project's activity")) {
+        let answer: Any? = try await OwnerCheck.$running.withValue(OwnerCheck(reason: "Read this group's activity")) {
           if method == "projectActivity" {
             guard let project = args["project"] as? String, let after = PhoneAgentWorkspace.counter(args["after"]) else {
               throw RemoteHostReadError.unavailable
@@ -1182,6 +1183,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Open This Phone again.", details: nil)); return
       }
       if let failure = renameDevice(name) { reply(failure); return }
+      revision += 1
+      reply(nil)
+      sink?(snapshot())
+    case "foldGroups":
+      UserDefaults.standard.set(args["folded"] as? Bool == true, forKey: "mobile.groupsFolded")
       revision += 1
       reply(nil)
       sink?(snapshot())
@@ -1852,11 +1858,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               }
               try await device.removeAccountProject(id, revision: revision, moveToGlobal: moveToGlobal, current: current,
                 credentials: credentials, confirm: confirm)
-              try credentials.check("The project was deleted.")
+              try credentials.check("The group was deleted.")
             } else {
               try await device.setAccountProject(args["project"], revision: revision, current: current,
                 credentials: credentials, confirm: confirm)
-              try credentials.check("The project was saved.")
+              try credentials.check("The group was saved.")
             }
           } else {
             answer = try await device.accountProjects(current: current)

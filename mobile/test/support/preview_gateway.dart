@@ -180,7 +180,7 @@ class PreviewGateway implements AstationGateway {
     if (projectCredentialsUnchanged) {
       throw const GatewayFailure(
         GatewayFailure.credentialsUnchanged,
-        'The project was saved. The credentials weren’t changed.',
+        'The group was saved. The credentials weren’t changed.',
       );
     }
   }
@@ -827,6 +827,7 @@ class PreviewGateway implements AstationGateway {
   );
 
   WorkspaceSnapshot state() => WorkspaceSnapshot(
+    groupsFolded: groupsFolded,
     context: 'preview-$generation',
     revision: revision,
     environment: environment,
@@ -1270,6 +1271,14 @@ class PreviewGateway implements AstationGateway {
 
   int forgetCalls = 0;
   String? deviceName;
+
+  bool groupsFolded = false;
+
+  @override
+  Future<void> foldGroups(bool folded) async {
+    groupsFolded = folded;
+    emit();
+  }
 
   @override
   Future<void> renameDevice(String context, String name) async {

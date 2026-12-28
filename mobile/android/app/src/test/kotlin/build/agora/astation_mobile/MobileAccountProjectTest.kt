@@ -142,7 +142,7 @@ class MobileAccountProjectTest {
                 MobileProjectsPage.read(MobileProjectList(head, listOf(project.info(kept)), emptySet()), true, { emptyMap() }) { _, _ -> null }
             }
         }
-        assertEquals(MobileProjectsPage.UNAVAILABLE to "The Station didn’t give a project’s repos.",
+        assertEquals(MobileProjectsPage.UNAVAILABLE to "The Station didn’t give a group’s repos.",
             MobileProjectsPage.failure(failure, saving = false))
     }
 
@@ -282,7 +282,7 @@ class MobileAccountProjectTest {
         val account = Removal().apply { moving = { throw MobileRowsFailure("unavailable") } }
         val failure = assertThrows(MobileProjectMemoryNotMoved::class.java) { account.remove(keep = true) }
         assertEquals(listOf("ask", "move $id"), account.steps)
-        assertEquals("projects_unavailable" to "The project wasn’t deleted because its memory couldn’t be moved to Global. Try again.",
+        assertEquals("projects_unavailable" to "The group wasn’t deleted because its memory couldn’t be moved to Global. Try again.",
             MobileProjectsPage.failure(failure, saving = true))
         account.moving = { throw CancellationException() }
         assertThrows(CancellationException::class.java) { account.remove(keep = true) }
@@ -303,9 +303,9 @@ class MobileAccountProjectTest {
     @Test fun failuresReadAsThePagesCodesAndSentences() {
         fun saving(error: Throwable) = MobileProjectsPage.failure(error, saving = true)
         assertEquals("stale" to "This changed on another device. Check it and try again.", saving(MobileProjectStale()))
-        assertEquals("context_changed" to "Open Projects again.", saving(MobileDeviceIdentityFailure("context_changed")))
-        assertEquals("context_changed" to "Open Projects again.", saving(CancellationException()))
-        assertEquals("context_changed" to "Open Projects again.", saving(MobileLoginFailure("changed")))
+        assertEquals("context_changed" to "Open the page again.", saving(MobileDeviceIdentityFailure("context_changed")))
+        assertEquals("context_changed" to "Open the page again.", saving(CancellationException()))
+        assertEquals("context_changed" to "Open the page again.", saving(MobileLoginFailure("changed")))
         for ((reason, sentence) in mapOf(
             "confirmation_required" to "Confirmation cancelled.",
             "approval_pending" to MobileDeviceInvitations.PENDING,
@@ -317,9 +317,9 @@ class MobileAccountProjectTest {
         for ((reason, sentence) in mapOf(
             "unauthorized" to "Sign in to Agora.Build again.",
             "unavailable" to "The Station is unavailable. Retry later.",
-            "missing_key" to "This phone doesn’t hold the account key that a project’s repos are sealed with.",
-            "refused" to "The Station didn’t save the project’s repos. Try again.",
-            "invalid_response" to "The Station didn’t save the project’s repos. Try again.",
+            "missing_key" to "This phone doesn’t hold the account key that a group’s repos are sealed with.",
+            "refused" to "The Station didn’t save the group’s repos. Try again.",
+            "invalid_response" to "The Station didn’t save the group’s repos. Try again.",
         )) assertEquals(reason, "projects_unavailable" to sentence, saving(MobileProjectReposFailure(reason)))
         // The device check's sentence, with the name the app shows for what holds the save.
         val blocked = MobileDeviceCheckBlocked(MobileDeviceCheckBlocked.Reason.HOST_SILENT, mac)
@@ -328,7 +328,7 @@ class MobileAccountProjectTest {
         assertEquals("projects_unavailable" to "The Station didn’t answer. Try again.",
             saving(MobileDeviceCheckBlocked(MobileDeviceCheckBlocked.Reason.STATION)))
         assertEquals("projects_unavailable" to "The change wasn’t saved. Try again.", saving(IllegalArgumentException()))
-        assertEquals("projects_unavailable" to "Projects didn’t load.",
+        assertEquals("projects_unavailable" to "Groups didn’t load.",
             MobileProjectsPage.failure(IllegalArgumentException(), saving = false))
     }
 }

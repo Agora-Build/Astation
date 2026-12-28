@@ -4,11 +4,11 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
-import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/scoped_items.dart';
 import 'package:astation_mobile/src/start_over.dart';
 import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart' show AgentsHome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -78,7 +78,7 @@ final _credentials = [
     'c2',
     'ANTHROPIC_API_KEY',
     _inP1,
-    description: 'Claude Code in this project',
+    description: 'Claude Code in this group',
     detail: 'version 2 · last used by Genie at 21:40',
   ),
   _credential(
@@ -294,14 +294,7 @@ Future<void> _openProject(
 ) async {
   await _pump(
     tester,
-    _Page(
-      gateway,
-      (controller, reviewed) => ProjectsPage(
-        controller: controller,
-        reviewed: reviewed,
-        onBack: () {},
-      ),
-    ),
+    _Page(gateway, (controller, _) => AgentsHome(controller: controller)),
   );
   await _tap(tester, _key('project-p1'));
   await _tap(tester, find.text(tab));
@@ -449,7 +442,7 @@ void main() {
           for (final place in [_onRepo, _inP1, _onGenie, _global])
             ScopedList.label(place),
         ],
-        ['Git repo', 'Project', 'Host', 'Global'],
+        ['Git repo', 'Group', 'Host', 'Global'],
       );
     });
 
@@ -465,7 +458,7 @@ void main() {
       expect(who(_onRepo), 'Truck, Genie and Studio');
       expect(
         who(const ConnectionPlace.repo(_vox)),
-        'No hosts yet: add the repo to a project',
+        'No hosts yet: add the repo to a group',
       );
       // A repo's facts and vaults go to any agent working in it.
       expect(who(_onRepo, ScopedKind.fact), 'Agents working in this repo');
@@ -732,11 +725,11 @@ void main() {
     test('an item’s sheet says where it is', () {
       expect(
         ScopedList.about(_credentials[1], _projects, _hosts),
-        'Project: truck-genie. Claude Code in this project · version 2 · last used by Genie at 21:40',
+        'Group: truck-genie. Claude Code in this group · version 2 · last used by Genie at 21:40',
       );
       expect(
         ScopedList.about(_credentials[2], _projects, _hosts),
-        'Project: truck-genie.',
+        'Group: truck-genie.',
       );
       expect(
         ScopedList.about(_facts[3], _projects, _hosts),
@@ -806,7 +799,7 @@ void main() {
       final add = _add(ScopedKind.credential);
       expect(
         [for (final row in add.rows) row.title],
-        ['Git repo', 'Project', 'Host', 'Global'],
+        ['Git repo', 'Group', 'Host', 'Global'],
       );
       expect(
         [for (final row in add.rows) row.scope],
@@ -834,7 +827,7 @@ void main() {
           [
             'Truck, Genie and Studio',
             'Truck and Studio',
-            'No hosts yet: add the repo to a project',
+            'No hosts yet: add the repo to a group',
           ],
           ['Truck and Genie', 'Truck and Studio'],
           ['Only Genie', 'Only Studio', 'Only Truck'],
@@ -871,7 +864,7 @@ void main() {
       expect([for (final row in none.rows) row.choices.length], [0, 0, 0, 1]);
       expect(
         [for (final row in none.rows) row.empty],
-        ['No repos yet', 'No projects yet', 'No hosts yet', ''],
+        ['No repos yet', 'No groups yet', 'No hosts yet', ''],
       );
       expect(
         [for (final row in none.rows) row.initial],
@@ -1633,10 +1626,14 @@ void main() {
     await _tap(tester, _key('scoped-c2'));
     expect(_key('item-changeValue'), findsOneWidget);
     await close();
-    // A connection's row has no sheet of its own.
+    // A connection's row opens its page, which goes back to the group.
     await _tap(tester, _key('connected-agora-a1'));
     expect(_key('item-about'), findsNothing);
     expect(_key('item-changeValue'), findsNothing);
+    expect(_key('connection-description'), findsOneWidget);
+    expect(_in(_key('connections-back'), 'truck-genie'), findsOneWidget);
+    await _tap(tester, _key('connections-back'));
+    expect(_key('scoped-c2'), findsOneWidget);
 
     await _tap(tester, find.text('Memory'));
     await _tap(tester, _key('scoped-m3'));
@@ -1750,7 +1747,7 @@ void main() {
     await _tap(tester, _key('scoped-c2'));
     expect(
       tester.widget<Text>(_key('item-about')).data,
-      'Project: truck-genie. Claude Code in this project · version 2 · last used by Genie at 21:40',
+      'Group: truck-genie. Claude Code in this group · version 2 · last used by Genie at 21:40',
     );
     // No service, so no default to make.
     expect(_key('item-makeDefault'), findsNothing);

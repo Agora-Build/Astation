@@ -55,6 +55,7 @@ class ManagerGateway extends PreviewGateway {
   WorkspaceSnapshot state() {
     final base = super.state();
     return WorkspaceSnapshot(
+      groupsFolded: base.groupsFolded,
       context: base.context,
       revision: base.revision,
       environment: base.environment,

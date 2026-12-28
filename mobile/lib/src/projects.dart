@@ -7,6 +7,7 @@ import 'account_connection.dart';
 import 'account_project.dart';
 import 'account_widgets.dart';
 import 'activity.dart';
+import 'connections.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
@@ -15,6 +16,8 @@ import 'scoped_item.dart';
 import 'scoped_items.dart';
 import 'theme.dart';
 import 'workspace.dart' show HostListWatch, HostStatusDot;
+
+const _goBack = 'Go back and open this group again.';
 
 enum _Tab {
   overview('Overview'),
@@ -30,25 +33,23 @@ enum _Tab {
   final ScopedKind? kind;
 }
 
-/// Account › Projects: the project list, and one project's messaging, hosts
-/// and repos, with what its agents can use and what its hosts sent each
-/// other. Every save in Overview is one signed device-list change.
+/// One group's page in Agents: its messaging, hosts and repos, with what its
+/// agents can use and what its hosts sent each other. Every save in Overview
+/// is one signed device-list change.
 class ProjectsPage extends StatefulWidget {
   const ProjectsPage({
     super.key,
     required this.controller,
-    required this.reviewed,
-    required this.onBack,
-    this.onConnection,
+    required this.group,
+    required this.back,
   });
   final WorkspaceController controller;
 
-  /// The manager's state the page opened on.
-  final WorkspaceSnapshot reviewed;
+  /// The group's ID.
+  final String group;
 
-  /// Back to Account.
-  final VoidCallback onBack;
-  final OpenConnection? onConnection;
+  /// The page it was opened from.
+  final String back;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -56,109 +57,49 @@ class ProjectsPage extends StatefulWidget {
 
 class _ProjectsPageState extends State<ProjectsPage> {
   final _title = GlobalKey();
-  AccountProjects? _loaded;
 
-  /// The project whose page shows; null for the list.
-  String? _open;
+  /// The state the page opened on.
+  late final WorkspaceSnapshot _reviewed;
   _Tab _tab = _Tab.overview;
 
-  /// Why the newest read failed. It shows over the rows of the read before,
-  /// and nothing is changed until a read succeeds.
-  String? _problem;
+  /// The connection opened from Credentials, whose page shows over the group.
+  ({String connection, String item})? _connection;
   bool _busy = false;
-
-  /// The reads begun, so an older one's answer never replaces a newer one's.
-  int _reads = 0;
 
   WorkspaceController get controller => widget.controller;
 
-  /// Any phone on the account reads the projects; a manager changes them too,
+  /// Any phone on the account reads the groups; a manager changes them too,
   /// and sees what their agents use and send.
-  bool get _manages => widget.reviewed.managesDeviceList;
+  bool get _manages => _reviewed.managesDeviceList;
 
   /// Still the phone, role and account the page opened on.
   bool get _current =>
       mounted &&
-      onAccount(controller, widget.reviewed) &&
+      onAccount(controller, _reviewed) &&
       controller.snapshot?.managesDeviceList == _manages;
 
-  bool get _idle => _current && !_busy && _problem == null;
+  /// Nothing is changed after a failed read until one succeeds.
+  bool get _idle => _current && !_busy && controller.groupsProblem == null;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _reviewed = controller.snapshot!;
+    unawaited(controller.readGroups());
   }
 
-  Future<void> _load() async {
-    if (!_current) return;
-    final reviewed = widget.reviewed, read = ++_reads;
-    try {
-      final loaded = await controller.gateway.accountProjects(
-        reviewed.context,
-        reviewed.account!.id,
-      );
-      if (!_current || read != _reads) return;
-      setState(() {
-        _loaded = loaded;
-        _problem = null;
-      });
-    } catch (error) {
-      if (!_current || read != _reads) return;
-      setState(
-        () => _problem = error is GatewayFailure
-            ? error.message
-            : 'Projects didn’t load.',
-      );
-    }
-  }
-
-  /// One signed change based on the last read, then the projects read again.
-  /// Null once saved, else why not. [changedElsewhere] closes a sheet: the
-  /// page has read the projects again and said why.
-  Future<String?> _save(
-    Future<void> Function(String context, String account, String revision)
-    change,
-  ) async {
-    if (!_idle) return 'Go back and open Projects again.';
-    final reviewed = widget.reviewed;
+  Future<String?> _save(AccountProjects loaded, _Change change) async {
+    if (!_idle) return _goBack;
     setState(() => _busy = true);
     try {
-      await change(reviewed.context, reviewed.account!.id, _loaded!.revision);
-      await _load();
-      return null;
-    } catch (error) {
-      final note = switch (error) {
-        GatewayFailure(code: GatewayFailure.stale) => changedElsewhere,
-        GatewayFailure(
-          code: GatewayFailure.credentialsUnchanged,
-          :final message,
-        ) =>
-          message,
-        _ => null,
-      };
-      if (note != null) {
-        await _load();
-        if (mounted) showNote(context, note, problem: true, below: _title);
-        return changedElsewhere;
-      }
-      return error is GatewayFailure
-          ? error.message
-          : 'The change wasn’t saved. Try again.';
+      return await _saveGroups(context, controller, _title, loaded, change);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<String?> _set(ProjectEdit edit) => _save(
-    (context, account, revision) => controller.gateway.setAccountProject(
-      context,
-      account,
-      edit.project!,
-      edit.text,
-      revision,
-    ),
-  );
+  Future<String?> _set(AccountProjects loaded, ProjectEdit edit) =>
+      _save(loaded, _setting(controller, edit));
 
   /// Shows [sheet] and then [saved] under the title when it saved.
   Future<void> _sheet(Widget sheet, [String? saved]) async {
@@ -172,29 +113,6 @@ class _ProjectsPageState extends State<ProjectsPage> {
       showNote(context, saved, below: _title);
     }
   }
-
-  Future<void> _add(AccountProjects loaded, List<HostSummary> hosts) async {
-    String? created;
-    await _sheet(
-      _AddProjectSheet(
-        hosts: hosts,
-        loaded: loaded,
-        repoKey: controller.gateway.repoKey,
-        onSave: (edit) async {
-          final failure = await _set(edit);
-          if (failure == null) created = edit.project!.id;
-          return failure;
-        },
-      ),
-    );
-    if (created != null && mounted) _show(created!);
-  }
-
-  /// A project's page opens on Overview.
-  void _show(String project) => setState(() {
-    _open = project;
-    _tab = _Tab.overview;
-  });
 
   /// Your devices while a change is saved: an offline one gets it later.
   List<Widget> _devices() {
@@ -227,8 +145,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
     ];
   }
 
-  Future<void> _turnOff(AccountProject project) async {
-    final failure = await _set(ProjectRules.turnOff(project));
+  Future<void> _turnOff(AccountProject project, AccountProjects loaded) async {
+    final failure = await _set(loaded, ProjectRules.turnOff(project));
     if (!mounted || failure == changedElsewhere) return;
     showNote(
       context,
@@ -253,7 +171,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             OutlinedButton(
               key: const ValueKey('project-rename'),
               onPressed: () => Navigator.pop(sheet, 'rename'),
-              child: const Text('Rename project'),
+              child: const Text('Rename group'),
             ),
             const SizedBox(height: 8),
             OutlinedButton(
@@ -262,7 +180,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 foregroundColor: Theme.of(sheet).colorScheme.error,
               ),
               onPressed: () => Navigator.pop(sheet, 'delete'),
-              child: const Text('Delete project'),
+              child: const Text('Delete group'),
             ),
           ],
         ),
@@ -271,8 +189,12 @@ class _ProjectsPageState extends State<ProjectsPage> {
     if (!mounted || !_idle) return;
     if (picked == 'rename') {
       await _sheet(
-        _RenameSheet(project: project, existing: loaded.projects, onSave: _set),
-        'Project renamed.',
+        _RenameSheet(
+          project: project,
+          existing: loaded.projects,
+          onSave: (edit) => _set(loaded, edit),
+        ),
+        'Group renamed.',
       );
     } else if (picked == 'delete') {
       var deleted = false;
@@ -281,6 +203,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           project: project,
           onSave: (moveToGlobal) async {
             final failure = await _save(
+              loaded,
               (context, account, revision) =>
                   controller.gateway.removeAccountProject(
                     context,
@@ -295,9 +218,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
             return failure;
           },
         ),
-        'Project deleted.',
+        'Group deleted.',
       );
-      if (deleted && mounted) setState(() => _open = null);
+      if (deleted && mounted) controller.selectTab(WorkspaceTab.agents);
     }
   }
 
@@ -308,7 +231,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     AccountProjects loaded,
     List<HostSummary> hosts,
   ) async {
-    final reviewed = widget.reviewed, account = reviewed.account!.id;
+    final reviewed = _reviewed, account = reviewed.account!.id;
     List<String>? credentials;
     setState(() => _busy = true);
     try {
@@ -339,7 +262,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         hosts: hosts,
         keys: loaded.keys,
         credentials: credentials,
-        onSave: _set,
+        onSave: (edit) => _set(loaded, edit),
       ),
       'Hosts saved.',
     );
@@ -351,26 +274,30 @@ class _ProjectsPageState extends State<ProjectsPage> {
     child: ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final loaded = _loaded;
+        final loaded = controller.groups;
         final hosts = controller.snapshot?.hosts ?? const <HostSummary>[];
-        final project = loaded?.projects
-            .where((row) => row.id == _open)
-            .firstOrNull;
+        final project = controller.group(widget.group);
+        if (_connection case final open?) {
+          return ConnectionsPage(
+            controller: controller,
+            reviewed: _reviewed,
+            open: open,
+            back: project?.name ?? widget.back,
+            onBack: () => setState(() => _connection = null),
+          );
+        }
         return AccountPage(
           controller: controller,
-          page: project?.id,
           backKey: const ValueKey('projects-back'),
-          back: project == null ? 'Account' : 'Projects',
-          onBack: project == null
-              ? widget.onBack
-              : () => setState(() => _open = null),
+          back: widget.back,
+          onBack: controller.closeAgentsPage,
           children: [
             Row(
               key: _title,
               children: [
                 Expanded(
                   child: Text(
-                    project?.name ?? 'Projects',
+                    project?.name ?? '',
                     style: const TextStyle(
                       fontFamily: 'PlexSerif',
                       fontSize: 30,
@@ -388,56 +315,26 @@ class _ProjectsPageState extends State<ProjectsPage> {
             ),
             const SizedBox(height: 8),
             if (!_current)
-              const Text('Go back and open Projects again.', style: mutedText)
+              const Text(_goBack, style: mutedText)
             else ...[
-              if (_problem case final problem?) ...[
+              if (controller.groupsProblem case final problem?) ...[
                 Text(problem, style: mutedText),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton(
-                    onPressed: _load,
+                    onPressed: controller.readGroups,
                     child: const Text('Try again'),
                   ),
                 ),
-              ],
-              if (loaded == null) ...[
-                if (_problem == null) const LinearProgressIndicator(),
               ] else if (project == null)
-                ..._list(loaded, hosts)
-              else
-                ..._project(project, loaded, hosts),
+                const Text('This group was deleted.', style: mutedText),
+              if (project != null) ..._project(project, loaded!, hosts),
             ],
           ],
         );
       },
     ),
   );
-
-  List<Widget> _list(AccountProjects loaded, List<HostSummary> hosts) => [
-    const Text(ProjectRules.lead, style: mutedText),
-    const SizedBox(height: 14),
-    AccountCard(
-      empty: ProjectRules.noProjects,
-      rows: [
-        for (final project in loaded.projects)
-          AccountRow(
-            key: ValueKey('project-${project.id}'),
-            title: project.name,
-            sub: project.summary,
-            trailing: const Icon(Icons.chevron_right, size: 17),
-            onTap: () => _show(project.id),
-          ),
-      ],
-    ),
-    if (_manages) ...[
-      const SizedBox(height: 14),
-      OutlinedButton(
-        key: const ValueKey('add-project'),
-        onPressed: _idle ? () => _add(loaded, hosts) : null,
-        child: const Text('Add project'),
-      ),
-    ],
-  ];
 
   List<Widget> _project(
     AccountProject project,
@@ -475,13 +372,15 @@ class _ProjectsPageState extends State<ProjectsPage> {
         ScopedItems(
           key: ValueKey('${kind.name}-${project.id}'),
           controller: controller,
-          reviewed: widget.reviewed,
+          reviewed: _reviewed,
           kind: kind,
           project: project,
           loaded: loaded,
           hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
           title: _title,
-          onConnection: widget.onConnection,
+          onConnection: (connection, item) => setState(
+            () => _connection = (connection: connection, item: item),
+          ),
         ),
       ];
     }
@@ -492,7 +391,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
         ProjectActivity(
           key: ValueKey('activity-${project.id}'),
           controller: controller,
-          reviewed: widget.reviewed,
+          reviewed: _reviewed,
           project: project,
           hosts: {for (final row in hosts) row.id: hostTitle(row, hosts)},
           title: _title,
@@ -500,7 +399,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ];
     }
     return [
-      if (_manages) ...tabs,
+      if (_manages)
+        ...tabs
+      else
+        const Text('Only a manager can change this group.', style: mutedText),
       const SizedBox(height: 16),
       AccountCard(
         rows: [
@@ -514,7 +416,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 : project.messaging
                 ? TextButton(
                     key: const ValueKey('messaging-off'),
-                    onPressed: _idle ? () => _turnOff(project) : null,
+                    onPressed: _idle ? () => _turnOff(project, loaded) : null,
                     child: const Text('Turn off'),
                   )
                 : project.hosts.length < 2
@@ -529,8 +431,10 @@ class _ProjectsPageState extends State<ProjectsPage> {
                               text: ProjectRules.enableText(names),
                               button: 'Enable with $deviceCheck',
                               children: _devices(),
-                              onSave: () =>
-                                  _set(ProjectRules.enable(project, names)),
+                              onSave: () => _set(
+                                loaded,
+                                ProjectRules.enable(project, names),
+                              ),
                             ),
                             'Messaging is on.',
                           ),
@@ -549,18 +453,31 @@ class _ProjectsPageState extends State<ProjectsPage> {
         empty: 'No hosts yet.',
         rows: [
           for (final id in project.hosts)
-            AccountRow(
-              key: ValueKey('project-host-$id'),
-              title: switch (host(id)) {
-                final row? => hostTitle(row, hosts),
-                null => id,
-              },
-              sub: switch (host(id)?.pairedOn) {
-                final device? => 'Paired on $device',
-                null => '',
-              },
-              trailing: _Status(host(id)?.status),
-            ),
+            switch (host(id)) {
+              final row? => AccountRow(
+                key: ValueKey('project-host-$id'),
+                title: hostTitle(row, hosts),
+                sub: switch (row) {
+                  HostSummary(status: HostStatus.connected) =>
+                    controller.agentCount(id),
+                  HostSummary(:final pairedOn?) => 'Paired on $pairedOn',
+                  _ => '',
+                },
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _Status(row.status),
+                    const Icon(Icons.chevron_right, size: 17),
+                  ],
+                ),
+                onTap: () => controller.selectHost(row),
+              ),
+              null => AccountRow(
+                key: ValueKey('project-host-$id'),
+                title: id,
+                sub: '',
+              ),
+            },
         ],
       ),
       AccountSection(
@@ -574,7 +491,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   project: project,
                   seen: loaded.repos,
                   repoKey: controller.gateway.repoKey,
-                  onSave: _set,
+                  onSave: (edit) => _set(loaded, edit),
                 ),
                 'Repos saved.',
               ),
@@ -592,6 +509,94 @@ class _ProjectsPageState extends State<ProjectsPage> {
       ),
     ];
   }
+}
+
+typedef _Change = Future<void> Function(
+  String context,
+  String account,
+  String revision,
+);
+
+_Change _setting(WorkspaceController controller, ProjectEdit edit) =>
+    (context, account, revision) => controller.gateway.setAccountProject(
+      context,
+      account,
+      edit.project!,
+      edit.text,
+      revision,
+    );
+
+/// One signed change based on [loaded], then the groups read again. Null once
+/// saved, else why not. [changedElsewhere] closes a sheet: the groups were
+/// read again, and a note under [title] says why.
+Future<String?> _saveGroups(
+  BuildContext context,
+  WorkspaceController controller,
+  GlobalKey title,
+  AccountProjects loaded,
+  _Change change,
+) async {
+  final state = controller.snapshot!;
+  try {
+    await change(state.context, state.account!.id, loaded.revision);
+    await controller.readGroups();
+    return null;
+  } catch (error) {
+    final note = switch (error) {
+      GatewayFailure(code: GatewayFailure.stale) => changedElsewhere,
+      GatewayFailure(
+        code: GatewayFailure.credentialsUnchanged,
+        :final message,
+      ) =>
+        message,
+      _ => null,
+    };
+    if (note != null) {
+      await controller.readGroups();
+      if (context.mounted) {
+        showNote(context, note, problem: true, below: title);
+      }
+      return changedElsewhere;
+    }
+    return error is GatewayFailure
+        ? error.message
+        : 'The change wasn’t saved. Try again.';
+  }
+}
+
+/// Shows New group, then opens the group it made.
+Future<void> newGroup(
+  BuildContext context,
+  WorkspaceController controller,
+  GlobalKey title,
+) async {
+  final reviewed = controller.snapshot!, loaded = controller.groups!;
+  String? created;
+  await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _AddProjectSheet(
+      hosts: reviewed.hosts,
+      loaded: loaded,
+      repoKey: controller.gateway.repoKey,
+      onSave: (edit) async {
+        if (!managesAccount(controller, reviewed)) {
+          return 'Go back and open New group again.';
+        }
+        final failure = await _saveGroups(
+          context,
+          controller,
+          title,
+          loaded,
+          _setting(controller, edit),
+        );
+        if (failure == null) created = edit.project!.id;
+        return failure;
+      },
+    ),
+  );
+  if (created case final id?) controller.openGroup(id);
 }
 
 class _Status extends StatelessWidget {
@@ -704,7 +709,7 @@ class _AddProjectSheetState extends State<_AddProjectSheet> with SheetSaving {
 
   @override
   Widget build(BuildContext context) => AccountSheet(
-    title: 'Add project',
+    title: 'New group',
     problem: problem,
     button: 'Create with $deviceCheck',
     onSave: saving
@@ -924,7 +929,7 @@ class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
 
   @override
   Widget build(BuildContext context) => AccountSheet(
-    title: 'Rename project',
+    title: 'Rename group',
     text: ProjectRules.renameText,
     problem: problem,
     button: 'Save with $deviceCheck',
@@ -948,7 +953,7 @@ class _RenameSheetState extends State<_RenameSheet> with SheetSaving {
   );
 }
 
-/// Delete project: where its memory and vaults go, then the device's check.
+/// Delete group: where its memory and vaults go, then the device's check.
 class _DeleteSheet extends StatefulWidget {
   const _DeleteSheet({required this.project, required this.onSave});
   final AccountProject project;
