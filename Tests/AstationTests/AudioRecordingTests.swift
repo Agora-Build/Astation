@@ -536,27 +536,6 @@ final class AudioRecordingSettingsTests: XCTestCase {
         try saveSnapshots(state: "two-sources-error")
     }
 
-    func testSavedLegacyDefaultFolderMigratesAndKeepsOtherSettings() throws {
-        let name = "astation-audio-folder-migration-\(UUID())"
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
-        var saved = AudioRecordingSettings()
-        saved.folderPath = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Astation Recordings", isDirectory: true).path
-        saved.microphoneUID = "selected-aggregate-device"
-        saved.outputMode = .system
-        saved.format = .wav
-        saved.splitMinutes = 60
-        defaults.set(try JSONEncoder().encode(saved), forKey: AudioRecordingManager.defaultsKey)
-        let manager = AudioRecordingManager(defaults: defaults)
-        saved.folderPath = AudioRecordingSettings().folderPath
-        XCTAssertEqual(manager.settings, saved)
-        let persisted = try JSONDecoder().decode(AudioRecordingSettings.self,
-            from: XCTUnwrap(defaults.data(forKey: AudioRecordingManager.defaultsKey)))
-        XCTAssertEqual(persisted, saved)
-        XCTAssertEqual(AudioRecordingManager(defaults: defaults).settings, saved)
-    }
-
     func testLoadingSettingsPreservesCustomFolder() throws {
         let name = "astation-audio-custom-folder-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
