@@ -921,6 +921,11 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       } catch {
         return .unavailable
       }
+      // For a moment after Face ID the app isn't active yet, and a page's next call would be refused.
+      let deadline = ContinuousClock.now + .seconds(2)
+      while UIApplication.shared.applicationState == .inactive, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
       guard current(), !Task.isCancelled else { return .unavailable }
       OwnerCheck.running?.allowed()
       return .allowed
