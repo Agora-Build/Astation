@@ -49,7 +49,7 @@ enum PhoneOpenTarget {
 }
 
 @MainActor
-private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
+final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var contextID = UUID().uuidString
   private var revision: Int64 = 0
   private var sink: FlutterEventSink?
@@ -57,7 +57,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private let developmentBuild: Bool
   /// The development launch's `--astation-open` screen, handed to Flutter once.
   private var openTarget: String?
-  private var accountLogin: MobileAccountLogin?
+  var accountLogin: MobileAccountLogin?
   private var changingServer = false
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
@@ -483,7 +483,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             station: login.configuration.resource) == .enrolled else { return }
           applicant = try login.phoneEnrollment()
         }
-        guard !applicant.wasRemoved(), try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        guard !applicant.wasRemoved(), try applicant.hasEnrollmentCheckpoint(), try applicant.hasManagerSetup() else { return }
         homeApplicant = applicant
         homeOwner = owner
       }
@@ -1911,6 +1911,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       ?? (homeOwner == owner ? homeApplicant : nil)
       ?? (agents?.owner == owner ? agentApplicant : nil)
       ?? managerKeys.flatMap { $0.owner == owner ? $0.applicant : nil }
+      // A phone that isn't a manager keeps none: share the one a running check or the closing setup screen still uses.
+      ?? accountLogin.flatMap { $0.subject == owner ? $0.openEnrollment : nil }
   }
 
   @objc private func forgetManagerKeysAnswer() { managerKeysAsked = false }
