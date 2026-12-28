@@ -606,6 +606,13 @@ void main() {
     }
 
     folded(false);
+    // The heading's line runs to its count and arrow, at the right edge.
+    expect(
+      tester
+          .getRect(find.descendant(of: heading, matching: find.byType(Icon)))
+          .right,
+      tester.getRect(heading).right,
+    );
     await tester.tap(heading);
     await tester.pumpAndSettle();
     folded(true);

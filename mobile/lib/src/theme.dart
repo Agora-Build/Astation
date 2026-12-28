@@ -142,15 +142,13 @@ class SectionLabel extends StatelessWidget {
     padding: const EdgeInsets.only(top: 24, bottom: 12),
     child: Row(
       children: [
-        Flexible(
-          child: Text(
-            text.toUpperCase(),
-            style: const TextStyle(
-              fontFamily: 'PlexMono',
-              fontSize: 10,
-              letterSpacing: 1,
-              color: AppColors.muted,
-            ),
+        Text(
+          text.toUpperCase(),
+          style: const TextStyle(
+            fontFamily: 'PlexMono',
+            fontSize: 10,
+            letterSpacing: 1,
+            color: AppColors.muted,
           ),
         ),
         const SizedBox(width: 12),
