@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-/// acct-1 of the pinned core's vectors: mgr-1 manages it, and dev-1 is its host, in the vectors' project, which
+/// acct-1 of the pinned core's vectors: mgr-1 manages it, and dev-1 is its host, in the vectors' group, which
 /// holds the vectors' repo. The real custodian writes to the Station in memory.
 final class Account {
     let station: CredMemoryStation
@@ -27,7 +27,7 @@ final class Account {
     func client() -> RemoteCredentialCustodian {
         let log = log, now = now
         let view = CredListView(hosts: ["dev-1"],
-            projects: [CredLiveProject(projectId: CredVectors.projectID, hosts: ["dev-1"], repos: [CredVectors.repo.id!])])
+            groups: [CredLiveGroup(groupId: CredVectors.groupID, hosts: ["dev-1"], repos: [CredVectors.repo.id!])])
         return RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: "mgr-1", keyID: signer.keyID,
             station: station, storage: CredMemoryStorage(), membership: { log }, listView: { _ in view }, signing: signer,
             clock: { now })
@@ -65,7 +65,7 @@ private func entry(_ reference: String, _ scopes: [CredScope], service: String? 
 
 private func place(_ scope: CredScope) -> RemoteConnectionPlace { RemoteConnectionPlace(scope)! }
 
-private let global = CredScope.global, project = CredVectors.project, repo = CredVectors.repo, host = CredScope.host("dev-1")
+private let global = CredScope.global, group = CredVectors.group, repo = CredVectors.repo, host = CredScope.host("dev-1")
 
 final class RemoteCredentialStoreTests: XCTestCase {
     private func item(_ name: String, _ scope: CredScope, description: String = "", service: String? = nil,
@@ -88,18 +88,18 @@ final class RemoteCredentialStoreTests: XCTestCase {
         var read = try await credentials(store)
         XCTAssertEqual(read, [])
 
-        try await store.save(add(item("NPM_TOKEN", project, description: "Publishes the npm packages"), "npm-1"))
+        try await store.save(add(item("NPM_TOKEN", group, description: "Publishes the npm packages"), "npm-1"))
         XCTAssertEqual(account.commits, 1, "the row and the list of names in one commit")
         XCTAssertEqual(account.asked, 1, "one confirmation")
         let names = try await account.names()
-        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [project], description: "Publishes the npm packages")],
+        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [group], description: "Publishes the npm packages")],
             defaults: []))
 
         read = try await credentials(store)
-        XCTAssertEqual(read, [RemoteScopedItem(id: "project \(CredVectors.projectID) npm_token", kind: .credential, name: "NPM_TOKEN",
-            description: "Publishes the npm packages", detail: "Version 1 · never fetched", scope: place(project))])
+        XCTAssertEqual(read, [RemoteScopedItem(id: "group \(CredVectors.groupID) npm_token", kind: .credential, name: "NPM_TOKEN",
+            description: "Publishes the npm packages", detail: "Version 1 · never fetched", scope: place(group))])
 
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-1"))
         XCTAssertNil(try account.hostRead(global, "NPM_TOKEN"), "it is in one scope")
         read = try await credentials(store)
         XCTAssertEqual(read.map(\.detail), ["Version 1 · last used by dev-1 at 1800000000"])
@@ -112,7 +112,7 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let names = try await account.names()
         XCTAssertEqual(names.entries, [entry("FISH_AUDIO_API_KEY", [global], service: "Fish Audio"),
             entry("FISH_AUDIO_DEMO_KEY", [host], service: "Fish Audio", description: "Customer demos")])
-        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil)])
         let read = try await credentials(store)
         XCTAssertEqual(read.map(\.service), ["Fish Audio", "Fish Audio"])
         XCTAssertEqual(read.map(\.isDefault), [true, false])
@@ -123,14 +123,14 @@ final class RemoteCredentialStoreTests: XCTestCase {
 
     func testChangeValueReplacesTheValueWhereTheCredentialIs() async throws {
         let account = try await Account(), store = account.store
-        let token = item("NPM_TOKEN", project, description: "Publishes the npm packages")
+        let token = item("NPM_TOKEN", group, description: "Publishes the npm packages")
         try await store.save(add(token, "npm-1"))
         let names = try await account.names()
 
         try await store.save(.init(op: .changeValue, item: token, value: "npm-2\nsecond line"))
         XCTAssertEqual(account.commits, 2)
         XCTAssertEqual(account.asked, 2, "a new value is confirmed")
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-2\nsecond line"))
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-2\nsecond line"))
         let after = try await account.names()
         XCTAssertEqual(after, names, "its scope, description, service and default stay")
         let read = try await credentials(store)
@@ -139,7 +139,7 @@ final class RemoteCredentialStoreTests: XCTestCase {
         // No value, or a credential that isn't there, writes nothing.
         for change in [RemoteScopedChange(op: .changeValue, item: token),
                        RemoteScopedChange(op: .changeValue, item: item("NPM_TOKEN", global), value: "npm-3"),
-                       RemoteScopedChange(op: .changeValue, item: item("OTHER", project), value: "npm-3")] {
+                       RemoteScopedChange(op: .changeValue, item: item("OTHER", group), value: "npm-3")] {
             do {
                 try await store.save(change)
                 XCTFail("saved \(change)")
@@ -148,21 +148,21 @@ final class RemoteCredentialStoreTests: XCTestCase {
             }
         }
         XCTAssertEqual(account.commits, 2)
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-2\nsecond line"))
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-2\nsecond line"))
     }
 
     func testChangeScopeLeavesNoRowInTheOldScope() async throws {
         let account = try await Account(), store = account.store
-        try await store.save(add(item("NPM_TOKEN", project, description: "Publishes the npm packages"), "npm-1"))
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        try await store.save(add(item("NPM_TOKEN", group, description: "Publishes the npm packages"), "npm-1"))
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-1"))
         let added = try await credentials(store)
 
         try await store.save(move(try XCTUnwrap(added.first), to: repo))
         XCTAssertEqual(account.commits, 2, "the new row, the old one's delete and the list in one commit")
         XCTAssertEqual(account.asked, 2)
         XCTAssertEqual(try account.hostRead(repo, "NPM_TOKEN"), namedValue("npm-1"))
-        XCTAssertNil(try account.hostRead(project, "NPM_TOKEN"))
-        let old = try await account.rows(project), new = try await account.rows(repo)
+        XCTAssertNil(try account.hostRead(group, "NPM_TOKEN"))
+        let old = try await account.rows(group), new = try await account.rows(repo)
         XCTAssertEqual(old, [])
         XCTAssertEqual(new, ["NPM_TOKEN v1"])
         let names = try await account.names()
@@ -174,43 +174,43 @@ final class RemoteCredentialStoreTests: XCTestCase {
     func testCopyToMakesASeparateCredentialThatIsNoDefault() async throws {
         let account = try await Account(), store = account.store
         try await store.save(add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), "fa-1"))
-        try await store.save(add(item("FISH_AUDIO_DEMO_KEY", project, description: "Customer demos", service: "Fish Audio"), "fa-2"))
+        try await store.save(add(item("FISH_AUDIO_DEMO_KEY", group, description: "Customer demos", service: "Fish Audio"), "fa-2"))
         var read = try await credentials(store)
         let before = account.commits
 
         try await store.save(copy(read[1], to: host))
         XCTAssertEqual(account.commits, before + 1)
-        XCTAssertEqual(try account.hostRead(project, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"), "it stays where it was")
+        XCTAssertEqual(try account.hostRead(group, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"), "it stays where it was")
         XCTAssertEqual(try account.hostRead(host, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
         var names = try await account.names()
         XCTAssertEqual(Array(names.entries.suffix(2)), [
-            entry("FISH_AUDIO_DEMO_KEY", [project], service: "Fish Audio", description: "Customer demos"),
+            entry("FISH_AUDIO_DEMO_KEY", [group], service: "Fish Audio", description: "Customer demos"),
             entry("FISH_AUDIO_DEMO_KEY", [host], service: "Fish Audio", description: "Customer demos"),
         ], "its own entry, in its one scope")
-        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil)])
         read = try await credentials(store)
         XCTAssertEqual(read.map(\.isDefault), [true, false, false])
         XCTAssertEqual(Set(read.map(\.id)).count, 3)
 
         // Each goes alone.
         try await store.save(delete(read[1]))
-        XCTAssertNil(try account.hostRead(project, "FISH_AUDIO_DEMO_KEY"))
+        XCTAssertNil(try account.hostRead(group, "FISH_AUDIO_DEMO_KEY"))
         XCTAssertEqual(try account.hostRead(host, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
 
         // The list's default names a reference, not a scope: a copy of the default one adds no default, and its
         // name is that default in its own scope too.
-        try await store.save(copy(read[0], to: project))
+        try await store.save(copy(read[0], to: group))
         names = try await account.names()
-        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil)])
         read = try await credentials(store)
         XCTAssertEqual(read.map { "\($0.name) \($0.scope.scope) \($0.isDefault)" }, ["FISH_AUDIO_API_KEY global true",
-            "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY project true"])
+            "FISH_AUDIO_DEMO_KEY host false", "FISH_AUDIO_API_KEY group true"])
     }
 
     func testMakeDefaultChangesOnlyTheListsDefaults() async throws {
         let account = try await Account(), store = account.store
         try await store.save(add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), "fa-1"))
-        try await store.save(add(item("FISH_AUDIO_DEMO_KEY", project, service: "Fish Audio"), "fa-2"))
+        try await store.save(add(item("FISH_AUDIO_DEMO_KEY", group, service: "Fish Audio"), "fa-2"))
         try await store.save(add(item("OPENAI_API_KEY", global, service: "OpenAI", isDefault: true), "sk-1"))
         var read = try await credentials(store)
         let entries = try await account.names().entries
@@ -221,12 +221,12 @@ final class RemoteCredentialStoreTests: XCTestCase {
         XCTAssertEqual(account.commits, commits + 1)
         XCTAssertEqual(account.asked, asked + 1)
         let names = try await account.names()
-        XCTAssertEqual(names.defaults, [CredListDefault(service: "OpenAI", reference: "OPENAI_API_KEY", projectId: nil),
-            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_DEMO_KEY", projectId: nil)], "in place of the other")
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "OpenAI", reference: "OPENAI_API_KEY", groupId: nil),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_DEMO_KEY", groupId: nil)], "in place of the other")
         XCTAssertEqual(names.entries, entries)
         let after = try await account.custodian.overview().scopes
         XCTAssertEqual(after, rows, "no row has a new version")
-        XCTAssertEqual(try account.hostRead(project, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
+        XCTAssertEqual(try account.hostRead(group, "FISH_AUDIO_DEMO_KEY"), namedValue("fa-2"))
         read = try await credentials(store)
         XCTAssertEqual(read.map(\.isDefault), [false, true, true])
 
@@ -240,25 +240,25 @@ final class RemoteCredentialStoreTests: XCTestCase {
 
     func testDeleteRemovesTheRowItsEntryAndItsDefault() async throws {
         let account = try await Account(), store = account.store
-        try await store.save(add(item("FISH_AUDIO_API_KEY", project, service: "Fish Audio", isDefault: true), "fa-1"))
-        try await store.save(add(item("NPM_TOKEN", project), "npm-1"))
-        XCTAssertEqual(try account.hostRead(project, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
+        try await store.save(add(item("FISH_AUDIO_API_KEY", group, service: "Fish Audio", isDefault: true), "fa-1"))
+        try await store.save(add(item("NPM_TOKEN", group), "npm-1"))
+        XCTAssertEqual(try account.hostRead(group, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
         var read = try await credentials(store)
 
         try await store.save(delete(read[0]))
         XCTAssertEqual(account.commits, 3)
-        XCTAssertNil(try account.hostRead(project, "FISH_AUDIO_API_KEY"))
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
-        let rows = try await account.rows(project)
+        XCTAssertNil(try account.hostRead(group, "FISH_AUDIO_API_KEY"))
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-1"))
+        let rows = try await account.rows(group)
         XCTAssertEqual(rows, ["NPM_TOKEN v1"])
         let names = try await account.names()
-        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [project])], defaults: []))
+        XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [group])], defaults: []))
         read = try await credentials(store)
         XCTAssertEqual(read.map(\.name), ["NPM_TOKEN"])
 
         // One that is already gone is refused, and nothing is written.
         do {
-            try await store.save(delete(item("FISH_AUDIO_API_KEY", project)))
+            try await store.save(delete(item("FISH_AUDIO_API_KEY", group)))
             XCTFail("deleted twice")
         } catch RemoteCredentialError.notFound {}
         XCTAssertEqual(account.commits, 3)
@@ -268,13 +268,13 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let account = try await Account(), store = account.store
         try await store.save(add(item("FISH_AUDIO_API_KEY", global, service: "Fish Audio", isDefault: true), "fa-1"))
         var read = try await credentials(store)
-        try await store.save(copy(read[0], to: project))
+        try await store.save(copy(read[0], to: group))
         try await store.save(delete(read[0]))
         var names = try await account.names()
-        XCTAssertEqual(names, CredNamesList(entries: [entry("FISH_AUDIO_API_KEY", [project], service: "Fish Audio")],
-            defaults: [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)]))
+        XCTAssertEqual(names, CredNamesList(entries: [entry("FISH_AUDIO_API_KEY", [group], service: "Fish Audio")],
+            defaults: [CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil)]))
         XCTAssertNil(try account.hostRead(global, "FISH_AUDIO_API_KEY"))
-        XCTAssertEqual(try account.hostRead(project, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
+        XCTAssertEqual(try account.hostRead(group, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
 
         read = try await credentials(store)
         try await store.save(delete(read[0]))
@@ -286,14 +286,14 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let account = try await Account(), store = account.store
         account.signer.cancel = true
         do {
-            try await store.save(add(item("NPM_TOKEN", project), "npm-1"))
+            try await store.save(add(item("NPM_TOKEN", group), "npm-1"))
             XCTFail("saved without the owner")
         } catch is CancellationError {}
         XCTAssertEqual(account.asked, 1)
         XCTAssertEqual(account.commits, 0)
 
         account.signer.cancel = false
-        try await store.save(add(item("NPM_TOKEN", project), "npm-1"))
+        try await store.save(add(item("NPM_TOKEN", group), "npm-1"))
         let read = try await credentials(store)
         account.signer.cancel = true
         for change in [delete(read[0]), move(read[0], to: global), copy(read[0], to: global)] {
@@ -304,8 +304,8 @@ final class RemoteCredentialStoreTests: XCTestCase {
         }
         XCTAssertEqual(account.commits, 1)
         let names = try await account.names()
-        XCTAssertEqual(names.entries, [entry("NPM_TOKEN", [project])])
-        XCTAssertEqual(try account.hostRead(project, "NPM_TOKEN"), namedValue("npm-1"))
+        XCTAssertEqual(names.entries, [entry("NPM_TOKEN", [group])])
+        XCTAssertEqual(try account.hostRead(group, "NPM_TOKEN"), namedValue("npm-1"))
         XCTAssertNil(try account.hostRead(global, "NPM_TOKEN"))
     }
 
@@ -327,8 +327,8 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let both = "This scope already holds ANTHROPIC_API_KEY. Keep one of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN."
         why = await refused(add(item("ANTHROPIC_AUTH_TOKEN", global), "token"))
         XCTAssertEqual(why, both)
-        try await store.save(add(item("ANTHROPIC_AUTH_TOKEN", project), "token"))
-        XCTAssertEqual(try account.hostRead(project, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"), "another scope may hold it")
+        try await store.save(add(item("ANTHROPIC_AUTH_TOKEN", group), "token"))
+        XCTAssertEqual(try account.hostRead(group, "ANTHROPIC_AUTH_TOKEN"), namedValue("token"), "another scope may hold it")
 
         // A move and a copy write the value in another scope, which holds one of the two as well.
         let read = try await credentials(store)
@@ -442,9 +442,9 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let change = try JSONDecoder().decode(RemoteScopedChange.self, from: Data(#"""
             {"op": "move", "item": {"id": "global  npm_token", "kind": "credential", "name": "NPM_TOKEN", "description": "Publishes",
               "detail": "Version 1 · never fetched", "scope": {"scope": "global"}, "service": null, "isDefault": false},
-             "to": {"scope": "project", "id": "p1"}}
+             "to": {"scope": "group", "id": "p1"}}
             """#.utf8))
-        XCTAssertEqual(change, RemoteScopedChange(op: .move, item: token, to: RemoteConnectionPlace(scope: "project", id: "p1")))
+        XCTAssertEqual(change, RemoteScopedChange(op: .move, item: token, to: RemoteConnectionPlace(scope: "group", id: "p1")))
         let added = try JSONDecoder().decode(RemoteScopedChange.self, from: Data(#"""
             {"op": "add", "value": "fa-1", "item": {"id": "", "kind": "credential", "name": "FISH_AUDIO_API_KEY", "description": "",
               "detail": "", "scope": {"scope": "host", "id": "dev-1"}, "service": "Fish Audio", "isDefault": true}}
@@ -479,12 +479,12 @@ final class RemoteCredentialStoreTests: XCTestCase {
         let names = try JSONDecoder().decode(RemoteConnectionNames.self, from: Data(#"""
             {"entries": [{"ref": "Agora:Astation dev", "description": "Test calls", "scopes": [{"scope": "host", "id": "dev-1"}]}],
              "defaults": [{"service": "Agora", "ref": "Agora:Astation dev"},
-              {"service": "Agora", "ref": "Agora:Astation dev", "project_id": "p1"}]}
+              {"service": "Agora", "ref": "Agora:Astation dev", "group_id": "p1"}]}
             """#.utf8))
         XCTAssertEqual(names, RemoteConnectionNames(
             entries: [.init(ref: "Agora:Astation dev", description: "Test calls", scopes: [place(host)])],
-            defaults: [.init(service: "Agora", ref: "Agora:Astation dev", projectID: nil),
-                .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p1")]))
+            defaults: [.init(service: "Agora", ref: "Agora:Astation dev", groupID: nil),
+                .init(service: "Agora", ref: "Agora:Astation dev", groupID: "p1")]))
     }
 }
 
@@ -499,8 +499,8 @@ private extension RemoteAccountConnection {
         for item in shown {
             guard let ref = ref(item) else { continue }
             names.entries.append(.init(ref: ref, description: item.description, scopes: item.places))
-            if item.isDefault { names.defaults.append(.init(service: service, ref: ref, projectID: nil)) }
-            names.defaults += item.defaultIn.map { .init(service: service, ref: ref, projectID: $0) }
+            if item.isDefault { names.defaults.append(.init(service: service, ref: ref, groupID: nil)) }
+            names.defaults += item.defaultIn.map { .init(service: service, ref: ref, groupID: $0) }
         }
         return names
     }
@@ -512,7 +512,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     private let dev = Item(id: "0123456789abcdef0123456789abcdef", name: "Astation dev")
     /// An Agora project with no certificate.
     private let playground = Item(id: "fedcba9876543210fedcba9876543210", name: "Playground")
-    private let inProject = place(project), onHost = place(host), everywhere = place(global)
+    private let inGroup = place(group), onHost = place(host), everywhere = place(global)
 
     private var account: Account!
     private var store: RemoteCredentialStore!
@@ -579,19 +579,19 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testAnItemTickedInTwoPlacesHasTwoRowsWithOneContent() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject, onHost] }
+            $0.update(dev.id) { $0.places = [inGroup, onHost] }
         }
         XCTAssertEqual(account.commits, 1, "both rows and the list of names in one commit")
         XCTAssertEqual(account.asked, 1, "one confirmation")
         XCTAssertEqual(fetched, [dev.id], "its certificate is fetched once")
-        XCTAssertEqual(try account.hostRead(project, "Agora:Astation dev"), key(dev))
+        XCTAssertEqual(try account.hostRead(group, "Agora:Astation dev"), key(dev))
         XCTAssertEqual(try account.hostRead(host, "Agora:Astation dev"), key(dev))
         XCTAssertNil(try account.hostRead(global, "Agora:Astation dev"))
         let names = try await account.names()
-        XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Astation dev", [project, host])], defaults: []))
+        XCTAssertEqual(names, CredNamesList(entries: [entry("Agora:Astation dev", [group, host])], defaults: []))
 
         XCTAssertEqual(saved?.only, [dev.id])
-        XCTAssertEqual(saved?.items.map(\.places), [[inProject, onHost], []])
+        XCTAssertEqual(saved?.items.map(\.places), [[inGroup, onHost], []])
         XCTAssertEqual(saved?.items.map(\.ref), ["Agora:Astation dev", "Agora:Playground"])
         XCTAssertEqual(revision, "1")
     }
@@ -599,31 +599,31 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testUntickingOnePlaceDeletesThatRowOnly() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject, onHost] }
+            $0.update(dev.id) { $0.places = [inGroup, onHost] }
         }
         XCTAssertEqual(try account.hostRead(host, "Agora:Astation dev"), key(dev))
 
-        try await save { $0.update(dev.id) { $0.places = [inProject] } }
+        try await save { $0.update(dev.id) { $0.places = [inGroup] } }
         XCTAssertEqual(account.commits, 2)
         XCTAssertNil(try account.hostRead(host, "Agora:Astation dev"))
-        XCTAssertEqual(try account.hostRead(project, "Agora:Astation dev"), key(dev))
-        let gone = try await account.rows(host), kept = try await account.rows(project)
+        XCTAssertEqual(try account.hostRead(group, "Agora:Astation dev"), key(dev))
+        let gone = try await account.rows(host), kept = try await account.rows(group)
         XCTAssertEqual(gone, [])
         XCTAssertEqual(kept, ["Agora:Astation dev v1"], "the row that stays isn't written again")
         XCTAssertEqual(fetched, [dev.id], "taking access away fetches no certificate")
         let names = try await account.names()
-        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [project])])
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [group])])
     }
 
     func testAnItemThatGainsAPlaceIsWrittenInAllOfThem() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(dev.id) { $0.places = [inGroup] }
         }
-        try await save { $0.update(dev.id) { $0.places = [inProject, everywhere] } }
+        try await save { $0.update(dev.id) { $0.places = [inGroup, everywhere] } }
         XCTAssertEqual(try account.hostRead(global, "Agora:Astation dev"), key(dev))
-        XCTAssertEqual(try account.hostRead(project, "Agora:Astation dev"), key(dev))
-        let first = try await account.rows(project), second = try await account.rows(global)
+        XCTAssertEqual(try account.hostRead(group, "Agora:Astation dev"), key(dev))
+        let first = try await account.rows(group), second = try await account.rows(global)
         XCTAssertEqual(first, ["Agora:Astation dev v2"])
         XCTAssertEqual(second, ["Agora:Astation dev v1"])
         XCTAssertEqual(fetched, [dev.id, dev.id])
@@ -646,7 +646,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(saved?.items.map(\.places), [[], []])
     }
 
-    func testAProjectWithNoCertificateHasNoSecret() async throws {
+    func testAGroupWithNoCertificateHasNoSecret() async throws {
         try await save {
             $0.only = [playground.id]
             $0.update(playground.id) { $0.places = [everywhere] }
@@ -659,17 +659,17 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await save {
             $0.only = Set($0.items.map(\.id))
             $0.update(dev.id) {
-                $0.places = [inProject, onHost]
+                $0.places = [inGroup, onHost]
                 $0.isDefault = true
             }
             $0.update(playground.id) { $0.places = [everywhere] }
         }
-        XCTAssertEqual(try account.hostRead(project, "Agora:Astation dev"), key(dev))
+        XCTAssertEqual(try account.hostRead(group, "Agora:Astation dev"), key(dev))
         var names = try await account.names()
-        XCTAssertEqual(names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: nil)])
+        XCTAssertEqual(names.defaults, [CredListDefault(service: "Agora", reference: "Agora:Astation dev", groupId: nil)])
 
         try await save { $0.only = [playground.id] }
-        XCTAssertNil(try account.hostRead(project, "Agora:Astation dev"))
+        XCTAssertNil(try account.hostRead(group, "Agora:Astation dev"))
         XCTAssertNil(try account.hostRead(host, "Agora:Astation dev"))
         XCTAssertEqual(try account.hostRead(global, "Agora:Playground"), key(playground))
         names = try await account.names()
@@ -700,31 +700,31 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await save {
             $0.only = Set($0.items.map(\.id))
             $0.update(dev.id) {
-                $0.places = [inProject]
+                $0.places = [inGroup]
                 $0.description = "Test calls for Astation"
-                $0.defaultIn = [CredVectors.projectID]
+                $0.defaultIn = [CredVectors.groupID]
             }
         }
         var names = try await account.names()
-        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [project], description: "Test calls for Astation"),
+        XCTAssertEqual(names.entries, [entry("Agora:Astation dev", [group], description: "Test calls for Astation"),
             entry("Agora:Playground", []), entry("FISH_AUDIO_API_KEY", [global], service: "Fish Audio"),
             entry("AGORA_TEST_KEY", [global], service: "agora")])
         XCTAssertEqual(names.defaults, [
-            CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: CredVectors.projectID),
-            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil),
-            CredListDefault(service: "agora", reference: "AGORA_TEST_KEY", projectId: nil)])
+            CredListDefault(service: "Agora", reference: "Agora:Astation dev", groupId: CredVectors.groupID),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil),
+            CredListDefault(service: "agora", reference: "AGORA_TEST_KEY", groupId: nil)])
         XCTAssertEqual(try account.hostRead(global, "FISH_AUDIO_API_KEY"), namedValue("fa-1"))
         XCTAssertEqual(saved?.items.map(\.isDefault), [false, false])
-        XCTAssertEqual(saved?.items.map(\.defaultIn), [[CredVectors.projectID], []])
+        XCTAssertEqual(saved?.items.map(\.defaultIn), [[CredVectors.groupID], []])
         XCTAssertEqual(saved?.items.first?.description, "Test calls for Astation")
 
-        // A service has one default with no project, whether a named value or a connection has it.
+        // A service has one default with no group, whether a named value or a connection has it.
         try await save { $0.update(playground.id) { $0.isDefault = true } }
         names = try await account.names()
         XCTAssertEqual(names.defaults, [
-            CredListDefault(service: "Agora", reference: "Agora:Astation dev", projectId: CredVectors.projectID),
-            CredListDefault(service: "Agora", reference: "Agora:Playground", projectId: nil),
-            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", projectId: nil)])
+            CredListDefault(service: "Agora", reference: "Agora:Astation dev", groupId: CredVectors.groupID),
+            CredListDefault(service: "Agora", reference: "Agora:Playground", groupId: nil),
+            CredListDefault(service: "Fish Audio", reference: "FISH_AUDIO_API_KEY", groupId: nil)])
         XCTAssertEqual(saved?.items.map(\.isDefault), [false, true])
         let read = try await store.items(.credential) { _ in "" }
         XCTAssertEqual(read.map(\.isDefault), [true, false])
@@ -741,11 +741,11 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await save {
             $0.only = [dev.id, playground.id]
             $0.update(dev.id) {
-                $0.places = [inProject, place(repo)]
+                $0.places = [inGroup, place(repo)]
                 $0.description = "Test calls for Astation"
                 $0.isDefault = true
             }
-            $0.update(playground.id) { $0.defaultIn = [CredVectors.projectID] }
+            $0.update(playground.id) { $0.defaultIn = [CredVectors.groupID] }
         }
         // Another page of this device reads the same, whatever it showed before.
         var stale = agora
@@ -754,8 +754,8 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         let read = try await RemoteCredentialStore(account.custodian).read(stale)
         XCTAssertEqual(read.connection.items, [
             Item(id: dev.id, name: "Astation dev", ref: "Agora:Astation dev", description: "Test calls for Astation",
-                places: [inProject, place(repo)], isDefault: true),
-            Item(id: playground.id, name: "Playground", ref: "Agora:Playground", defaultIn: [CredVectors.projectID]),
+                places: [inGroup, place(repo)], isDefault: true),
+            Item(id: playground.id, name: "Playground", ref: "Agora:Playground", defaultIn: [CredVectors.groupID]),
         ])
         XCTAssertEqual(read.connection.only, [dev.id, playground.id])
         XCTAssertEqual(read.revision, "1")
@@ -772,7 +772,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await save {
             $0.only = [dev.id, playground.id]
             $0.update(dev.id) {
-                $0.places = [inProject, onHost]
+                $0.places = [inGroup, onHost]
                 $0.description = "Test calls for Astation"
                 $0.isDefault = true
             }
@@ -781,7 +781,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         kept = try await store.kept(ended)
         XCTAssertEqual(kept.items, [
             Item(id: "Agora:Astation dev", name: "Astation dev", ref: "Agora:Astation dev", description: "Test calls for Astation",
-                places: [inProject, onHost], isDefault: true),
+                places: [inGroup, onHost], isDefault: true),
             Item(id: "Agora:Playground", name: "Playground", ref: "Agora:Playground"),
         ], "a named value is no part of it")
         XCTAssertEqual(kept.shown, kept.items)
@@ -792,17 +792,17 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await refresh()
         try await save {
             $0.only = [dev.id, playground.id]
-            $0.update(dev.id) { $0.places = [inProject, place(repo)] }
+            $0.update(dev.id) { $0.places = [inGroup, place(repo)] }
         }
         try await store.approve("Agora:Playground", in: onHost, session: "ses-abcdefghijkl", connections: { [agora] }, key: { agoraKey($0) })
         try await add("NPM_TOKEN", "npm-1")
 
-        let all = RemoteConnectionPlace.read(by: "dev-1", projects: [CredVectors.projectID], repos: [CredVectors.repo.id!])
+        let all = RemoteConnectionPlace.read(by: "dev-1", groups: [CredVectors.groupID], repos: [CredVectors.repo.id!])
         var held = try await store.connections(in: all)
         XCTAssertEqual(held, ["Agora:Astation dev", "Agora:Playground"], "each once, and one session's too")
-        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-1", projects: [], repos: []))
-        XCTAssertEqual(held, ["Agora:Playground"], "its project's aren't its own")
-        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-2", projects: [], repos: []))
+        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-1", groups: [], repos: []))
+        XCTAssertEqual(held, ["Agora:Playground"], "its group's aren't its own")
+        held = try await store.connections(in: RemoteConnectionPlace.read(by: "dev-2", groups: [], repos: []))
         XCTAssertEqual(held, [])
     }
 
@@ -811,7 +811,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
             $0.only = Set($0.items.map(\.id))
             $0.update(dev.id) { $0.places = [everywhere] }
         }
-        // A project of the same name but for its case, and one whose name can't be part of a reference.
+        // A group of the same name but for its case, and one whose name can't be part of a reference.
         var now = agora
         now.items += [Item(id: "twin", name: "astation DEV"), Item(id: "blank", name: "  ")]
         let read = try await store.read(now)
@@ -823,7 +823,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testASaveOnAStaleRevisionThrowsAndWritesNothing() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(dev.id) { $0.places = [inGroup] }
         }
         XCTAssertEqual(revision, "1")
         // The account's credentials change elsewhere.
@@ -840,14 +840,14 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         let after = try await account.names()
         XCTAssertEqual(after, names)
         XCTAssertNil(try account.hostRead(global, "Agora:Astation dev"))
-        XCTAssertEqual(try account.hostRead(project, "Agora:Astation dev"), key(dev))
+        XCTAssertEqual(try account.hostRead(group, "Agora:Astation dev"), key(dev))
 
         // Read again, the same change goes through.
         try await refresh()
         XCTAssertEqual(revision, "2")
         try await save { $0.update(dev.id) { $0.places = [everywhere] } }
         XCTAssertEqual(try account.hostRead(global, "Agora:Astation dev"), key(dev))
-        XCTAssertNil(try account.hostRead(project, "Agora:Astation dev"))
+        XCTAssertNil(try account.hostRead(group, "Agora:Astation dev"))
         XCTAssertEqual(revision, "3")
     }
 
@@ -856,7 +856,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         do {
             try await save {
                 $0.only = [dev.id]
-                $0.update(dev.id) { $0.places = [inProject] }
+                $0.update(dev.id) { $0.places = [inGroup] }
             }
             XCTFail("saved without the owner")
         } catch is CancellationError {}
@@ -872,7 +872,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await refresh()
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(dev.id) { $0.places = [inGroup] }
         }
         XCTAssertEqual(account.asked, 2)
         // The core says which commit needs the owner: one that only adds a connection's entry with no scope doesn't.
@@ -880,7 +880,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(account.asked, 2)
         XCTAssertEqual(account.commits, 3)
         let names = try await account.names()
-        XCTAssertEqual(Set(names.entries), [entry("Agora:Astation dev", [project]), entry("Agora:Playground", []),
+        XCTAssertEqual(Set(names.entries), [entry("Agora:Astation dev", [group]), entry("Agora:Playground", []),
             entry("NPM_TOKEN", [global])])
     }
 
@@ -894,7 +894,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         try await save {
             $0.only = Set($0.items.map(\.id))
             $0.update(dev.id) {
-                $0.places = [inProject, onHost]
+                $0.places = [inGroup, onHost]
                 $0.description = "Test calls for Astation"
                 $0.isDefault = true
             }
@@ -913,12 +913,12 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(account.commits, commits + 1, "every changed row in one commit")
         XCTAssertEqual(account.asked, asked, "the owner isn't asked")
         XCTAssertEqual(account.signer.routine, 7, "three rows, their three manifests and the directory, each signed as routine")
-        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
+        XCTAssertEqual(try account.hostRead(group, devRef), key(dev))
         XCTAssertEqual(try account.hostRead(host, devRef), key(dev))
         XCTAssertEqual(try account.hostRead(global, playgroundRef), key(playground))
-        XCTAssertEqual(try account.hostRead(project, devRef), .connection(publicFields: [CredField(name: "app_id", value: dev.id)],
+        XCTAssertEqual(try account.hostRead(group, devRef), .connection(publicFields: [CredField(name: "app_id", value: dev.id)],
             secretFields: [CredField(name: "certificate", value: "ffeeddccbbaa99887766554433221100")], sessions: []))
-        let first = try await account.rows(project), second = try await account.rows(host)
+        let first = try await account.rows(group), second = try await account.rows(host)
         XCTAssertEqual(first, ["Agora:Astation dev v2"])
         XCTAssertEqual(second, ["Agora:Astation dev v2"])
         let after = try await account.names()
@@ -936,7 +936,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testAnUpdateWithNothingChangedMakesNoCommit() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject, onHost] }
+            $0.update(dev.id) { $0.places = [inGroup, onHost] }
         }
         let commits = account.commits, asked = account.asked
         fetched = []
@@ -946,7 +946,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(account.commits, commits)
         XCTAssertEqual(account.asked, asked)
         XCTAssertEqual(account.signer.routine, 0, "nothing is signed")
-        let rows = try await account.rows(project)
+        let rows = try await account.rows(group)
         XCTAssertEqual(rows, ["Agora:Astation dev v1"])
         XCTAssertEqual(revision, "1")
     }
@@ -958,10 +958,10 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(account.commits, 0)
     }
 
-    func testAFetchThatFailsSkipsOnlyItsProject() async throws {
+    func testAFetchThatFailsSkipsOnlyItsGroup() async throws {
         try await save {
             $0.only = Set($0.items.map(\.id))
-            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(dev.id) { $0.places = [inGroup] }
             $0.update(playground.id) { $0.places = [everywhere] }
         }
         let first = key(dev)
@@ -973,8 +973,8 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(updated, 1)
         XCTAssertEqual(account.commits, commits + 1)
         XCTAssertEqual(try account.hostRead(global, playgroundRef), key(playground))
-        XCTAssertEqual(try account.hostRead(project, devRef), first, "the host goes on with the last one")
-        var rows = try await account.rows(project)
+        XCTAssertEqual(try account.hostRead(group, devRef), first, "the host goes on with the last one")
+        var rows = try await account.rows(group)
         XCTAssertEqual(rows, ["Agora:Astation dev v1"])
 
         // Nothing can be fetched: nothing is written.
@@ -985,8 +985,8 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         // Once it can be fetched again, it is saved.
         updated = try await update()
         XCTAssertEqual(updated, 1)
-        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
-        rows = try await account.rows(project)
+        XCTAssertEqual(try account.hostRead(group, devRef), key(dev))
+        rows = try await account.rows(group)
         XCTAssertEqual(rows, ["Agora:Astation dev v2"])
         XCTAssertEqual(account.asked, asked)
     }
@@ -1018,14 +1018,14 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testASessionsRowGetsTheNewCertificateAndKeepsItsSessions() async throws {
         try await save {
             $0.only = [dev.id]
-            $0.update(dev.id) { $0.places = [inProject] }
+            $0.update(dev.id) { $0.places = [inGroup] }
         }
         // Approved for two sessions on the host: a row there that the list doesn't name.
         let sessions = ["ses-abcdefghij23", "ses-zyxwvutsrq76"]
         try await account.custodian.apply([.put(scope: host, reference: devRef, content: key(dev, sessions: sessions))])
         XCTAssertEqual(try account.hostRead(host, devRef), key(dev, sessions: sessions))
         let names = try await account.names()
-        XCTAssertEqual(names.entries, [entry(devRef, [project])])
+        XCTAssertEqual(names.entries, [entry(devRef, [group])])
         let commits = account.commits, asked = account.asked
 
         changed[dev.id] = certificate(dev.id, "ffeeddccbbaa99887766554433221100")
@@ -1033,7 +1033,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(updated, 1, "one entry, with both of its rows")
         XCTAssertEqual(account.commits, commits + 1)
         XCTAssertEqual(account.asked, asked, "the owner isn't asked")
-        XCTAssertEqual(try account.hostRead(project, devRef), key(dev))
+        XCTAssertEqual(try account.hostRead(group, devRef), key(dev))
         XCTAssertEqual(try account.hostRead(host, devRef), key(dev, sessions: sessions))
         let after = try await account.names()
         XCTAssertEqual(after, names)
@@ -1042,7 +1042,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
     func testAnUpdateTheOwnerWouldConfirmThrowsAndWritesNothing() async throws {
         try await save {
             $0.only = Set($0.items.map(\.id))
-            $0.update(dev.id) { $0.places = [inProject, onHost] }
+            $0.update(dev.id) { $0.places = [inGroup, onHost] }
             $0.update(playground.id) { $0.places = [everywhere] }
         }
         let first = key(dev)
@@ -1060,7 +1060,7 @@ final class RemoteCredentialStoreConnectionTests: XCTestCase {
         XCTAssertEqual(account.asked, asked, "the owner isn't asked")
         XCTAssertEqual([account.signer.signed, account.signer.routine], [signed, 0], "nothing is signed")
         XCTAssertEqual(account.commits, commits)
-        XCTAssertEqual(try account.hostRead(project, devRef), first)
+        XCTAssertEqual(try account.hostRead(group, devRef), first)
         XCTAssertEqual(try account.hostRead(host, devRef), first)
         XCTAssertEqual(try account.hostRead(global, playgroundRef), .connection(publicFields: [
             CredField(name: "app_id", value: playground.id)], secretFields: [], sessions: []), "nothing of the commit is written")

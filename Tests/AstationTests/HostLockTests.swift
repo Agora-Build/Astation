@@ -14,14 +14,14 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
 
 @MainActor
 final class HostLockTests: XCTestCase {
-    private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
+    private let truck = GroupHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
         status: .connected, hasKey: true)
-    private let mini = ProjectHost(id: "Mini-3c4d", name: "Mac mini", label: "Mac mini (Mini-3c4d)", pairing: "Paired on Wraith",
+    private let mini = GroupHost(id: "Mini-3c4d", name: "Mac mini", label: "Mac mini (Mini-3c4d)", pairing: "Paired on Wraith",
         status: .available, hasKey: true)
-    private let runner = ProjectHost(id: "CI-5e6f", name: "CI Runner", label: "CI Runner (CI-5e6f)", pairing: "Paired on Truck",
+    private let runner = GroupHost(id: "CI-5e6f", name: "CI Runner", label: "CI Runner (CI-5e6f)", pairing: "Paired on Truck",
         status: .offline, hasKey: true)
 
-    private let claude = HostLockSession(id: "ses-1", name: "Claude Code in Astation", project: "truck-genie")
+    private let claude = HostLockSession(id: "ses-1", name: "Claude Code in Astation", group: "truck-genie")
     private let codex = HostLockSession(id: "ses-2", name: "Codex in Atem")
 
     /// Dec 22 at 22:00, on a 24-hour clock.
@@ -231,7 +231,7 @@ final class HostLockTests: XCTestCase {
 
     // MARK: - The unlock request
 
-    private func review(_ lock: HostLock, host: ProjectHost) throws -> HostUnlockReview {
+    private func review(_ lock: HostLock, host: GroupHost) throws -> HostUnlockReview {
         HostUnlockReview(try XCTUnwrap(lock.request), state: lock.state, host: host, times: times)
     }
 
@@ -316,13 +316,13 @@ final class HostLockTests: XCTestCase {
         for (last, line) in [(byHand, "Locked at 21:40 by you"), (unlocked, "Unlocked at 21:40")] {
             let hosts = Hosts([truck.id: last])
             let locks = await read(hosts)
-            func change(_ host: ProjectHost) -> String? { locks.change(host, times: times) { $0 } }
+            func change(_ host: GroupHost) -> String? { locks.change(host, times: times) { $0 } }
             XCTAssertEqual(change(truck), line)
 
             // It went offline, so no channel says what its lock is.
             hosts.locks[truck.id] = HostLock()
             await locks.read(truck.id)
-            let gone = ProjectHost(id: truck.id, name: truck.name, label: truck.label, pairing: truck.pairing, status: .offline, hasKey: true)
+            let gone = GroupHost(id: truck.id, name: truck.name, label: truck.label, pairing: truck.pairing, status: .offline, hasKey: true)
             XCTAssertEqual(change(gone), line)
             XCTAssertNil(locks.badge(gone), "an offline host shows only Offline")
             XCTAssertEqual(locks.status(gone), "Offline")

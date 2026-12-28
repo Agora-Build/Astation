@@ -1,21 +1,21 @@
 import AstationRemote
 import SwiftUI
 
-/// A group's page in the Agents window, on the hub's hosts. The signed device list calls a group a project.
-struct ProjectsPage: View {
+/// A group's page in the Agents window, on the hub's hosts. The signed device list calls a group a group.
+struct GroupsPage: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var locks: HostLocks
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
-    @ObservedObject var work: ProjectWork
-    let project: AccountProject
+    @ObservedObject var groups: AccountGroups
+    @ObservedObject var work: GroupWork
+    let group: AccountGroup
     var showHost: (String) -> Void = { _ in }
     var showConnections: () -> Void = {}
     @State private var revoking: HostRevokePrompt.Host?
 
     /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
-    private func agents(_ hosts: [ProjectHost]) -> [String: String] {
+    private func agents(_ hosts: [GroupHost]) -> [String: String] {
         let rows = AtemClientListModel.hostRows(
             online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients), listed: hosts.map(\.id),
             agents: { id in
@@ -26,11 +26,11 @@ struct ProjectsPage: View {
     }
 
     var body: some View {
-        let hosts = hubManager.pairedHosts(keys: projects.hostKeys)
-        ProjectsView(project: project, projects: projects.projects, created: projects.created[project.id], hosts: hosts,
+        let hosts = hubManager.pairedHosts(keys: groups.hostKeys)
+        GroupsView(group: group, groups: groups.groups, created: groups.created[group.id], hosts: hosts,
             agents: agents(hosts),
             locks: Dictionary(hosts.compactMap { host in locks.badge(host).map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
-            repoSeen: hubManager.seenRepos, saving: projects.saving,
+            repoSeen: hubManager.seenRepos, saving: groups.saving,
             offlineDevices: AccountDeviceRow.offline(hubManager.accountDeviceRows(lastSeen: { _ in "" })),
             connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
             activity: ActivitySource(reading: hubManager.activityReading, connect: hubManager.connectForActivity,
@@ -40,13 +40,13 @@ struct ProjectsPage: View {
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
             .groupBoxStyle(CardGroupBoxStyle())
             // As this Mac last committed the list, then again once the credentials have read it from the Station.
-            .task(id: hubManager.agoraProjectIDs) { await projects.refresh(); await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await groups.refresh(); await pages.refresh(); await groups.refresh() }
             .onAppear { hubManager.seenReposShown(true) }
             .onDisappear { hubManager.seenReposShown(false) }
     }
 
     /// The host's own page shows how it goes.
-    private func changeLock(_ host: ProjectHost) {
+    private func changeLock(_ host: GroupHost) {
         showHost(host.id)
         if locks.badge(host)?.locked == true { Task { await locks.unlock(host) } } else { locks.sheet = .lock(host) }
     }
@@ -54,15 +54,15 @@ struct ProjectsPage: View {
 
 /// What is unsaved on the groups' pages and the change that waits for Touch ID, kept while the window shows another page.
 @MainActor
-final class ProjectWork: ObservableObject {
-    @Published var drafts: [String: ProjectDraft] = [:]
+final class GroupWork: ObservableObject {
+    @Published var drafts: [String: GroupDraft] = [:]
     @Published private(set) var busy = false
     @Published var failure: String?
     /// The change `failure` is about was saved, and its credentials change failed.
     private(set) var saved = false
 
     /// One the store refuses as stale is read again, so the owner checks what another device changed before trying again.
-    func run(_ saving: ProjectSaving, _ change: @escaping @MainActor () async throws -> Void) {
+    func run(_ saving: GroupSaving, _ change: @escaping @MainActor () async throws -> Void) {
         busy = true
         saved = false
         Task {
@@ -73,15 +73,15 @@ final class ProjectWork: ObservableObject {
                     failure = StaleRevision.text
                 } catch { failure = error.localizedDescription }
             } catch {
-                saved = [.credentialsNotUpdated, .deletedCredentialsNotUpdated].contains(error as? AccountProjectsError)
+                saved = [.credentialsNotUpdated, .deletedCredentialsNotUpdated].contains(error as? AccountGroupsError)
                 failure = error.localizedDescription
             }
         }
     }
 }
 
-struct ProjectFailureAlert: ViewModifier {
-    @ObservedObject var work: ProjectWork
+struct GroupFailureAlert: ViewModifier {
+    @ObservedObject var work: GroupWork
 
     func body(content: Content) -> some View {
         content.alert(work.saved ? AtemCredentialService.notUpdatedTitle : "Couldn’t Save the Change",
@@ -139,42 +139,42 @@ struct HostRevokePrompt: ViewModifier {
     }
 }
 
-extension ProjectPage {
+extension GroupPage {
     /// "Created Dec 20 · 2 hosts · 1 repo", with the year once it isn't this one.
-    static func detail(_ project: AccountProject, created: Date?, now: Date = Date(), style: Date.FormatStyle = .init()) -> String {
-        guard let created else { return project.detail }
+    static func detail(_ group: AccountGroup, created: Date?, now: Date = Date(), style: Date.FormatStyle = .init()) -> String {
+        guard let created else { return group.detail }
         let day = style.month(.abbreviated).day()
         let date = created.formatted(style.calendar.isDate(created, equalTo: now, toGranularity: .year) ? day : day.year())
-        return "Created \(date) · \(project.detail)"
+        return "Created \(date) · \(group.detail)"
     }
 }
 
 /// One group's hosts, messaging and repos, with what its agents can use.
-struct ProjectsView: View {
-    let project: AccountProject
-    let projects: [AccountProject]
+struct GroupsView: View {
+    let group: AccountGroup
+    let groups: [AccountGroup]
     /// When it was first saved.
     var created: Date?
     /// Every paired host.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
     var agents: [String: String] = [:]
     /// Locked or Unlocked, by host ID, for the hosts whose lock is known.
     var locks: [String: HostLockBadge] = [:]
     /// The repos the hosts report.
     var repoSeen = RemoteSeenRepos()
-    let saving: ProjectSaving
+    let saving: GroupSaving
     /// The owner's other devices that are offline.
     var offlineDevices: [String] = []
     var connections: [AccountConnection] = []
     let items: ScopedItemStore
     let activity: ActivitySource
-    @ObservedObject var work: ProjectWork
+    @ObservedObject var work: GroupWork
     var showHost: (String) -> Void = { _ in }
     var showConnections: () -> Void = {}
     /// Lock Host… or Unlock Host…, whichever the menu offers.
-    var changeLock: (ProjectHost) -> Void = { _ in }
-    var revokeHost: (ProjectHost) -> Void = { _ in }
+    var changeLock: (GroupHost) -> Void = { _ in }
+    var revokeHost: (GroupHost) -> Void = { _ in }
 
     @State private var tab = Tab.overview
     @State private var showOffline = false
@@ -183,7 +183,7 @@ struct ProjectsView: View {
     /// Why the remote typed can't be added.
     @State private var repoRefusal: String?
     @State private var sheet: Sheet?
-    /// Every credential on the account, for what the sheets say of a project's own. nil while they can't be read.
+    /// Every credential on the account, for what the sheets say of a group's own. nil while they can't be read.
     @State private var credentials: [ScopedItem]?
 
     private var busy: Bool { work.busy }
@@ -206,43 +206,43 @@ struct ProjectsView: View {
     }
 
     private enum Sheet: Identifiable {
-        case save(ProjectSave), rename(AccountProject), delete(AccountProject)
+        case save(GroupSave), rename(AccountGroup), delete(AccountGroup)
 
         var id: String {
             switch self {
             case .save(let save): return "save " + save.id
-            case .rename(let project): return "rename " + project.id
-            case .delete(let project): return "delete " + project.id
+            case .rename(let group): return "rename " + group.id
+            case .delete(let group): return "delete " + group.id
             }
         }
     }
 
-    /// What is unsaved on a project's page, as it applies to the project and the paired hosts now.
-    private func draft(_ project: AccountProject) -> ProjectDraft {
-        (work.drafts[project.id] ?? ProjectDraft()).current(for: project, paired: hosts.map(\.id))
+    /// What is unsaved on a group's page, as it applies to the group and the paired hosts now.
+    private func draft(_ group: AccountGroup) -> GroupDraft {
+        (work.drafts[group.id] ?? GroupDraft()).current(for: group, paired: hosts.map(\.id))
     }
 
-    /// The names of a project's own credentials. A host that leaves the project could read them.
-    private func credentials(of project: AccountProject) -> [String]? {
-        credentials?.filter { $0.scope == .project(project.id) }.map(\.name)
+    /// The names of a group's own credentials. A host that leaves the group could read them.
+    private func credentials(of group: AccountGroup) -> [String]? {
+        credentials?.filter { $0.scope == .group(group.id) }.map(\.name)
     }
 
     var body: some View {
-        detail(project)
+        detail(group)
             // The Credentials tab changes them, so each tab reads them again.
             .task(id: tab) {
                 do { credentials = try await items.read(.credential) } catch is CancellationError {} catch { credentials = nil }
             }
             .sheet(item: $sheet, content: sheetView)
-            .onChange(of: project.id) { _, _ in closeRepoField() }
+            .onChange(of: group.id) { _, _ in closeRepoField() }
     }
 
-    private func detail(_ project: AccountProject) -> some View {
-        let draft = draft(project), ticked = draft.hosts(in: project), repos = draft.repos(in: project)
+    private func detail(_ group: AccountGroup) -> some View {
+        let draft = draft(group), ticked = draft.hosts(in: group), repos = draft.repos(in: group)
         return ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 14) {
-                    header(project)
+                    header(group)
                     // A narrow page gets smaller tabs, across its width.
                     ViewThatFits(in: .horizontal) {
                         tabs.fixedSize()
@@ -250,30 +250,30 @@ struct ProjectsView: View {
                     }
                 }
                 if let kind = tab.kind {
-                    ScopedItemsView(kind: kind, project: project, projects: projects, hosts: hosts, connections: connections,
+                    ScopedItemsView(kind: kind, group: group, groups: groups, hosts: hosts, connections: connections,
                         store: items, showConnections: showConnections)
-                        .id(project.id + tab.rawValue)
+                        .id(group.id + tab.rawValue)
                 } else if tab == .activity {
-                    ProjectActivityView(project: project, hosts: hosts, source: activity)
-                        // The list is of one project and its saved hosts.
-                        .id(project.hosts.reduce(project.id) { $0 + " " + $1 })
+                    GroupActivityView(group: group, hosts: hosts, source: activity)
+                        // The list is of one group and its saved hosts.
+                        .id(group.hosts.reduce(group.id) { $0 + " " + $1 })
                 } else {
-                    hostsSection(project, ticked)
-                    section("Messaging") { messagingBox(project, ticked) }
-                    reposSection(project, ticked, repos)
+                    hostsSection(group, ticked)
+                    section("Messaging") { messagingBox(group, ticked) }
+                    reposSection(group, ticked, repos)
                 }
             }
             .padding(.horizontal, 22).padding(.vertical, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let unsaved = ProjectPage.unsaved(draft, hosts: hosts) {
+            if let unsaved = GroupPage.unsaved(draft, hosts: hosts) {
                 VStack(spacing: 0) {
                     Divider()
                     HStack(spacing: 10) {
                         Text(unsaved).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Revert") { work.drafts[project.id] = nil }
-                        Button("Save Changes…") { sheet = .save(signing(project, .changes)) }
+                        Button("Revert") { work.drafts[group.id] = nil }
+                        Button("Save Changes…") { sheet = .save(signing(group, .changes)) }
                             .buttonStyle(.borderedProminent)
                     }
                     .disabled(busy)
@@ -283,7 +283,7 @@ struct ProjectsView: View {
             }
         }
         .environment(\.openURL, OpenURLAction { url in
-            follow(url, project)
+            follow(url, group)
             return .handled
         })
     }
@@ -296,21 +296,21 @@ struct ProjectsView: View {
         .labelsHidden()
     }
 
-    private func header(_ project: AccountProject) -> some View {
+    private func header(_ group: AccountGroup) -> some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(project.name).font(.system(size: 20, weight: .semibold)).lineLimit(1)
+                Text(group.name).font(.system(size: 20, weight: .semibold)).lineLimit(1)
                 HStack(spacing: 8) {
-                    badge(project.messaging ? "Messaging on" : "Messaging off", on: project.messaging)
-                    Text(ProjectPage.detail(project, created: created)).foregroundStyle(.secondary).lineLimit(1)
+                    badge(group.messaging ? "Messaging on" : "Messaging off", on: group.messaging)
+                    Text(GroupPage.detail(group, created: created)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
             Menu {
-                Button("Rename Group…") { sheet = .rename(project) }
+                Button("Rename Group…") { sheet = .rename(group) }
                 Divider()
-                Button("Delete Group…", role: .destructive) { sheet = .delete(project) }
+                Button("Delete Group…", role: .destructive) { sheet = .delete(group) }
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -319,29 +319,29 @@ struct ProjectsView: View {
             .fixedSize()
             .disabled(busy)
             .help("More for this group")
-            .accessibilityLabel("More for \(project.name)")
+            .accessibilityLabel("More for \(group.name)")
         }
     }
 
-    private func hostsSection(_ project: AccountProject, _ ticked: [String]) -> some View {
-        let shown = ProjectPage.shown(hosts, ticked: ticked, showOffline: showOffline)
+    private func hostsSection(_ group: AccountGroup, _ ticked: [String]) -> some View {
+        let shown = GroupPage.shown(hosts, ticked: ticked, showOffline: showOffline)
         let offline = hosts.filter { $0.status == .offline }.count, hidden = hosts.count - shown.count
         return section("Atem hosts", trailing: { Text("Tick the hosts in this group").font(.caption).foregroundStyle(.secondary) }) {
             if !shown.isEmpty {
                 GroupBox {
-                    rows(shown) { host in hostRow(host, project, ticked.contains(host.id)) }
+                    rows(shown) { host in hostRow(host, group, ticked.contains(host.id)) }
                 }
             }
             if hidden > 0 || showOffline && offline > 0 {
-                Button(hidden > 0 ? "Show \(AccountProject.counted(hidden, "offline host"))" : "Hide offline hosts") { showOffline.toggle() }
+                Button(hidden > 0 ? "Show \(AccountGroup.counted(hidden, "offline host"))" : "Hide offline hosts") { showOffline.toggle() }
                     .buttonStyle(.link).font(.caption)
             }
         }
     }
 
-    private func hostRow(_ host: ProjectHost, _ project: AccountProject, _ ticked: Bool) -> some View {
+    private func hostRow(_ host: GroupHost, _ group: AccountGroup, _ ticked: Bool) -> some View {
         HStack(spacing: 10) {
-            Toggle("Include \(host.name)", isOn: Binding(get: { ticked }, set: { tick(host, $0, project) }))
+            Toggle("Include \(host.name)", isOn: Binding(get: { ticked }, set: { tick(host, $0, group) }))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(busy || (!ticked && !host.canJoin))
@@ -357,9 +357,9 @@ struct ProjectsView: View {
             StatusLabel(status: host.status)
             Menu {
                 if ticked {
-                    Button("Remove from Group") { remove(host, from: project) }
+                    Button("Remove from Group") { remove(host, from: group) }
                 } else {
-                    Button("Add to Group") { tick(host, true, project) }.disabled(!host.canJoin)
+                    Button("Add to Group") { tick(host, true, group) }.disabled(!host.canJoin)
                 }
                 Button(locks[host.id]?.locked == true ? "Unlock Host…" : "Lock Host…") { changeLock(host) }
                 Divider()
@@ -376,17 +376,17 @@ struct ProjectsView: View {
         .opacity(host.canJoin ? 1 : 0.55)
     }
 
-    private func messagingBox(_ project: AccountProject, _ ticked: [String]) -> some View {
+    private func messagingBox(_ group: AccountGroup, _ ticked: [String]) -> some View {
         GroupBox {
             HStack(spacing: 10) {
-                Text(ProjectPage.messaging(project, ticked: ticked, hosts: hosts))
+                Text(GroupPage.messaging(group, ticked: ticked, hosts: hosts))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if project.messaging {
-                    Button("Turn Off…") { sheet = .save(signing(project, .turnOff)) }
+                if group.messaging {
+                    Button("Turn Off…") { sheet = .save(signing(group, .turnOff)) }
                         .disabled(busy)
                 } else {
-                    Button("Enable Messaging…") { sheet = .save(signing(project, .enable)) }
+                    Button("Enable Messaging…") { sheet = .save(signing(group, .enable)) }
                         .buttonStyle(.borderedProminent)
                         .disabled(busy || ticked.count < 2)
                 }
@@ -395,7 +395,7 @@ struct ProjectsView: View {
         }
     }
 
-    private func reposSection(_ project: AccountProject, _ ticked: [String], _ repos: [String]) -> some View {
+    private func reposSection(_ group: AccountGroup, _ ticked: [String], _ repos: [String]) -> some View {
         section("Git repositories", trailing: {
             if !addingRepo { Button("Add Repository…") { addingRepo = true }.controlSize(.small).disabled(busy) }
         }) {
@@ -405,12 +405,12 @@ struct ProjectsView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(AccountProject.shortName(repo: repo)).fontWeight(.medium).lineLimit(1)
-                                Text(ProjectPage.repoDetail(repo, ticked: ticked, hosts: hosts, seen: repoSeen))
+                                Text(AccountGroup.shortName(repo: repo)).fontWeight(.medium).lineLimit(1)
+                                Text(GroupPage.repoDetail(repo, ticked: ticked, hosts: hosts, seen: repoSeen))
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            Button("Remove") { change(project) { $0.keep(repo: repo, false, in: project) } }
+                            Button("Remove") { change(group) { $0.keep(repo: repo, false, in: group) } }
                                 .controlSize(.small)
                                 .disabled(busy)
                         }
@@ -418,38 +418,38 @@ struct ProjectsView: View {
                     if addingRepo {
                         if !repos.isEmpty { Divider() }
                         // An edit made while a save waits for Touch ID would be lost with the saved draft.
-                        repoField(project, suggested: suggested(repos)).disabled(busy)
+                        repoField(group, suggested: suggested(repos)).disabled(busy)
                     } else if repos.isEmpty {
                         Text("No repositories yet.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(8)
                     }
                 }
             }
             (Text("Each host matches a repo to its own checkout. ")
-                + (ProjectPage.example(project, ticked: ticked, repos: repos).map {
+                + (GroupPage.example(group, ticked: ticked, repos: repos).map {
                     Text("Senders can address ") + Text($0).font(.caption.monospaced()) + Text(", with no route setup on the hosts.")
                 } ?? Text("The hosts need no route setup.")))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    /// Repos the hosts report that aren't in the project yet.
+    /// Repos the hosts report that aren't in the group yet.
     private func suggested(_ repos: [String]) -> [String] {
         repoSeen.repos.filter { !repos.contains($0) }
     }
 
-    private func repoField(_ project: AccountProject, suggested: [String]) -> some View {
+    private func repoField(_ group: AccountGroup, suggested: [String]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                TextField("github.com/owner/repo", text: $repoInput).onSubmit { addRepo(repoInput, to: project) }
+                TextField("github.com/owner/repo", text: $repoInput).onSubmit { addRepo(repoInput, to: group) }
                     .onChange(of: repoInput) { repoRefusal = nil }
-                Button("Add") { addRepo(repoInput, to: project) }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Add") { addRepo(repoInput, to: group) }.buttonStyle(.borderedProminent).controlSize(.small)
                 Button("Cancel") { closeRepoField() }.controlSize(.small)
             }
             if let repoRefusal { Text(repoRefusal).font(.caption).foregroundStyle(.red) }
             if !suggested.isEmpty {
                 Text(suggested.enumerated().reduce(AttributedString("Seen on your hosts: ")) { text, repo in
                     text + AttributedString(repo.offset == 0 ? "" : " · ")
-                        + link(AccountProject.shortName(repo: repo.element), "repo-\(repo.offset)")
+                        + link(AccountGroup.shortName(repo: repo.element), "repo-\(repo.offset)")
                 })
                 .font(.caption).foregroundStyle(.secondary)
             }
@@ -497,49 +497,49 @@ struct ProjectsView: View {
 
     private func link(_ title: String, _ action: String) -> AttributedString {
         var text = AttributedString(title)
-        text.link = URL(string: "projects:" + action)
+        text.link = URL(string: "groups:" + action)
         return text
     }
 
     // MARK: - Actions
 
-    private func follow(_ url: URL, _ project: AccountProject) {
-        let action = url.absoluteString.dropFirst("projects:".count)
+    private func follow(_ url: URL, _ group: AccountGroup) {
+        let action = url.absoluteString.dropFirst("groups:".count)
         if action.hasPrefix("repo-"), let index = Int(action.dropFirst(5)) {
-            let suggested = suggested(draft(project).repos(in: project))
-            if suggested.indices.contains(index) { addRepo(suggested[index], to: project) }
+            let suggested = suggested(draft(group).repos(in: group))
+            if suggested.indices.contains(index) { addRepo(suggested[index], to: group) }
         }
     }
 
     /// A draft that changes nothing is dropped.
-    private func change(_ project: AccountProject, _ edit: (inout ProjectDraft) -> Void) {
-        var draft = draft(project)
+    private func change(_ group: AccountGroup, _ edit: (inout GroupDraft) -> Void) {
+        var draft = draft(group)
         edit(&draft)
-        work.drafts[project.id] = draft.isEmpty ? nil : draft
+        work.drafts[group.id] = draft.isEmpty ? nil : draft
     }
 
-    private func tick(_ host: ProjectHost, _ on: Bool, _ project: AccountProject) {
-        change(project) { $0.tick(host.id, on, in: project) }
+    private func tick(_ host: GroupHost, _ on: Bool, _ group: AccountGroup) {
+        change(group) { $0.tick(host.id, on, in: group) }
     }
 
-    /// What a sheet signs: the draft, or for Turn Off… the saved project with messaging off.
-    private func signing(_ project: AccountProject, _ mode: ProjectSave.Mode) -> ProjectSave {
-        ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project))
+    /// What a sheet signs: the draft, or for Turn Off… the saved group with messaging off.
+    private func signing(_ group: AccountGroup, _ mode: GroupSave.Mode) -> GroupSave {
+        GroupSave(group, draft: draft(group), mode: mode, hosts: hosts, credentials: credentials(of: group))
     }
 
     /// Remove from Group unticks the host and asks to save at once.
-    private func remove(_ host: ProjectHost, from project: AccountProject) {
-        tick(host, false, project)
-        if !draft(project).isEmpty { sheet = .save(signing(project, .changes)) }
+    private func remove(_ host: GroupHost, from group: AccountGroup) {
+        tick(host, false, group)
+        if !draft(group).isEmpty { sheet = .save(signing(group, .changes)) }
     }
 
-    private func addRepo(_ input: String, to project: AccountProject) {
+    private func addRepo(_ input: String, to group: AccountGroup) {
         guard !busy else { return }
-        guard let repo = AccountProject.repo(input) else {
-            repoRefusal = ProjectPage.badRepo
+        guard let repo = AccountGroup.repo(input) else {
+            repoRefusal = GroupPage.badRepo
             return
         }
-        change(project) { $0.keep(repo: repo, true, in: project) }
+        change(group) { $0.keep(repo: repo, true, in: group) }
         closeRepoField()
     }
 
@@ -552,22 +552,22 @@ struct ProjectsView: View {
     @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
         switch sheet {
         case .save(let save):
-            ProjectSaveSheet(save: save, offlineDevices: offlineDevices) {
+            GroupSaveSheet(save: save, offlineDevices: offlineDevices) {
                 run {
-                    try await saving.set(save.project, save.reason)
+                    try await saving.set(save.group, save.reason)
                     // Turn Off… signs none of the draft, so it stays unsaved.
-                    if save.mode != .turnOff { work.drafts[save.project.id] = nil }
+                    if save.mode != .turnOff { work.drafts[save.group.id] = nil }
                 }
             }
-        case .rename(let project):
-            ProjectRenameSheet(project: project, existing: projects) { renamed, reason in
+        case .rename(let group):
+            GroupRenameSheet(group: group, existing: groups) { renamed, reason in
                 run { try await saving.set(renamed, reason) }
             }
-        case .delete(let project):
-            ProjectDeleteSheet(project: project, credentials: credentials(of: project)?.count) { memory in
+        case .delete(let group):
+            GroupDeleteSheet(group: group, credentials: credentials(of: group)?.count) { memory in
                 run {
-                    try await saving.remove(project, memory, ProjectPage.deleteReason(project, memory: memory))
-                    work.drafts[project.id] = nil
+                    try await saving.remove(group, memory, GroupPage.deleteReason(group, memory: memory))
+                    work.drafts[group.id] = nil
                 }
             }
         }
@@ -598,7 +598,7 @@ private struct StatusLabel: View {
 // MARK: - Sheets
 
 /// A sheet's title, text, fields, and its buttons after Cancel. `refusal` takes the note's place, in red.
-struct ProjectSheet<Fields: View, Actions: View>: View {
+struct GroupSheet<Fields: View, Actions: View>: View {
     let title: String
     let text: String
     let note: String
@@ -637,18 +637,18 @@ struct ProjectSheet<Fields: View, Actions: View>: View {
     }
 }
 
-extension ProjectSheet where Fields == EmptyView {
+extension GroupSheet where Fields == EmptyView {
     init(title: String, text: String, @ViewBuilder actions: () -> Actions) {
         self.init(title: title, text: text, fields: { EmptyView() }, actions: actions)
     }
 }
 
-struct ProjectAddSheet: View {
+struct GroupAddSheet: View {
     /// The hosts on offer.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     let repoSeen: RemoteSeenRepos
-    let existing: [AccountProject]
-    let create: (AccountProject, String) -> Void
+    let existing: [AccountGroup]
+    let create: (AccountGroup, String) -> Void
     @State private var name = ""
     @State private var ticked: Set<String> = []
     @State private var repos: Set<String> = []
@@ -656,7 +656,7 @@ struct ProjectAddSheet: View {
     @State private var refusal: String?
 
     var body: some View {
-        ProjectSheet(title: "New Group",
+        GroupSheet(title: "New Group",
             text: "Its hosts and repos share credentials, memory and vaults. Turn on messaging to let its hosts send each other messages and tasks.",
             note: "One Touch ID creates it.", refusal: refusal) {
             field("Name") { TextField("e.g. Portal release", text: $name) }
@@ -694,8 +694,8 @@ struct ProjectAddSheet: View {
                                     if index > 0 { Divider() }
                                     Toggle(isOn: binding($repos, repo)) {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(AccountProject.shortName(repo: repo)).fontWeight(.medium)
-                                            Text(ProjectPage.seenOn(repo, hosts: hosts, seen: repoSeen))
+                                            Text(AccountGroup.shortName(repo: repo)).fontWeight(.medium)
+                                            Text(GroupPage.seenOn(repo, hosts: hosts, seen: repoSeen))
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -713,9 +713,9 @@ struct ProjectAddSheet: View {
             Toggle("Enable messaging between these hosts", isOn: $messaging).toggleStyle(.checkbox)
         } actions: {
             Button("Create with Touch ID") {
-                switch ProjectPage.create(name: name, hosts: hosts.map(\.id).filter(ticked.contains), repos: Array(repos),
+                switch GroupPage.create(name: name, hosts: hosts.map(\.id).filter(ticked.contains), repos: Array(repos),
                     messaging: messaging, existing: existing) {
-                case .save(let project, let reason): create(project, reason)
+                case .save(let group, let reason): create(group, reason)
                 case .refused(let why): refusal = why
                 }
             }
@@ -737,14 +737,14 @@ struct ProjectAddSheet: View {
     }
 }
 
-struct ProjectSaveSheet: View {
-    let save: ProjectSave
+struct GroupSaveSheet: View {
+    let save: GroupSave
     /// The owner's other devices that are offline.
     let offlineDevices: [String]
     let confirm: () -> Void
 
     var body: some View {
-        ProjectSheet(title: save.title, text: save.text, note: ProjectSave.note, refusal: save.refusal) {
+        GroupSheet(title: save.title, text: save.text, note: GroupSave.note, refusal: save.refusal) {
             if !save.lines.isEmpty {
                 GroupBox {
                     VStack(spacing: 0) {
@@ -779,7 +779,7 @@ struct ProjectSaveSheet: View {
                                 HStack {
                                     Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 8)
-                                    Text(ProjectSave.offlineDevice).font(.caption).foregroundStyle(.secondary)
+                                    Text(GroupSave.offlineDevice).font(.caption).foregroundStyle(.secondary)
                                 }
                                 .padding(.vertical, 5).padding(.horizontal, 4)
                             }
@@ -799,18 +799,18 @@ struct ProjectSaveSheet: View {
 }
 
 /// Delete Group…: its credentials go, and its memory and vaults move to Global or go too.
-struct ProjectDeleteSheet: View {
-    let project: AccountProject
-    /// How many credentials the project has. nil when they couldn't be read.
+struct GroupDeleteSheet: View {
+    let group: AccountGroup
+    /// How many credentials the group has. nil when they couldn't be read.
     let credentials: Int?
-    let delete: (ProjectMemory) -> Void
-    @State private var memory = ProjectMemory.moveToGlobal
+    let delete: (GroupMemory) -> Void
+    @State private var memory = GroupMemory.moveToGlobal
 
     var body: some View {
-        ProjectSheet(title: "Delete \(project.name)?", text: ProjectPage.deleteText(credentials: credentials)) {
+        GroupSheet(title: "Delete \(group.name)?", text: GroupPage.deleteText(credentials: credentials)) {
             GroupBox {
                 Picker("Its memory and vaults", selection: $memory) {
-                    ForEach(ProjectMemory.allCases, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(GroupMemory.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
@@ -823,37 +823,37 @@ struct ProjectDeleteSheet: View {
     }
 }
 
-struct ProjectRenameSheet: View {
-    let project: AccountProject
-    let existing: [AccountProject]
-    let save: (AccountProject, String) -> Void
+struct GroupRenameSheet: View {
+    let group: AccountGroup
+    let existing: [AccountGroup]
+    let save: (AccountGroup, String) -> Void
     @State private var name: String
     @State private var refusal: String?
 
-    init(project: AccountProject, existing: [AccountProject], save: @escaping (AccountProject, String) -> Void) {
-        self.project = project
+    init(group: AccountGroup, existing: [AccountGroup], save: @escaping (AccountGroup, String) -> Void) {
+        self.group = group
         self.existing = existing
         self.save = save
-        _name = State(initialValue: project.name)
+        _name = State(initialValue: group.name)
     }
 
     var body: some View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        ProjectSheet(title: "Rename \(project.name)", text: ProjectPage.renameText, refusal: refusal) {
+        GroupSheet(title: "Rename \(group.name)", text: GroupPage.renameText, refusal: refusal) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Name").font(.caption).foregroundStyle(.secondary)
                 TextField("Name", text: $name)
             }
         } actions: {
             Button("Save with Touch ID") {
-                switch ProjectPage.rename(project, to: name, existing: existing) {
+                switch GroupPage.rename(group, to: name, existing: existing) {
                 case .save(let renamed, let reason): save(renamed, reason)
                 case .refused(let why): refusal = why
                 }
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(trimmed.isEmpty || trimmed == project.name)
+            .disabled(trimmed.isEmpty || trimmed == group.name)
         }
     }
 }

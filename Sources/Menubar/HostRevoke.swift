@@ -39,7 +39,7 @@ enum HostRevoke: Equatable {
         guard let connections else { return "\(text)\n\nAstation couldn’t check which Agora projects it could use. \(changeCertificate)" }
         guard !connections.isEmpty else { return text }
         let names = connections.map { $0.split(separator: ":", maxSplits: 1).joined(separator: ": ") }
-        return "\(text)\n\nIt could use \(ProjectPage.names(names)). \(changeCertificate)"
+        return "\(text)\n\nIt could use \(GroupPage.names(names)). \(changeCertificate)"
     }
 
     /// The host is off the list, and the credentials change that calls for failed.

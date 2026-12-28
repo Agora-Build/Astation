@@ -66,7 +66,7 @@ enum HostPage {
 struct AgentListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var activity: ActivityModel
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     let clientId: String?
     let onOpenAgent: (String, AtemAgentInfo, AgentPageTab) -> Void
     var onShowGroup: (String) -> Void = { _ in }
@@ -103,7 +103,7 @@ struct AgentListPanel: View {
     private var listed: Bool { !hubManager.needsAccountSignIn && hostID.map(hubManager.listedHostIDs.contains) == true }
 
     /// The host as its lock's views show it; nil for one that isn't on the device list.
-    private var lockHost: ProjectHost? { listed ? hostID.map(hubManager.lockHost) : nil }
+    private var lockHost: GroupHost? { listed ? hostID.map(hubManager.lockHost) : nil }
 
     private var hostName: String? {
         HostDisplayName.read(selectedClient?.displayName ?? stationHost.flatMap(hubManager.stationHostName))
@@ -134,8 +134,8 @@ struct AgentListPanel: View {
         }
         .sheet(isPresented: $showingLaunch) {
             if let id = clientId {
-                AgentLaunchView(hub: hubManager, clientID: id, projects: hostID.map { host in
-                    projects.projects.filter { $0.hosts.contains(host) }
+                AgentLaunchView(hub: hubManager, clientID: id, groups: hostID.map { host in
+                    groups.groups.filter { $0.hosts.contains(host) }
                 } ?? [], onAttach: { agent in
                     showingLaunch = false
                     onOpenAgent(id, agent, .chat)
@@ -202,12 +202,12 @@ struct AgentListPanel: View {
                     device: hubManager.accountDeviceName)
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if listed, let hostID, projects.revision != nil {
-                let own = projects.projects.filter { $0.hosts.contains(hostID) }
+            if listed, let hostID, groups.revision != nil {
+                let own = groups.groups.filter { $0.hosts.contains(hostID) }
                 if own.isEmpty {
                     Text(HostPage.notInGroup).foregroundColor(.secondary)
                 } else {
-                    HStack(spacing: 6) { ForEach(own) { item in Button { onShowGroup(item.id) } label: { ProjectPill(item.name) }.buttonStyle(.plain).help("Open this group") } }
+                    HStack(spacing: 6) { ForEach(own) { item in Button { onShowGroup(item.id) } label: { GroupPill(item.name) }.buttonStyle(.plain).help("Open this group") } }
                 }
             }
         }
@@ -251,7 +251,7 @@ struct AgentListPanel: View {
                             VStack(spacing: 0) {
                                 ForEach(agents) { agent in
                                     if agent.id != agents.first?.id { Divider() }
-                                    AgentRow(agent: agent, project: projects.name(agent.projectID), onOpen: { onOpenAgent(id, agent, .chat) })
+                                    AgentRow(agent: agent, group: groups.name(agent.groupID), onOpen: { onOpenAgent(id, agent, .chat) })
                                 }
                             }
                             .card()
@@ -334,7 +334,7 @@ private struct HostFoldersView: View {
 
 // MARK: - Agents
 
-struct ProjectPill: View {
+struct GroupPill: View {
     let name: String
 
     init(_ name: String) { self.name = name }
@@ -389,7 +389,7 @@ struct AgentStatusView: View {
 
 private struct AgentRow: View {
     let agent: AtemAgentInfo
-    let project: String?
+    let group: String?
     let onOpen: () -> Void
     @State private var hovered = false
 
@@ -399,7 +399,7 @@ private struct AgentRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(agent.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                    if let project { ProjectPill(project) }
+                    if let group { GroupPill(group) }
                 }
                 Text(agent.detail).font(.callout).foregroundColor(.secondary)
                 if let message = agent.lastMessage { Text(message).lineLimit(1) }

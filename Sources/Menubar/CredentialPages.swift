@@ -82,16 +82,16 @@ final class CredentialPages: ObservableObject {
 struct CredentialsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     var showConnections: () -> Void = {}
 
     var body: some View {
-        AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
+        AccountCredentialsView(groups: groups.groups, hosts: hubManager.pairedHosts,
             connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
             requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
             .groupBoxStyle(CardGroupBoxStyle())
             // The credentials read the list from the Station; the groups are read as this Mac then committed it.
-            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }
     }
 }
 
@@ -99,15 +99,15 @@ struct CredentialsPane: View {
 struct ConnectionsPane: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     var showCredentials: () -> Void = {}
 
     var body: some View {
-        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
+        AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, groups: groups.groups,
             saving: pages.connections, startOver: pages.lost ? { try await pages.startOver() } : nil,
             requests: hubManager.agentRequests, showCredentials: showCredentials)
             .groupBoxStyle(CardGroupBoxStyle())
-            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
+            .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await groups.refresh() }
             .task { await hubManager.agentRequests.read() }
     }
 }

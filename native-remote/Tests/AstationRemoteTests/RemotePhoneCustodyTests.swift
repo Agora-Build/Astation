@@ -641,7 +641,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
     private func agentInfo() -> SessionInfo {
         SessionInfo(sessionId: agent, processGen: "33333333-3333-4333-8333-333333333333", provider: "claude", cwdLabel: "app",
             state: "running", activity: "idle", controllerSession: nil, leaseEpoch: nil, capabilities: [], model: nil, models: [],
-            signIn: nil, lastMessage: nil, projectId: "prj-11111111", json: "{}")
+            signIn: nil, lastMessage: nil, groupId: "prj-11111111", json: "{}")
     }
 
     func testUnlockHostAsksTheHostOverAChannelOfItsOwnThatStaysUntilTheHostTookTheKey() async throws {
@@ -688,7 +688,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             authentications = []
             asks = 0
             requests.agents = { [agent] in
-                $0 == "host-a" ? [agent: .init(provider: "claude", process: "p", project: "prj-11111111", state: "running")!] : nil
+                $0 == "host-a" ? [agent: .init(provider: "claude", process: "p", group: "prj-11111111", state: "running")!] : nil
             }
             let custody = subject()
             station.hints = [try hints()[1]]
@@ -703,7 +703,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
             let page = try await custody.hostLock("host-a")
             let request = try XCTUnwrap(page["request"] as? [String: Any])
             XCTAssertEqual(request["by"] as? String, "session")
-            XCTAssertEqual(request["session"] as? [String: String], ["id": agent, "name": "Claude Code", "project": "prj-11111111"])
+            XCTAssertEqual(request["session"] as? [String: String], ["id": agent, "name": "Claude Code", "group": "prj-11111111"])
             XCTAssertNil(request["change"])
             if wholeHost {
                 async let done: Void = custody.unlockHost("host-a", reason: "Unlock Studio.")
@@ -729,7 +729,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
 
     private func asked(_ id: String, _ reference: String = "NPM_TOKEN") -> [String: Any] {
         ["request_id": id, "ref": reference, "why": "Publish the package", "created_at": wall.now - 1000,
-            "expires_at": wall.now - 1000 + 86_400_000, "session_id": agent, "project_id": CredVectors.projectID]
+            "expires_at": wall.now - 1000 + 86_400_000, "session_id": agent, "group_id": CredVectors.groupID]
     }
 
     private func answer(_ operation: RemoteAgentOperation, _ op: String, _ fields: [String: Any]) throws {
@@ -791,13 +791,13 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(RemotePhoneCustody.requestFailure(CancellationError()).message, RemoteCredentialError.cancelled.localizedDescription)
     }
 
-    /// A project's page reads and decides on hosts whose agents this phone isn't showing.
-    func testAProjectsActivityIsReadAndDecidedOverAChannelOfItsOwn() async throws {
+    /// A group's page reads and decides on hosts whose agents this phone isn't showing.
+    func testAGroupsActivityIsReadAndDecidedOverAChannelOfItsOwn() async throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "host-work-items-v1", withExtension: "json", subdirectory: "Fixtures"))
         let results = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])?["results"] as? [[String: Any]])
         let answer = try XCTUnwrap(results.first { $0["name"] as? String == "the first page, more to come" }?["result"] as? [String: Any])
-        let custody = subject(), read = RemoteAgentOperation.activityList(project: CredVectors.projectID, after: 0)
-        async let page = custody.projectActivity(host: "host-a", project: CredVectors.projectID, after: 0)
+        let custody = subject(), read = RemoteAgentOperation.activityList(group: CredVectors.groupID, after: 0)
+        async let page = custody.groupActivity(host: "host-a", group: CredVectors.groupID, after: 0)
         try await settle { channels["host-a"] != nil }
         observers["host-a"]?(.ready(welcome(Self.credFeatures)))
         try await settle { sent(read) != nil }
@@ -815,13 +815,13 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(connects, 1, "one channel for both")
     }
 
-    func testDecliningToReadAProjectsActivityHasACodeOfItsOwn() async throws {
+    func testDecliningToReadAGroupsActivityHasACodeOfItsOwn() async throws {
         let custody = subject()
         for (error, code) in [(RemoteOwnerAuthenticationError.denied, "owner_declined"),
                               (RemoteOwnerAuthenticationError.notForeground, "request_unavailable")] {
             connectError = error
             do {
-                _ = try await custody.projectActivity(host: "host-a", project: CredVectors.projectID, after: 0)
+                _ = try await custody.groupActivity(host: "host-a", group: CredVectors.groupID, after: 0)
                 XCTFail("no channel opened")
             } catch { XCTAssertEqual(RemotePhoneCustody.activityFailure(error).code, code) }
         }
@@ -835,13 +835,13 @@ final class RemotePhoneCustodyTests: XCTestCase {
         host.requests = [asked(third)]
         let store = account.store
         requests = .init(items: { $0 == RequestingHost.id ? host.items : nil },
-            agents: { [agent] in $0 == RequestingHost.id ? [agent: .init(provider: "codex", process: "p", project: nil, state: "running")!] : nil },
+            agents: { [agent] in $0 == RequestingHost.id ? [agent: .init(provider: "codex", process: "p", group: nil, state: "running")!] : nil },
             store: { store }, connections: { [] }, key: { _ in throw RemoteChannelError.notReady })
         let custody = subject()
         custody.channelReady(RequestingHost.id)
         try await settle { custody.agentRequests.count == 1 }
         let row = custody.agentRequests[0]
-        XCTAssertEqual(Set(row.keys), ["id", "kind", "ref", "why", "host", "session", "agent", "project", "expiresAt"])
+        XCTAssertEqual(Set(row.keys), ["id", "kind", "ref", "why", "host", "session", "agent", "group", "expiresAt"])
         XCTAssertEqual(row["agent"] as? String, "Codex")
         let outcome = try await custody.answerAgentRequest(third, "session")
         XCTAssertEqual(outcome, "recorded")

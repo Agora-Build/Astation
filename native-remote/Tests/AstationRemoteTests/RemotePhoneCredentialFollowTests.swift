@@ -4,11 +4,11 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-private let projectID = "8b4c0d1e-4e8a-4a75-9a3a-5d0a5c1e2f3b"
+private let groupID = "8b4c0d1e-4e8a-4a75-9a3a-5d0a5c1e2f3b"
 private let repo = "github.com/agora-build/astation"
 
-/// A manager phone that keeps the account's credentials, on a list with two hosts and a project of both. The Station
-/// keeps the list, the project's repos document and the credentials.
+/// A manager phone that keeps the account's credentials, on a list with two hosts and a group of both. The Station
+/// keeps the list, the group's repos document and the credentials.
 @MainActor
 private final class FollowFixture {
     let phones: RotatingPhoneFixture
@@ -31,12 +31,12 @@ private final class FollowFixture {
             try f.list.append(["action": "add_host", "host": ["host_id": host, "host_trust_gen": 1,
                 "host_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]])
         }
-        let built = try projectReposBuild(projectId: projectID, labels: [repo])
+        let built = try groupReposBuild(groupId: groupID, labels: [repo])
         reposHash = built.reposHash
-        documents.keep(try projectReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
-        let project = ProjectInfo(id: projectID, name: "Site", address: "site", hosts: ["host-b", "host-c"], messaging: false,
+        documents.keep(try groupReposSeal(kid: f.key.kid, accountKey: f.key.k, document: built.document), as: built.reposHash)
+        let group = GroupInfo(id: groupID, name: "Site", address: "site", hosts: ["host-b", "host-c"], messaging: false,
             reposHash: built.reposHash)
-        try f.list.append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(projectSetAction(project: project,
+        try f.list.append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(groupSetAction(group: group,
             signedAt: f.list.now.wallMs).utf8)) as? [String: Any]))
         f.station.entries = f.list.log.entries()
         credentials = CredMemoryStation(log: f.list.log)
@@ -62,12 +62,12 @@ private final class FollowFixture {
     /// The phone hands new credential keys to manager-a in the background: that has ended.
     func settle() async throws { try await phones.settle() }
 
-    /// A credential in every scope the hosts and the project hold a key of; the directory's keys then, by scope.
+    /// A credential in every scope the hosts and the group hold a key of; the directory's keys then, by scope.
     @discardableResult
     func fill(_ phone: RemotePhoneEnrollment) async throws -> [String: String] {
         let custodian = try phone.credentials()
         try await custodian.save("GLOBAL_TOKEN", "test-value")
-        try await custodian.save("PROJECT_TOKEN", "test-value", in: .project(projectID))
+        try await custodian.save("GROUP_TOKEN", "test-value", in: .group(groupID))
         try await custodian.save("REPO_TOKEN", "test-value", in: .repo(repo))
         XCTAssertEqual(keys.count, 3)
         try await settle()
@@ -92,7 +92,7 @@ private final class FollowFixture {
         let signer = CredTestSigner(secret: phones.list.manager.key.rawRepresentation, keyID: "key-a")
         return RemoteCredentialCustodian(account: log.accountId(), genesis: log.genesisHash(), signer: "manager-a", keyID: "key-a",
             station: credentials, storage: CredMemoryStorage(), membership: { log },
-            listView: { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), projects: []) }, signing: signer, clock: { now },
+            listView: { CredListView(hosts: RemoteCredentialHostCheck.hosts($0), groups: []) }, signing: signer, clock: { now },
             handedKeys: { _ in [keys] })
     }
 
@@ -136,17 +136,17 @@ private final class ReposDocuments: @unchecked Sendable {
 
     func remove() { RecoveryHTTPStub.remove(host: host) }
 
-    func client() throws -> RemoteProjectReposHTTP {
+    func client() throws -> RemoteGroupReposHTTP {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryHTTPStub.self]
-        return try RemoteProjectReposHTTP(relayURL: "https://" + host, configuration: config, accessToken: { "test-account-token" })
+        return try RemoteGroupReposHTTP(relayURL: "https://" + host, configuration: config, accessToken: { "test-account-token" })
     }
 }
 
 @MainActor
 final class RemotePhoneCredentialFollowTests: XCTestCase {
-    /// The removal's one confirmation covers the new key of every scope the host held: global, its project and the
-    /// project's repo.
+    /// The removal's one confirmation covers the new key of every scope the host held: global, its group and the
+    /// group's repo.
     func testARemovedHostsKeysChangeUnderTheRemovalsConfirmation() async throws {
         let f = try FollowFixture()
         defer { f.close() }
@@ -405,7 +405,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         try await f.settle()
     }
 
-    /// A project's document the Station lost never counts as no repos: no key changes, and the removal stands.
+    /// A group's document the Station lost never counts as no repos: no key changes, and the removal stands.
     func testAReposDocumentThatCannotBeReadChangesNoKey() async throws {
         let f = try FollowFixture()
         defer { f.close() }
@@ -496,7 +496,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertEqual(f.pairedWithout, ["host-a"])
         XCTAssertEqual(f.credentials.certificates["host-a"], certificate)
         XCTAssertEqual(f.check.shown.count, asked, "no second prompt")
-        XCTAssertEqual(granted().count, 2, "the index key and Global's: it is in no project")
+        XCTAssertEqual(granted().count, 2, "the index key and Global's: it is in no group")
         try await f.settle()
     }
 
@@ -522,7 +522,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         try await f.settle()
     }
 
-    /// Before the `on` of a new account key, with the phone's own keys and signature: the project's document is stored
+    /// Before the `on` of a new account key, with the phone's own keys and signature: the group's document is stored
     /// again under it, then every row. What nobody can seal is counted. A document that can't be stored, or another
     /// list's scope, throws, so no `on` is signed.
     func testWhatNoHostSealedIsStoredAgainUnderANewAccountKey() async throws {
@@ -536,7 +536,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertEqual(try fieldKid(text: sealed), old.kid)
 
         let memory = RowsStation(device: f.phones.phoneID, genesis: log.genesisHash(), key: f.phones.identity.publicIdentity.authKey)
-        try memory.fact("Deploy on Friday", in: rowScopeProject(projectId: projectID), key: old)
+        try memory.fact("Deploy on Friday", in: rowScopeGroup(groupId: groupID), key: old)
         try memory.skill("build", version: 1, in: rowScopeHost(atemId: "host-b"), files: ["SKILL.md": "make"], key: old)
         try memory.vault("Plans", in: rowScopeGlobal(), entries: ["one"], key: old)
         let lost = try rowScopeRepo(kid: old.kid, accountKey: old.k, repoKey: "github.com/agora-build/lost")
@@ -560,8 +560,8 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         XCTAssertEqual(left, 1)
         let again = try XCTUnwrap(f.documents.copy(f.reposHash))
         XCTAssertEqual(try fieldKid(text: again), kid)
-        XCTAssertEqual(try projectReposOpen(kid: kid, accountKey: key.k, projectId: projectID, text: again),
-            try projectReposOpen(kid: old.kid, accountKey: old.k, projectId: projectID, text: sealed))
+        XCTAssertEqual(try groupReposOpen(kid: kid, accountKey: key.k, groupId: groupID, text: again),
+            try groupReposOpen(kid: old.kid, accountKey: old.k, groupId: groupID, text: sealed))
         XCTAssertEqual(memory.refused, 0)
         let kept = memory.facts.removeLast()
         XCTAssertEqual(memory.kids, [kid])
@@ -585,7 +585,7 @@ final class RemotePhoneCredentialFollowTests: XCTestCase {
         do {
             _ = try await reseal()
             XCTFail("the document is missing")
-        } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
+        } catch { XCTAssertEqual(error as? RemoteGroupReposError, .refused(404)) }
         try await f.settle()
     }
 

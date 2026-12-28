@@ -17,7 +17,7 @@ struct HostLockBadgeView: View {
 /// The host's badge, once something says whether it is locked.
 struct HostLockStatusView: View {
     @ObservedObject var locks: HostLocks
-    let host: ProjectHost
+    let host: GroupHost
 
     var body: some View {
         if let badge = locks.badge(host) { HostLockBadgeView(badge: badge) }
@@ -27,7 +27,7 @@ struct HostLockStatusView: View {
 /// When and why the host was last locked or unlocked, and how it proves that it's the same computer.
 struct HostLockChangeView: View {
     @ObservedObject var locks: HostLocks
-    let host: ProjectHost
+    let host: GroupHost
     /// The proof the host was paired with.
     let proof: String?
     let device: (String) -> String
@@ -42,7 +42,7 @@ struct HostLockChangeView: View {
 /// The bar above a locked host's agents. Nothing while the host is unlocked.
 struct HostLockBarView: View {
     @ObservedObject var locks: HostLocks
-    let host: ProjectHost
+    let host: GroupHost
 
     var body: some View {
         if let bar = locks.bar(host) {
@@ -90,7 +90,7 @@ struct HostLockBarView: View {
 /// Lock Host… or Unlock Host…, and Unlock Automatically, for a host's ⋯ menu.
 struct HostLockMenuItems: View {
     @ObservedObject var locks: HostLocks
-    let host: ProjectHost
+    let host: GroupHost
 
     var body: some View {
         Group {
@@ -124,7 +124,7 @@ struct HostLockWindow: ViewModifier {
 struct HostLockSheets: ViewModifier {
     @ObservedObject var locks: HostLocks
     /// Opens the page's Revoke Host from Account…. nil while the page can't.
-    var revoke: ((ProjectHost) -> Void)?
+    var revoke: ((GroupHost) -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -157,11 +157,11 @@ struct HostLockSheets: ViewModifier {
 
 /// "Lock Truck?"
 struct LockHostSheet: View {
-    let host: ProjectHost
+    let host: GroupHost
     let lock: () -> Void
 
     var body: some View {
-        ProjectSheet(title: HostLockPage.lockTitle(host), text: HostLockPage.lockText) {
+        GroupSheet(title: HostLockPage.lockTitle(host), text: HostLockPage.lockText) {
             Text(HostLockPage.lockNote(host)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } actions: {
             Button(HostLockPage.lockButton, action: lock).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

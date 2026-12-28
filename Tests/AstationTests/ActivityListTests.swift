@@ -15,10 +15,10 @@ final class ActivityListTests: XCTestCase {
     /// `reason` is read beside `status`, as the shared core reads an entry's.
     private func entry(_ id: String = "b19e04d7", kind: MessageKind = .task, status: MessageStatus = .sent, reason: String? = nil,
         n: UInt64 = 0, from: String = "host:truck", to host: String? = "genie", seq: UInt64 = 1, minutes: Double = 0,
-        project: String? = "p1") -> ActivityEntry {
+        group: String? = "p1") -> ActivityEntry {
         ActivityEntry(seq: seq, id: id, kind: kind, from: from, host: host, status: status,
             reason: reason.flatMap { itemReasonRead(status: status, text: $0) }, n: n, createdAt: t0.addingTimeInterval(minutes * 60),
-            project: project)
+            group: group)
     }
 
     /// Atem's released vectors for messages and tasks.
@@ -180,11 +180,11 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(entry(kind: .message, to: nil).route(name: name), "Truck → Astation")
     }
 
-    func testAProjectsPageNamesItsHostsAndTheOwnersDevicesAsAstation() {
+    func testAGroupsPageNamesItsHostsAndTheOwnersDevicesAsAstation() {
         let names = ["host:truck": "Truck"]
-        XCTAssertEqual(entry().route { ProjectActivityView.name($0, names: names) }, "Truck → genie")
-        XCTAssertEqual(entry(from: "member:mac-1", to: "truck").route { ProjectActivityView.name($0, names: names) }, "Astation → Truck")
-        XCTAssertEqual(ProjectActivityView.name("service:ci", names: names), "service:ci")
+        XCTAssertEqual(entry().route { GroupActivityView.name($0, names: names) }, "Truck → genie")
+        XCTAssertEqual(entry(from: "member:mac-1", to: "truck").route { GroupActivityView.name($0, names: names) }, "Astation → Truck")
+        XCTAssertEqual(GroupActivityView.name("service:ci", names: names), "service:ci")
     }
 
     func testTheBarShowsAMessagesFourStepsAndATasksSix() {
@@ -334,9 +334,9 @@ final class ActivityListTests: XCTestCase {
         var asked: [String] = []
         var connect: (String) throws -> Void = { _ in }
 
-        func model(_ hosts: [String] = ["truck", "genie"], project: String? = "p1") -> ActivityModel {
+        func model(_ hosts: [String] = ["truck", "genie"], group: String? = "p1") -> ActivityModel {
             var owners: [OwnerConfirmation] = []
-            return ActivityModel(project: project, hosts: hosts, reading: ActivityReading(
+            return ActivityModel(group: group, hosts: hosts, reading: ActivityReading(
                 list: { host, after in
                     self.reads.append("\(host) \(after)")
                     if self.hangs { try await Task.sleep(nanoseconds: 60_000_000_000) }
@@ -386,16 +386,16 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(model.list.entries.map(\.status), [.delivered])
     }
 
-    /// The channel lists every project, so a host pushes the others' entries too.
+    /// The channel lists every group, so a host pushes the others' entries too.
     @MainActor
-    func testAPushedEntryOfAnotherProjectOrHostIsNotTaken() async {
+    func testAPushedEntryOfAnotherGroupOrHostIsNotTaken() async {
         let hosts = Hosts()
         hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 5)], next: 5, more: false))
         let model = hosts.model(["truck"])
         await model.load()
 
-        model.take(entry("b", seq: 9, project: "p2"), from: "truck")
-        model.take(entry("c", seq: 9, project: nil), from: "truck")
+        model.take(entry("b", seq: 9, group: "p2"), from: "truck")
+        model.take(entry("c", seq: 9, group: nil), from: "truck")
         model.take(entry("d", seq: 9), from: "genie")
         XCTAssertEqual(model.list.entries.map(\.id), ["a"])
         await model.load()
@@ -405,21 +405,21 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(model.list.entries.map(\.id), ["e", "a"], "The group's own is taken")
     }
 
-    /// The channel lists every project, so one read serves the project pages and the Agents window.
+    /// The channel lists every group, so one read serves the group pages and the Agents window.
     @MainActor
-    func testAProjectShowsItsOwnItemsAndTheAgentsWindowEveryOne() async {
+    func testAGroupShowsItsOwnItemsAndTheAgentsWindowEveryOne() async {
         let hosts = Hosts()
-        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1, minutes: 1), entry("b", seq: 2, minutes: 2, project: "p2"),
-            entry("c", seq: 3, minutes: 3, project: nil)], next: 3, more: false))
-        let project = hosts.model(["truck"]), all = hosts.model(["truck"], project: nil)
-        await project.load()
+        hosts.answers["truck 0"] = .success(ActivityAnswer(entries: [entry("a", seq: 1, minutes: 1), entry("b", seq: 2, minutes: 2, group: "p2"),
+            entry("c", seq: 3, minutes: 3, group: nil)], next: 3, more: false))
+        let group = hosts.model(["truck"]), all = hosts.model(["truck"], group: nil)
+        await group.load()
         await all.load()
-        XCTAssertEqual(project.list.entries.map(\.id), ["a"])
+        XCTAssertEqual(group.list.entries.map(\.id), ["a"])
         XCTAssertEqual(all.list.entries.map(\.id), ["c", "b", "a"])
-        await project.load()
+        await group.load()
         XCTAssertEqual(hosts.reads.last, "truck 3", "What it leaves out moves its cursor too")
 
-        all.take(entry("b", status: .delivered, n: 1, seq: 4, minutes: 2, project: "p2"), from: "truck")
+        all.take(entry("b", status: .delivered, n: 1, seq: 4, minutes: 2, group: "p2"), from: "truck")
         XCTAssertEqual(all.list.entries.map(\.status), [.sent, .delivered, .sent])
         all.clear()
         XCTAssertEqual(all.list.entries, [], "Another account's list is not this one's")
@@ -432,15 +432,15 @@ final class ActivityListTests: XCTestCase {
     @MainActor
     func testASentTaskIsListedWithItsWordsUntilItsHostListsIt() async {
         let hosts = Hosts()
-        let model = hosts.model(["genie"], project: nil)
-        var sent = entry("t", from: "member:mac-1", seq: 0, project: nil)
+        let model = hosts.model(["genie"], group: nil)
+        var sent = entry("t", from: "member:mac-1", seq: 0, group: nil)
         sent.sessions = ["ses-1"]
         model.sent(sent, words: "Count the files", to: "genie")
         XCTAssertEqual(model.list.entries, [sent])
         XCTAssertEqual(model.words, ["t": "Count the files"])
 
         model.take(entry("t", from: "member:mac-1", seq: 4), from: "genie")
-        XCTAssertEqual(model.list.entries.map(\.project), ["p1"], "the host's entry replaces it at the same status")
+        XCTAssertEqual(model.list.entries.map(\.group), ["p1"], "the host's entry replaces it at the same status")
         XCTAssertEqual(model.list.entries.map(\.sessions), [["ses-1"]], "and it stays the agent's")
         var working = entry("t", status: .working, n: 3, from: "member:mac-1", seq: 5)
         working.sessions = ["ses-1"]
@@ -562,7 +562,7 @@ final class ActivityListTests: XCTestCase {
     }
 
     @MainActor
-    func testOpeningConnectsToTheProjectsHostsOnceAndReadsWhatTheyHave() async {
+    func testOpeningConnectsToTheGroupsHostsOnceAndReadsWhatTheyHave() async {
         let hosts = Hosts()
         for host in ["truck", "genie"] { hosts.answers["\(host) 0"] = .failure(Refused()) }
         let model = hosts.model()
@@ -732,7 +732,7 @@ final class ActivityListTests: XCTestCase {
 
         let first = Task { try await reading.list("host-a", 0) }
         await channels.sent(1)
-        XCTAssertEqual(channels.sent[0].operation, .activityList(project: nil, after: 0))
+        XCTAssertEqual(channels.sent[0].operation, .activityList(group: nil, after: 0))
         try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
         let page = try await first.value
         XCTAssertEqual(page.entries.map(\.line), ["Working", "Delivered · taken by 1 of 3 agents", "Sent", "Relayed · host-b is offline"])
@@ -741,7 +741,7 @@ final class ActivityListTests: XCTestCase {
 
         let last = Task { try await reading.list("host-a", 4) }
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 4))
+        XCTAssertEqual(channels.sent[1].operation, .activityList(group: nil, after: 4))
         try channels.answer("host-a", vector("results", "the last page")["result"])
         let rest = try await last.value
         XCTAssertEqual(rest.entries.map(\.seq), [5, 6, 7, 8, 9])
@@ -786,14 +786,14 @@ final class ActivityListTests: XCTestCase {
     func testTheListReadsItsHostsChannelsAndTakesWhatTheyPush() async throws {
         let channels = Channels()
         channels.connect("host-a")
-        let model = ActivityModel(project: nil, hosts: ["host-a", "host-b"], reading: channels.reading)
+        let model = ActivityModel(group: nil, hosts: ["host-a", "host-b"], reading: channels.reading)
         channels.items["host-a"]?.onChanged = { model.take(ActivityEntry($0), from: "host-a") }
 
         let load = Task { await model.load() }
         await channels.sent(1)
         try channels.answer("host-a", vector("results", "the first page, more to come")["result"])
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 4))
+        XCTAssertEqual(channels.sent[1].operation, .activityList(group: nil, after: 4))
         try channels.answer("host-a", vector("results", "the last page")["result"])
         await load.value
         XCTAssertEqual(channels.sent.map(\.host), ["host-a", "host-a"], "A host with no channel isn't asked")
@@ -824,7 +824,7 @@ final class ActivityListTests: XCTestCase {
 
         let reload = Task { await model.load() }
         await channels.sent(4)
-        XCTAssertEqual(channels.sent[3].operation, .activityList(project: nil, after: 10), "A pushed entry moved the cursor")
+        XCTAssertEqual(channels.sent[3].operation, .activityList(group: nil, after: 10), "A pushed entry moved the cursor")
         try channels.answer("host-a", vector("results", "nothing new")["result"])
         await reload.value
     }
@@ -833,7 +833,7 @@ final class ActivityListTests: XCTestCase {
     func testACancelledReadOverAChannelSaysNothing() async throws {
         let channels = Channels()
         channels.connect("host-a")
-        let model = ActivityModel(project: nil, hosts: ["host-a"], reading: channels.reading)
+        let model = ActivityModel(group: nil, hosts: ["host-a"], reading: channels.reading)
         let load = Task { await model.load() }
         await channels.sent(1)
         load.cancel()
@@ -845,7 +845,7 @@ final class ActivityListTests: XCTestCase {
 
         let again = Task { await model.load() }
         await channels.sent(2)
-        XCTAssertEqual(channels.sent[1].operation, .activityList(project: nil, after: 0), "The cursor stayed where it was")
+        XCTAssertEqual(channels.sent[1].operation, .activityList(group: nil, after: 0), "The cursor stayed where it was")
         try channels.answer("host-a", vector("results", "the last page")["result"])
         await again.value
         XCTAssertEqual(model.list.entries.count, 5)
@@ -893,7 +893,7 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(busy?.localizedDescription, "Atem refused the request (busy).")
 
         channels.disconnect("host-a")
-        let model = ActivityModel(project: nil, hosts: [], reading: reading)
+        let model = ActivityModel(group: nil, hosts: [], reading: reading)
         await model.perform(.cancel, on: entry(task, status: .working, n: 4, from: "member:mac-1", to: "host-a"))
         XCTAssertEqual(channels.sent.count, 4)
         XCTAssertEqual(model.failure?.title, "Couldn’t Cancel")

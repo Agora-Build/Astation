@@ -48,22 +48,22 @@ public final class RemoteAgentRequests {
         /// "Claude Code", "Codex", or the provider as Atem names it.
         public let name: String
         public let process: String
-        public let project: String?
+        public let group: String?
         public let isRunning: Bool
 
         /// Nil for a session that is over.
-        public init?(provider: String, process: String, project: String?, state: String) {
+        public init?(provider: String, process: String, group: String?, state: String) {
             guard !["exited", "closed", "removed"].contains(state) else { return nil }
             name = ["claude": "Claude Code", "codex": "Codex"][provider] ?? provider
             self.process = process
-            self.project = project
+            self.group = group
             isRunning = state == "running"
         }
 
         /// A host's agents, by session.
         public static func all(_ sessions: [SessionInfo]) -> [String: Agent] {
             Dictionary(sessions.compactMap { row in
-                Agent(provider: row.provider, process: row.processGen, project: row.projectId, state: row.state).map { (row.sessionId, $0) }
+                Agent(provider: row.provider, process: row.processGen, group: row.groupId, state: row.state).map { (row.sessionId, $0) }
             }, uniquingKeysWith: { _, new in new })
         }
     }
@@ -81,7 +81,7 @@ public final class RemoteAgentRequests {
         public let why: String
         /// Nil from a terminal.
         public let session: String?
-        public let project: String?
+        public let group: String?
         public let repo: String?
         public let createdAt: UInt64
         /// A message has none.
@@ -93,7 +93,7 @@ public final class RemoteAgentRequests {
             switch answer {
             case .session: return session.map { (RemoteConnectionPlace(scope: "host", id: host), $0) }
             case .repo: return repo.map { (RemoteConnectionPlace(scope: "repo", id: $0), nil) }
-            case .project: return project.map { (RemoteConnectionPlace(scope: "project", id: $0), nil) }
+            case .group: return group.map { (RemoteConnectionPlace(scope: "group", id: $0), nil) }
             case .host: return (RemoteConnectionPlace(scope: "host", id: host), nil)
             case .global: return (RemoteConnectionPlace(scope: "global", id: nil), nil)
             case .denied: return nil
@@ -186,7 +186,7 @@ public final class RemoteAgentRequests {
         let asked = access.flatMap { host, requests in
             requests.filter { $0.expiresAt > now }.map { request in
                 Request(id: request.requestId, kind: Self.isConnection(request.reference) ? .connection : .credential, host: host,
-                    reference: request.reference, why: request.why, session: request.sessionId, project: request.projectId,
+                    reference: request.reference, why: request.why, session: request.sessionId, group: request.groupId,
                     repo: request.repo, createdAt: request.createdAt, expiresAt: request.expiresAt)
             }
         }
@@ -194,7 +194,7 @@ public final class RemoteAgentRequests {
             waiting(host, needs).compactMap { entry in
                 (needs.texts[entry.id] ?? needs.starts[entry.id]).map {
                     Request(id: entry.id, kind: .need, host: host, reference: nil, why: $0, session: entry.from.session,
-                        project: entry.projectId, repo: nil, createdAt: entry.createdAt, expiresAt: nil)
+                        group: entry.groupId, repo: nil, createdAt: entry.createdAt, expiresAt: nil)
                 }
             }
         }
@@ -215,7 +215,7 @@ public final class RemoteAgentRequests {
 
     /// The channel's owner hands over what changes after it.
     private func readActivity(_ host: String, _ items: RemoteHostItems, after: UInt64) {
-        items.list(project: nil, after: after) { [weak self] answer in
+        items.list(group: nil, after: after) { [weak self] answer in
             guard let self, case .success(let page) = answer else { return }
             for entry in page.entries { take(entry, host: host) }
             if page.more, page.next > after { readActivity(host, items, after: page.next) }
@@ -252,7 +252,7 @@ public final class RemoteAgentRequests {
         let host = message.host.atem_device_id
         needs[host, default: Needs()].starts[message.messageID] = message.text
         if needs[host]?.entries[message.messageID] == nil {
-            needs[host]?.entries[message.messageID] = ActivityEntry(seq: 0, id: message.messageID, kind: .message, projectId: nil,
+            needs[host]?.entries[message.messageID] = ActivityEntry(seq: 0, id: message.messageID, kind: .message, groupId: nil,
                 from: ActivityFrom(sender: "host:" + host, session: session), to: .astation, status: .sent, reason: nil, n: 0,
                 createdAt: message.createdAt, changedAt: message.createdAt)
         }

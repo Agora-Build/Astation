@@ -912,11 +912,11 @@ final class AstationRecoveryCoordinator {
         return entry
     }
 
-    /// Signs a project change, after the messaging key of each host in `keys`. One answer of the owner covers the
+    /// Signs a group change, after the messaging key of each host in `keys`. One answer of the owner covers the
     /// batch: `confirm` gives its time, or nil when they declined. The whole batch waits for the device check, so
-    /// the owner is asked and a key is signed only once it passed. Gives the list the project's own entry follows.
+    /// the owner is asked and a key is signed only once it passed. Gives the list the group's own entry follows.
     /// The owner declining throws `CancellationError`, and a list that moved since `expected` `StaleRevision`.
-    func signProject(_ change: RemoteMessagingProjectChange, adding keys: [RemotePairingHostKey], expected: LogHead,
+    func signGroup(_ change: RemoteMessagingGroupChange, adding keys: [RemotePairingHostKey], expected: LogHead,
         reach: ReachHosts, current: @escaping () -> Bool, confirm: () async -> UInt64?) async throws -> MembershipLog {
         try begin(); defer { busy = false }
         try requireNoPendingRemoval()
@@ -935,10 +935,10 @@ final class AstationRecoveryCoordinator {
         do {
             var log = try await latest()
             let time = now().wallMs
-            // The core takes a messaging project before its hosts' keys are on the list.
+            // The core takes a messaging group before its hosts' keys are on the list.
             let draft: String
             switch change {
-            case .set(let project): draft = try projectSetAction(project: project, signedAt: time)
+            case .set(let group): draft = try groupSetAction(group: group, signedAt: time)
             case .remove: draft = try change.action(in: log, signedAt: time)
             }
             var pass: RemoteDeviceCheck.Pass?
@@ -3024,7 +3024,7 @@ final class AstationRecoveryCoordinator {
     }
 }
 
-/// The automatic device check (designs/projects §5.2): what this Mac remembers, asks and answers.
+/// The automatic device check (designs/groups §5.2): what this Mac remembers, asks and answers.
 extension AstationRecoveryCoordinator {
     /// Connects this Mac to `hosts` of `log`, so that their welcomes are remembered.
     typealias ReachHosts = (_ hosts: Set<String>, _ log: MembershipLog) async throws -> Void

@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-public enum RemoteProjectRepo {
+public enum RemoteGroupRepo {
     /// A Git remote's repo key, as the shared core makes it: `<host>/<path>` in lowercase, without credentials, port
     /// or `.git`. nil for an input the core gives no key for, and for a `local:` key, which names a folder with no
     /// remote.

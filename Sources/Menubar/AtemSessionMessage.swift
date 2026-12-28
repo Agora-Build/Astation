@@ -83,7 +83,7 @@ struct AtemSessionDescriptor: Codable, Equatable {
     let model: String?
     let models: [String]?
     let sign_in: String?
-    let project_id: String?
+    let group_id: String?
     let last_message: LastMessage?
 
     /// The newest message with text. The preview is one line, at most 160 characters.
@@ -91,7 +91,7 @@ struct AtemSessionDescriptor: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case session_id, process_gen, provider, cwd_label, state, activity, activity_since, controller, capabilities, created_at
-        case model, models, sign_in, project_id, last_message
+        case model, models, sign_in, group_id, last_message
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -110,7 +110,7 @@ struct AtemSessionDescriptor: Codable, Equatable {
         models = try c.decodeIfPresent([String].self, forKey: .models)
         sign_in = try c.decodeIfPresent(String.self, forKey: .sign_in)
         // A malformed one reads as absent: a list row isn't worth refusing the session for.
-        project_id = try? c.decode(String.self, forKey: .project_id)
+        group_id = try? c.decode(String.self, forKey: .group_id)
         last_message = try? c.decode(LastMessage.self, forKey: .last_message)
         try AtemSessionWire.check(valid)
     }
@@ -129,7 +129,7 @@ struct AtemSessionDescriptor: Codable, Equatable {
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(models, forKey: .models)
         try c.encodeIfPresent(sign_in, forKey: .sign_in)
-        try c.encodeIfPresent(project_id, forKey: .project_id)
+        try c.encodeIfPresent(group_id, forKey: .group_id)
         try c.encodeIfPresent(last_message, forKey: .last_message)
     }
     var valid: Bool {

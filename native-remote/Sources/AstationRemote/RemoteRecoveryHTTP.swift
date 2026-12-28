@@ -211,9 +211,9 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         try RemoteCredentialHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
-    /// The Station's project repos documents, with this login.
-    func projectRepos() throws -> RemoteProjectReposHTTP {
-        try RemoteProjectReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    /// The Station's group repos documents, with this login.
+    func groupRepos() throws -> RemoteGroupReposHTTP {
+        try RemoteGroupReposHTTP(relayURL: stationOrigin, accessToken: accessToken)
     }
 
     /// The Station's memory, skill and vault calls, with this login.

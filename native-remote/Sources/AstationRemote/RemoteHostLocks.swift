@@ -9,16 +9,16 @@ extension CredState {
         return []
     }
 
-    /// The defaults of the host and of its projects. One that an agent set for its own session isn't among them.
+    /// The defaults of the host and of its groups. One that an agent set for its own session isn't among them.
     public var pageDefaults: [HostDefault] {
         defaults.filter { if case .session = $0.scope { return false } else { return true } }
     }
 }
 
 extension HostDefault {
-    /// Whose agents use it there: a project's, or with none the host's.
-    public var project: String? {
-        if case .project(let id) = scope { return id }
+    /// Whose agents use it there: a group's, or with none the host's.
+    public var group: String? {
+        if case .group(let id) = scope { return id }
         return nil
     }
 }

@@ -727,7 +727,7 @@ final class RemoteCredentialManagerKeysTests: XCTestCase {
         untouched(set(index: index, global: global, repo: repo, used: ["not-a-kid"]), "a used kid that isn't one")
         untouched(RemoteCredentialKeySet(index: index, scopes: [RemoteCredentialScopeRecord(CredVectors.repo, key: repo),
             RemoteCredentialScopeRecord(CredVectors.repo, key: repo)], usedKids: []), "a scope twice")
-        untouched(RemoteCredentialKeySet(index: index, scopes: [RemoteCredentialScopeRecord(.project("not-a-uuid"), key: repo)],
+        untouched(RemoteCredentialKeySet(index: index, scopes: [RemoteCredentialScopeRecord(.group("not-a-uuid"), key: repo)],
             usedKids: []), "a scope outside the core's rule")
 
         // The repo's key under a kid the directory doesn't pin isn't taken; the set's used kids still merge.

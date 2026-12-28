@@ -11,7 +11,7 @@ class AgentsWindowController: NSWindowController {
         showConnections: @escaping @MainActor () -> Void = {}) {
         let terminal = AgentTerminalController(hubManager: hubManager)
         let host = NSHostingController(rootView: ConnectionsView(hubManager: hubManager, terminal: terminal,
-            pages: pages, projects: hubManager.accountProjects,
+            pages: pages, groups: hubManager.accountGroups,
             onPairHost: { MainActor.assumeIsolated(pairHost) }, showConnections: { MainActor.assumeIsolated(showConnections) }))
 
         let window = NSWindow(contentViewController: host)

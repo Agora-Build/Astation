@@ -97,35 +97,35 @@ struct ConnectionsView: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var terminal: AgentTerminalController
     @ObservedObject var pages: CredentialPages
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     var onPairHost: () -> Void = {}
     var showConnections: () -> Void = {}
-    @StateObject private var work = ProjectWork()
+    @StateObject private var work = GroupWork()
     @State private var addingGroup = false
     /// Which client's agents are shown on the right panel.
     private var selectedClientId: String? { terminal.selectedClientId }
 
     /// The group whose page is open, while the account has it.
-    private var group: AccountProject? { projects.projects.first { $0.id == terminal.selectedGroup } }
+    private var group: AccountGroup? { groups.groups.first { $0.id == terminal.selectedGroup } }
 
     var body: some View {
         HStack(spacing: 0) {
             ClientListPanel(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks,
-                activity: hubManager.activity, projects: projects, terminal: terminal, group: group?.id,
+                activity: hubManager.activity, groups: groups, terminal: terminal, group: group?.id,
                 onNewGroup: { addingGroup = true }, onPairHost: onPairHost)
                 .frame(width: 262)
             Rectangle().fill(Color(WindowLook.line)).frame(width: 1)
 
             Group {
                 if let group {
-                    ProjectsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks, pages: pages,
-                        projects: projects, work: work, project: group,
+                    GroupsPage(hubManager: hubManager, inbox: hubManager.approvalInbox, locks: hubManager.hostLocks, pages: pages,
+                        groups: groups, work: work, group: group,
                         showHost: { terminal.select(client: hubManager.clientID(host: $0)) }, showConnections: showConnections)
                 } else if let opened = terminal.opened, opened.clientID == selectedClientId {
                     AgentPageView(hub: hubManager, terminal: terminal, inbox: hubManager.approvalInbox, activity: hubManager.activity,
-                        projects: projects, opened: opened)
+                        groups: groups, opened: opened)
                 } else {
-                    AgentListPanel(hubManager: hubManager, activity: hubManager.activity, projects: projects,
+                    AgentListPanel(hubManager: hubManager, activity: hubManager.activity, groups: groups,
                         clientId: selectedClientId,
                         onOpenAgent: { client, agent, tab in terminal.open(clientId: client, agent: agent, tab: tab) },
                         onShowGroup: { terminal.selectedGroup = $0 })
@@ -138,16 +138,16 @@ struct ConnectionsView: View {
         .overlay(alignment: .top) { Rectangle().fill(Color(WindowLook.line)).frame(height: 1) }
         .modifier(HostLockWindow(hubManager: hubManager, locks: hubManager.hostLocks))
         .sheet(isPresented: $addingGroup) {
-            ProjectAddSheet(hosts: ProjectPage.offered(hubManager.pairedHosts(keys: projects.hostKeys)), repoSeen: hubManager.seenRepos,
-                existing: projects.projects) { project, reason in
+            GroupAddSheet(hosts: GroupPage.offered(hubManager.pairedHosts(keys: groups.hostKeys)), repoSeen: hubManager.seenRepos,
+                existing: groups.groups) { group, reason in
                 addingGroup = false
-                work.run(projects.saving) { try await projects.saving.set(project, reason); terminal.selectedGroup = project.id }
+                work.run(groups.saving) { try await groups.saving.set(group, reason); terminal.selectedGroup = group.id }
             }
             .groupBoxStyle(CardGroupBoxStyle())
             .onAppear { hubManager.seenReposShown(true) }
             .onDisappear { hubManager.seenReposShown(group != nil) }
         }
-        .modifier(ProjectFailureAlert(work: work))
+        .modifier(GroupFailureAlert(work: work))
         // The page belongs to its host's row: another row, or none, leaves the agent.
         .onChange(of: selectedClientId) { _, selected in
             if terminal.opened?.clientID != selected { terminal.close() }
@@ -159,7 +159,7 @@ struct ConnectionsView: View {
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
-        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await projects.refresh() }
+        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await groups.refresh() }
         .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
         .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in
@@ -201,7 +201,7 @@ private struct ClientListPanel: View {
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var locks: HostLocks
     @ObservedObject var activity: ActivityModel
-    @ObservedObject var projects: AccountProjects
+    @ObservedObject var groups: AccountGroups
     @ObservedObject var terminal: AgentTerminalController
     /// The group whose page is open.
     let group: String?
@@ -234,17 +234,17 @@ private struct ClientListPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if rows.isEmpty, projects.projects.isEmpty {
+            if rows.isEmpty, groups.groups.isEmpty {
                 emptyState
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if projects.revision != nil || projects.unread != nil {
+                        if groups.revision != nil || groups.unread != nil {
                             heading("Groups")
-                            ForEach(projects.projects) { item in
+                            ForEach(groups.groups) { item in
                                 GroupRowView(group: item, isSelected: group == item.id) { terminal.selectedGroup = item.id }
                             }
-                            if let unread = projects.unread {
+                            if let unread = groups.unread {
                                 Text(unread).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.bottom, 6)
                             } else {
                                 Button(action: onNewGroup) {
@@ -323,7 +323,7 @@ private struct ClientListPanel: View {
 // MARK: - Group row
 
 private struct GroupRowView: View {
-    let group: AccountProject
+    let group: AccountGroup
     let isSelected: Bool
     let onSelect: () -> Void
     @State private var hovered = false

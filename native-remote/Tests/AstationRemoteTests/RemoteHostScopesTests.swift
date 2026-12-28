@@ -5,40 +5,40 @@ import XCTest
 final class RemoteHostScopesTests: XCTestCase {
     private let atem = "github.com/agora-build/atem", astation = "github.com/agora-build/astation"
     private let everywhere = RemoteConnectionPlace(scope: "global", id: nil), onHost = RemoteConnectionPlace(scope: "host", id: "dev-1")
-    private func inProject(_ id: String) -> RemoteConnectionPlace { .init(scope: "project", id: id) }
+    private func inGroup(_ id: String) -> RemoteConnectionPlace { .init(scope: "group", id: id) }
     private func inRepo(_ key: String) -> RemoteConnectionPlace { .init(scope: "repo", id: key) }
 
     private func value(_ name: String, _ scope: RemoteConnectionPlace) -> RemoteScopedItem {
         RemoteScopedItem(id: name + scope.scope, kind: .credential, name: name, scope: scope)
     }
 
-    func testAHostReadsItsReposThenItsProjectsThenItselfThenGlobal() {
-        XCTAssertEqual(RemoteConnectionPlace.read(by: "dev-1", projects: ["web"], repos: [atem]),
-            [inRepo(atem), inProject("web"), onHost, everywhere])
-        XCTAssertEqual(RemoteConnectionPlace.read(by: "dev-1", projects: [], repos: []), [onHost, everywhere])
+    func testAHostReadsItsReposThenItsGroupsThenItselfThenGlobal() {
+        XCTAssertEqual(RemoteConnectionPlace.read(by: "dev-1", groups: ["web"], repos: [atem]),
+            [inRepo(atem), inGroup("web"), onHost, everywhere])
+        XCTAssertEqual(RemoteConnectionPlace.read(by: "dev-1", groups: [], repos: []), [onHost, everywhere])
     }
 
-    func testANewSessionLooksInItsFoldersRepoAndItsProject() {
-        let projects = [(id: "web", repos: [astation]), (id: "cli", repos: [atem]), (id: "all", repos: [atem])]
-        func session(_ repo: String?, _ project: String?) -> [RemoteConnectionPlace] {
-            RemoteConnectionPlace.session(on: "dev-1", repo: repo, project: project, projects: projects)
+    func testANewSessionLooksInItsFoldersRepoAndItsGroup() {
+        let groups = [(id: "web", repos: [astation]), (id: "cli", repos: [atem]), (id: "all", repos: [atem])]
+        func session(_ repo: String?, _ group: String?) -> [RemoteConnectionPlace] {
+            RemoteConnectionPlace.session(on: "dev-1", repo: repo, group: group, groups: groups)
         }
-        XCTAssertEqual(session(astation, nil), [inRepo(astation), inProject("web"), onHost, everywhere], "the project that holds it")
-        XCTAssertEqual(session(atem, "cli"), [inRepo(atem), inProject("cli"), onHost, everywhere])
+        XCTAssertEqual(session(astation, nil), [inRepo(astation), inGroup("web"), onHost, everywhere], "the group that holds it")
+        XCTAssertEqual(session(atem, "cli"), [inRepo(atem), inGroup("cli"), onHost, everywhere])
         XCTAssertEqual(session(atem, nil), [inRepo(atem), onHost, everywhere], "two hold it, so one has to be picked")
-        XCTAssertEqual(session("github.com/agora-build/vox", nil), [onHost, everywhere], "no project brings the repo here")
-        XCTAssertEqual(session(nil, "web"), [inProject("web"), onHost, everywhere])
+        XCTAssertEqual(session("github.com/agora-build/vox", nil), [onHost, everywhere], "no group brings the repo here")
+        XCTAssertEqual(session(nil, "web"), [inGroup("web"), onHost, everywhere])
     }
 
     func testTheFirstScopeThatHoldsAKeyIsWhereAnAgentsKeyComesFrom() {
-        let places = [inRepo(atem), inProject("web"), onHost, everywhere]
+        let places = [inRepo(atem), inGroup("web"), onHost, everywhere]
         func scope(_ credentials: [RemoteScopedItem], codex: Bool = false) -> RemoteConnectionPlace? {
             RemoteScopedItem.signInKey(codex: codex, in: places, of: credentials)?.scope
         }
-        let global = value("ANTHROPIC_API_KEY", everywhere), project = value("anthropic_api_key", inProject("web"))
+        let global = value("ANTHROPIC_API_KEY", everywhere), group = value("anthropic_api_key", inGroup("web"))
         XCTAssertEqual(scope([global]), everywhere)
-        XCTAssertEqual(scope([global, project]), inProject("web"), "the closest wins, in any case of its letters")
-        XCTAssertEqual(scope([global, value("ANTHROPIC_API_KEY", inProject("cli"))]), everywhere, "another project's isn't read")
+        XCTAssertEqual(scope([global, group]), inGroup("web"), "the closest wins, in any case of its letters")
+        XCTAssertEqual(scope([global, value("ANTHROPIC_API_KEY", inGroup("cli"))]), everywhere, "another group's isn't read")
         XCTAssertEqual(scope([global, value("NPM_TOKEN", inRepo(atem))]), everywhere)
         XCTAssertEqual(scope([value("ANTHROPIC_AUTH_TOKEN", onHost)]), onHost)
         XCTAssertNil(scope([]))

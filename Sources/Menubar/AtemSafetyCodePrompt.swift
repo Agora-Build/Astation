@@ -6,7 +6,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
     let step: PairingStepWindow
     let safetyCode: NSTextField
     let authenticationView: LAAuthenticationView
-    let projectPicker = NSPopUpButton()
+    let groupPicker = NSPopUpButton()
     let passwordButton = NSButton(title: "Use Mac Password...", target: nil, action: nil)
     let status = NSTextField(wrappingLabelWithString: "")
     /// Hidden until the owner has compared the codes.
@@ -36,12 +36,12 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         var sections = [AtemAuthenticationLayout.code(safetyCode),
             AtemAuthenticationLayout.host(AtemVerificationUI.displayText(request.deviceName))]
         let hint = "Any of your Astation devices can start agents on a paired host."
-        // Items added to the menu keep a project whose name another item has.
-        for title in ["Not now"] + request.projects.map(\.name) {
-            projectPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        // Items added to the menu keep a group whose name another item has.
+        for title in ["Not now"] + request.groups.map(\.name) {
+            groupPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
         }
-        sections.append(request.projects.isEmpty ? AtemAuthenticationLayout.note(hint)
-            : AtemAuthenticationLayout.picker("Add to a group", projectPicker, hint: hint))
+        sections.append(request.groups.isEmpty ? AtemAuthenticationLayout.note(hint)
+            : AtemAuthenticationLayout.picker("Add to a group", groupPicker, hint: hint))
         step = PairingStepWindow(heading: "Do these codes match?",
             detail: "Compare this with the safety code shown by `atem pair` on the host.",
             content: sections + [touchID], action: "Pair with Touch ID", leave: "They Don’t Match")
@@ -66,7 +66,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         codesMatched = true
         step.buttons[0].isEnabled = false
         touchID.isHidden = false
-        projectPicker.isEnabled = false
+        groupPicker.isEnabled = false
         passwordButton.isEnabled = true
         status.stringValue = "Use Touch ID to verify this device, or choose Use Mac Password."
         // Keep comparison explicit; evaluating on presentation could accept an incidental match.
@@ -112,7 +112,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         step.close()
         let approved = accepted && codesMatched
         // The first item is "Not now".
-        if approved, projectPicker.indexOfSelectedItem > 0 { request.chose(request.projects[projectPicker.indexOfSelectedItem - 1]) }
+        if approved, groupPicker.indexOfSelectedItem > 0 { request.chose(request.groups[groupPicker.indexOfSelectedItem - 1]) }
         callback(approved)
     }
 

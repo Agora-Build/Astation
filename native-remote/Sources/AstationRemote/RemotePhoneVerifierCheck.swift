@@ -2,7 +2,7 @@ import AtemClient
 import Foundation
 
 /// A phone answers other devices' checks for its own app, while it is in the foreground and enrolled
-/// (designs/projects §5.2).
+/// (designs/groups §5.2).
 @MainActor
 public final class RemotePhoneVerifierCheck {
     public nonisolated static let slot = RemoteDeviceCheck.slot

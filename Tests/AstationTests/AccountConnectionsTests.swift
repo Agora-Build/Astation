@@ -6,25 +6,25 @@ import XCTest
 final class AccountConnectionsTests: XCTestCase {
     private typealias Item = AccountConnection.Item
 
-    private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
+    private let truck = GroupHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
         status: .connected, hasKey: true)
-    private let genie = ProjectHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
+    private let genie = GroupHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
         status: .available, hasKey: true)
-    private let mini = ProjectHost(id: "Mini-5e6f", name: "Mac mini", label: "Mac mini (Mini-5e6f)", pairing: "Paired on Wraith",
+    private let mini = GroupHost(id: "Mini-5e6f", name: "Mac mini", label: "Mac mini (Mini-5e6f)", pairing: "Paired on Wraith",
         status: .offline, hasKey: false)
-    private var hosts: [ProjectHost] { [truck, genie, mini] }
+    private var hosts: [GroupHost] { [truck, genie, mini] }
     private let astation = "github.com/agora-build/astation", atem = "github.com/agora-build/atem"
 
-    private var truckGenie: AccountProject {
-        AccountProject(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
+    private var truckGenie: AccountGroup {
+        AccountGroup(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
             repos: [astation])
     }
-    private var app: AccountProject {
-        AccountProject(id: "p2", name: "Astation app", address: "Astation-app", hosts: [], messaging: false, repos: [atem])
+    private var app: AccountGroup {
+        AccountGroup(id: "p2", name: "Astation app", address: "Astation-app", hosts: [], messaging: false, repos: [atem])
     }
-    private var projects: [AccountProject] { [truckGenie, app] }
+    private var groups: [AccountGroup] { [truckGenie, app] }
 
-    private let dev = Item(id: "a1", name: "Astation dev", description: "Test calls for Astation", places: [.project("p1")], isDefault: true)
+    private let dev = Item(id: "a1", name: "Astation dev", description: "Test calls for Astation", places: [.group("p1")], isDefault: true)
     private let playground = Item(id: "a2", name: "Playground", description: "Demos and experiments", places: [.host("Genie-3c4d")],
         defaultIn: ["p2"])
     private let production = Item(id: "a3", name: "Production")
@@ -71,7 +71,7 @@ final class AccountConnectionsTests: XCTestCase {
         let now = [project("a1", "Astation development"), project("a2", "Playground"), project("a3", "Production"), project("a9", "Sandbox")]
         let some = AccountConnection.agora(projects: now, account: nil, saved: agora())
         XCTAssertEqual(some.items.map(\.name), ["Astation development", "Playground", "Production", "Sandbox"])
-        XCTAssertEqual(some.items[0].places, [.project("p1")])
+        XCTAssertEqual(some.items[0].places, [.group("p1")])
         XCTAssertTrue(some.items[0].isDefault)
         XCTAssertEqual(some.items[1].defaultIn, ["p2"])
         XCTAssertEqual(some.items[1].description, "Demos and experiments")
@@ -114,12 +114,12 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertFalse(connection.sees(twin))
 
         var pick = ConnectionPick([connection])
-        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, false, false, true])
+        XCTAssertEqual(pick.parts[0].ticks.map(\.on), [true, false, false, true])
         XCTAssertEqual(pick.say(connection), "2 of 4. New ones stay hidden")
-        pick.groups[0].ticks[1].on = true
+        pick.parts[0].ticks[1].on = true
         XCTAssertEqual(pick.say(connection), "2 of 4. New ones stay hidden", "a tick on one Atem can't refer to doesn't count")
         XCTAssertEqual(pick.only([connection]), ["agora": ["a1", "a4", "a5", "a6"]], "so nothing changed")
-        pick.groups[0].ticks[3].on = false
+        pick.parts[0].ticks[3].on = false
         XCTAssertEqual(pick.only([connection]), ["agora": ["a1"]])
 
         let none = agora(only: ["a6"], items: [long])
@@ -128,19 +128,19 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testTheListOfNamesHasAnEntryForEachItemAtemSeesAndTheDefaults() {
         var both = playground
-        both.places = [.global, .project("p1"), .host("Genie-3c4d"), .repo(atem)]
+        both.places = [.global, .group("p1"), .host("Genie-3c4d"), .repo(atem)]
         let names = ConnectionNames([agora(items: [dev, both, production, billing])])
         XCTAssertEqual(names.entries, [
-            .init(ref: "Agora:Astation dev", description: "Test calls for Astation", scopes: [.project("p1")]),
+            .init(ref: "Agora:Astation dev", description: "Test calls for Astation", scopes: [.group("p1")]),
             .init(ref: "Agora:Playground", description: "Demos and experiments",
-                scopes: [.global, .project("p1"), .host("Genie-3c4d"), .repo(atem)]),
+                scopes: [.global, .group("p1"), .host("Genie-3c4d"), .repo(atem)]),
             .init(ref: "Agora:Production", description: "", scopes: []),
         ], "Billing isn't ticked, so it has no entry")
         XCTAssertEqual(names.defaults, [
-            .init(service: "Agora", ref: "Agora:Astation dev", projectID: nil),
-            .init(service: "Agora", ref: "Agora:Playground", projectID: "p2"),
+            .init(service: "Agora", ref: "Agora:Astation dev", groupID: nil),
+            .init(service: "Agora", ref: "Agora:Playground", groupID: "p2"),
         ])
-        XCTAssertEqual(names.entries[1].scopes.map(\.scope), ["global", "project", "host", "repo"])
+        XCTAssertEqual(names.entries[1].scopes.map(\.scope), ["global", "group", "host", "repo"])
         XCTAssertEqual(names.entries[1].scopes.map(\.id), [nil, "p1", "Genie-3c4d", atem])
 
         XCTAssertEqual(ConnectionNames([agora(only: [])]), ConnectionNames([]))
@@ -149,19 +149,19 @@ final class AccountConnectionsTests: XCTestCase {
     /// The lists this Mac shows may be old or not read yet: what they don't have isn't shown, and a save keeps it.
     func testTheListOfNamesKeepsPlacesThisMacDoesNotList() {
         var item = dev
-        item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .host("Mini-5e6f"), .repo(astation),
+        item.places = [.group("p1"), .group("deleted"), .host("Gone-0000"), .host("Mini-5e6f"), .repo(astation),
             .repo("git.example.com/team/tool"), .global]
         item.defaultIn = ["deleted", "p2"]
         let connection = agora(items: [item])
-        XCTAssertTrue(ConnectionPlace.repo(astation).isLive(projects: projects, hosts: hosts))
-        XCTAssertFalse(ConnectionPlace.repo(astation).isLive(projects: [app], hosts: hosts), "a repo no group holds reaches no host")
-        XCTAssertFalse(ConnectionPlace.host("Gone-0000").isLive(projects: projects, hosts: hosts))
-        XCTAssertFalse(ConnectionPlace.project("deleted").isLive(projects: projects, hosts: hosts))
-        XCTAssertTrue(ConnectionPlace.global.isLive(projects: [], hosts: []))
+        XCTAssertTrue(ConnectionPlace.repo(astation).isLive(groups: groups, hosts: hosts))
+        XCTAssertFalse(ConnectionPlace.repo(astation).isLive(groups: [app], hosts: hosts), "a repo no group holds reaches no host")
+        XCTAssertFalse(ConnectionPlace.host("Gone-0000").isLive(groups: groups, hosts: hosts))
+        XCTAssertFalse(ConnectionPlace.group("deleted").isLive(groups: groups, hosts: hosts))
+        XCTAssertTrue(ConnectionPlace.global.isLive(groups: [], hosts: []))
 
         let names = ConnectionNames([connection])
         XCTAssertEqual(names.entries.map(\.scopes), [item.places])
-        XCTAssertEqual(names.defaults.map(\.projectID), [nil, "deleted", "p2"])
+        XCTAssertEqual(names.defaults.map(\.groupID), [nil, "deleted", "p2"])
     }
 
     func testTheListOfNamesCleansADescriptionWhereverItCameFrom() {
@@ -183,7 +183,7 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(connection.items[0], Item(id: "a1", name: "Astation dev", description: "Test calls for Astation"))
         XCTAssertEqual(connection.items[1], playground)
         XCTAssertEqual(ConnectionNames([connection]).defaults,
-            [.init(service: "Agora", ref: "Agora:Playground", projectID: "p2")])
+            [.init(service: "Agora", ref: "Agora:Playground", groupID: "p2")])
     }
 
     func testServiceNamesThatDifferOnlyInCaseAreOne() {
@@ -192,7 +192,7 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertFalse(AccountConnection.sameService("Agora", "Agora2"))
     }
 
-    func testAServiceHasOneDefaultEverywhereAndOneInEachProject() {
+    func testAServiceHasOneDefaultEverywhereAndOneInEachGroup() {
         var connection = agora()
         connection.makeDefault("a3", in: nil)
         XCTAssertEqual(connection.items.map(\.isDefault), [false, false, true, false])
@@ -203,9 +203,9 @@ final class AccountConnectionsTests: XCTestCase {
         connection.makeDefault("a1", in: "p1")
         XCTAssertEqual(connection.items.map(\.defaultIn), [["p2", "p1"], [], [], []])
         XCTAssertEqual(ConnectionNames([connection]).defaults, [
-            .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p2"),
-            .init(service: "Agora", ref: "Agora:Astation dev", projectID: "p1"),
-            .init(service: "Agora", ref: "Agora:Production", projectID: nil),
+            .init(service: "Agora", ref: "Agora:Astation dev", groupID: "p2"),
+            .init(service: "Agora", ref: "Agora:Astation dev", groupID: "p1"),
+            .init(service: "Agora", ref: "Agora:Production", groupID: nil),
         ])
 
         connection.update("a3") { $0.description = "Live calls" }
@@ -215,22 +215,22 @@ final class AccountConnectionsTests: XCTestCase {
     // MARK: - A row
 
     func testARowSaysWhereItIsTheDefault() {
-        XCTAssertEqual(ConnectionPage.pills(dev, projects: projects, hosts: hosts), ["Default"])
-        XCTAssertEqual(ConnectionPage.pills(playground, projects: projects, hosts: hosts), ["Default in Astation app"])
-        XCTAssertEqual(ConnectionPage.pills(playground, projects: [truckGenie], hosts: hosts), [], "a deleted group isn't named")
-        XCTAssertEqual(ConnectionPage.pills(production, projects: projects, hosts: hosts), [])
+        XCTAssertEqual(ConnectionPage.pills(dev, groups: groups, hosts: hosts), ["Default"])
+        XCTAssertEqual(ConnectionPage.pills(playground, groups: groups, hosts: hosts), ["Default in Astation app"])
+        XCTAssertEqual(ConnectionPage.pills(playground, groups: [truckGenie], hosts: hosts), [], "a deleted group isn't named")
+        XCTAssertEqual(ConnectionPage.pills(production, groups: groups, hosts: hosts), [])
     }
 
     func testARowSaysWhereAHostSetTheDefault() throws {
         let connection = agora(), (host, name) = (hosts[0].id, hosts[0].name)
         func set(_ ref: String, _ scope: DefaultScope) -> HostDefault { HostDefault(service: "Agora", reference: ref, scope: scope) }
         let shown = connection.with(hostDefaults: [
-            (host, set("agora:PRODUCTION", .project(projectId: truckGenie.id))), (host, set("Agora:Production", .host)),
-            (host, set("Agora:Production", .project(projectId: "gone"))), ("gone", set("Agora:Production", .host)),
+            (host, set("agora:PRODUCTION", .group(groupId: truckGenie.id))), (host, set("Agora:Production", .host)),
+            (host, set("Agora:Production", .group(groupId: "gone"))), ("gone", set("Agora:Production", .host)),
             (host, set("Other:Production", .host)),
         ])
         let item = try XCTUnwrap(shown.items.first { $0.name == "Production" })
-        XCTAssertEqual(ConnectionPage.pills(item, projects: projects, hosts: hosts),
+        XCTAssertEqual(ConnectionPage.pills(item, groups: groups, hosts: hosts),
             ["Default in \(truckGenie.name), on \(name)", "Default on \(name)"])
         XCTAssertEqual(shown.items.filter { !$0.hostDefaults.isEmpty }.map(\.name), ["Production"])
         XCTAssertEqual(ConnectionNames([shown]), ConnectionNames([connection]),
@@ -239,11 +239,11 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testARowListsItsPlacesByScopeAndLeavesOutOnesThatAreGone() {
         var item = production
-        XCTAssertEqual(ConnectionPage.chips(item, projects: projects, hosts: hosts), [])
+        XCTAssertEqual(ConnectionPage.chips(item, groups: groups, hosts: hosts), [])
 
-        item.places = [.global, .host("Mini-5e6f"), .host("Gone-0000"), .project("p2"), .project("deleted"), .repo(astation),
+        item.places = [.global, .host("Mini-5e6f"), .host("Gone-0000"), .group("p2"), .group("deleted"), .repo(astation),
             .host("Truck-1a2b"), .repo("git.example.com/team/tool")]
-        XCTAssertEqual(ConnectionPage.chips(item, projects: projects, hosts: hosts).map { "\($0.scope) \($0.name)" }, [
+        XCTAssertEqual(ConnectionPage.chips(item, groups: groups, hosts: hosts).map { "\($0.scope) \($0.name)" }, [
             "Git repo agora-build/astation", "Group Astation app", "Host Mac mini", "Host Truck", "Global Every host",
         ], "a repo no group holds is gone, like a deleted group or an unpaired host")
     }
@@ -252,10 +252,10 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testThePickSheetStartsFromWhatAtemSeesNow() {
         let pick = ConnectionPick([agora()])
-        XCTAssertEqual(pick.groups.map(\.id), ["agora"])
-        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, false])
+        XCTAssertEqual(pick.parts.map(\.id), ["agora"])
+        XCTAssertEqual(pick.parts[0].ticks.map(\.on), [true, true, true, false])
         XCTAssertEqual(pick.say(agora()), "3 of 4. New ones stay hidden")
-        XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts), "")
+        XCTAssertEqual(pick.note([agora()], groups: groups, hosts: hosts), "")
         XCTAssertEqual(pick.only([agora()]), ["agora": ["a1", "a2", "a3"]])
         XCTAssertEqual(ConnectionPick.reason, "change what Atem can see")
     }
@@ -264,13 +264,13 @@ final class AccountConnectionsTests: XCTestCase {
         // Billing left Agora Console after it was ticked.
         let was = agora(only: every, items: [dev, playground, production])
         var pick = ConnectionPick([was])
-        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true])
+        XCTAssertEqual(pick.parts[0].ticks.map(\.on), [true, true, true])
         XCTAssertEqual(pick.say(was), "All 3. New ones stay hidden")
         XCTAssertEqual(pick.only([was]), ["agora": every], "nothing changed, so there is nothing to save")
 
-        pick.groups[0].ticks[2].on = false
+        pick.parts[0].ticks[2].on = false
         XCTAssertEqual(pick.only([was]), ["agora": ["a1", "a2"]])
-        pick.groups[0].ticks[2].on = true
+        pick.parts[0].ticks[2].on = true
         XCTAssertEqual(pick.only([was]), ["agora": every], "ticked back, it is as it was")
 
         let nothingYet = agora(only: every, items: [])
@@ -281,7 +281,7 @@ final class AccountConnectionsTests: XCTestCase {
         var connection = agora()
         var pick = ConnectionPick([connection])
         // The connection's own checkbox ticks every row.
-        for index in pick.groups[0].ticks.indices { pick.groups[0].ticks[index].on = true }
+        for index in pick.parts[0].ticks.indices { pick.parts[0].ticks[index].on = true }
         XCTAssertEqual(pick.say(connection), "All 4. New ones stay hidden")
         XCTAssertEqual(pick.only([connection]), ["agora": every])
 
@@ -291,85 +291,85 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(connection.shown.map(\.id), ["a1", "a2", "a3", "a4"])
         XCTAssertEqual(connection.hiddenLine, "Hidden from Atem: Sandbox")
         pick = ConnectionPick([connection])
-        XCTAssertEqual(pick.groups[0].ticks.map(\.on), [true, true, true, true, false])
+        XCTAssertEqual(pick.parts[0].ticks.map(\.on), [true, true, true, true, false])
         XCTAssertEqual(pick.say(connection), "4 of 5. New ones stay hidden")
-        pick.groups[0].ticks[4].on = true
+        pick.parts[0].ticks[4].on = true
         XCTAssertEqual(pick.only([connection]), ["agora": every.union(["a9"])], "until the owner ticks it")
 
-        for index in pick.groups[0].ticks.indices { pick.groups[0].ticks[index].on = false }
+        for index in pick.parts[0].ticks.indices { pick.parts[0].ticks[index].on = false }
         XCTAssertEqual(pick.say(connection), "Hidden from Atem")
         XCTAssertEqual(pick.only([connection]), ["agora": []])
     }
 
     func testThePickSheetSaysWhatUntickingTakesAway() {
         var pick = ConnectionPick([agora()])
-        pick.groups[0].ticks[1].on = false
-        XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts), "Agents lose Agora: Playground.")
+        pick.parts[0].ticks[1].on = false
+        XCTAssertEqual(pick.note([agora()], groups: groups, hosts: hosts), "Agents lose Agora: Playground.")
 
-        pick.groups[0].ticks[0].on = false
-        XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts),
+        pick.parts[0].ticks[0].on = false
+        XCTAssertEqual(pick.note([agora()], groups: groups, hosts: hosts),
             "Agents lose Agora: Astation dev. Agents lose Agora: Playground. Agora will have no default.")
 
-        pick.groups[0].ticks[2].on = false
-        XCTAssertEqual(pick.note([agora()], projects: projects, hosts: hosts),
+        pick.parts[0].ticks[2].on = false
+        XCTAssertEqual(pick.note([agora()], groups: groups, hosts: hosts),
             "Agents lose Agora: Astation dev. Agents lose Agora: Playground.", "with nothing left there is no default to miss")
 
         var unused = ConnectionPick([agora()])
-        unused.groups[0].ticks[2].on = false
-        XCTAssertEqual(unused.note([agora()], projects: projects, hosts: hosts), "", "nobody could use Production")
+        unused.parts[0].ticks[2].on = false
+        XCTAssertEqual(unused.note([agora()], groups: groups, hosts: hosts), "", "nobody could use Production")
     }
 
     func testAPickRowSaysWhereItIsUsedElseItsDescription() {
         var everywhere = dev
-        everywhere.places = [.global, .project("p1")]
-        XCTAssertEqual(ConnectionPick.detail(everywhere, projects: projects, hosts: hosts), "Used in truck-genie, every host")
-        XCTAssertEqual(ConnectionPick.detail(playground, projects: projects, hosts: hosts), "Used in Genie")
-        XCTAssertEqual(ConnectionPick.detail(billing, projects: projects, hosts: hosts), "Invoices for live customers")
-        XCTAssertEqual(ConnectionPick.detail(production, projects: projects, hosts: hosts), "No description")
+        everywhere.places = [.global, .group("p1")]
+        XCTAssertEqual(ConnectionPick.detail(everywhere, groups: groups, hosts: hosts), "Used in truck-genie, every host")
+        XCTAssertEqual(ConnectionPick.detail(playground, groups: groups, hosts: hosts), "Used in Genie")
+        XCTAssertEqual(ConnectionPick.detail(billing, groups: groups, hosts: hosts), "Invoices for live customers")
+        XCTAssertEqual(ConnectionPick.detail(production, groups: groups, hosts: hosts), "No description")
     }
 
     // MARK: - Change Access
 
-    func testChangeAccessListsEveryHostTheProjectsTheHostsAndTheRepos() {
-        let access = ConnectionAccess(dev, of: agora(), projects: projects, hosts: hosts)
+    func testChangeAccessListsEveryHostTheGroupsTheHostsAndTheRepos() {
+        let access = ConnectionAccess(dev, of: agora(), groups: groups, hosts: hosts)
         XCTAssertEqual(access.title, "Access for Agora: Astation dev")
         XCTAssertEqual(access.reason, "change where agents can use Agora")
-        XCTAssertEqual(access.groups.map(\.title), ["Global", "Groups", "Hosts", "Git repos"])
-        XCTAssertEqual(access.groups[0].rows, [.init(place: .global, title: "Every host", detail: "All agents on your account")])
-        XCTAssertEqual(access.groups[1].rows, [
-            .init(place: .project("p1"), title: "truck-genie", detail: "Truck and Genie"),
-            .init(place: .project("p2"), title: "Astation app", detail: "No hosts yet"),
+        XCTAssertEqual(access.parts.map(\.title), ["Global", "Groups", "Hosts", "Git repos"])
+        XCTAssertEqual(access.parts[0].rows, [.init(place: .global, title: "Every host", detail: "All agents on your account")])
+        XCTAssertEqual(access.parts[1].rows, [
+            .init(place: .group("p1"), title: "truck-genie", detail: "Truck and Genie"),
+            .init(place: .group("p2"), title: "Astation app", detail: "No hosts yet"),
         ])
-        XCTAssertEqual(access.groups[2].rows.map(\.title), ["Truck (Truck-1a2b)", "Genie (Genie-3c4d)", "Mac mini (Mini-5e6f)"])
-        XCTAssertEqual(Set(access.groups[2].rows.map(\.detail)), ["All agents on this host"])
-        XCTAssertEqual(access.groups[3].rows, [
+        XCTAssertEqual(access.parts[2].rows.map(\.title), ["Truck (Truck-1a2b)", "Genie (Genie-3c4d)", "Mac mini (Mini-5e6f)"])
+        XCTAssertEqual(Set(access.parts[2].rows.map(\.detail)), ["All agents on this host"])
+        XCTAssertEqual(access.parts[3].rows, [
             .init(place: .repo(astation), title: "agora-build/astation", detail: "Truck and Genie"),
             .init(place: .repo(atem), title: "agora-build/atem", detail: "No hosts yet: add the repo to a group"),
         ])
 
-        let bare = ConnectionAccess(dev, of: agora(), projects: [], hosts: [])
-        XCTAssertEqual(bare.groups.map(\.title), ["Global"], "a group with nothing to tick isn't shown")
+        let bare = ConnectionAccess(dev, of: agora(), groups: [], hosts: [])
+        XCTAssertEqual(bare.parts.map(\.title), ["Global"], "a part with nothing to tick isn't shown")
     }
 
     func testChangeAccessStartsFromThePlacesStillOnOffer() {
         var item = dev
-        item.places = [.project("p1"), .project("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool"), .repo(atem)]
-        let access = ConnectionAccess(item, of: agora(), projects: projects, hosts: hosts)
-        XCTAssertEqual(access.ticked(item), [.project("p1"), .repo(atem)])
-        XCTAssertEqual(access.groups[3].rows.map(\.title), ["agora-build/astation", "agora-build/atem"],
+        item.places = [.group("p1"), .group("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool"), .repo(atem)]
+        let access = ConnectionAccess(item, of: agora(), groups: groups, hosts: hosts)
+        XCTAssertEqual(access.ticked(item), [.group("p1"), .repo(atem)])
+        XCTAssertEqual(access.parts[3].rows.map(\.title), ["agora-build/astation", "agora-build/atem"],
             "a repo no group holds any more isn't offered")
         XCTAssertEqual(access.places([.repo(atem)]),
-            [.repo(atem), .project("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool")],
+            [.repo(atem), .group("deleted"), .host("Gone-0000"), .repo("git.example.com/team/tool")],
             "what the sheet couldn't show stays as it was")
         XCTAssertEqual(access.note([]), "", "it can still be used where the sheet doesn't show")
         XCTAssertEqual(access.places([.global]), [.global])
-        XCTAssertEqual(ConnectionPage.repos(projects: projects), [astation, atem])
+        XCTAssertEqual(ConnectionPage.repos(groups: groups), [astation, atem])
     }
 
     func testChangeAccessTakesAsManyPlacesAsOneEntryOfTheListCanName() {
-        let many = (0..<65).map { ProjectHost(id: "host-\($0)", name: "Host \($0)", label: "Host \($0)", pairing: "Paired on Truck",
+        let many = (0..<65).map { GroupHost(id: "host-\($0)", name: "Host \($0)", label: "Host \($0)", pairing: "Paired on Truck",
             status: .connected, hasKey: true) }
-        let access = ConnectionAccess(dev, of: agora(), projects: projects, hosts: many)
+        let access = ConnectionAccess(dev, of: agora(), groups: groups, hosts: many)
         let all = Set(many.map { ConnectionPlace.host($0.id) })
         XCTAssertEqual(access.refusal(all), "Tick 64 places at most, or tick Every host.")
         XCTAssertNil(access.refusal(all.subtracting([.host("host-0")])), "64 fit")
@@ -378,28 +378,28 @@ final class AccountConnectionsTests: XCTestCase {
     }
 
     func testChangeAccessSavesWhatIsTickedAndEveryHostAlone() {
-        let access = ConnectionAccess(dev, of: agora(), projects: projects, hosts: hosts)
-        XCTAssertEqual(access.places([.repo(astation), .host("Genie-3c4d"), .project("p2")]),
-            [.project("p2"), .host("Genie-3c4d"), .repo(astation)])
-        XCTAssertEqual(access.places([.global, .project("p1"), .host("Truck-1a2b")]), [.global], "every host covers the rest")
+        let access = ConnectionAccess(dev, of: agora(), groups: groups, hosts: hosts)
+        XCTAssertEqual(access.places([.repo(astation), .host("Genie-3c4d"), .group("p2")]),
+            [.group("p2"), .host("Genie-3c4d"), .repo(astation)])
+        XCTAssertEqual(access.places([.global, .group("p1"), .host("Truck-1a2b")]), [.global], "every host covers the rest")
         XCTAssertEqual(access.places([]), [])
 
         XCTAssertEqual(access.note([]), "No agent will be able to use it.")
-        XCTAssertEqual(access.note([.global, .project("p1")]), "Every host already covers the rest.")
-        XCTAssertEqual(access.note([.project("p1")]), "")
+        XCTAssertEqual(access.note([.global, .group("p1")]), "Every host already covers the rest.")
+        XCTAssertEqual(access.note([.group("p1")]), "")
     }
 
     // MARK: - Make Default and Edit Description
 
-    func testMakeDefaultOffersEverywhereOrOneProject() {
-        let choice = ConnectionDefault(playground, of: agora(), projects: projects, hosts: hosts)
+    func testMakeDefaultOffersEverywhereOrOneGroup() {
+        let choice = ConnectionDefault(playground, of: agora(), groups: groups, hosts: hosts)
         XCTAssertEqual(choice.title, "Make Playground the default Agora?")
         XCTAssertEqual(choice.text, "Agents that ask for Agora without a name get the default. They still need access to it.")
         XCTAssertEqual(choice.rows, [
-            .init(project: nil, title: "Everywhere", detail: "Unless a group has its own", reason: "make Playground the default Agora"),
-            .init(project: "p1", title: "Only in truck-genie", detail: "Truck and Genie",
+            .init(group: nil, title: "Everywhere", detail: "Unless a group has its own", reason: "make Playground the default Agora"),
+            .init(group: "p1", title: "Only in truck-genie", detail: "Truck and Genie",
                 reason: "make Playground the default Agora in truck-genie"),
-            .init(project: "p2", title: "Only in Astation app", detail: "No hosts yet",
+            .init(group: "p2", title: "Only in Astation app", detail: "No hosts yet",
                 reason: "make Playground the default Agora in Astation app"),
         ])
     }

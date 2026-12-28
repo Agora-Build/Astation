@@ -62,7 +62,7 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
     }
 }
 
-/// The machine proof a host may reveal when it pairs (Atem's projects.md, section 1). Only its form is checked here.
+/// The machine proof a host may reveal when it pairs (Atem's groups.md, section 1). Only its form is checked here.
 public struct RemotePairingMachine: Codable, Equatable, Sendable {
     public let kind: String
     public let key: RemotePairingHostKey.Key?

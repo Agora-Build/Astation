@@ -217,8 +217,8 @@ struct AtemAgentInfo: Identifiable {
     let processState: String
     /// The model as people read it, when Atem reports one.
     let model: String?
-    /// The project it runs in, when it has one.
-    let projectID: String?
+    /// The group it runs in, when it has one.
+    let groupID: String?
     /// Its newest message's preview.
     let lastMessage: String?
 
@@ -229,7 +229,7 @@ struct AtemAgentInfo: Identifiable {
         activity = session.activity
         processState = session.state
         model = session.model.map(AgentAuthText.modelLabel)
-        projectID = session.project_id
+        groupID = session.group_id
         lastMessage = session.last_message?.preview
     }
 

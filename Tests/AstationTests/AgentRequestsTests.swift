@@ -3,31 +3,31 @@ import XCTest
 
 @MainActor
 final class AgentRequestsTests: XCTestCase {
-    private let truck = ProjectHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
+    private let truck = GroupHost(id: "Truck-1a2b", name: "Truck", label: "Truck (Truck-1a2b)", pairing: "Paired on Truck",
         status: .connected, hasKey: true)
-    private let genie = ProjectHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
+    private let genie = GroupHost(id: "Genie-3c4d", name: "Genie", label: "Genie (Genie-3c4d)", pairing: "Paired on Truck",
         status: .available, hasKey: true)
-    private let linux = ProjectHost(id: "Linux-5e6f", name: "Build Linux", label: "Build Linux (Linux-5e6f)",
+    private let linux = GroupHost(id: "Linux-5e6f", name: "Build Linux", label: "Build Linux (Linux-5e6f)",
         pairing: "Paired on Xiaomi", status: .disconnected, hasKey: true)
-    private var hosts: [ProjectHost] { [truck, genie, linux] }
+    private var hosts: [GroupHost] { [truck, genie, linux] }
     private let astation = "github.com/agora-build/astation"
 
-    private var truckGenie: AccountProject {
-        AccountProject(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
+    private var truckGenie: AccountGroup {
+        AccountGroup(id: "p1", name: "truck-genie", address: "truck-genie", hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true,
             repos: [astation])
     }
-    private var app: AccountProject {
-        AccountProject(id: "p2", name: "Astation app", address: "Astation-app", hosts: ["Truck-1a2b", "Linux-5e6f"], messaging: false,
+    private var app: AccountGroup {
+        AccountGroup(id: "p2", name: "Astation app", address: "Astation-app", hosts: ["Truck-1a2b", "Linux-5e6f"], messaging: false,
             repos: [astation])
     }
-    private var projects: [AccountProject] { [truckGenie, app] }
+    private var groups: [AccountGroup] { [truckGenie, app] }
 
     private let made = Date(timeIntervalSince1970: 1_793_264_007)
 
     private func request(_ id: String, _ kind: AgentRequest.Kind, _ ref: String = "", why: String = "Publish the test package",
-        host: String = "Genie-3c4d", session: String? = "ses-1", agent: String? = "Claude Code", project: String? = "p1",
+        host: String = "Genie-3c4d", session: String? = "ses-1", agent: String? = "Claude Code", group: String? = "p1",
         repo: String? = "github.com/agora-build/astation") -> AgentRequest {
-        AgentRequest(id: id, kind: kind, ref: ref, why: why, host: host, session: session, agent: agent, project: project,
+        AgentRequest(id: id, kind: kind, ref: ref, why: why, host: host, session: session, agent: agent, group: group,
             repo: repo, createdAt: made, expiresAt: kind == .need ? nil : made.addingTimeInterval(86_400))
     }
 
@@ -37,8 +37,8 @@ final class AgentRequestsTests: XCTestCase {
         request("q3", .need, why: "I need a Docker Hub token that can push images, to publish the relay image.", host: "Truck-1a2b")
     }
 
-    private func review(_ request: AgentRequest, projects: [AccountProject]? = nil) -> AgentRequestReview {
-        AgentRequestReview(request, projects: projects ?? self.projects, hosts: hosts)
+    private func review(_ request: AgentRequest, groups: [AccountGroup]? = nil) -> AgentRequestReview {
+        AgentRequestReview(request, groups: groups ?? self.groups, hosts: hosts)
     }
 
     private struct Unreachable: LocalizedError {
@@ -226,45 +226,45 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(sheet.hint, "With access, an agent can also read the value. With any other choice than this session, every agent "
             + "there can use it until you remove it.")
         XCTAssertEqual(AgentRequestReview.label, "Choose the scope")
-        XCTAssertEqual(review(request("q4", .credential, "NPM_TOKEN", project: nil)).text,
+        XCTAssertEqual(review(request("q4", .credential, "NPM_TOKEN", group: nil)).text,
             "Claude Code on Genie asks for it. In its words: “Publish the test package”")
     }
 
     func testEveryScopeIsOfferedWithThisSessionPickedFirst() {
         let sheet = review(token)
-        XCTAssertEqual(sheet.choices.map(\.answer), [.session, .repo, .project, .host, .global])
+        XCTAssertEqual(sheet.choices.map(\.answer), [.session, .repo, .group, .host, .global])
         XCTAssertEqual(sheet.choices.map(\.title), ["This session", "This Git repo: agora-build/astation", "This group: truck-genie",
             "This host: Genie", "Every host"])
         XCTAssertEqual(sheet.choices.map(\.detail), ["Only Claude Code on Genie, until it stops", "Truck, Genie and Build Linux",
             "Truck and Genie", "Only Genie", "Every paired host"])
         XCTAssertEqual(sheet.initial, .session)
-        XCTAssertEqual(sheet.choices.map(\.answer.rawValue), ["session", "repo", "project", "host", "global"], "as Atem writes them")
+        XCTAssertEqual(sheet.choices.map(\.answer.rawValue), ["session", "repo", "group", "host", "global"], "as Atem writes them")
     }
 
     func testAChoiceIsOfferedOnlyWhenTheRequestCarriesWhatItNeeds() {
-        func answers(_ request: AgentRequest, projects: [AccountProject]? = nil) -> [AgentRequest.Answer] {
-            review(request, projects: projects).choices.map(\.answer)
+        func answers(_ request: AgentRequest, groups: [AccountGroup]? = nil) -> [AgentRequest.Answer] {
+            review(request, groups: groups).choices.map(\.answer)
         }
-        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", repo: nil)), [.session, .project, .host, .global])
-        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", project: nil)), [.session, .repo, .host, .global])
-        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", project: "p9")), [.session, .repo, .host, .global],
+        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", repo: nil)), [.session, .group, .host, .global])
+        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", group: nil)), [.session, .repo, .host, .global])
+        XCTAssertEqual(answers(request("q", .credential, "NPM_TOKEN", group: "p9")), [.session, .repo, .host, .global],
             "a group this Mac doesn't have")
-        XCTAssertEqual(answers(token, projects: []), [.session, .host, .global], "no group holds the repo, so no host would get it")
-        let terminal = request("q", .credential, "NPM_TOKEN", session: nil, agent: nil, project: nil, repo: nil)
+        XCTAssertEqual(answers(token, groups: []), [.session, .host, .global], "no group holds the repo, so no host would get it")
+        let terminal = request("q", .credential, "NPM_TOKEN", session: nil, agent: nil, group: nil, repo: nil)
         XCTAssertEqual(answers(terminal), [.host, .global])
         XCTAssertNil(review(terminal).initial, "with no session, nothing is picked for the owner")
     }
 
-    func testThisGitRepoIsOfferedOnlyWhenAProjectHoldsTheRepoAndTheAskingHost() {
-        func offered(_ request: AgentRequest, projects: [AccountProject]? = nil) -> Bool {
-            review(request, projects: projects).choices.contains { $0.answer == .repo }
+    func testThisGitRepoIsOfferedOnlyWhenAGroupHoldsTheRepoAndTheAskingHost() {
+        func offered(_ request: AgentRequest, groups: [AccountGroup]? = nil) -> Bool {
+            review(request, groups: groups).choices.contains { $0.answer == .repo }
         }
         XCTAssertTrue(offered(token), "truck-genie holds the repo and Genie")
-        XCTAssertTrue(offered(request("q", .credential, "NPM_TOKEN", host: "Linux-5e6f", project: nil)), "Astation app does")
-        XCTAssertFalse(offered(token, projects: [app]), "Astation app holds the repo, but Genie isn't in it")
+        XCTAssertTrue(offered(request("q", .credential, "NPM_TOKEN", host: "Linux-5e6f", group: nil)), "Astation app does")
+        XCTAssertFalse(offered(token, groups: [app]), "Astation app holds the repo, but Genie isn't in it")
         XCTAssertFalse(offered(request("q", .credential, "NPM_TOKEN", repo: "github.com/agora-build/vox")), "no group holds that repo")
         XCTAssertFalse(offered(request("q", .connection, "OpenRouter", repo: "local:scratch")), "a folder with no remote")
-        XCTAssertFalse(offered(router, projects: [app]), "the same for a connection")
+        XCTAssertFalse(offered(router, groups: [app]), "the same for a connection")
     }
 
     func testAConnectionNeverGivesItsKey() {
@@ -276,8 +276,8 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertEqual(sheet.choices.map(\.detail), ["Only Codex on Genie, until it stops", "Truck, Genie and Build Linux",
             "Truck and Genie", "Only Genie", "Every paired host"], "the repo's row names the hosts that get it")
         let access = ConnectionAccess(AccountConnection.Item(id: "a1", name: "OpenRouter"),
-            of: AccountConnection(id: "c", source: "OpenRouter", service: "OpenRouter", items: []), projects: projects, hosts: hosts)
-        XCTAssertEqual(access.groups.last?.rows.map(\.detail), ["Truck, Genie and Build Linux"], "as Change Access says it")
+            of: AccountConnection(id: "c", source: "OpenRouter", service: "OpenRouter", items: []), groups: groups, hosts: hosts)
+        XCTAssertEqual(access.parts.last?.rows.map(\.detail), ["Truck, Genie and Build Linux"], "as Change Access says it")
     }
 
     func testEachChoiceSaysWhatTouchIDConfirms() {
@@ -289,9 +289,9 @@ final class AgentRequestsTests: XCTestCase {
     }
 
     func testAnApprovalWritesWhereTheAnswerSays() {
-        XCTAssertEqual(AgentRequest.Answer.allCases.map(token.place), [.host("Genie-3c4d"), .repo(astation), .project("p1"),
+        XCTAssertEqual(AgentRequest.Answer.allCases.map(token.place), [.host("Genie-3c4d"), .repo(astation), .group("p1"),
             .host("Genie-3c4d"), .global, nil], "this session's row is in the asking host's scope; a denial writes nothing")
-        let terminal = request("q", .credential, "NPM_TOKEN", session: nil, agent: nil, project: nil, repo: nil)
+        let terminal = request("q", .credential, "NPM_TOKEN", session: nil, agent: nil, group: nil, repo: nil)
         XCTAssertEqual(AgentRequest.Answer.allCases.map(terminal.place), [nil, nil, nil, .host("Genie-3c4d"), .global, nil])
     }
 
@@ -300,11 +300,11 @@ final class AgentRequestsTests: XCTestCase {
     func testApprovingHandsTheAnswerWithItsReasonAndTheRowGoes() async throws {
         let hosts = Hosts([token, router, docker])
         let requests = await read(hosts)
-        let project = try XCTUnwrap(review(token).choices.first { $0.answer == .project })
-        await requests.answer(token, project.answer, reason: project.reason)
+        let group = try XCTUnwrap(review(token).choices.first { $0.answer == .group })
+        await requests.answer(token, group.answer, reason: group.reason)
         let session = try XCTUnwrap(review(router).choices.first)
         await requests.answer(router, session.answer, reason: session.reason)
-        XCTAssertEqual(hosts.answers, ["q1 project: let agents use NPM_TOKEN in truck-genie",
+        XCTAssertEqual(hosts.answers, ["q1 group: let agents use NPM_TOKEN in truck-genie",
             "q2 session: let Codex on Genie use OpenRouter until it stops"])
         XCTAssertEqual(requests.open.map(\.id), ["q3"])
         XCTAssertNil(requests.failure)
@@ -382,9 +382,9 @@ final class AgentRequestsTests: XCTestCase {
 
     func testAddingTheCredentialTellsTheAgentWhereItIs() {
         func added(_ scope: ConnectionPlace) -> String {
-            AgentReply.added(ScopedItem(kind: .credential, name: "DOCKER_HUB_TOKEN", scope: scope), projects: projects, hosts: hosts)
+            AgentReply.added(ScopedItem(kind: .credential, name: "DOCKER_HUB_TOKEN", scope: scope), groups: groups, hosts: hosts)
         }
-        XCTAssertEqual(added(.project("p1")), "DOCKER_HUB_TOKEN was added for the group truck-genie")
+        XCTAssertEqual(added(.group("p1")), "DOCKER_HUB_TOKEN was added for the group truck-genie")
         XCTAssertEqual(added(.repo(astation)), "DOCKER_HUB_TOKEN was added for the Git repo agora-build/astation")
         XCTAssertEqual(added(.host("Truck-1a2b")), "DOCKER_HUB_TOKEN was added for the host Truck")
         XCTAssertEqual(added(.global), "DOCKER_HUB_TOKEN was added for every host")

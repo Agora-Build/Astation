@@ -76,9 +76,9 @@ public final class RemotePhoneEnrollment {
     private var credentialClient: (genesis: String, custodian: RemoteCredentialCustodian)?
     /// The credentials are signed again under a list change that holds the list's turn.
     private var signingAgain = false
-    /// Opened repos documents by project and digest: a digest never names another text.
+    /// Opened repos documents by group and digest: a digest never names another text.
     private var openedRepos: [String: [String]] = [:]
-    /// The repos' names as Git spells them, by key, as the projects were last read. The credentials' device checks use them.
+    /// The repos' names as Git spells them, by key, as the groups were last read. The credentials' device checks use them.
     private var repoLabels: [String: String] = [:]
     private var lastCustodyScope: RemotePhoneCustody.Scope?
     /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
@@ -420,11 +420,11 @@ public final class RemotePhoneEnrollment {
     /// `RemoteKeyController.Environment.reseal`.
     public func custodyReseal(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String, retired: Set<String>,
         deleting count: Int) async throws -> Int {
-        try await reseal(scope, in: log, under: kid, retired: retired, deleting: count, repos: transport.projectRepos())
+        try await reseal(scope, in: log, under: kid, retired: retired, deleting: count, repos: transport.groupRepos())
     }
 
     func reseal(_ scope: RemotePhoneCustody.Scope, in log: MembershipLog, under kid: String, retired: Set<String> = [],
-        deleting count: Int = 0, repos: @autoclosure () throws -> RemoteProjectReposHTTP, rows http: RemoteRowsHTTP? = nil)
+        deleting count: Int = 0, repos: @autoclosure () throws -> RemoteGroupReposHTTP, rows http: RemoteRowsHTTP? = nil)
         async throws -> Int {
         try requireScope(scope)
         try await repos().resealAll(in: log, keys: heldKeys(in: log), under: kid, device: deviceID,
@@ -1425,7 +1425,7 @@ public final class RemotePhoneEnrollment {
     }
 
     public func reviewIntegration(_ id: String, genesis: String, head: String, hosts: [String], sessions: [String]?,
-        projects: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, sdkPublicKey: String? = nil,
+        groups: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, sdkPublicKey: String? = nil,
         enrollmentStation: String? = nil, on api: StationIntegrationHTTP, current: () -> Bool) async throws
         -> (PortalIntegrationRecord, RemoteServiceApproval) {
         try await waitForMembershipRefresh(current: current)
@@ -1436,7 +1436,7 @@ public final class RemotePhoneEnrollment {
         let log = try await refreshMembership(current: current)
         try requireHomeManager(in: log)
         guard log.genesisHash() == genesis, log.head().hash == head, (change == .enrollSDK) == (sdkPublicKey != nil),
-              [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
+              [sessions, groups].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
         else { throw AccountLoginError.changed }
         let records = try await portal.owned(stationOrigin: station)
         guard current(), let record = records.first(where: { $0.id == id }),
@@ -1448,17 +1448,17 @@ public final class RemotePhoneEnrollment {
             guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
             guard let sdkPublicKey, !markTasks else { throw AccountLoginError.changed }
             approval = try RemoteServiceApproval(sdkPublicKeyJSON: sdkPublicKey, record: record, issuer: issuer,
-                ownerAccount: owner, hosts: hosts, sessions: sessions, projects: projects, log: log, managerID: deviceID, now: stamp)
+                ownerAccount: owner, hosts: hosts, sessions: sessions, groups: groups, log: log, managerID: deviceID, now: stamp)
         case .approve:
             guard record.canReviewAccess, (1...64).contains(hosts.count), hosts.allSatisfy({ log.host(hostId: $0) != nil })
             else { throw AccountLoginError.changed }
             let draft = try await api.prepare(record: record, ownerAccount: owner, issuer: issuer, log: log, managerID: deviceID,
-                hosts: hosts, sessions: sessions, projects: projects, signedAt: stamp.wallMs, markTasks: markTasks)
+                hosts: hosts, sessions: sessions, groups: groups, signedAt: stamp.wallMs, markTasks: markTasks)
             approval = try RemoteServiceApproval(stationDraft: draft, record: record, issuer: issuer, owner: owner,
-                log: log, manager: deviceID, hosts: hosts, sessions: sessions, projects: projects, markTasks: markTasks,
+                log: log, manager: deviceID, hosts: hosts, sessions: sessions, groups: groups, markTasks: markTasks,
                 signedAt: stamp.wallMs, now: now())
         case .renew:
-            guard hosts.isEmpty, sessions == nil, projects == nil, !markTasks else { throw AccountLoginError.changed }
+            guard hosts.isEmpty, sessions == nil, groups == nil, !markTasks else { throw AccountLoginError.changed }
             let draft = try await api.prepareRenewal(record: record, ownerAccount: owner, issuer: issuer, log: log,
                 managerID: deviceID, signedAt: stamp.wallMs)
             approval = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: id, issuer: issuer,
@@ -1466,7 +1466,7 @@ public final class RemotePhoneEnrollment {
                 now: now(), renewing: record)
             guard approval.fingerprint == draft.fingerprint else { throw AccountLoginError.changed }
         case .restrictSessions:
-            guard hosts.isEmpty, projects == nil, !markTasks, let sessions,
+            guard hosts.isEmpty, groups == nil, !markTasks, let sessions,
                   try PortalIntegrationRecord.approvedGrants(for: [record], in: log, now: stamp)[id] != nil
             else { throw AccountLoginError.changed }
             approval = try RemoteServiceApproval(restrictingSessions: sessions, record: record, issuer: issuer,
@@ -1553,7 +1553,7 @@ public final class RemotePhoneEnrollment {
             })
     }
 
-    /// This phone's remembered device-check answers for `log`'s account and list (designs/projects §5.2).
+    /// This phone's remembered device-check answers for `log`'s account and list (designs/groups §5.2).
     private func deviceCheck(for log: MembershipLog) -> RemoteDeviceCheck {
         let account = log.accountId(), genesis = log.genesisHash()
         if let deviceCheck, deviceCheck.account == account, deviceCheck.genesis == genesis { return deviceCheck }
@@ -1683,47 +1683,47 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    /// Account › Projects, in the page's JSON: the list's live projects with their repos, the hosts whose
+    /// Account › Groups, in the page's JSON: the list's live groups with their repos, the hosts whose
     /// messaging key is on the list, the repos in the account's directory, the repos' names, and the head the read was
     /// made at.
-    public func accountProjects(current: () -> Bool) async throws -> [String: Any] {
-        try await accountProjects(station: transport.projectRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
+    public func accountGroups(current: () -> Bool) async throws -> [String: Any] {
+        try await accountGroups(station: transport.groupRepos(), rows: { [self] in try rows(in: $0, name: { _ in nil }) },
             current: current)
     }
 
-    func accountProjects(station: @autoclosure () throws -> RemoteProjectReposHTTP,
+    func accountGroups(station: @autoclosure () throws -> RemoteGroupReposHTTP,
         rows: (MembershipLog) throws -> RemoteRowsStore, current: () -> Bool) async throws -> [String: Any] {
         let log = try await currentMembership(current: current)
         // Any active device reads them. The Station gives the repos' names, from the hosts, only to a manager.
         let manages = try activeMemberRoles(in: log).contains("manage")
         let station = try station(), keys = heldKeys(in: log), genesis = log.genesisHash(), device = deviceID
-        let page = try await RemotePhoneProjectPage.read(log, manages: manages, labels: {
-            // The page is whole without them: it shows a repo as its project spells it.
+        let page = try await RemotePhoneGroupPage.read(log, manages: manages, labels: {
+            // The page is whole without them: it shows a repo as its group spells it.
             manages ? (try? await rows(log).repoLabels()) ?? [:] : [:]
-        }) { project, hash in
-            // The Station keeps a document while a live project names it. A missing one fails the read: shown as
-            // "no repos", the next save would sign the project without them.
-            guard let repos = try await station.read(projectID: project, reposHash: hash, keys: keys, genesis: genesis,
-                device: device) else { throw RemoteProjectReposError.refused(404) }
+        }) { group, hash in
+            // The Station keeps a document while a live group names it. A missing one fails the read: shown as
+            // "no repos", the next save would sign the group without them.
+            guard let repos = try await station.read(groupID: group, reposHash: hash, keys: keys, genesis: genesis,
+                device: device) else { throw RemoteGroupReposError.refused(404) }
             return repos
         }
         repoLabels = page["names"] as? [String: String] ?? [:]
         return page
     }
 
-    /// Account › Projects' save of the page's `project`, based on its read at `revision` (designs/projects §4.1):
-    /// the messaging key of each of the project's hosts that has none on the list, then the project with its
+    /// Account › Groups' save of the page's `group`, based on its read at `revision` (designs/groups §4.1):
+    /// the messaging key of each of the group's hosts that has none on the list, then the group with its
     /// repos. `confirm` asks the owner once: it covers the save's host channels and each entry signed within 25
     /// seconds of it, and is asked again only for one signed later. `credentials` follow the entries.
-    public func setAccountProject(_ project: Any?, revision: String, current: @escaping () -> Bool,
+    public func setAccountGroup(_ group: Any?, revision: String, current: @escaping () -> Bool,
         credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
-        try await setAccountProject(project, revision: revision, station: transport.projectRepos(), current: current,
+        try await setAccountGroup(group, revision: revision, station: transport.groupRepos(), current: current,
             credentials: credentials, confirm: confirm)
     }
 
-    func setAccountProject(_ project: Any?, revision: String, station: @autoclosure () throws -> RemoteProjectReposHTTP,
+    func setAccountGroup(_ group: Any?, revision: String, station: @autoclosure () throws -> RemoteGroupReposHTTP,
         current: @escaping () -> Bool, credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
-        let (project, repos) = try RemotePhoneProjectPage.project(project)
+        let (group, repos) = try RemotePhoneGroupPage.group(group)
         let genesis = try localMembership().genesisHash(), station = try station(), device = deviceID, sign = rowsSigner()
         var confirmed: HostClock?
         let ask: () async -> Bool = { [self] in
@@ -1735,64 +1735,64 @@ public final class RemotePhoneEnrollment {
         // An earlier change goes first; this same one, or a host's key it needs, goes again as it is.
         let revision = try await sendSavedDecision(reviewed: revision, current: current, credentials: credentials) { saved in
             switch saved {
-            case .project(.set(var held)):
-                held.reposHash = project.reposHash
-                return held == project
-            case .hostKey(let key): return project.messaging && project.hosts.contains(key.hostID)
+            case .group(.set(var held)):
+                held.reposHash = group.reposHash
+                return held == group
+            case .hostKey(let key): return group.messaging && group.hosts.contains(key.hostID)
             default: return false
             }
         }
-        try await RemotePhoneProjectPage.save(project, repos: repos, revision: revision, membership: { [self] in
+        try await RemotePhoneGroupPage.save(group, repos: repos, revision: revision, membership: { [self] in
             let log = try await currentMembership(current: current)
             try requireHomeManager(in: log)
             return log
         }, hostKey: { [self] host, head in
             try await confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
                 reusing: confirmed, credentials: credentials, confirm: ask)
-        }, document: { [self] project, log in
+        }, document: { [self] group, log in
             let keys = heldKeys(in: log)
-            let signed = try decisionPublisher(genesis: genesis).pendingProject(in: log)
-            return try await RemotePhoneProjectPage.reposHash(project, repos: repos,
+            let signed = try decisionPublisher(genesis: genesis).pendingGroup(in: log)
+            return try await RemotePhoneGroupPage.reposHash(group, repos: repos,
                 signed: signed?.head == log.head().hash ? signed?.change : nil, read: { hash in
-                    try await station.read(projectID: project.id, reposHash: hash, keys: keys, genesis: genesis, device: device)
+                    try await station.read(groupID: group.id, reposHash: hash, keys: keys, genesis: genesis, device: device)
                 }, store: { [self] in
                     let kid = keyCurrentKid(log: log) ?? ""
-                    guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteProjectReposError.missingKey(kid) }
-                    return try await station.save(projectID: project.id, labels: repos, key: key, genesis: genesis,
+                    guard let key = keys.first(where: { $0.kid == kid }) else { throw RemoteGroupReposError.missingKey(kid) }
+                    return try await station.save(groupID: group.id, labels: repos, key: key, genesis: genesis,
                         device: device, time: now().wallMs, sign: sign)
                 })
-        }, set: { [self] project, head in
-            try await publishProject(.set(project), genesis: genesis, head: head, current: current, reusing: confirmed,
+        }, set: { [self] group, head in
+            try await publishGroup(.set(group), genesis: genesis, head: head, current: current, reusing: confirmed,
                 credentials: credentials, ask: ask)
         })
     }
 
-    private func publishProject(_ change: RemoteMessagingProjectChange, genesis: String, head: String,
+    private func publishGroup(_ change: RemoteMessagingGroupChange, genesis: String, head: String,
         current: @escaping () -> Bool, reusing confirmed: @autoclosure () -> HostClock?, credentials: RemotePhoneCredentialFollow,
         ask: @escaping () async -> Bool) async throws {
         let check = deviceCheck(current: current, confirmConnections: ask)
         // A lost append is replayed from its signed journal: only a new entry meets the device check.
-        try await publishDecision(.project(change), genesis: genesis, head: head, current: current,
+        try await publishDecision(.group(change), genesis: genesis, head: head, current: current,
             deviceCheck: { [self] need, log in
                 guard try await transport.offersHostMessagingEnrollment() else { throw StationIntegrationError.hostWorkNotEnabled }
                 return try await check(need, log)
             }, reusing: confirmed(), credentials: credentials, confirm: { _ in await ask() })
     }
 
-    /// Account › Projects' Delete Project, based on its read at `revision`: once the owner confirms, everything in the
-    /// project moves to Global when they chose that, and then the project's removal is signed. The Station erases what
-    /// is still in the project when it stores the entry.
-    public func removeAccountProject(_ project: String, revision: String, moveToGlobal: Bool, current: @escaping () -> Bool,
+    /// Account › Groups' Delete Group, based on its read at `revision`: once the owner confirms, everything in the
+    /// group moves to Global when they chose that, and then the group's removal is signed. The Station erases what
+    /// is still in the group when it stores the entry.
+    public func removeAccountGroup(_ group: String, revision: String, moveToGlobal: Bool, current: @escaping () -> Bool,
         credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
-        try await removeAccountProject(project, revision: revision, moveToGlobal: moveToGlobal,
+        try await removeAccountGroup(group, revision: revision, moveToGlobal: moveToGlobal,
             rows: { [self] in try rows(in: $0, name: { _ in nil }) }, current: current, credentials: credentials, confirm: confirm)
     }
 
-    func removeAccountProject(_ project: String, revision: String, moveToGlobal: Bool, rows: (MembershipLog) throws -> RemoteRowsStore,
+    func removeAccountGroup(_ group: String, revision: String, moveToGlobal: Bool, rows: (MembershipLog) throws -> RemoteRowsStore,
         current: @escaping () -> Bool, credentials: RemotePhoneCredentialFollow, confirm: @escaping () async -> Bool) async throws {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
-        guard log.head().hash == revision else { throw RemotePhoneProjectPage.Stale() }
+        guard log.head().hash == revision else { throw RemotePhoneGroupPage.Stale() }
         var confirmed: HostClock?
         let ask: () async -> Bool = { [self] in
             if let confirmed, RemotePhoneDecisionPublisher.covers(confirmed, now: now()) { return true }
@@ -1801,8 +1801,8 @@ public final class RemotePhoneEnrollment {
             return true
         }
         guard await ask() else { throw RemoteRecoveryError.confirmationRequired }
-        if moveToGlobal { try await rows(log).moveToGlobal(project: project) }
-        try await publishProject(.remove(projectID: project), genesis: log.genesisHash(), head: revision, current: current,
+        if moveToGlobal { try await rows(log).moveToGlobal(group: group) }
+        try await publishGroup(.remove(groupID: group), genesis: log.genesisHash(), head: revision, current: current,
             reusing: confirmed, credentials: credentials, ask: ask)
     }
 
@@ -2435,14 +2435,14 @@ public final class RemotePhoneEnrollment {
         try credentials(station: transport.credentialStation())
     }
 
-    func credentials(station: @autoclosure () throws -> RemoteCredentialStation, repos: RemoteProjectReposHTTP? = nil) throws
+    func credentials(station: @autoclosure () throws -> RemoteCredentialStation, repos: RemoteGroupReposHTTP? = nil) throws
         -> RemoteCredentialCustodian {
         let log = try localMembership()
         try requireHomeManager(in: log)
         let account = log.accountId(), genesis = log.genesisHash(), device = deviceID
         if let held = credentialClient, held.genesis == genesis { return held.custodian }
         guard let app = credentialApp else { throw RemoteDeviceEnrollmentError.wrongContext }
-        let documents = try repos ?? transport.projectRepos()
+        let documents = try repos ?? transport.groupRepos()
         let signer = RemotePhoneCredentialSigner(confirm: { [weak self] summary in
             guard let self, let change = RemotePhoneCredentialFollow.running else { return await app.confirm(summary) }
             return await change.confirm(summary, now: self.now, ask: app.confirm)
@@ -2519,12 +2519,12 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    /// The repos of a project's document at `hash`; nil when the Station keeps no copy.
-    private func liveRepos(_ project: String, _ hash: String, from station: RemoteProjectReposHTTP) async throws -> [String]? {
-        let id = project + "/" + hash
+    /// The repos of a group's document at `hash`; nil when the Station keeps no copy.
+    private func liveRepos(_ group: String, _ hash: String, from station: RemoteGroupReposHTTP) async throws -> [String]? {
+        let id = group + "/" + hash
         if let opened = openedRepos[id] { return opened }
         let log = try localMembership()
-        let repos = try await station.read(projectID: project, reposHash: hash, keys: heldKeys(in: log),
+        let repos = try await station.read(groupID: group, reposHash: hash, keys: heldKeys(in: log),
             genesis: log.genesisHash(), device: deviceID)?.keys.sorted()
         openedRepos[id] = repos
         return repos

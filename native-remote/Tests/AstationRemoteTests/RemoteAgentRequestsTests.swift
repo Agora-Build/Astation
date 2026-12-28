@@ -154,7 +154,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
     override func setUp() async throws {
         account = try await Account()
         host = RequestingHost()
-        agents = [session: .init(provider: "claude", process: "9b2e4c6d-8f0a-4b1c-9d3e-5f7a9b1c3d5e", project: CredVectors.projectID, state: "running")!]
+        agents = [session: .init(provider: "claude", process: "9b2e4c6d-8f0a-4b1c-9d3e-5f7a9b1c3d5e", group: CredVectors.groupID, state: "running")!]
     }
 
     private func subject() -> RemoteAgentRequests {
@@ -178,7 +178,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
             "expires_at": created + 86_400_000]
         guard !terminal else { return row }
         row["session_id"] = session
-        row["project_id"] = CredVectors.projectID
+        row["group_id"] = CredVectors.groupID
         row["repo"] = CredVectors.repo.id
         return row
     }
@@ -215,8 +215,8 @@ final class RemoteAgentRequestsTests: XCTestCase {
         try await settle { requests.open.count == 3 }
         XCTAssertEqual(requests.open.map(\.kind), [.credential, .credential, .connection], "oldest first; an App ID is a connection's")
         let asked = requests.open[1]
-        XCTAssertEqual([asked.id, asked.host, asked.reference, asked.why, asked.session, asked.project, asked.repo],
-            [request, "dev-1", "NPM_TOKEN", "Publish the package", session, CredVectors.projectID, CredVectors.repo.id])
+        XCTAssertEqual([asked.id, asked.host, asked.reference, asked.why, asked.session, asked.group, asked.repo],
+            [request, "dev-1", "NPM_TOKEN", "Publish the package", session, CredVectors.groupID, CredVectors.repo.id])
         XCTAssertNil(requests.open[0].session, "from a terminal")
         XCTAssertNil(requests.open[0].place(.session), "a terminal's has no session to give it to")
 
@@ -268,7 +268,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
 
     func testAnotherChoiceWritesARowThereWithItsEntry() async throws {
         try await save(in: .host("dev-1"))
-        for (answer, scope) in [(CredAnswer.repo, CredVectors.repo), (.project, CredVectors.project), (.global, .global)] {
+        for (answer, scope) in [(CredAnswer.repo, CredVectors.repo), (.group, CredVectors.group), (.global, .global)] {
             let requests = subject()
             host.requests = [ask()]
             await requests.read("dev-1")
@@ -287,7 +287,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
         let commits = account.commits, requests = subject()
         host.requests = [ask()]
         await requests.read("dev-1")
-        for answer in [CredAnswer.session, .project] {
+        for answer in [CredAnswer.session, .group] {
             do { _ = try await requests.answer(request, answer, over: host.items); XCTFail("which of the two?") }
             catch {
                 XCTAssertEqual(error.localizedDescription,
@@ -372,7 +372,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
     /// Ticked, with no access yet: its key comes from the service. An App ID names the same connection.
     func testAConnectionWithNoRowIsFetchedFromItsService() async throws {
         try await account.custodian.connect("Agora:Astation dev", .connection(publicFields: [], secretFields: [], sessions: []), in: [])
-        for (answer, reference) in [(CredAnswer.project, "Agora:Astation dev"), (.session, appID)] {
+        for (answer, reference) in [(CredAnswer.group, "Agora:Astation dev"), (.session, appID)] {
             let requests = subject()
             host.requests = [ask(reference)]
             await requests.read("dev-1")
@@ -381,7 +381,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
         XCTAssertEqual(fetched, [appID], "the second copies the first's row")
         let row = CredContent.connection(publicFields: [CredField(name: "app_id", value: appID)],
             secretFields: [CredField(name: "certificate", value: String(repeating: "0b", count: 16))], sessions: [])
-        XCTAssertEqual(try account.hostRead(CredVectors.project, "Agora:Astation dev"), row)
+        XCTAssertEqual(try account.hostRead(CredVectors.group, "Agora:Astation dev"), row)
         guard case .connection(_, _, let sessions)? = try account.hostRead(.host("dev-1"), "Agora:Astation dev") else { return XCTFail("no row") }
         XCTAssertEqual(sessions, [session])
     }
@@ -422,7 +422,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
         XCTAssertTrue(requests.open.isEmpty, "its agent stopped")
         do { try await requests.reply(message, "Too late", over: host.items); XCTFail("nobody to tell") }
         catch { XCTAssertEqual(error as? RemoteAgentRequests.Failure, .agentStopped) }
-        agents = [session: .init(provider: "codex", process: "p", project: nil, state: "running")!]
+        agents = [session: .init(provider: "codex", process: "p", group: nil, state: "running")!]
         XCTAssertEqual(requests.open.count, 1)
 
         func person(_ created: UInt64, _ session: String, seq: Int) throws -> ActivityEntry {
@@ -471,7 +471,7 @@ final class RemoteAgentRequestsTests: XCTestCase {
         requests.hinted(said())
         agents = [:]
         XCTAssertTrue(requests.open.isEmpty, "its session is over")
-        agents = [session: .init(provider: "codex", process: "p", project: nil, state: "running")!]
+        agents = [session: .init(provider: "codex", process: "p", group: nil, state: "running")!]
         XCTAssertEqual(requests.open.count, 1)
         now = 1_800_086_399_000
         XCTAssertTrue(requests.open.isEmpty, "a day after it was sent")
@@ -552,24 +552,24 @@ final class RemoteAgentRequestsTests: XCTestCase {
         let requests = subject()
         agents = nil
         requests.agentsChanged("dev-1")
-        agents = [session: .init(provider: "claude", process: "p", project: nil, state: "running")!, other: .init(provider: "codex", process: "q", project: nil, state: "running")!]
+        agents = [session: .init(provider: "claude", process: "p", group: nil, state: "running")!, other: .init(provider: "codex", process: "q", group: nil, state: "running")!]
         requests.agentsChanged("dev-1")
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(account.commits, commits, "no list, and then one with both: nothing ends")
 
-        agents?[other] = .init(provider: "codex", process: "q", project: nil, state: "interrupted")
+        agents?[other] = .init(provider: "codex", process: "q", group: nil, state: "interrupted")
         requests.agentsChanged("dev-1")
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(account.commits, commits, "Atem restarts and the session goes on: it keeps what it has")
 
-        agents?[other] = .init(provider: "codex", process: "q", project: nil, state: "exited")
+        agents?[other] = .init(provider: "codex", process: "q", group: nil, state: "exited")
         XCTAssertNil(agents?[other])
         requests.agentsChanged("dev-1")
         try await settle { account.commits == commits + 1 }
         commits += 1
         XCTAssertEqual(try account.hostRead(.host("dev-1"), "NPM_TOKEN"), .value(value: "npm-1", sessions: [session]))
         requests.agentsChanged("dev-1")
-        agents?["ses-cdefghjk2345"] = .init(provider: "claude", process: "r", project: nil, state: "running")
+        agents?["ses-cdefghjk2345"] = .init(provider: "claude", process: "r", group: nil, state: "running")
         requests.agentsChanged("dev-1")
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(account.commits, commits, "one that starts ends nothing")

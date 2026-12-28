@@ -84,53 +84,53 @@ final class AtemCredentialServiceTests: XCTestCase {
         }
     }
 
-    @MainActor func testTheCredentialsReadTheListsProjectsWithTheirHostsAndRepos() async throws {
-        let list = try ProjectListFixture()
+    @MainActor func testTheCredentialsReadTheListsGroupsWithTheirHostsAndRepos() async throws {
+        let list = try GroupListFixture()
         let repos: AtemCredentialService.Repos = { _, hash, _ in
             if let unreachable = list.unreachable { throw unreachable }
             return try XCTUnwrap(list.documents[hash])
         }
         func view() async throws -> CredListView { try await AtemCredentialService.listView(list.log, repos: repos) }
         func scopes(_ view: CredListView) throws -> [String: Set<CredScope>] {
-            let called = try credKeysCalledFor(view: view, scopes: [.global, .project(id), .repo(repo)])
+            let called = try credKeysCalledFor(view: view, scopes: [.global, .group(id), .repo(repo)])
             return Dictionary(called.map { ($0.hostId, Set($0.scopes)) }, uniquingKeysWith: { first, _ in first })
         }
         let id = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
         let repo = "github.com/agora-build/astation"
         var seen = try await view()
-        XCTAssertEqual(seen, CredListView(hosts: ["dev-1", "genie", "truck"], projects: []))
+        XCTAssertEqual(seen, CredListView(hosts: ["dev-1", "genie", "truck"], groups: []))
 
-        for (project, hosts) in [(id, ["dev-1", "truck"]), (other, ["genie"])] {
-            let hash = project == id ? try projectReposBuild(projectId: project, labels: [repo]).reposHash : nil
+        for (group, hosts) in [(id, ["dev-1", "truck"]), (other, ["genie"])] {
+            let hash = group == id ? try groupReposBuild(groupId: group, labels: [repo]).reposHash : nil
             if let hash { list.documents[hash] = [repo] }
-            try list.append(RemoteMessagingProjectChange.set(ProjectInfo(id: project, name: project == id ? "Web" : "Api",
-                address: project == id ? "Web" : "Api", hosts: hosts, messaging: false, reposHash: hash))
+            try list.append(RemoteMessagingGroupChange.set(GroupInfo(id: group, name: group == id ? "Web" : "Api",
+                address: group == id ? "Web" : "Api", hosts: hosts, messaging: false, reposHash: hash))
                 .action(in: list.log, signedAt: list.now.wallMs))
         }
         seen = try await view()
-        XCTAssertEqual(seen.projects.first { $0.projectId == id },
-            CredLiveProject(projectId: id, hosts: ["dev-1", "truck"], repos: [repo]))
-        XCTAssertEqual(seen.projects.first { $0.projectId == other }, CredLiveProject(projectId: other, hosts: ["genie"], repos: []))
-        // A project's key and its repo's go to the project's hosts.
+        XCTAssertEqual(seen.groups.first { $0.groupId == id },
+            CredLiveGroup(groupId: id, hosts: ["dev-1", "truck"], repos: [repo]))
+        XCTAssertEqual(seen.groups.first { $0.groupId == other }, CredLiveGroup(groupId: other, hosts: ["genie"], repos: []))
+        // A group's key and its repo's go to the group's hosts.
         var called = try scopes(seen)
-        XCTAssertEqual(called["dev-1"], [.global, .project(id), .repo(repo)])
-        XCTAssertEqual(called["truck"], [.global, .project(id), .repo(repo)])
+        XCTAssertEqual(called["dev-1"], [.global, .group(id), .repo(repo)])
+        XCTAssertEqual(called["truck"], [.global, .group(id), .repo(repo)])
         XCTAssertEqual(called["genie"], [.global])
 
-        // A host that left the list is in no project's view.
+        // A host that left the list is in no group's view.
         try list.append(["action": "remove_host", "host_id": "truck"])
         seen = try await view()
         XCTAssertEqual(seen.hosts, ["dev-1", "genie"])
         called = try scopes(seen)
-        XCTAssertEqual(called["dev-1"], [.global, .project(id), .repo(repo)])
+        XCTAssertEqual(called["dev-1"], [.global, .group(id), .repo(repo)])
         XCTAssertNil(called["truck"])
 
         // Repos that can't be read are never taken for none.
-        list.unreachable = ProjectListFixture.Unreachable()
+        list.unreachable = GroupListFixture.Unreachable()
         do {
             _ = try await view()
             XCTFail("read a list without its repos")
-        } catch { XCTAssertTrue(error is ProjectListFixture.Unreachable, "\(error)") }
+        } catch { XCTAssertTrue(error is GroupListFixture.Unreachable, "\(error)") }
     }
 
     @MainActor private func service(manager: String = "mgr-1",
@@ -142,7 +142,7 @@ final class AtemCredentialServiceTests: XCTestCase {
     }
 
     @MainActor func testAChangeOfThisMacsEntryThatFailsIsToldAndOneOfAnotherDevicesIsNot() async throws {
-        let list = try ProjectListFixture(), start = list.log.snapshot(), service = try service()
+        let list = try GroupListFixture(), start = list.log.snapshot(), service = try service()
         var quiet: [Bool] = []
         func follow(_ service: AtemCredentialService, fails: Bool) async -> Bool {
             service.follow(list.log.snapshot()) {
@@ -170,7 +170,7 @@ final class AtemCredentialServiceTests: XCTestCase {
     }
 
     @MainActor func testOnlyAnEntryThisMacsManagerSignedMayAskTheOwner() throws {
-        let list = try ProjectListFixture()
+        let list = try GroupListFixture()
         XCTAssertTrue(AtemCredentialService.signedHere(list.log, manager: "mgr-1"))
         XCTAssertFalse(AtemCredentialService.signedHere(list.log, manager: "mgr-ed"), "the entry was signed on another device")
     }
@@ -203,7 +203,7 @@ final class AtemCredentialServiceTests: XCTestCase {
 
     /// What the credentials do about an entry the owner just confirmed is under that answer. Without one they ask once.
     @MainActor func testTheCredentialsThatFollowAnEntryAreSignedUnderItsConfirmation() async throws {
-        let list = try ProjectListFixture(), service = try service(), log = try vectorLog()
+        let list = try GroupListFixture(), service = try service(), log = try vectorLog()
         let (identity, _, publicKey) = try identity()
         let request = try directoryRequest(log).signRequest()
         var asked: [String] = []

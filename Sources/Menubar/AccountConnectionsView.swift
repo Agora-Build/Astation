@@ -1,7 +1,7 @@
 import AstationRemote
 import SwiftUI
 
-/// Settings › Connections on the hub's Agora account and hosts. `saved`, `projects` and `saving` come from where the
+/// Settings › Connections on the hub's Agora account and hosts. `saved`, `groups` and `saving` come from where the
 /// owner's choices are kept.
 struct AccountConnectionsPage: View {
     @ObservedObject var hubManager: AstationHubManager
@@ -9,7 +9,7 @@ struct AccountConnectionsPage: View {
     let saved: AccountConnection?
     /// Why what was saved can't be read now.
     var unread: String?
-    let projects: [AccountProject]
+    let groups: [AccountGroup]
     let saving: ConnectionSaving
     /// Starts the credentials over, once no device can open them any more; nil while one can.
     var startOver: (() async throws -> Void)?
@@ -24,7 +24,7 @@ struct AccountConnectionsPage: View {
     }
 
     var body: some View {
-        AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), projects: projects,
+        AccountConnectionsView(connections: hubManager.accountConnections(saved: saved), groups: groups,
             hosts: hubManager.pairedHosts, saving: saving, unread: unread, startOver: startOver, requests: requests,
             openPortal: openPortal, showCredentials: showCredentials)
             // The owner may be back from signing in to Agora Console on Agora.Build.
@@ -50,15 +50,15 @@ extension AstationHubManager {
     }
 
     /// Every paired host, as Connections and Credentials list them.
-    var pairedHosts: [ProjectHost] { pairedHosts(keys: []) }
+    var pairedHosts: [GroupHost] { pairedHosts(keys: []) }
 
     /// `keys`: the hosts whose messaging key is on the device list.
-    func pairedHosts(keys: Set<String>) -> [ProjectHost] {
+    func pairedHosts(keys: Set<String>) -> [GroupHost] {
         let rows = AtemClientListModel.hostRows(
             online: AtemClientListModel.onlineClients(supportedAtemClients),
             listed: needsAccountSignIn ? [] : listedHostIDs,
             displayName: stationHostName, pairedOn: pairedOnLabel(host:), status: hostStatus(clientID:))
-        return ProjectHost.hosts(rows, name: { host in
+        return GroupHost.hosts(rows, name: { host in
             supportedAtemClients.first { $0.atemId == host }?.displayName ?? stationHostName(host)
         }, keys: keys)
     }
@@ -67,9 +67,9 @@ extension AstationHubManager {
 /// The account's connections, each with what it brings and where agents can use it.
 struct AccountConnectionsView: View {
     let connections: [AccountConnection]
-    let projects: [AccountProject]
+    let groups: [AccountGroup]
     /// Every paired host.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     let saving: ConnectionSaving
     /// Why what was saved can't be read now, shown under the header.
     var unread: String?
@@ -111,7 +111,7 @@ struct AccountConnectionsView: View {
                         if let startOver { StartOverButton(busy: busy) { start(startOver) } }
                     }
                 }
-                if let requests { AgentRequestRows(requests: requests, page: .connections, projects: projects, hosts: hosts) }
+                if let requests { AgentRequestRows(requests: requests, page: .connections, groups: groups, hosts: hosts) }
                 if startOver == nil {
                     if connections.isEmpty { Text(ConnectionPage.empty).foregroundStyle(.secondary) }
                     ForEach(connections, content: service)
@@ -181,12 +181,12 @@ struct AccountConnectionsView: View {
     }
 
     private func row(_ item: AccountConnection.Item, of connection: AccountConnection) -> some View {
-        let chips = ConnectionPage.chips(item, projects: projects, hosts: hosts)
+        let chips = ConnectionPage.chips(item, groups: groups, hosts: hosts)
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 FlowLayout(spacing: 6) {
                     Text(item.name).fontWeight(.medium).lineLimit(1)
-                    ForEach(ConnectionPage.pills(item, projects: projects, hosts: hosts), id: \.self) { pill($0, accent: $0 == "Default") }
+                    ForEach(ConnectionPage.pills(item, groups: groups, hosts: hosts), id: \.self) { pill($0, accent: $0 == "Default") }
                 }
                 if item.description.isEmpty {
                     Text(ConnectionPage.noDescription).font(.caption).italic().foregroundStyle(.secondary)
@@ -239,18 +239,18 @@ struct AccountConnectionsView: View {
     @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
         switch sheet {
         case .pick:
-            ConnectionPickSheet(connections: connections, projects: projects, hosts: hosts) { only in
+            ConnectionPickSheet(connections: connections, groups: groups, hosts: hosts) { only in
                 save(ConnectionPick.reason) { connection in
                     if let only = only[connection.id] { connection.see(only) }
                 }
             }
         case .access(let connection, let item):
-            ConnectionAccessSheet(access: ConnectionAccess(item, of: connection, projects: projects, hosts: hosts), item: item) { places, reason in
+            ConnectionAccessSheet(access: ConnectionAccess(item, of: connection, groups: groups, hosts: hosts), item: item) { places, reason in
                 save(reason, in: connection.id) { $0.update(item.id) { $0.places = places } }
             }
         case .makeDefault(let connection, let item):
-            ConnectionDefaultSheet(choice: ConnectionDefault(item, of: connection, projects: projects, hosts: hosts)) { row in
-                save(row.reason, in: connection.id) { $0.makeDefault(item.id, in: row.project) }
+            ConnectionDefaultSheet(choice: ConnectionDefault(item, of: connection, groups: groups, hosts: hosts)) { row in
+                save(row.reason, in: connection.id) { $0.makeDefault(item.id, in: row.group) }
             }
         case .describe(let connection, let item):
             ConnectionDescriptionSheet(title: ConnectionDescription.title(item, of: connection), description: item.description) { text in
@@ -387,15 +387,15 @@ private struct SheetList<Content: View>: View {
 
 struct ConnectionPickSheet: View {
     let connections: [AccountConnection]
-    let projects: [AccountProject]
-    let hosts: [ProjectHost]
+    let groups: [AccountGroup]
+    let hosts: [GroupHost]
     let save: ([String: Set<String>]) -> Void
     @State private var pick: ConnectionPick
 
-    init(connections: [AccountConnection], projects: [AccountProject], hosts: [ProjectHost],
+    init(connections: [AccountConnection], groups: [AccountGroup], hosts: [GroupHost],
         save: @escaping ([String: Set<String>]) -> Void) {
         self.connections = connections
-        self.projects = projects
+        self.groups = groups
         self.hosts = hosts
         self.save = save
         _pick = State(initialValue: ConnectionPick(connections))
@@ -403,24 +403,24 @@ struct ConnectionPickSheet: View {
 
     var body: some View {
         ConnectionSheet(title: ConnectionPick.title, text: ConnectionPick.text,
-            note: pick.note(connections, projects: projects, hosts: hosts)) {
+            note: pick.note(connections, groups: groups, hosts: hosts)) {
             SheetList {
-                ForEach($pick.groups) { $group in
-                    if let connection = connections.first(where: { $0.id == group.id }) {
+                ForEach($pick.parts) { $part in
+                    if let connection = connections.first(where: { $0.id == part.id }) {
                         GroupBox {
                             VStack(spacing: 0) {
-                                Toggle(sources: $group.ticks, isOn: \.on) {
+                                Toggle(sources: $part.ticks, isOn: \.on) {
                                     ChoiceLabel(title: connection.source, detail: pick.say(connection))
                                 }
                                 .padding(.vertical, 5).padding(.horizontal, 4)
-                                ForEach($group.ticks) { $tick in
+                                ForEach($part.ticks) { $tick in
                                     if let item = connection.items.first(where: { $0.id == tick.id }) {
                                         // One Atem can't refer to can't be ticked.
                                         let nameable = connection.nameable.contains(item.id)
                                         Divider()
                                         Toggle(isOn: nameable ? $tick.on : .constant(false)) {
                                             ChoiceLabel(title: item.name,
-                                                detail: ConnectionPick.detail(item, projects: projects, hosts: hosts))
+                                                detail: ConnectionPick.detail(item, groups: groups, hosts: hosts))
                                         }
                                         .disabled(!nameable)
                                         .padding(.vertical, 5).padding(.leading, 24).padding(.trailing, 4)
@@ -455,12 +455,12 @@ struct ConnectionAccessSheet: View {
         let refusal = access.refusal(ticked)
         ConnectionSheet(title: access.title, text: ConnectionAccess.text, note: refusal ?? access.note(ticked)) {
             SheetList {
-                ForEach(access.groups) { group in
+                ForEach(access.parts) { part in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(group.title).font(.caption).foregroundStyle(.secondary)
+                        Text(part.title).font(.caption).foregroundStyle(.secondary)
                         GroupBox {
                             VStack(spacing: 0) {
-                                ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
+                                ForEach(Array(part.rows.enumerated()), id: \.element.id) { index, row in
                                     if index > 0 { Divider() }
                                     Toggle(isOn: binding(row.place)) { ChoiceLabel(title: row.title, detail: row.detail) }
                                         .toggleStyle(.checkbox)
@@ -489,16 +489,16 @@ struct ConnectionAccessSheet: View {
 struct ConnectionDefaultSheet: View {
     let choice: ConnectionDefault
     let save: (ConnectionDefault.Row) -> Void
-    /// Everywhere, until a project is picked.
-    @State private var project: String?
+    /// Everywhere, until a group is picked.
+    @State private var group: String?
 
     var body: some View {
         ConnectionSheet(title: choice.title, text: choice.text) {
             SheetList {
                 GroupBox {
-                    Picker("Where it is the default", selection: $project) {
+                    Picker("Where it is the default", selection: $group) {
                         ForEach(choice.rows) { row in
-                            ChoiceLabel(title: row.title, detail: row.detail).padding(.vertical, 3).tag(row.project)
+                            ChoiceLabel(title: row.title, detail: row.detail).padding(.vertical, 3).tag(row.group)
                         }
                     }
                     .pickerStyle(.radioGroup)
@@ -508,7 +508,7 @@ struct ConnectionDefaultSheet: View {
                 }
             }
         } actions: {
-            Button("Make Default") { if let row = choice.rows.first(where: { $0.project == project }) { save(row) } }
+            Button("Make Default") { if let row = choice.rows.first(where: { $0.group == group }) { save(row) } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }

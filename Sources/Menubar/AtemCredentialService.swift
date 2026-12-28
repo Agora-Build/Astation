@@ -161,8 +161,8 @@ final class AtemCredentialService {
         let relayURL: String
     }
 
-    /// The repos of the document `hash` names, of a project in the list. Throws when it can't be read.
-    typealias Repos = @MainActor (_ project: String, _ hash: String, MembershipLog) async throws -> [String]
+    /// The repos of the document `hash` names, of a group in the list. Throws when it can't be read.
+    typealias Repos = @MainActor (_ group: String, _ hash: String, MembershipLog) async throws -> [String]
 
     /// The title over what says a change signed on this Mac was saved and its credentials change failed.
     nonisolated static let notUpdatedTitle = "Credentials Weren’t Fully Updated"
@@ -275,16 +275,16 @@ final class AtemCredentialService {
         }
     }
 
-    /// Who holds which key, by the device list: its hosts, and its projects with their hosts and the repos of their
+    /// Who holds which key, by the device list: its hosts, and its groups with their hosts and the repos of their
     /// documents.
     static func listView(_ log: MembershipLog, repos: Repos) async throws -> CredListView {
-        var projects: [CredLiveProject] = []
-        for project in log.projects() {
+        var groups: [CredLiveGroup] = []
+        for group in log.groups() {
             var held: [String] = []
-            if let hash = project.reposHash { held = try await repos(project.id, hash, log) }
-            projects.append(CredLiveProject(projectId: project.id, hosts: project.hosts, repos: held))
+            if let hash = group.reposHash { held = try await repos(group.id, hash, log) }
+            groups.append(CredLiveGroup(groupId: group.id, hosts: group.hosts, repos: held))
         }
-        return CredListView(hosts: RemoteCredentialHostCheck.hosts(log), projects: projects)
+        return CredListView(hosts: RemoteCredentialHostCheck.hosts(log), groups: groups)
     }
 
     /// Whether this manager signed the entry `log` ends with: the owner confirmed that one on this Mac. Not a

@@ -10,16 +10,16 @@ import XCTest
 final class RemoteCredentialRelayFixtureTests: XCTestCase {
     private static let file = CredVectors.relayFixtures.appendingPathComponent("astation-writes-v1.json")
 
-    /// A named value dev-1 reads: in global, or in the repo scope of `project` (a repo key).
+    /// A named value dev-1 reads: in global, or in the repo scope of `group` (a repo key).
     private struct Read {
-        let project: String?
+        let group: String?
         let name: String
         let value: String
     }
 
     private let reads = [
-        Read(project: nil, name: "ANTHROPIC_API_KEY", value: "sk-ant-astation-2"),
-        Read(project: CredVectors.repo.id, name: "GITHUB_TOKEN", value: "ghp-astation"),
+        Read(group: nil, name: "ANTHROPIC_API_KEY", value: "sk-ant-astation-2"),
+        Read(group: CredVectors.repo.id, name: "GITHUB_TOKEN", value: "ghp-astation"),
     ]
 
     func testTheRelayFixtureIsAstationsWritesAndDev1ReadsThem() async throws {
@@ -43,7 +43,7 @@ final class RemoteCredentialRelayFixtureTests: XCTestCase {
         // dev-1 ends with grants at the current kids only: the index key, global's and the repo's.
         XCTAssertEqual(station.locked { station.grants.count }, 3)
         for read in fixture["reads"] as! [[String: Any]] {
-            let scope = (read["project"] as? String).map(CredScope.repo) ?? .global
+            let scope = (read["group"] as? String).map(CredScope.repo) ?? .global
             XCTAssertEqual(try station.hostValue(read["name"] as! String, in: scope), read["value"] as? String)
         }
         XCTAssertEqual((fixture["reads"] as! [[String: Any]]).count, reads.count)
@@ -60,12 +60,12 @@ final class RemoteCredentialRelayFixtureTests: XCTestCase {
     /// The first commit has no host to grant; the certificate and a grants post follow. Then a
     /// repo scope, a connection in two scopes, its new key from the service (routine), an update,
     /// a delete, a connection ticked as a whole (routine) and a new repo key with dev-1's grant
-    /// in the same commit. dev-1 is in a project that holds the repo.
+    /// in the same commit. dev-1 is in a group that holds the repo.
     private func write() async throws {
         let (log, genesis, now) = try CredVectors.list()
         let station = CredMemoryStation(log: log)
         let storage = CredMemoryStorage()
-        let view = CredListView(hosts: ["dev-1"], projects: [CredLiveProject(projectId: CredVectors.projectID, hosts: ["dev-1"],
+        let view = CredListView(hosts: ["dev-1"], groups: [CredLiveGroup(groupId: CredVectors.groupID, hosts: ["dev-1"],
             repos: [CredVectors.repo.id!])])
         let custodian = RemoteCredentialCustodian(account: CredVectors.account, genesis: genesis, signer: "mgr-1",
             keyID: "mgr-1-key", station: station, storage: storage, membership: { log }, listView: { _ in view },
@@ -84,13 +84,13 @@ final class RemoteCredentialRelayFixtureTests: XCTestCase {
         try await custodian.apply([.names(list)])
         try await custodian.apply([.newKey(CredVectors.repo)])
         let fixture: [String: Any] = [
-            "about": "Astation's credential writes (native-remote RemoteCredentialRelayFixtureTests) over credentials-v1.json's device list, signed by mgr-1 and built by the core's commit builder: each step is a manager request in order; reads are the named values dev-1 then reads (project: the repo key of a repo scope, null for global; value: the named value itself).",
+            "about": "Astation's credential writes (native-remote RemoteCredentialRelayFixtureTests) over credentials-v1.json's device list, signed by mgr-1 and built by the core's commit builder: each step is a manager request in order; reads are the named values dev-1 then reads (group: the repo key of a repo scope, null for global; value: the named value itself).",
             "genesis": genesis,
             "steps": station.locked { station.journal },
             "reads": try reads.map { read -> [String: Any] in
                 let index = try XCTUnwrap(storage.keystore().index).key
-                let scope = try credScopeHmac(indexKey: index, scope: read.project.map(CredScope.repo) ?? .global)
-                return ["project": read.project ?? NSNull(), "name": read.name, "value": read.value, "scope_hmac": scope,
+                let scope = try credScopeHmac(indexKey: index, scope: read.group.map(CredScope.repo) ?? .global)
+                return ["group": read.group ?? NSNull(), "name": read.name, "value": read.value, "scope_hmac": scope,
                         "name_hmac": try credNameHmac(indexKey: index, scopeHmac: scope, reference: read.name)]
             },
         ]

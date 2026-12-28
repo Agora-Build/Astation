@@ -35,7 +35,7 @@ private final class ItemsFixture {
         let task = data["task_id"] as? String ?? "", decision = data["request_id"] as? String ?? ""
         switch data["op"] as? String {
         case "activity_list":
-            items.list(project: data["project_id"] as? String, after: try XCTUnwrap(data["after"] as? UInt64), completion: page)
+            items.list(group: data["group_id"] as? String, after: try XCTUnwrap(data["after"] as? UInt64), completion: page)
         case "work_resume": items.resume(taskID: task, requestID: decision, completion: item)
         case "work_done": items.done(taskID: task, requestID: decision, completion: item)
         case "work_cancel": items.cancel(id: task, completion: item)
@@ -81,14 +81,14 @@ final class RemoteHostItemsTests: XCTestCase {
     @MainActor
     func testEachRequestGoesOutAsItsOperation() throws {
         let f = ItemsFixture()
-        f.items.list(project: nil, after: 0) { _ in }
-        f.items.list(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41) { _ in }
+        f.items.list(group: nil, after: 0) { _ in }
+        f.items.list(group: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41) { _ in }
         f.items.resume(taskID: task, requestID: decision) { _ in }
         f.items.done(taskID: task, requestID: decision) { _ in }
         f.items.cancel(id: task) { _ in }
         f.items.query(taskID: task) { _ in }
-        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0),
-            .activityList(project: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41),
+        XCTAssertEqual(f.sent, [.activityList(group: nil, after: 0),
+            .activityList(group: "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", after: 41),
             .workResume(task: task, request: decision), .workDone(task: task, request: decision),
             .workCancel(item: task), .workQuery(task: task)])
     }
@@ -175,7 +175,7 @@ final class RemoteHostItemsTests: XCTestCase {
     func testARefusalComesBackWithItsCode() {
         let f = ItemsFixture()
         var page: Result<ActivityPage, RemoteHostReadError>?, status: Result<ItemInfo, RemoteHostReadError>?
-        f.items.list(project: nil, after: 99) { page = $0 }
+        f.items.list(group: nil, after: 99) { page = $0 }
         XCTAssertFalse(f.items.receive(refusal("stale_target", re: "22222222-2222-4222-8222-222222222222")), "Another request's refusal")
         XCTAssertFalse(f.items.receive(refusal("stale_target", re: nil)))
         XCTAssertNil(page)
@@ -208,7 +208,7 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertFalse(f.items.receive(resumed.event), "A late answer is no longer this request's")
 
         var page: Result<ActivityPage, RemoteHostReadError>?
-        f.items.list(project: nil, after: 0) { page = $0 }
+        f.items.list(group: nil, after: 0) { page = $0 }
         f.nextID = "66666666-6666-4666-8666-666666666666"
         f.items.cancel(id: task) { outcomes.append($0) }
         f.items.disconnected(); f.items.disconnected()
@@ -367,7 +367,7 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(task["expires_at"] as? UInt64, f.time + 86_340_000, "24 h, less a minute for the host's clock")
     }
 
-    // MARK: - The list of every project
+    // MARK: - The list of every group
 
     /// Answers the last list asked for with a page of the vectors, from the `seq` it asked from.
     @MainActor
@@ -385,12 +385,12 @@ final class RemoteHostItemsTests: XCTestCase {
     }
 
     @MainActor
-    func testEveryProjectIsReadToTheEndThenOnFromThere() throws {
+    func testEveryGroupIsReadToTheEndThenOnFromThere() throws {
         let f = ItemsFixture()
         f.items.readAll(); f.items.readAll()
-        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0)], "one read at a time")
+        XCTAssertEqual(f.sent, [.activityList(group: nil, after: 0)], "one read at a time")
         try page(f, [1, 4], next: 4, more: true)
-        XCTAssertEqual(f.sent, [.activityList(project: nil, after: 0), .activityList(project: nil, after: 4)])
+        XCTAssertEqual(f.sent, [.activityList(group: nil, after: 0), .activityList(group: nil, after: 4)])
         XCTAssertEqual(f.readAll, 0)
         try page(f, [6], next: 7)
         XCTAssertEqual(f.changed.map(\.seq), [1, 4, 6])
@@ -398,16 +398,16 @@ final class RemoteHostItemsTests: XCTestCase {
         XCTAssertEqual(f.sent.count, 2)
 
         f.items.readAll()
-        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 7))
+        XCTAssertEqual(f.sent.last, .activityList(group: nil, after: 7))
         XCTAssertTrue(f.items.receive(refusal("busy", re: f.nextID)))
         XCTAssertEqual(f.readAll, 1, "a read that failed didn't reach the end")
         f.items.readAll()
-        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 7))
+        XCTAssertEqual(f.sent.last, .activityList(group: nil, after: 7))
     }
 
-    /// The host sends the changes of the list it answered last, so after a project's it is asked for every project's.
+    /// The host sends the changes of the list it answered last, so after a group's it is asked for every group's.
     @MainActor
-    func testAProjectsPageIsFollowedByTheListOfEveryProject() throws {
+    func testAGroupsPageIsFollowedByTheListOfEveryGroup() throws {
         let f = ItemsFixture()
         func change(_ seq: Int) throws {
             var message = try XCTUnwrap(cases("activity_changed").first?["message"] as? [String: Any])
@@ -420,17 +420,17 @@ final class RemoteHostItemsTests: XCTestCase {
         try page(f, [2], next: 2)
         try change(5)
 
-        let project = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
+        let group = "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"
         var pages = 0
-        f.items.list(project: project, after: 0) { _ in pages += 1 }
+        f.items.list(group: group, after: 0) { _ in pages += 1 }
         try page(f, [], next: 9)
         XCTAssertEqual(pages, 1)
-        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 5), "from the last change that came, not the project's cursor")
+        XCTAssertEqual(f.sent.last, .activityList(group: nil, after: 5), "from the last change that came, not the group's cursor")
         try change(11)
         try page(f, [10], next: 10)
         XCTAssertEqual(f.changed.map(\.seq), [2, 5, 11, 10])
         f.items.readAll()
-        XCTAssertEqual(f.sent.last, .activityList(project: nil, after: 10), "a project's change says nothing of the others before it")
+        XCTAssertEqual(f.sent.last, .activityList(group: nil, after: 10), "a group's change says nothing of the others before it")
     }
 
     // MARK: - For the Flutter bridge
@@ -449,7 +449,7 @@ final class RemoteHostItemsTests: XCTestCase {
             for key in ["id", "kind", "status", "n"] { expected[key] = wire[key] }
             expected["from"] = (wire["from"] as? [String: Any])?["sender"]
             expected["host"] = (wire["to"] as? [String: Any])?["host_id"]
-            expected["project"] = wire["project_id"]
+            expected["group"] = wire["group_id"]
             expected["reason"] = wire["reason"]
             expected["createdAt"] = wire["created_at"]
             XCTAssertEqual(try activityEntryRead(entryJson: json(wire)).presentation as NSDictionary, expected as NSDictionary, name)
@@ -459,13 +459,13 @@ final class RemoteHostItemsTests: XCTestCase {
 
         XCTAssertEqual(try entry("a task this host sent, its target offline").presentation as NSDictionary,
             ["id": "aaaaaaaa-0000-4000-8000-000000000004", "kind": "task", "from": "host:host-a", "host": "host-b",
-             "project": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "relayed", "reason": "host-b is offline", "n": 0,
+             "group": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "relayed", "reason": "host-b is offline", "n": 0,
              "createdAt": 1_793_264_005_000] as NSDictionary)
         XCTAssertEqual(try entry("a message to the people in Astation, read").presentation as NSDictionary,
             ["id": "aaaaaaaa-0000-4000-8000-000000000005", "kind": "message", "from": "host:host-a",
-             "project": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "consumed", "n": 1,
+             "group": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8", "status": "consumed", "n": 1,
              "createdAt": 1_793_264_005_000] as NSDictionary, "no host, and no reason")
-        XCTAssertNil(try entry("an item with no project").presentation["project"])
+        XCTAssertNil(try entry("an item with no group").presentation["group"])
         XCTAssertEqual(try entry("a reason the table doesn't hold").presentation["reason"] as? String, "queued behind a backup")
     }
 

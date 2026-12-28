@@ -14,7 +14,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private let hosts = NSStackView()
     private let hostStatus = NSTextField(wrappingLabelWithString: "")
     private let sessions = NSTextField()
-    private let projects = NSTextField()
+    private let groups = NSTextField()
     private let markPermission = NSButton(checkboxWithTitle: "Allow annotated mark tasks", target: nil, action: nil)
     private let reviewText = NSTextField(wrappingLabelWithString: "")
     private let loadButton = NSButton(title: "Load Requests", target: nil, action: nil)
@@ -60,9 +60,9 @@ final class IntegrationApprovalViewController: NSViewController {
         hosts.orientation = .vertical; hosts.alignment = .leading; hosts.spacing = 6
         hostStatus.textColor = .secondaryLabelColor
         sessions.placeholderString = "All sessions, or comma-separated session IDs"
-        projects.placeholderString = "All projects, or comma-separated project IDs"
+        groups.placeholderString = "All groups, or comma-separated group IDs"
         sessions.setAccessibilityLabel("Session restrictions")
-        projects.setAccessibilityLabel("Project restrictions")
+        groups.setAccessibilityLabel("Group restrictions")
         markPermission.toolTip = "Allow this integration to send annotated screenshots to agents on the selected hosts."
         reviewText.isSelectable = true
         reviewText.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -76,7 +76,7 @@ final class IntegrationApprovalViewController: NSViewController {
         actions.spacing = 10
         let stack = NSStackView(views: [title, intro, actions, status,
             NSTextField(labelWithString: "Integration request"), picker,
-            setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, sdkKeyButton, reviewText, reviewAgainButton,
+            setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, groups, markPermission, sdkKeyButton, reviewText, reviewAgainButton,
             restrictButton, revokeButton, interruptButton, removeButton, pendingElsewhere])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
@@ -93,7 +93,7 @@ final class IntegrationApprovalViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
         ])
-        for field in [intro, sessions, projects, reviewText, status, hostStatus, pendingElsewhere] {
+        for field in [intro, sessions, groups, reviewText, status, hostStatus, pendingElsewhere] {
             field.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -129,7 +129,7 @@ final class IntegrationApprovalViewController: NSViewController {
         pendingElsewhere.isHidden = true
         records = []; picker.removeAllItems(); picker.addItem(withTitle: "Load requests to choose an integration")
         status.stringValue = "Load integration requests for your selected Station."
-        showScope(hosts: [], sessions: nil, projects: nil, approved: false)
+        showScope(hosts: [], sessions: nil, groups: nil, approved: false)
         render()
     }
 
@@ -193,7 +193,7 @@ final class IntegrationApprovalViewController: NSViewController {
         let missingApprovedScope = log != nil && !pendingSelection && !records.isEmpty
             && approval == nil && approvedScope == nil
         hosts.isHidden = missingApprovedScope
-        sessions.isHidden = missingApprovedScope; projects.isHidden = missingApprovedScope
+        sessions.isHidden = missingApprovedScope; groups.isHidden = missingApprovedScope
         hostStatus.isHidden = revoking || renewing || log == nil || approval != nil || (!pendingSelection && !missingApprovedScope)
         hostStatus.stringValue = missingApprovedScope
             ? "The approved scope is not available in this Mac's verified account log. Load requests again to refresh it."
@@ -217,7 +217,7 @@ final class IntegrationApprovalViewController: NSViewController {
         approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
         reviewAgainButton.isHidden = approval == nil
         reviewAgainButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
-        sessions.isEnabled = canSelectHosts && hasSelectedHost; projects.isEnabled = sessions.isEnabled
+        sessions.isEnabled = canSelectHosts && hasSelectedHost; groups.isEnabled = sessions.isEnabled
         for (_, button) in hostButtons { button.isEnabled = canSelectHosts }
     }
 
@@ -383,7 +383,7 @@ final class IntegrationApprovalViewController: NSViewController {
             status.stringValue = StationIntegrationError.hostSelectionRequired.localizedDescription
             render(); return
         }
-        let selectedSessions = Self.items(sessions.stringValue), selectedProjects = Self.items(projects.stringValue)
+        let selectedSessions = Self.items(sessions.stringValue), selectedGroups = Self.items(groups.stringValue)
         let marks = markPermission.state == .on
         let epoch = generation
         var sdkKey: String?
@@ -411,7 +411,7 @@ final class IntegrationApprovalViewController: NSViewController {
                 let candidate: RemoteServiceApproval
                 if let sdkKey {
                     candidate = try RemoteServiceApproval(sdkPublicKeyJSON: sdkKey, record: record, issuer: settings.issuer,
-                        ownerAccount: owner, hosts: selectedHosts, sessions: selectedSessions, projects: selectedProjects,
+                        ownerAccount: owner, hosts: selectedHosts, sessions: selectedSessions, groups: selectedGroups,
                         log: log, managerID: coordinator.managerID, now: now)
                 } else {
                     let transport = try StationIntegrationHTTP(origin: record.stationOrigin,
@@ -421,7 +421,7 @@ final class IntegrationApprovalViewController: NSViewController {
                             log: log, managerID: coordinator.managerID, signedAt: now.wallMs)
                         : try await transport.prepare(record: record, ownerAccount: owner, issuer: settings.issuer,
                             log: log, managerID: coordinator.managerID, hosts: selectedHosts, sessions: selectedSessions,
-                            projects: selectedProjects, signedAt: now.wallMs, markTasks: marks)
+                            groups: selectedGroups, signedAt: now.wallMs, markTasks: marks)
                     candidate = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: record.id,
                         issuer: settings.issuer, ownerAccount: owner, stationOrigin: record.stationOrigin,
                         bodyJSON: draft.bodyJSON, log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock(),
@@ -432,7 +432,7 @@ final class IntegrationApprovalViewController: NSViewController {
                 let review = try RemoteServiceReview(approval: candidate)
                 if !renewing {
                     try review.check(record: record, hosts: selectedHosts, sessions: selectedSessions,
-                        projects: selectedProjects, markTasks: marks)
+                        groups: selectedGroups, markTasks: marks)
                 }
                 try hub.validateServiceHosts(review, log: log)
                 try await coordinator.prepareService(candidate)
@@ -676,8 +676,8 @@ final class IntegrationApprovalViewController: NSViewController {
 
     private func showReview(_ approval: RemoteServiceApproval) throws {
         let value = try RemoteServiceReview(approval: approval)
-        showScope(hosts: value.hosts, sessions: value.sessions, projects: value.projects, approved: false)
-        reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nProjects: \(value.projects?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
+        showScope(hosts: value.hosts, sessions: value.sessions, groups: value.groups, approved: false)
+        reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nGroups: \(value.groups?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
         if approval.sdkPublicKeyJSON != nil {
             reviewText.stringValue = "SDK-held signing key. Compare the key fingerprint with the SDK holder’s copy.\n\n" + reviewText.stringValue
         } else if approval.restrictedSessions != nil {
@@ -691,7 +691,7 @@ final class IntegrationApprovalViewController: NSViewController {
     struct ApprovedScope: Equatable {
         let hosts: [String]
         let sessions: [String]?
-        let projects: [String]?
+        let groups: [String]?
         var canRestrictSessions: Bool { sessions.map { $0.count > 1 } ?? true }
     }
 
@@ -700,7 +700,7 @@ final class IntegrationApprovalViewController: NSViewController {
     static func approvedScope(record: PortalIntegrationRecord, log: MembershipLog,
                               now: HostClock = AstationRecoveryCoordinator.clock()) throws -> ApprovedScope? {
         guard let scope = try PortalIntegrationRecord.approvedGrants(for: [record], in: log, now: now)[record.id]?.scope else { return nil }
-        return ApprovedScope(hosts: scope.hosts, sessions: scope.sessions, projects: scope.projects)
+        return ApprovedScope(hosts: scope.hosts, sessions: scope.sessions, groups: scope.groups)
     }
 
     private func showSelectedScope() {
@@ -709,11 +709,11 @@ final class IntegrationApprovalViewController: NSViewController {
         let record = records[picker.indexOfSelectedItem]
         approvedScope = try? Self.approvedScope(record: record, log: log)
         showScope(hosts: approvedScope?.hosts ?? [], sessions: approvedScope?.sessions,
-                  projects: approvedScope?.projects, approved: record.state != "awaiting_approval")
+                  groups: approvedScope?.groups, approved: record.state != "awaiting_approval")
     }
 
     private func showScope(hosts selected: [String], sessions allowedSessions: [String]?,
-                           projects allowedProjects: [String]?, approved: Bool) {
+                           groups allowedGroups: [String]?, approved: Bool) {
         for child in hosts.arrangedSubviews { hosts.removeArrangedSubview(child); child.removeFromSuperview() }
         let enrolled = log.flatMap { try? Self.hostIDs($0) } ?? []
         hostButtons = Set(enrolled + selected).sorted().map { id in
@@ -723,7 +723,7 @@ final class IntegrationApprovalViewController: NSViewController {
             return (id, button)
         }
         sessions.stringValue = allowedSessions?.joined(separator: ", ") ?? (approved && approvedScope != nil ? "All sessions on approved hosts" : "")
-        projects.stringValue = allowedProjects?.joined(separator: ", ") ?? (approved && approvedScope != nil ? "All projects on approved hosts" : "")
+        groups.stringValue = allowedGroups?.joined(separator: ", ") ?? (approved && approvedScope != nil ? "All groups on approved hosts" : "")
     }
     private func fail(_ error: Error, epoch: UUID) {
         guard epoch == generation else { return }

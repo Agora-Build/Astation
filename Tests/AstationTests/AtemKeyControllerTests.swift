@@ -132,7 +132,7 @@ final class AtemKeyControllerTests: XCTestCase {
             ready: { [unowned self] in ready },
             reseal: { [unowned self] _, _, kid, retired, count in
                 reseals.append((kid, retired, crypto.signingCalls, station.stored.count))
-                if resealFails { throw RemoteProjectReposError.unavailable }
+                if resealFails { throw RemoteGroupReposError.unavailable }
                 if unreadable <= count { unreadable = 0 }
                 return unreadable
             },

@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// How a project's Activity tab reads its hosts, which of them it can reach, and how it connects to the others.
+/// How a group's Activity tab reads its hosts, which of them it can reach, and how it connects to the others.
 struct ActivitySource {
     let reading: ActivityReading
     let connect: ActivityConnect
@@ -9,19 +9,19 @@ struct ActivitySource {
     let changes: AnyPublisher<(entry: ActivityEntry, host: String), Never>
 }
 
-/// A project's Activity tab. It reads on when one of the project's hosts connects, and takes what they push.
-struct ProjectActivityView: View {
+/// A group's Activity tab. It reads on when one of the group's hosts connects, and takes what they push.
+struct GroupActivityView: View {
     @StateObject private var model: ActivityModel
     private let source: ActivitySource
     private let names: [String: String]
     private let messaging: Bool
 
-    init(project: AccountProject, hosts: [ProjectHost], source: ActivitySource) {
-        _model = StateObject(wrappedValue: ActivityModel(project: project.id, hosts: project.hosts, reading: source.reading,
+    init(group: AccountGroup, hosts: [GroupHost], source: ActivitySource) {
+        _model = StateObject(wrappedValue: ActivityModel(group: group.id, hosts: group.hosts, reading: source.reading,
             connect: source.connect))
         self.source = source
         names = Dictionary(hosts.map { ("host:" + $0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        messaging = project.messaging
+        messaging = group.messaging
     }
 
     var body: some View {
@@ -38,7 +38,7 @@ struct ProjectActivityView: View {
     }
 }
 
-/// A project's Activity: its messages and tasks, newest first, each with its status bar and the decisions that
+/// A group's Activity: its messages and tasks, newest first, each with its status bar and the decisions that
 /// apply.
 struct ActivityListView: View {
     static let none = "No messages or tasks yet."
@@ -47,7 +47,7 @@ struct ActivityListView: View {
     @ObservedObject var model: ActivityModel
     /// A principal's name: a host's for `host:<host_id>`, a device's for `member:<device_id>`.
     let name: (String) -> String
-    /// The project's messaging is on.
+    /// The group's messaging is on.
     let messaging: Bool
 
     var body: some View {

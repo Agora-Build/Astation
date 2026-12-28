@@ -19,7 +19,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     private var window: NSWindow?
-    /// Narrower, a project's page runs over the sidebar.
+    /// Narrower, a group's page runs over the sidebar.
     private var screenFit = ScreenFit(smallestWidth: 810)
     private var tabView: NSTabView?
     private var sidebarTable: NSTableView?
@@ -158,7 +158,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         account.view = makeAccountView()
         tabs.addTabViewItem(account)
         let (connections, credentials) = Self.credentialTabItems(hubManager: hubManager, pages: credentialPages,
-            projects: MainActor.assumeIsolated { hubManager.accountProjects })
+            groups: MainActor.assumeIsolated { hubManager.accountGroups })
         tabs.addTabViewItem(connections)
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = "Integrations"
@@ -826,7 +826,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// "3 devices ready", or "2 of 3 devices ready" while one hasn't said what it reads.
     static func devicesReady(_ ready: Int, of all: Int) -> String {
-        (ready < all ? "\(ready) of " : "") + AccountProject.counted(all, "device") + " ready"
+        (ready < all ? "\(ready) of " : "") + AccountGroup.counted(all, "device") + " ready"
     }
 
     /// Off the device list there are no devices to check, and no row.
@@ -1621,17 +1621,17 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     /// Settings › Connections and Credentials, on the same groups. Each has a way to the other.
     static func credentialTabItems(hubManager: AstationHubManager, pages: CredentialPages,
-        projects: AccountProjects) -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
+        groups: AccountGroups) -> (connections: NSTabViewItem, credentials: NSTabViewItem) {
         let connections = NSTabViewItem(identifier: "connections"), credentials = NSTabViewItem(identifier: "credentials")
         connections.label = "Connections"
         credentials.label = "Credentials"
         func show(_ item: NSTabViewItem) -> () -> Void { { [weak item] in item.map { $0.tabView?.selectTabViewItem($0) } } }
         connections.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, projects: projects,
+            NSHostingController(rootView: ConnectionsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showCredentials: show(credentials)))
         }
         credentials.viewController = MainActor.assumeIsolated {
-            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, projects: projects,
+            NSHostingController(rootView: CredentialsPane(hubManager: hubManager, pages: pages, groups: groups,
                 showConnections: show(connections)))
         }
         return (connections, credentials)

@@ -22,9 +22,9 @@ struct AgentRequestCount: View {
 struct AgentRequestRows: View {
     @ObservedObject var requests: AgentRequests
     let page: AgentRequests.Page
-    let projects: [AccountProject]
+    let groups: [AccountGroup]
     /// Every paired host.
-    let hosts: [ProjectHost]
+    let hosts: [GroupHost]
     /// Opens Add Credential… for something an agent needs. nil while the page can't.
     var addCredential: ((AgentRequest) -> Void)?
 
@@ -84,7 +84,7 @@ struct AgentRequestRows: View {
     @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
         switch sheet {
         case .review(let request):
-            AgentRequestSheet(review: AgentRequestReview(request, projects: projects, hosts: hosts)) { choice in
+            AgentRequestSheet(review: AgentRequestReview(request, groups: groups, hosts: hosts)) { choice in
                 send { await requests.answer(request, choice?.answer ?? .denied, reason: choice?.reason) }
             }
         case .reply(let request):
@@ -180,7 +180,7 @@ struct AgentReplySheet: View {
     @State private var refusal: String?
 
     var body: some View {
-        ProjectSheet(title: title, text: quote, refusal: refusal) {
+        GroupSheet(title: title, text: quote, refusal: refusal) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Message").font(.caption).foregroundStyle(.secondary)
                 TextField(AgentReply.placeholder, text: $message, axis: .vertical).lineLimit(3, reservesSpace: true)

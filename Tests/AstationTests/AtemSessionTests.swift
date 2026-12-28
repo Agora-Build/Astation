@@ -209,7 +209,7 @@ final class LocalControlAPISessionTests: XCTestCase {
     func testApprovalAnswersRequireExactSnapshotAndClaudeRuleWithIdempotentRetries() throws {
         let f = SessionFixture(); try f.ready()
         let api = try api(f)
-        let rule = AtemApprovalRule(rule_id: "npm-test", label: "Bash(npm test:*)", scope: "this project")
+        let rule = AtemApprovalRule(rule_id: "npm-test", label: "Bash(npm test:*)", scope: "this group")
         let approval = try f.approval(rules: [rule])
         var input: [String: Any] = ["client_id": "host", "target": try object(f.target),
             "request_id": UUID().uuidString.lowercased(), "approval": try object(approval), "decision": "allow_always",
@@ -259,7 +259,7 @@ final class LocalControlAPISessionTests: XCTestCase {
         let f = SessionFixture(); try f.ready()
         try f.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(provider: "codex")])
         let api = try api(f)
-        let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "npm test in /project", scope: "session")
+        let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "npm test in /group", scope: "session")
         let request = try f.approval(rules: [rule])
         let input: [String: Any] = ["client_id": "host", "target": try object(f.target),
             "request_id": UUID().uuidString.lowercased(), "approval": try object(request),
@@ -272,7 +272,7 @@ final class LocalControlAPISessionTests: XCTestCase {
     func testRulesAPIRevokesWithoutLeaseAndNeverRedispatchesUUIDEvenAfterRemoval() throws {
         let f = SessionFixture(); try f.ready()
         let api = try api(f)
-        let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "npm test in /project", scope: "session")
+        let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "npm test in /group", scope: "session")
         try f.rules([rule])
         let list = api.handle(method: .GET, path: "/api/v1/approval-rules", body: Data())
         let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: list.body) as? [[String: Any]])
@@ -295,7 +295,7 @@ final class LocalControlAPISessionTests: XCTestCase {
 }
 
 final class AtemSessionRuleTests: XCTestCase {
-    private let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "Always allow npm test in /project", scope: "session")
+    private let rule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "Always allow npm test in /group", scope: "session")
 
     func testRuleCardCanRevokeBeforeAndAfterControlIsGrantedAndReleased() throws {
         let f = SessionFixture(); let inbox = ApprovalInbox()
@@ -484,7 +484,7 @@ final class AtemSessionRuleTests: XCTestCase {
         XCTAssertThrowsError(try list.validate())
         list.rules = [AtemApprovalRule(rule_id: "r", label: "bad\u{1b}", scope: "session")]
         XCTAssertThrowsError(try list.validate())
-        list.rules = [AtemApprovalRule(rule_id: "r", label: "all projects", scope: "account")]
+        list.rules = [AtemApprovalRule(rule_id: "r", label: "all groups", scope: "account")]
         XCTAssertThrowsError(try list.validate())
         var revoke = AtemSessionMessage(op: "submit")
         revoke.binding = AtemSessionBinding(target: f.target, attachment_gen: attachmentID, lease_epoch: 1)
@@ -580,7 +580,7 @@ final class AtemSessionRuleTests: XCTestCase {
 
 final class AtemApprovalTests: XCTestCase {
     private let id = "88888888-8888-4888-8888-888888888888"
-    private let rule = AtemApprovalRule(rule_id: "r-npm-test", label: "Bash(npm test:*)", scope: "this project")
+    private let rule = AtemApprovalRule(rule_id: "r-npm-test", label: "Bash(npm test:*)", scope: "this group")
 
     func testInAppPreferenceWorksWithoutAPNsAndPreservesExistingPushOptIn() throws {
         let suite = "ApprovalNotificationsTests-" + UUID().uuidString
@@ -668,7 +668,7 @@ final class AtemApprovalTests: XCTestCase {
     func testAlwaysAllowIsCalledThisAgentsOnlyForARuleThatEndsWithIt() {
         let rule = AtemApprovalRule(rule_id: "rule-1", label: "npm test", scope: "session")
         XCTAssertEqual(ApprovalRequestCard.alwaysTitle([rule]), "Always Allow for This Agent")
-        XCTAssertEqual(ApprovalRequestCard.alwaysTitle([rule, AtemApprovalRule(rule_id: "rule-2", label: "npm", scope: "project")]),
+        XCTAssertEqual(ApprovalRequestCard.alwaysTitle([rule, AtemApprovalRule(rule_id: "rule-2", label: "npm", scope: "group")]),
             "Always Allow…")
     }
 
@@ -731,7 +731,7 @@ final class AtemApprovalTests: XCTestCase {
         XCTAssertEqual(f.sent.last?.payload?["rule_id"], .string(rule.rule_id))
         let codex = SessionFixture(); try codex.ready()
         try codex.snapshot(sequence: 2, descriptors: [SessionFixture.descriptor(provider: "codex")])
-        let sessionRule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "Always allow npm test in /project", scope: "session")
+        let sessionRule = AtemApprovalRule(rule_id: "s-0123456789abcdef", label: "Always allow npm test in /group", scope: "session")
         let codexRequest = try codex.approval(rules: [sessionRule])
         XCTAssertNil(codex.client.answerApproval(codexRequest, decision: .allowAlways, ruleID: rule.rule_id))
         XCTAssertNotNil(codex.client.answerApproval(codexRequest, decision: .allowAlways, ruleID: sessionRule.rule_id))
@@ -2511,7 +2511,7 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertFalse(f.sent.contains { $0.op == "submit" })
     }
 
-    func testCompletedReceiptProjectsUpdatedReplyCoverageWithoutReexecuting() throws {
+    func testCompletedReceiptGroupsUpdatedReplyCoverageWithoutReexecuting() throws {
         let f = SessionFixture(); try f.ready()
         let request = try XCTUnwrap(f.client.submit(f.target, kind: "prompt", text: "inspect"))
         var receipt = AtemSessionMessage(op: "receipt")

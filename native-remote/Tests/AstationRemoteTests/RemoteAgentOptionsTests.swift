@@ -13,7 +13,7 @@ private final class AgentOptionsFixture {
     var wire: [String] = []
     var ids: [String] = []
     var time: UInt64 = 1_793_620_800_000
-    let workspace = ["root": "/projects", "path": "backend"]
+    let workspace = ["root": "/groups", "path": "backend"]
     lazy var client = makeClient()
 
     func makeClient() -> RemoteHostWork {

@@ -123,12 +123,12 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             let record = try integrationRecord(approval, scopes: scopes)
             _ = try record.checked(stationOrigin: approval.stationOrigin, now: Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000))
             let review = try RemoteServiceReview(approval: approval)
-            try review.check(record: record, hosts: ["host-a"], sessions: nil, projects: nil,
+            try review.check(record: record, hosts: ["host-a"], sessions: nil, groups: nil,
                 now: Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000))
             let overbroad = try serviceApproval(f, operations: Array(Set(operations).union(["launch", "notify", "message"])).sorted())
             if Set(operations) != Set(try RemoteServiceReview(approval: overbroad).operations) {
                 XCTAssertThrowsError(try RemoteServiceReview(approval: overbroad).check(record: record, hosts: ["host-a"],
-                    sessions: nil, projects: nil, now: Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000)))
+                    sessions: nil, groups: nil, now: Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000)))
             }
         }
         let launch = try RemoteServiceReview(approval: serviceApproval(f, operations: ["launch", "view"]))
@@ -145,7 +145,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             let record = try integrationRecord(approval, scopes: scopes)
             XCTAssertThrowsError(try record.checked(stationOrigin: approval.stationOrigin, now: Date()))
             XCTAssertThrowsError(try RemoteServiceReview(approval: approval).check(record: record, hosts: ["host-a"],
-                sessions: nil, projects: nil))
+                sessions: nil, groups: nil))
         }
     }
 
@@ -166,7 +166,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             "state": "awaiting_approval", "scopes": ["agent.view"], "expiresAt": "2099-01-01T00:00:00Z", "role": "owner"]))
         do {
             _ = try await client.prepare(record: record, ownerAccount: approval.ownerAccount, issuer: approval.issuer,
-                log: f.log, managerID: "manager-a", hosts: [], sessions: nil, projects: nil, signedAt: f.clock.wallMs)
+                log: f.log, managerID: "manager-a", hosts: [], sessions: nil, groups: nil, signedAt: f.clock.wallMs)
             XCTFail("An integration must have an explicitly selected host")
         } catch {
             XCTAssertEqual(error.localizedDescription, "Select at least one verified Atem host before reviewing access.")
@@ -187,7 +187,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             "stationOrigin":approval.stationOrigin,"genesisHash":approval.genesisHash,"bodyJSON":approval.bodyJSON,"fingerprint":approval.fingerprint]
         try await transport.set(draft)
         let response = try await client.prepare(record: record, ownerAccount: approval.ownerAccount, issuer: approval.issuer,
-            log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, projects: nil, signedAt: f.clock.wallMs)
+            log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, groups: nil, signedAt: f.clock.wallMs)
         XCTAssertEqual(response.fingerprint, approval.fingerprint)
         let sent = await transport.last()
         let request = try XCTUnwrap(sent)
@@ -195,13 +195,13 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer native-station-token")
         let review = try RemoteServiceReview(approval: approval)
         let now = Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000)
-        try review.check(record: record, hosts: ["host-a"], sessions: nil, projects: nil, now: now)
-        XCTAssertThrowsError(try review.check(record: record, hosts: ["other-host"], sessions: nil, projects: nil, now: now))
-        XCTAssertThrowsError(try review.check(record: record, hosts: ["host-a"], sessions: ["ses-aaaaaaaaaaaa"], projects: nil, now: now))
+        try review.check(record: record, hosts: ["host-a"], sessions: nil, groups: nil, now: now)
+        XCTAssertThrowsError(try review.check(record: record, hosts: ["other-host"], sessions: nil, groups: nil, now: now))
+        XCTAssertThrowsError(try review.check(record: record, hosts: ["host-a"], sessions: ["ses-aaaaaaaaaaaa"], groups: nil, now: now))
         draft["ownerAccount"] = "ab99999999999999999999999999"; try await transport.set(draft)
         do {
             _ = try await client.prepare(record: record, ownerAccount: approval.ownerAccount, issuer: approval.issuer,
-                log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, projects: nil, signedAt: f.clock.wallMs)
+                log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, groups: nil, signedAt: f.clock.wallMs)
             XCTFail("Station cannot substitute an owner")
         } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
     }
@@ -214,16 +214,16 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             "scopes": ["agent.view", "agent.prompt"], "expiresAt": "2099-01-01T00:00:00Z", "role": "owner"]))
         let now = Date(timeIntervalSince1970: Double(f.clock.wallMs) / 1000)
         let review = try RemoteServiceReview(approval: marks)
-        XCTAssertThrowsError(try review.check(record: record, hosts: ["host-a"], sessions: nil, projects: nil, now: now))
-        try review.check(record: record, hosts: ["host-a"], sessions: nil, projects: nil, now: now, markTasks: true)
+        XCTAssertThrowsError(try review.check(record: record, hosts: ["host-a"], sessions: nil, groups: nil, now: now))
+        try review.check(record: record, hosts: ["host-a"], sessions: nil, groups: nil, now: now, markTasks: true)
         XCTAssertThrowsError(try RemoteServiceReview(approval: ordinary).check(record: record, hosts: ["host-a"],
-            sessions: nil, projects: nil, now: now, markTasks: true))
+            sessions: nil, groups: nil, now: now, markTasks: true))
         let transport = IntegrationApprovalTestHTTP()
         try await transport.set(["integrationId": marks.integrationID, "ownerAccount": marks.ownerAccount, "issuer": marks.issuer,
             "stationOrigin": marks.stationOrigin, "genesisHash": marks.genesisHash, "bodyJSON": marks.bodyJSON, "fingerprint": marks.fingerprint])
         let client = try StationIntegrationHTTP(origin: marks.stationOrigin, http: transport, accessToken: { "test-token" })
         _ = try await client.prepare(record: record, ownerAccount: marks.ownerAccount, issuer: marks.issuer, log: f.log,
-            managerID: "manager-a", hosts: ["host-a"], sessions: nil, projects: nil, signedAt: f.clock.wallMs, markTasks: true)
+            managerID: "manager-a", hosts: ["host-a"], sessions: nil, groups: nil, signedAt: f.clock.wallMs, markTasks: true)
         let request = await transport.last()
         let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(request?.httpBody)) as? [String: Any]
         XCTAssertEqual(payload?["markTasks"] as? Bool, true)
@@ -232,7 +232,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             "scopes": ["agent.view"], "expiresAt": "2099-01-01T00:00:00Z", "role": "owner"]))
         do {
             _ = try await client.prepare(record: viewOnly, ownerAccount: marks.ownerAccount, issuer: marks.issuer, log: f.log,
-                managerID: "manager-a", hosts: ["host-a"], sessions: nil, projects: nil, signedAt: f.clock.wallMs, markTasks: true)
+                managerID: "manager-a", hosts: ["host-a"], sessions: nil, groups: nil, signedAt: f.clock.wallMs, markTasks: true)
             XCTFail("View permission cannot opt into executable marks")
         } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
         let count = await transport.count()
@@ -251,7 +251,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         let client = try StationIntegrationHTTP(origin: approval.stationOrigin, http: http, accessToken: { "test-token" })
         do {
             _ = try await client.prepare(record: record, ownerAccount: approval.ownerAccount, issuer: approval.issuer,
-                log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, projects: nil,
+                log: f.log, managerID: "manager-a", hosts: ["host-a"], sessions: nil, groups: nil,
                 signedAt: f.clock.wallMs, markTasks: true)
             XCTFail("Disabled rollout cannot prepare a mark grant")
         } catch StationIntegrationError.hostWorkNotEnabled {
@@ -353,7 +353,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         let sessions = ["ses-aaaaaaaaaaaa"]
         func review(_ key: String, record: PortalIntegrationRecord = record, hosts: [String] = ["host-a"]) throws -> RemoteServiceApproval {
             try RemoteServiceApproval(sdkPublicKeyJSON: key, record: record, issuer: source.issuer,
-                ownerAccount: source.ownerAccount, hosts: hosts, sessions: sessions, projects: nil,
+                ownerAccount: source.ownerAccount, hosts: hosts, sessions: sessions, groups: nil,
                 log: log, managerID: "manager-a", now: f.clock)
         }
         let optedIn = try review(publicJSON)
@@ -381,7 +381,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         let committed = try recovered.committedLog()
         let grant = try XCTUnwrap(committed.serviceGrant(deviceId: "svc-" + record.id))
         XCTAssertEqual(committed.member(deviceId: "svc-" + record.id)?.authKey, PublicKeyData(alg: .ed25519, raw: raw))
-        XCTAssertEqual(grant.scope, ServiceScopeInfo(hosts: ["host-a"], projects: nil, sessions: sessions, ops: ["view"]))
+        XCTAssertEqual(grant.scope, ServiceScopeInfo(hosts: ["host-a"], groups: nil, sessions: sessions, ops: ["view"]))
     }
 
     @MainActor
@@ -520,7 +520,7 @@ final class RemoteMembershipPublicationTests: XCTestCase {
             "bodyJSON": approval.bodyJSON, "fingerprint": approval.fingerprint])
         _ = try await station.prepare(record: XCTUnwrap(records.first), ownerAccount: approval.ownerAccount,
             issuer: approval.issuer, log: f.log, managerID: "manager-a", hosts: ["host-a"],
-            sessions: nil, projects: nil, signedAt: f.clock.wallMs)
+            sessions: nil, groups: nil, signedAt: f.clock.wallMs)
         let stationLast = await stationHTTP.last()
         let stationRequest = try XCTUnwrap(stationLast)
         XCTAssertEqual(stationRequest.url?.host, "station.agora.build")

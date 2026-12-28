@@ -13,11 +13,11 @@ public enum RemoteRowsError: LocalizedError, Equatable {
     case missingKey
     /// The held key doesn't open the text.
     case unreadable(Part)
-    /// The scope's host or project isn't on the device list now.
+    /// The scope's host or group isn't on the device list now.
     case outOfScope
     /// The Station's 4xx status, or its reason for refusing one change of a batch.
     case refused(Part, String)
-    /// Delete Project stopped before it signed, and why.
+    /// Delete Group stopped before it signed, and why.
     case notMoved(String)
     /// Rows that nobody can seal are still there after the owner chose to delete them.
     case rowsLeft
@@ -152,12 +152,12 @@ public final class RemoteRowsHTTP: @unchecked Sendable {
 private protocol ScopedRow {
     var scope: String { get }
     var host: String { get }
-    var project: String { get }
+    var group: String { get }
     var repo: String { get }
 }
 
 private extension ScopedRow {
-    var fields: RowScopeData { RowScopeData(scope: scope, host: host, project: project, repo: repo) }
+    var fields: RowScopeData { RowScopeData(scope: scope, host: host, group: group, repo: repo) }
 }
 
 /// A row the Station gives by `seq`.
@@ -173,7 +173,7 @@ private struct Page<Row: PagedRow>: Decodable {
 
 private struct FactRow: Codable, ScopedRow, PagedRow {
     let id: String
-    let scope, host, project, repo: String
+    let scope, host, group, repo: String
     let content, content_hash, confidence, source_agent, source_machine: String
     let created_at: Int64
     var valid_at: Int64?
@@ -194,7 +194,7 @@ private struct FactOp: Encodable {
 }
 
 private struct SkillRow: Codable, ScopedRow, PagedRow {
-    let scope, host, project, repo: String
+    let scope, host, group, repo: String
     let name: String
     let version: UInt64
     let files: [String: String]
@@ -205,7 +205,7 @@ private struct SkillRow: Codable, ScopedRow, PagedRow {
     var deleted: Bool?
     var seq: Int64?
 
-    var key: String { [scope, host, project, repo, name, String(version)].joined(separator: " ") }
+    var key: String { [scope, host, group, repo, name, String(version)].joined(separator: " ") }
 }
 
 private struct SkillPush: Encodable {
@@ -226,14 +226,14 @@ private struct BatchResults: Decodable {
 
 private struct VaultRow: Decodable, ScopedRow {
     let vault_id, summary: String
-    let scope, host, project, repo: String
+    let scope, host, group, repo: String
     let entries: Int
     let last_writer, last_written_at: String?
 }
 
 private struct SkillPurge: Encodable {
     let op = "purge"
-    let scope, host, project, repo: String
+    let scope, host, group, repo: String
     let name: String
     let versions: [UInt64]
 }
@@ -248,7 +248,7 @@ private struct FactMove: Encodable {
 /// Gives a deleted skill version another repo hash.
 private struct SkillMove: Encodable {
     let op = "rewrite", files_encoding = "base64"
-    let scope, host, project, old_repo, repo: String
+    let scope, host, group, old_repo, repo: String
     let name: String
     let version: UInt64
     let files: [String: String] = [:], content_hash = ""
@@ -395,7 +395,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
         switch row.scope {
         case "global": return RemoteConnectionPlace(scope: row.scope, id: nil)
         case "host": return RemoteConnectionPlace(scope: row.scope, id: row.host)
-        case "project": return RemoteConnectionPlace(scope: row.scope, id: row.project)
+        case "group": return RemoteConnectionPlace(scope: row.scope, id: row.group)
         case "repo": return repos[row.repo].map { RemoteConnectionPlace(scope: row.scope, id: $0) }
         default: return nil
         }
@@ -407,7 +407,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
         switch (place?.scope, place?.id) {
         case ("global", _): return rowScopeGlobal()
         case ("host", let id?): return try rowScopeHost(atemId: id)
-        case ("project", let id?): return try rowScopeProject(projectId: id)
+        case ("group", let id?): return try rowScopeGroup(groupId: id)
         case ("repo", let repo?):
             let key = try sealing()
             let scope = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo)
@@ -474,7 +474,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
         validAt: Int64? = nil) throws -> FactRow {
         let key = try sealing(), id = UUID().uuidString.lowercased()
         let sealed = try factSeal(kid: key.kid, accountKey: key.k, id: id, scope: scope, content: text)
-        return FactRow(id: id, scope: scope.scope, host: scope.host, project: scope.project, repo: scope.repo,
+        return FactRow(id: id, scope: scope.scope, host: scope.host, group: scope.group, repo: scope.repo,
             content: sealed.content, content_hash: sealed.contentHash, confidence: confidence, source_agent: agent,
             source_machine: machine, created_at: seconds, valid_at: validAt)
     }
@@ -582,7 +582,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
             let entries = try await entries(of: id)
             for key in keys {
                 for label in try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: id, entries: entries).names.values {
-                    guard let repo = RemoteProjectRepo.key(label) else { continue }
+                    guard let repo = RemoteGroupRepo.key(label) else { continue }
                     // The core's rule within one read: the lesser of two spellings, which is the one with capitals.
                     labels[repo] = min(label, labels[repo] ?? label)
                 }
@@ -649,13 +649,13 @@ public struct RemoteRowsStore: RemoteScopedStore {
         } catch RemoteRowsError.refused(.vault, "404") { throw RemoteCredentialStoreError.stale }
     }
 
-    // MARK: - Delete Project
+    // MARK: - Delete Group
 
-    /// Moves everything in a project to Global: its valid facts, its vaults and its skills. What is sealed for its scope
+    /// Moves everything in a group to Global: its valid facts, its vaults and its skills. What is sealed for its scope
     /// is opened before anything moves; a vault isn't, so it moves unopened. When it throws, what has moved stays in Global, and doing it again moves the rest.
-    public func moveToGlobal(project: String) async throws {
+    public func moveToGlobal(group: String) async throws {
         do {
-            let old = try rowScopeProject(projectId: project), global = rowScopeGlobal()
+            let old = try rowScopeGroup(groupId: group), global = rowScopeGlobal()
             let facts = try await validFacts().filter { $0.fields == old }.map { (old: $0, new: try copy($0, to: global)) }
             let vaults = try await vaultRows().filter { $0.fields == old }
             let skills = try await skills(from: old, to: global)
@@ -684,7 +684,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
             }
             let version = (rows.filter { $0.fields == new && $0.name == row.name }.map(\.version).max() ?? 0) + 1
             let sealed = try skillSeal(kid: key.kid, accountKey: key.k, scope: new, name: row.name, version: version, files: files)
-            return SkillRow(scope: new.scope, host: new.host, project: new.project, repo: new.repo, name: row.name, version: version,
+            return SkillRow(scope: new.scope, host: new.host, group: new.group, repo: new.repo, name: row.name, version: version,
                 files: sealed.files, files_encoding: "e1-text", content_hash: sealed.contentHash, source_agent: row.source_agent,
                 source_machine: row.source_machine, created_at: seconds)
         }
@@ -801,9 +801,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
         }
         return try await rewrite(rows, at: "/api/skills/batch", most: 16, bytes: 8 << 20) { row in
             (row.deleted == true
-                ? try .deletedSkill(SkillMove(scope: row.scope, host: row.host, project: row.project, old_repo: row.repo,
+                ? try .deletedSkill(SkillMove(scope: row.scope, host: row.host, group: row.group, old_repo: row.repo,
                     repo: standIn(row.repo, key), name: row.name, version: row.version))
-                : .skill(SkillPurge(scope: row.scope, host: row.host, project: row.project, repo: row.repo, name: row.name,
+                : .skill(SkillPurge(scope: row.scope, host: row.host, group: row.group, repo: row.repo, name: row.name,
                     versions: [row.version])),
                 try resealed {
                     try skillReseal(keys: keys, kid: key.kid, repoKeys: names, row: StoredSkillData(scope: row.fields,
@@ -878,7 +878,7 @@ public struct RemoteRowsStore: RemoteScopedStore {
     // MARK: - JSON
 
     private static func body(_ scope: RowScopeData) -> [String: String] {
-        ["scope": scope.scope, "host": scope.host, "project": scope.project, "repo": scope.repo]
+        ["scope": scope.scope, "host": scope.host, "group": scope.group, "repo": scope.repo]
     }
 
     private func encode(_ body: some Encodable) throws -> Data {

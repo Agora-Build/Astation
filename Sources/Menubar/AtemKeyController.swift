@@ -228,7 +228,7 @@ final class AtemKeyController {
         /// Hosts with a ready r9 channel that lists `host.keys`.
         var ready: @MainActor () -> [String]
         /// Seals again under the account key of that kid what no host did, before this Mac signs that key's `on`: every
-        /// live project's repos document of the list, and each row under an older key it names. No key in `retired` opens
+        /// live group's repos document of the list, and each row under an older key it names. No key in `retired` opens
         /// anything. Answers how many rows nobody can seal; at most `deleting` of them are deleted instead.
         var reseal: @MainActor (Scope, MembershipLog, _ kid: String, _ retired: Set<String>, _ deleting: Int) async throws -> Int
         var changed: @MainActor () -> Void = {}

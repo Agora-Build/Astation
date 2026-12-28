@@ -17,7 +17,7 @@ final class RowsStation: @unchecked Sendable {
     var skills: [Row] = []
     var vaults: [Row] = []
     var entries: [String: [String]] = [:]
-    /// Projects that aren't on the device list any more.
+    /// Groups that aren't on the device list any more.
     var gone: Set<String> = []
     /// Answers a call in the Station's place.
     var answer: ((_ call: String, _ body: Row) -> (Int, Row)?)?
@@ -50,11 +50,11 @@ final class RowsStation: @unchecked Sendable {
     }
 
     static func same(_ one: Row, _ other: Row) -> Bool {
-        ["scope", "host", "project", "repo"].allSatisfy { one[$0] as? String == other[$0] as? String }
+        ["scope", "host", "group", "repo"].allSatisfy { one[$0] as? String == other[$0] as? String }
     }
 
     static func row(_ scope: RowScopeData) -> Row {
-        ["scope": scope.scope, "host": scope.host, "project": scope.project, "repo": scope.repo]
+        ["scope": scope.scope, "host": scope.host, "group": scope.group, "repo": scope.repo]
     }
 
     func take(_ request: URLRequest) throws -> (Int, Data) {
@@ -96,7 +96,7 @@ final class RowsStation: @unchecked Sendable {
             return ["results": batch.map(call == "POST /api/memory/batch" ? change : changeSkill)]
         case "GET /api/vault": return vaults
         case "POST /api/vault":
-            guard !gone.contains(body["project"] as! String) else { return Refusal(why: "out of scope") }
+            guard !gone.contains(body["group"] as! String) else { return Refusal(why: "out of scope") }
             let id = "v-made\(next())"
             vaults.append(body.merging(["vault_id": id, "entries": 0, "last_writer": NSNull(), "last_written_at": NSNull()]) { $1 })
             return ["vault_id": id]
@@ -115,7 +115,7 @@ final class RowsStation: @unchecked Sendable {
                 for key in ["summary", "repo"] { vaults[index][key] = body[key] ?? vaults[index][key] }
                 for entry in body["entries"] as! [Row] { entries[id]![entry["entry_no"] as! Int - 1] = entry["content"] as! String }
             case ("POST", "scope"):
-                guard !gone.contains(body["project"] as! String) else { return Refusal(why: "out of scope") }
+                guard !gone.contains(body["group"] as! String) else { return Refusal(why: "out of scope") }
                 vaults[index].merge(body) { $1 }
             case ("DELETE", nil):
                 vaults.remove(at: index)
@@ -131,7 +131,7 @@ final class RowsStation: @unchecked Sendable {
         switch op["op"] as? String {
         case "add":
             var row = op["memory"] as! Row
-            if gone.contains(row["project"] as! String) { return failed("out of scope") }
+            if gone.contains(row["group"] as! String) { return failed("out of scope") }
             let same = facts.first {
                 $0["deleted"] as? Bool != true && !($0["invalid_at"] is Int) && $0["content_hash"] as? String == row["content_hash"] as? String
                     && Self.same($0, row)
@@ -270,7 +270,7 @@ final class RowsStation: @unchecked Sendable {
 final class RemoteRowsTests: XCTestCase {
     private let host = "rows.station.invalid"
     private let genesis = String(repeating: "12", count: 32)
-    private let project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
+    private let group = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private let repo = "github.com/agora-build/atem"
     /// As Git spells it.
     private let label = "github.com/Agora-Build/Atem"
@@ -313,7 +313,7 @@ final class RemoteRowsTests: XCTestCase {
     }
 
     private let global = RemoteConnectionPlace(scope: "global", id: nil)
-    private var inProject: RemoteConnectionPlace { RemoteConnectionPlace(scope: "project", id: project) }
+    private var inGroup: RemoteConnectionPlace { RemoteConnectionPlace(scope: "group", id: group) }
     private var inRepo: RemoteConnectionPlace { RemoteConnectionPlace(scope: "repo", id: repo) }
 
     // MARK: - The calls
@@ -412,7 +412,7 @@ final class RemoteRowsTests: XCTestCase {
         let ids = [
             try station.fact("Station listens on 3000", in: rowScopeGlobal(), key: key, machine: "dev-2", at: 100),
             try station.fact("Builds need Java 17", in: rowScopeHost(atemId: "dev-1"), key: old, machine: station.device, at: 200),
-            try station.fact("Deploy on Friday", in: rowScopeProject(projectId: project), key: key, machine: "dev-9", at: 300),
+            try station.fact("Deploy on Friday", in: rowScopeGroup(groupId: group), key: key, machine: "dev-9", at: 300),
             try station.fact("Vectors live in testdata", in: inRepo, key: key, at: 400)
         ]
         let retired = try station.fact("Was so", in: rowScopeGlobal(), key: key)
@@ -423,7 +423,7 @@ final class RemoteRowsTests: XCTestCase {
             RemoteScopedItem(id: ids[0], kind: .fact, name: "Station listens on 3000", detail: "Saved by Truck at 100", scope: global),
             RemoteScopedItem(id: ids[1], kind: .fact, name: "Builds need Java 17", detail: "Saved on this Mac at 200",
                 scope: RemoteConnectionPlace(scope: "host", id: "dev-1")),
-            RemoteScopedItem(id: ids[2], kind: .fact, name: "Deploy on Friday", detail: "Saved at 300", scope: inProject),
+            RemoteScopedItem(id: ids[2], kind: .fact, name: "Deploy on Friday", detail: "Saved at 300", scope: inGroup),
             RemoteScopedItem(id: ids[3], kind: .fact, name: "Vectors live in testdata", detail: "Saved by Genie at 400", scope: self.inRepo)
         ])
         XCTAssertEqual(logged, [])
@@ -470,26 +470,26 @@ final class RemoteRowsTests: XCTestCase {
     }
 
     func testAnAddedFactIsSealedUnderTheListsKey() async throws {
-        try await save(.add, item(.fact, "Station listens on 3000", in: inProject))
+        try await save(.add, item(.fact, "Station listens on 3000", in: inGroup))
         XCTAssertEqual(station.calls, ["POST /api/memory/batch"])
         let memory = try XCTUnwrap(station.ops.first?["memory"] as? RowsStation.Row)
         let id = try XCTUnwrap(memory["id"] as? String), content = try XCTUnwrap(memory["content"] as? String)
         XCTAssertEqual(station.ops.first?["op"] as? String, "add")
         XCTAssertEqual(UUID(uuidString: id)?.uuidString.lowercased(), id)
         XCTAssertEqual(try factOpen(kid: key.kid, accountKey: key.k, id: id, content: content), "Station listens on 3000")
-        let sealed = try factSeal(kid: key.kid, accountKey: key.k, id: id, scope: rowScopeProject(projectId: project),
+        let sealed = try factSeal(kid: key.kid, accountKey: key.k, id: id, scope: rowScopeGroup(groupId: group),
             content: "Station listens on 3000")
         XCTAssertEqual(memory["content_hash"] as? String, sealed.contentHash)
         XCTAssertEqual(NSDictionary(dictionary: memory.filter { !["id", "content", "content_hash"].contains($0.key) }),
-            ["scope": "project", "host": "", "project": project, "repo": "", "confidence": "medium", "source_agent": "astation",
+            ["scope": "group", "host": "", "group": group, "repo": "", "confidence": "medium", "source_agent": "astation",
                 "source_machine": "dev-mac", "created_at": 1_798_761_600])
 
         // The same fact there already is a success, and nothing is stored twice.
-        try await save(.add, item(.fact, "Station listens on 3000", in: inProject))
+        try await save(.add, item(.fact, "Station listens on 3000", in: inGroup))
         XCTAssertEqual(station.facts.count, 1)
 
-        station.gone = [project]
-        var error = await thrown { try await self.save(.add, self.item(.fact, "New", in: self.inProject)) }
+        station.gone = [group]
+        var error = await thrown { try await self.save(.add, self.item(.fact, "New", in: self.inGroup)) }
         XCTAssertEqual(error as? RemoteRowsError, .outOfScope)
         station.answer = { _, _ in (200, ["results": [["ok": false, "error": "invalid memory"]]]) }
         error = await thrown { try await self.save(.add, self.item(.fact, "New", in: self.global)) }
@@ -500,8 +500,8 @@ final class RemoteRowsTests: XCTestCase {
     }
 
     func testAFactsMoveStoresTheNewRowBeforeItRetiresTheOldOne() async throws {
-        let id = try station.fact("Deploy on Friday", in: rowScopeProject(projectId: project), key: old, machine: "dev-2", at: 100)
-        try await save(.move, item(.fact, "Deploy on Friday", in: inProject, id: id), to: global)
+        let id = try station.fact("Deploy on Friday", in: rowScopeGroup(groupId: group), key: old, machine: "dev-2", at: 100)
+        try await save(.move, item(.fact, "Deploy on Friday", in: inGroup, id: id), to: global)
 
         XCTAssertEqual(station.calls, ["GET /api/memory", "POST /api/memory/batch", "POST /api/memory/batch"])
         let new = try XCTUnwrap(station.facts.last)
@@ -519,22 +519,22 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(shown.map(\.detail), ["Saved by Truck at 100"], "the date it was first saved")
 
         // The same fact in that scope already takes the old one's place.
-        let again = try station.fact("Deploy on Friday", in: rowScopeProject(projectId: project), key: key)
-        try await save(.move, item(.fact, "Deploy on Friday", in: inProject, id: again), to: global)
+        let again = try station.fact("Deploy on Friday", in: rowScopeGroup(groupId: group), key: key)
+        try await save(.move, item(.fact, "Deploy on Friday", in: inGroup, id: again), to: global)
         XCTAssertEqual(station.ops.last?["superseded_by"] as? String, new["id"] as? String)
 
         // What isn't stored isn't retired.
         let last = try station.fact("Never lost", in: rowScopeGlobal(), key: key)
-        station.gone = [project]
-        let error = await thrown { try await self.save(.move, self.item(.fact, "Never lost", in: self.global, id: last), to: self.inProject) }
+        station.gone = [group]
+        let error = await thrown { try await self.save(.move, self.item(.fact, "Never lost", in: self.global, id: last), to: self.inGroup) }
         XCTAssertEqual(error as? RemoteRowsError, .outOfScope)
         XCTAssertEqual(station.ops.last?["op"] as? String, "add")
     }
 
     func testAFactsCopyKeepsTheOldOneAndADeleteNamesIt() async throws {
         let id = try station.fact("Deploy on Friday", in: rowScopeGlobal(), key: key, at: 100)
-        try await save(.copy, item(.fact, "Deploy on Friday", in: global, id: id), to: inProject)
-        XCTAssertEqual(try station.opened([key]).map(\.scope), ["global", "project"])
+        try await save(.copy, item(.fact, "Deploy on Friday", in: global, id: id), to: inGroup)
+        XCTAssertEqual(try station.opened([key]).map(\.scope), ["global", "group"])
         XCTAssertEqual(station.facts.last?["valid_at"] as? Int, 100)
         let shown = try await items(.fact)
         XCTAssertEqual(shown.map(\.detail), ["Saved by Genie at 100", "Saved by Genie at 100"])
@@ -544,7 +544,7 @@ final class RemoteRowsTests: XCTestCase {
         try await save(.delete, item(.fact, "Deploy on Friday", in: global, id: id))
         XCTAssertEqual(NSDictionary(dictionary: station.ops.last!), ["op": "delete", "id": id])
 
-        let error = await thrown { try await self.save(.copy, self.item(.fact, "x", in: self.global, id: id), to: self.inProject) }
+        let error = await thrown { try await self.save(.copy, self.item(.fact, "x", in: self.global, id: id), to: self.inGroup) }
         XCTAssertEqual(error as? RemoteCredentialStoreError, .stale, "deleted since the page read it")
     }
 
@@ -580,25 +580,25 @@ final class RemoteRowsTests: XCTestCase {
     // MARK: - Vaults
 
     func testAVaultShowsWhatItIsForAndItsLastEntry() async throws {
-        let inProject = try rowScopeProject(projectId: project)
+        let inGroup = try rowScopeGroup(groupId: group)
         try station.vault("Release notes", in: rowScopeGlobal(), entries: ["a", "b"], key: old, writer: "dev-1", written: "1970-01-01T00:01:40.123456Z")
-        try station.vault("Plans", in: inProject, entries: ["a"], key: key, writer: "dev-9", written: "1970-01-01T00:03:20Z")
-        try station.vault("Mine", in: inProject, entries: ["a"], key: key, writer: station.device, written: "1970-01-01T00:03:20Z")
+        try station.vault("Plans", in: inGroup, entries: ["a"], key: key, writer: "dev-9", written: "1970-01-01T00:03:20Z")
+        try station.vault("Mine", in: inGroup, entries: ["a"], key: key, writer: station.device, written: "1970-01-01T00:03:20Z")
         try station.vault(" ", in: rowScopeGlobal(), key: key)
         let vaults = try await items(.vault)
         XCTAssertEqual(vaults.map(\.name), ["Release notes", "Plans", "Mine", "Untitled vault"])
         XCTAssertEqual(vaults.map(\.detail), ["2 entries · last written by Genie at 100", "1 entry · last written at 200",
             "1 entry · last written on this Mac at 200", "No entries yet"])
-        XCTAssertEqual(vaults.map(\.scope), [global, self.inProject, self.inProject, global])
+        XCTAssertEqual(vaults.map(\.scope), [global, self.inGroup, self.inGroup, global])
         XCTAssertEqual(station.calls, ["GET /api/vault"], "no repo to name, so no directory is read")
     }
 
     func testANewVaultGetsItsSummaryUnderTheIdItWasGiven() async throws {
-        try await save(.add, item(.vault, "Release notes", in: inProject))
+        try await save(.add, item(.vault, "Release notes", in: inGroup))
         let vault = try XCTUnwrap(station.vaults.first), id = vault["vault_id"] as! String
         XCTAssertEqual(station.calls, ["POST /api/vault", "POST /api/vault/\(id)/summary"])
         XCTAssertEqual(try station.summary(vault, key: key), "Release notes")
-        XCTAssertEqual(vault["project"] as? String, project)
+        XCTAssertEqual(vault["group"] as? String, group)
 
         // A summary the Station didn't take leaves no vault behind.
         station.answer = { call, _ in call.hasSuffix("/summary") ? (503, [:]) : nil }
@@ -608,26 +608,26 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertTrue(station.calls.last?.hasPrefix("DELETE /api/vault/v-made") == true)
 
         station.answer = nil
-        station.gone = [project]
-        error = await thrown { try await self.save(.add, self.item(.vault, "Plans", in: self.inProject)) }
+        station.gone = [group]
+        error = await thrown { try await self.save(.add, self.item(.vault, "Plans", in: self.inGroup)) }
         XCTAssertEqual(error as? RemoteRowsError, .outOfScope)
     }
 
     func testAVaultMovesAndIsDeletedByItsId() async throws {
         let id = try station.vault("Plans", in: rowScopeGlobal(), entries: ["a"], key: key), page = item(.vault, "Plans", in: global, id: id)
-        try await save(.move, page, to: inProject)
-        XCTAssertEqual(station.vaults.first?["project"] as? String, project)
+        try await save(.move, page, to: inGroup)
+        XCTAssertEqual(station.vaults.first?["group"] as? String, group)
         XCTAssertEqual(try station.texts(id, key: key), ["a"])
         try await save(.delete, page)
         XCTAssertEqual(station.calls, ["POST /api/vault/\(id)/scope", "DELETE /api/vault/\(id)"])
         XCTAssertTrue(station.vaults.isEmpty)
-        let error = await thrown { try await self.save(.move, page, to: self.inProject) }
+        let error = await thrown { try await self.save(.move, page, to: self.inGroup) }
         XCTAssertEqual(error as? RemoteCredentialStoreError, .stale, "deleted since the page read it")
     }
 
     func testAVaultsCopyIsSealedAgainEntryByEntry() async throws {
         let id = try station.vault("Plans", in: rowScopeGlobal(), entries: ["first", "", "third"], key: old)
-        try await save(.copy, item(.vault, "Plans", in: global, id: id), to: inProject)
+        try await save(.copy, item(.vault, "Plans", in: global, id: id), to: inGroup)
         let copy = try XCTUnwrap(station.vaults.last), made = copy["vault_id"] as! String
         XCTAssertNotEqual(made, id)
         XCTAssertEqual(try station.summary(copy, key: key), "Plans")
@@ -636,7 +636,7 @@ final class RemoteRowsTests: XCTestCase {
 
         // A blank summary is copied as it is, not as the page's words for it.
         let blank = try station.vault("", in: rowScopeGlobal(), key: key)
-        try await save(.copy, item(.vault, "Untitled vault", in: global, id: blank), to: inProject)
+        try await save(.copy, item(.vault, "Untitled vault", in: global, id: blank), to: inGroup)
         XCTAssertEqual(station.vaults.last?["summary"] as? String, "")
 
         // Half a copy goes again.
@@ -647,16 +647,16 @@ final class RemoteRowsTests: XCTestCase {
             return left < 0 ? (503, [:]) : nil
         }
         let count = station.vaults.count
-        let error = await thrown { try await self.save(.copy, self.item(.vault, "Plans", in: self.global, id: id), to: self.inProject) }
+        let error = await thrown { try await self.save(.copy, self.item(.vault, "Plans", in: self.global, id: id), to: self.inGroup) }
         XCTAssertEqual(error as? RemoteRowsError, .unavailable(.vault))
         XCTAssertEqual(station.vaults.count, count)
         XCTAssertTrue(station.calls.last?.hasPrefix("DELETE /api/vault/v-made") == true)
     }
 
-    // MARK: - Delete Project
+    // MARK: - Delete Group
 
-    func testEverythingInAProjectMovesToGlobal() async throws {
-        let scope = try rowScopeProject(projectId: project), other = try rowScopeHost(atemId: "dev-1")
+    func testEverythingInAGroupMovesToGlobal() async throws {
+        let scope = try rowScopeGroup(groupId: group), other = try rowScopeHost(atemId: "dev-1")
         for index in 1...51 { try station.fact("Fact \(index)", in: scope, key: index == 1 ? old : key) }
         try station.fact("Stays", in: other, key: key)
         let vault = try station.vault("Plans", in: scope, entries: ["a"], key: old)
@@ -669,7 +669,7 @@ final class RemoteRowsTests: XCTestCase {
         try station.skill("lint", version: 3, in: rowScopeGlobal(), files: ["SKILL.md": "other"], key: key)
         try station.skill("lint", version: 4, in: rowScopeGlobal(), files: [:], key: key, deleted: true)
 
-        try await store().moveToGlobal(project: project)
+        try await store().moveToGlobal(group: group)
 
         let facts = try station.opened([key, old])
         XCTAssertEqual(facts.filter { $0.scope == "global" }.map(\.text), (1...51).map { "Fact \($0)" })
@@ -687,20 +687,20 @@ final class RemoteRowsTests: XCTestCase {
             ["SKILL.md": "now", "empty": ""])
         XCTAssertEqual(station.calls.filter { $0 == "POST /api/skills/batch" }.count, 4, "one change in each request")
         XCTAssertEqual(NSDictionary(dictionary: station.ops.last!),
-            ["op": "delete", "scope": "project", "host": "", "project": project, "repo": "", "name": "lint"])
+            ["op": "delete", "scope": "group", "host": "", "group": group, "repo": "", "name": "lint"])
 
         // Nothing is left to move.
         let ops = station.ops.count
-        try await store().moveToGlobal(project: project)
+        try await store().moveToGlobal(group: group)
         XCTAssertEqual(station.ops.count, ops)
     }
 
     func testARowThatCantMoveStopsTheMove() async throws {
-        let scope = try rowScopeProject(projectId: project)
+        let scope = try rowScopeGroup(groupId: group)
         let stranger = AccountKey(kid: "89ab0123", k: Data(repeating: 0x77, count: 32))
         try station.fact("One", in: scope, key: key)
         try station.fact("Plans", in: scope, key: stranger)
-        var error = await thrown { try await self.store().moveToGlobal(project: self.project) }
+        var error = await thrown { try await self.store().moveToGlobal(group: self.group) }
         XCTAssertEqual(error as? RemoteRowsError, .notMoved("This device doesn’t hold the account key that memory and vaults are sealed under."))
         XCTAssertEqual(error?.localizedDescription, "The group wasn’t deleted because its memory couldn’t be moved. "
             + "This device doesn’t hold the account key that memory and vaults are sealed under.")
@@ -712,11 +712,11 @@ final class RemoteRowsTests: XCTestCase {
         // A vault's texts aren't sealed for its scope: one that this device can't open moves too.
         try station.vault("Plans", in: scope, key: stranger)
         station.answer = { call, _ in call.hasSuffix("/scope") ? (503, [:]) : nil }
-        error = await thrown { try await self.store().moveToGlobal(project: self.project) }
+        error = await thrown { try await self.store().moveToGlobal(group: self.group) }
         XCTAssertEqual(error as? RemoteRowsError, .notMoved("The Station can’t be reached for the account’s vaults. Try again shortly."))
         XCTAssertEqual(try station.opened([key]).map(\.scope), ["global", "global"])
         station.answer = nil
-        try await store().moveToGlobal(project: project)
+        try await store().moveToGlobal(group: group)
         XCTAssertEqual(try station.opened([key]).map(\.text), ["One", "Two"])
         XCTAssertEqual(station.vaults.first?["scope"] as? String, "global")
     }
@@ -761,7 +761,7 @@ final class RemoteRowsTests: XCTestCase {
         try await store.save(RemoteScopedChange(op: .copy, item: vaults[0], to: global))
         XCTAssertEqual(try station.texts(station.vaults.last!["vault_id"] as! String, key: key),
             (vault["entries"] as! [[String: Any]]).map { $0["plain"] as! String })
-        try await store.moveToGlobal(project: (skill["scope"] as! [String: Any])["project"] as! String)
+        try await store.moveToGlobal(group: (skill["scope"] as! [String: Any])["group"] as! String)
         let pushed = try XCTUnwrap(station.ops.compactMap { $0["skill"] as? RowsStation.Row }.first)
         XCTAssertEqual(pushed["content_hash"] as? String, skill["content_hash"] as? String, "the same files")
         XCTAssertEqual(logged, [])
@@ -785,7 +785,7 @@ final class RemoteRowsTests: XCTestCase {
             ["deleted": true, "content": "", "content_hash": ""]) { $1 }
         for version in 1...3 { try station.skill("build", version: version, in: oldRepo, files: ["SKILL.md": "v\(version)"], key: old) }
         try station.skill("build", version: 4, in: oldRepo, files: [:], key: old, deleted: true)
-        try station.skill("lint", version: 1, in: rowScopeProject(projectId: project), files: ["SKILL.md": "lint", "a/b": ""], key: older)
+        try station.skill("lint", version: 1, in: rowScopeGroup(groupId: group), files: ["SKILL.md": "lint", "a/b": ""], key: older)
         let notes = try station.vault("Notes", in: olderRepo, entries: ["one", "two"], key: older)
         try station.vault("Empty", in: rowScopeGlobal(), key: old)
         // The directory names the repo under the older key only.
@@ -905,7 +905,7 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(try station.opened([key]).map(\.text), ["Kept"])
         XCTAssertEqual(station.ops.filter { $0["op"] as? String == "delete" }.map { $0["id"] as? String }, [lost, swapped])
         XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(station.ops.first { $0["op"] as? String == "purge" })),
-            ["op": "purge", "scope": "repo", "host": "", "project": "", "repo": unnamed.repo, "name": "lint", "versions": [1]])
+            ["op": "purge", "scope": "repo", "host": "", "group": "", "repo": unnamed.repo, "name": "lint", "versions": [1]])
         XCTAssertTrue(station.calls.contains("DELETE /api/vault/\(vault)"))
         XCTAssertNil(station.entries[vault])
         // No hash is left under the older key, and those of one repo stay one.
@@ -932,7 +932,7 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(station.kids, [key.kid])
         XCTAssertEqual(Set(station.skills.map { $0["repo"] as! String }).count, 1, "one skill still")
         let move = try XCTUnwrap(station.ops.first { $0["version"] as? Int == 2 })
-        XCTAssertEqual(NSDictionary(dictionary: move), ["op": "rewrite", "files_encoding": "base64", "scope": "repo", "host": "", "project": "",
+        XCTAssertEqual(NSDictionary(dictionary: move), ["op": "rewrite", "files_encoding": "base64", "scope": "repo", "host": "", "group": "",
             "old_repo": unnamed.repo, "repo": station.skills[1]["repo"]!, "name": "deploy", "version": 2, "files": [String: String](),
             "content_hash": ""])
 

@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-/// The automatic device check (designs/projects §5.2). A change the core holds for it is signed only once every
+/// The automatic device check (designs/groups §5.2). A change the core holds for it is signed only once every
 /// host, every other member device and the Station said it can read the change. A host says so in each welcome
 /// and a member device in a signed report; both are remembered here, for one account and list, with no time
 /// limit. The Station is asked at each save.
