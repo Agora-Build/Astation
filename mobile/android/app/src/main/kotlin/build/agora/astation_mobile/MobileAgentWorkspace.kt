@@ -56,6 +56,16 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
     }
 }
 
+/** How many hosts this phone keeps connected at once. */
+internal object MobileAgentLimit {
+    const val HOSTS = 5
+
+    /** The host to close before one more connects. [connected] starts with the one used longest ago; [chat] has the open
+     * chat and stays. Null while there is room. */
+    fun toClose(connected: List<String>, chat: String?): String? =
+        if (connected.size < HOSTS) null else connected.first { it != chat }
+}
+
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. [tasks] outlive it. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long, private val tasks: MobileHostTasks,
     private val needs: MobileAgentNeeds,
@@ -459,10 +469,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         if (!online) return
         val active = chat ?: return
         val row = sessions[active.session] ?: return
-        if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) {
-            prompts?.select(null, null)
-            chat = null; active.close(); changed()
-        }
+        if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) leaveChat()
+    }
+    /** Stops following the open chat, whichever it is. */
+    fun leaveChat() {
+        if (!online) return
+        val active = chat ?: return
+        prompts?.select(null, null)
+        chat = null; active.close(); changed()
     }
     suspend fun send(input: Map<*, *>, text: String, expected: Map<*, *>?): Map<String, Any?> {
         val row = checkTarget(input)

@@ -27,6 +27,21 @@ internal interface MobileCredChannel {
     fun sendHostLock(lock: CredSigned): Boolean = false
 }
 
+/** The app's agent channels, by host, while each is open to one that lists `host.creds`. */
+internal class MobileAgentChannels {
+    private val channels = mutableMapOf<String, MobileCredChannel>()
+    val hosts get() = channels.keys.toList()
+    operator fun get(host: String) = channels[host]
+
+    fun heard(host: String, channel: MobileCredChannel, event: MobileCustody.ChannelEvent) {
+        if (event is MobileCustody.ChannelEvent.Ready) {
+            if ("host.creds" in event.features) channels[host] = channel else channels -= host
+        }
+        // A newer channel to the host may be up already.
+        if (event is MobileCustody.ChannelEvent.Closed && channels[host] === channel) channels -= host
+    }
+}
+
 /** What a verified `cred_requested` hint said. A null [request]: that one is over. */
 internal class MobileCredRequestHint(val host: String, val requestId: String, val request: CredRequest?)
 

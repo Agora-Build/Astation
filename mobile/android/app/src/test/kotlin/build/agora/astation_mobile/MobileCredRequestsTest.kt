@@ -57,6 +57,30 @@ class MobileCredRequestsTest {
 
     private fun ids() = requests.open.map { it.request.requestId }
 
+    // The agent channels
+
+    @Test fun everyConnectedHostKeepsItsChannelUntilThatVeryOneCloses() {
+        fun ready(vararg features: String) = MobileCustody.ChannelEvent.Ready("Studio", features.toList())
+        val closed = MobileCustody.ChannelEvent.Closed
+        val channels = MobileAgentChannels()
+        val truck = Channel()
+        channels.heard(host, channel, ready("host.creds"))
+        channels.heard("truck-1", truck, ready("host.creds"))
+        assertEquals(listOf(host, "truck-1"), channels.hosts)
+        assertSame(channel, channels[host])
+        assertSame(truck, channels["truck-1"])
+
+        val newer = Channel()
+        channels.heard(host, newer, ready("host.creds"))
+        channels.heard(host, channel, closed)
+        assertSame("the older one's close comes late", newer, channels[host])
+        channels.heard(host, newer, closed)
+        assertNull(channels[host])
+        assertSame("another host's stays", truck, channels["truck-1"])
+        channels.heard("truck-1", Channel(), ready())
+        assertTrue("one that takes no requests is none", channels.hosts.isEmpty())
+    }
+
     // What is asked
 
     @Test fun aHostsListReplacesWhatWasKnownOfIt() {

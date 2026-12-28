@@ -280,8 +280,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private var polling: Job? = null
     private var pollFailures = 0
     private var rotationAt = 0L
-    /** The app's agent channel, while it is open to a host that lists `host.creds`. */
-    private var agent: Pair<String, MobileCredChannel>? = null
+    private val agents = MobileAgentChannels()
     private val queue = mutableListOf<Entry>()
     /** Unlocks the owner began here, by `unlock_id`, until their checks end: with their prompt, or null when nobody is asked. */
     private val arriving = mutableMapOf<String, CompletableDeferred<Entry?>>()
@@ -497,7 +496,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val open = session.requests.find(host, requestId) ?: return CredAnswerOutcome.ENDED
         if (answer != CredAnswer.DENIED) write(open)
         if (this.session !== session) throw MobileDeviceIdentityFailure("context_changed")
-        agent?.takeIf { it.first == host }?.let { (_, channel) ->
+        agents[host]?.let { channel ->
             // The owner's prompt may have closed that channel.
             try { return session.requests.answer(host, requestId, answer, channel) }
             catch (refused: HostWorkRefused) { if (refused.reason != MobileCredRequests.UNSENT) throw refused }
@@ -520,12 +519,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     fun needsChanged() = lockChanged()
 
     private fun credChannel(host: String, session: Session): MobileCredChannel? =
-        session.channels[host]?.takeIf { it.ready && it.creds }?.channel ?: agent?.takeIf { it.first == host }?.second
+        session.channels[host]?.takeIf { it.ready && it.creds }?.channel ?: agents[host]
 
     /** What [host] says on the app's agent channel [channel] of its lock and of its agents' requests. */
     suspend fun agentEvent(host: String, channel: MobileCredChannel, event: ChannelEvent) {
-        if (event is ChannelEvent.Ready) agent = (host to channel).takeIf { "host.creds" in event.features }
-        if (event is ChannelEvent.Closed && agent?.second === channel) agent = null
+        agents.heard(host, channel, event)
         val session = current() ?: return
         when (event) {
             is ChannelEvent.Ready -> {
@@ -1104,7 +1102,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                 made.locks = MobileHostLocks(scope, made.station, custodian, lockEnvironment(made))
                 made.requests = MobileCredRequests(requestEnvironment(made))
                 session = made
-                agent?.let { made.requests.ask(it.first) }
+                agents.hosts.forEach(made.requests::ask)
                 if (offered != scope) {
                     offered = scope
                     lockChanged()

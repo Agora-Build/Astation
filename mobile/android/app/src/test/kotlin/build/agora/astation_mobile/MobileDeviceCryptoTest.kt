@@ -1,7 +1,13 @@
 package build.agora.astation_mobile
 
 import com.google.crypto.tink.subtle.X25519
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import java.math.BigInteger
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -14,7 +20,7 @@ class MobileDeviceCryptoTest {
     @Test fun anAgentConfirmationLetsAQuietCustodyChannelOpenForUnderFiveMinutes() = kotlinx.coroutines.runBlocking {
         var now = 100L
         var prompts = 0
-        val approval = MobileChannelApproval { now }
+        val approval = MobileChannelApproval(this) { now }
         assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
         assertTrue(approval.confirm { prompts++; true })
         now += 299_999
@@ -33,7 +39,7 @@ class MobileDeviceCryptoTest {
     /** An approval of its own, whose answer may still need a channel. */
     @Test fun aFreshConfirmationAlwaysAsksAndCountsForTheChannels() = kotlinx.coroutines.runBlocking {
         var prompts = 0
-        val approval = MobileChannelApproval { 100L }
+        val approval = MobileChannelApproval(this) { 100L }
         assertFalse(approval.fresh { prompts++; false })
         assertFalse(approval.live)
         assertTrue(approval.fresh { prompts++; true })
@@ -45,7 +51,7 @@ class MobileDeviceCryptoTest {
 
     @Test fun aClearWhileTheOwnerIsAskedVoidsTheirAnswer() {
         kotlinx.coroutines.runBlocking {
-            val approval = MobileChannelApproval { 100L }
+            val approval = MobileChannelApproval(this) { 100L }
             val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val asking = kotlinx.coroutines.CompletableDeferred<Unit>()
             val confirmed = async(kotlinx.coroutines.Dispatchers.Default) {
@@ -57,6 +63,83 @@ class MobileDeviceCryptoTest {
             assertFalse(confirmed.await())
             assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
         }
+    }
+
+    /** The owner's prompts, each answered by the test. */
+    private class Prompts {
+        val shown = mutableListOf<CompletableDeferred<Boolean>>()
+        var closed = 0
+        suspend fun ask(): Boolean {
+            val answer = CompletableDeferred<Boolean>().also { shown += it }
+            try { return answer.await() } finally { if (!answer.isCompleted) closed++ }
+        }
+    }
+
+    private suspend fun settle() = repeat(10) { yield() }
+
+    @Test(timeout = 10_000) fun connectionsThatWaitTogetherShareOnePromptAndItsYes() = runBlocking {
+        val prompts = Prompts()
+        val approval = MobileChannelApproval(this) { 100L }
+        val hosts = List(5) { async { approval.confirm(prompts::ask) } }
+        settle()
+        assertTrue(approval.asking)
+        prompts.shown.single().complete(true)
+        assertEquals(List(5) { true }, hosts.map { it.await() })
+        assertFalse(approval.asking)
+        assertTrue("its yes counts for later ones too", approval.confirm(prompts::ask))
+        assertEquals(1, prompts.shown.size)
+    }
+
+    @Test(timeout = 10_000) fun aNoEndsEveryConnectionThatWaitsAndALaterOneAsksAgain() = runBlocking {
+        val prompts = Prompts()
+        val approval = MobileChannelApproval(this) { 100L }
+        val test = this
+        lateinit var later: Deferred<Boolean>
+        val hosts = List(3) { host -> async {
+            approval.confirm(prompts::ask).also {
+                // The owner's next try, before the others have heard the No.
+                if (host == 0) later = test.async(start = CoroutineStart.UNDISPATCHED) { approval.confirm(prompts::ask) }
+            }
+        } }
+        settle()
+        prompts.shown.single().complete(false)
+        assertEquals(List(3) { false }, hosts.map { it.await() })
+        settle()
+        assertEquals("one more prompt, for the later one", 2, prompts.shown.size)
+        prompts.shown.last().complete(true)
+        assertTrue(later.await())
+    }
+
+    @Test(timeout = 10_000) fun aCancelledConnectionLeavesThePromptToTheOthersAndTheLastOneClosesIt() = runBlocking {
+        val prompts = Prompts()
+        val approval = MobileChannelApproval(this) { 100L }
+        val (first, second, third) = List(3) { async { approval.confirm(prompts::ask) } }
+        settle()
+        first.cancelAndJoin()
+        assertTrue("the one that asked first", approval.asking)
+        assertEquals(1 to 0, prompts.shown.size to prompts.closed)
+        second.cancelAndJoin()
+        third.cancelAndJoin()
+        settle()
+        assertFalse(approval.asking)
+        assertEquals(1 to 1, prompts.shown.size to prompts.closed)
+
+        val again = async { approval.confirm(prompts::ask) }
+        settle()
+        prompts.shown.last().complete(true)
+        assertTrue(again.await())
+        assertEquals(2, prompts.shown.size)
+    }
+
+    @Test(timeout = 10_000) fun aClearVoidsTheAnswerForEveryConnectionThatWaits() = runBlocking {
+        val prompts = Prompts()
+        val approval = MobileChannelApproval(this) { 100L }
+        val hosts = List(2) { async { approval.confirm(prompts::ask) } }
+        settle()
+        approval.clear()
+        prompts.shown.single().complete(true)
+        assertEquals(List(2) { false }, hosts.map { it.await() })
+        assertFalse(approval.live)
     }
 
     @Test fun hpkeUsesThePublishedRFC9180BaseVector() {
