@@ -234,7 +234,8 @@ final class RemotePublishedSDKTests: XCTestCase {
             authenticatedAt: Int64(challenge.authTime))
         let transport = BindingChallengeHTTP(challenge: Data(json.utf8))
         let client = try RemoteStationBindingApproval(origin: station, http: transport)
-        var clock = challenge.issuedAt
+        // This device's clock is a little behind the Station's.
+        var clock = challenge.issuedAt - 25
         var stillCurrent = true
         var confirmations = 0
         var signatures = 0

@@ -468,8 +468,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             challenge.subject == owner) throw MobileLoginFailure("invalid_response")
         fun checkReview() {
             checkLogin()
-            val now = System.currentTimeMillis().toULong()
-            if (now < challenge.issuedAt || now >= challenge.expiresAt) throw MobileLoginFailure("ownership_expired")
+            if (System.currentTimeMillis().toULong() >= challenge.expiresAt) throw MobileLoginFailure("ownership_expired")
         }
         checkReview()
         val message = "Allow ${challenge.subject} to own device list ${challenge.accountId} on ${challenge.origin}? " +

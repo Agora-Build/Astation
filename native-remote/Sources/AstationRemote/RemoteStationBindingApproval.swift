@@ -145,7 +145,8 @@ public struct RemoteStationBindingApproval {
         }
         func checkedRequest() throws -> (StationBindingRequest, MembershipLog, PublicKeyData) {
             let clock = now()
-            guard current(), !Task.isCancelled, clock >= challenge.issuedAt, clock < challenge.expiresAt,
+            // Not before `issuedAt`: the reply can arrive earlier than that on a clock slightly behind the Station's.
+            guard current(), !Task.isCancelled, clock < challenge.expiresAt,
                   session.expiresAt.timeIntervalSince1970 * 1000 > Double(clock) else { throw AccountLoginError.changed }
             let latest = try membership()
             try anchor.require(latest)
@@ -203,8 +204,7 @@ public struct RemoteStationBindingApproval {
         }
         func checkReview() throws {
             try checkLogin()
-            let clock = now()
-            guard clock >= challenge.issuedAt, clock < challenge.expiresAt else { throw RemoteStationBindingError.consentExpired }
+            guard now() < challenge.expiresAt else { throw RemoteStationBindingError.consentExpired }
         }
         try checkReview()
         guard await confirm(challenge) else { return .cancelled }

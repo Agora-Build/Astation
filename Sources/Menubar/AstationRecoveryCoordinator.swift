@@ -3321,7 +3321,7 @@ extension AstationRecoveryCoordinator {
             sign: { keyRequest in
                 let time = Self.clock()
                 guard time.monoMs >= confirmedAt, time.monoMs - confirmedAt < 30_000,
-                      time.wallMs >= issued.challenge.issuedAt, time.wallMs < issued.challenge.expiresAt else {
+                      time.wallMs < issued.challenge.expiresAt else {
                     throw RemoteRecoveryError.confirmationRequired
                 }
                 return try identity.signRecoveryReport(keyRequest, expectedPublicKey: key.raw)
