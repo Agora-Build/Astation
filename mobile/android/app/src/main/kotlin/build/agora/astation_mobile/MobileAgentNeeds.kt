@@ -36,7 +36,7 @@ internal class MobileAgentNeeds(private val now: () -> Long = System::currentTim
         when (val to = entry.to) {
             ActivityTo.Astation -> entry.from.session?.let {
                 if (entry.status == ItemStatus.CANCELLED) messages.remove(entry.id)
-                else messages[entry.id] = Message(it, entry.projectId, entry.createdAt.toLong())
+                else messages[entry.id] = Message(it, entry.groupId, entry.createdAt.toLong())
             }
             is ActivityTo.Host -> if (entry.from.sender.startsWith("member:"))
                 for (session in to.sessions) answered(session, entry.createdAt.toLong())

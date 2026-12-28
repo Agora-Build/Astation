@@ -5,8 +5,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.AtemException
-import uniffi.atem_client_ffi.ProjectInfo
-import uniffi.atem_client_ffi.ProjectReposData
+import uniffi.atem_client_ffi.GroupInfo
+import uniffi.atem_client_ffi.GroupReposData
 
 /**
  * The repos document's two Station calls on the JVM (the cases of native-remote's RemoteGroupReposTests), against a
@@ -38,12 +38,12 @@ class MobileGroupReposTest {
         /** Each accept's hash and group. */
         val accepted = mutableListOf<Pair<String, String>>()
 
-        fun read(document: ByteArray): ProjectReposData {
+        fun read(document: ByteArray): GroupReposData {
             val lines = String(document).lines()
-            return ProjectReposData(lines.first(), lines.drop(1).map { it.lowercase() }.sorted(), lines.drop(1), document, MobileManagerCoding.hex(MobileManagerCoding.sha256(document)))
+            return GroupReposData(lines.first(), lines.drop(1).map { it.lowercase() }.sorted(), lines.drop(1), document, MobileManagerCoding.hex(MobileManagerCoding.sha256(document)))
         }
 
-        fun build(group: String, repos: List<String>): ProjectReposData {
+        fun build(group: String, repos: List<String>): GroupReposData {
             if (repos.isEmpty()) throw AtemException.Repos("malformed", "")
             return read((listOf(group) + repos.sorted()).joinToString("\n").toByteArray())
         }
@@ -60,11 +60,11 @@ class MobileGroupReposTest {
             return parts[3].toByteArray()
         }
 
-        fun accept(document: ByteArray, reposHash: String, group: String): ProjectReposData {
+        fun accept(document: ByteArray, reposHash: String, group: String): GroupReposData {
             accepted += reposHash to group
             val read = read(document)
             if (read.reposHash != reposHash) throw AtemException.Repos("digest_mismatch", "")
-            if (read.projectId != group) throw AtemException.Repos("wrong_project", "")
+            if (read.groupId != group) throw AtemException.Repos("wrong_group", "")
             return read
         }
     }
@@ -77,7 +77,7 @@ class MobileGroupReposTest {
         return signature
     }
 
-    private fun target(reposHash: String) = "/api/project-repos/$reposHash?id=dev-phone&genesis=$genesis"
+    private fun target(reposHash: String) = "/api/group-repos/$reposHash?id=dev-phone&genesis=$genesis"
 
     private fun read(station: LoopbackStation, group: String = this.group, reposHash: String = built.reposHash,
         keys: List<AccountKey> = listOf(key), device: String = this.device) =
@@ -132,7 +132,7 @@ class MobileGroupReposTest {
             var refusal = assertThrows(AtemException.Repos::class.java) { read(station, reposHash = digest) }
             assertEquals("not the document asked for", "digest_mismatch", refusal.code)
             refusal = assertThrows(AtemException.Repos::class.java) { read(station, group = other) }
-            assertEquals("wrong_project", refusal.code)
+            assertEquals("wrong_group", refusal.code)
             assertEquals(listOf(digest to group, built.reposHash to other), core.accepted)
             assertEquals(listOf(group, other), core.opened.map { it.third })
         }
@@ -236,9 +236,9 @@ class MobileGroupReposTest {
     @Test fun everyLiveGroupsDocumentIsSealedAgainOrTheResealFails() {
         val second = core.build(other, repos)
         val stored = mapOf(target(built.reposHash) to sealed, target(second.reposHash) to core.seal(key.kid, key.k, second.document).toByteArray())
-        val groups = listOf(ProjectInfo(group, "Astation", "astation-dev", listOf("dev-1"), true, built.reposHash),
-            ProjectInfo("9d2f6b1c-0a3e-4c5d-8b7a-6f1e2d3c4b5a", "No repos", "no-repos", emptyList(), false, null),
-            ProjectInfo(other, "Atem", "atem", emptyList(), false, second.reposHash))
+        val groups = listOf(GroupInfo(group, "Astation", "astation-dev", listOf("dev-1"), true, built.reposHash),
+            GroupInfo("9d2f6b1c-0a3e-4c5d-8b7a-6f1e2d3c4b5a", "No repos", "no-repos", emptyList(), false, null),
+            GroupInfo(other, "Atem", "atem", emptyList(), false, second.reposHash))
         fun all(station: LoopbackStation) = runBlocking {
             client(station).resealAll(groups, listOf(key, spare), spare, genesis, device, { time }, ::sign)
         }

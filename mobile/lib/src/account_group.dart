@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
-/// A group on the account: one signed `project_set` entry in the device
+/// A group on the account: one signed `group_set` entry in the device
 /// list. Its repos come from the group's sealed repo document, so Station
 /// sees only their digest.
 @immutable
@@ -21,7 +21,7 @@ class AccountGroup {
 
   static const reservedAddress = 'astation';
 
-  /// A UUID that never changes. A `project_set` with a live ID replaces that
+  /// A UUID that never changes. A `group_set` with a live ID replaces that
   /// group, a rename included.
   final String id;
 

@@ -173,7 +173,7 @@ internal class MobileCredRequests(private val env: Environment,
 
         /** Dart's `AgentAnswer`. */
         fun answer(name: String?): CredAnswer? =
-            if (name == "group") CredAnswer.PROJECT else CredAnswer.entries.find { it.name.lowercase() == name }
+            if (name == "group") CredAnswer.GROUP else CredAnswer.entries.find { it.name.lowercase() == name }
 
         fun outcome(outcome: CredAnswerOutcome) = when (outcome) {
             CredAnswerOutcome.RECORDED -> "recorded"

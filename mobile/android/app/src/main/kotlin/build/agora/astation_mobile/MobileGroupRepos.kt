@@ -7,14 +7,14 @@ import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.atem_client_ffi.AccountKey
-import uniffi.atem_client_ffi.ProjectInfo
-import uniffi.atem_client_ffi.ProjectReposData
+import uniffi.atem_client_ffi.GroupInfo
+import uniffi.atem_client_ffi.GroupReposData
 import uniffi.atem_client_ffi.fieldKid
-import uniffi.atem_client_ffi.projectReposAccept
-import uniffi.atem_client_ffi.projectReposBuild
-import uniffi.atem_client_ffi.projectReposOpen
-import uniffi.atem_client_ffi.projectReposRead
-import uniffi.atem_client_ffi.projectReposSeal
+import uniffi.atem_client_ffi.groupReposAccept
+import uniffi.atem_client_ffi.groupReposBuild
+import uniffi.atem_client_ffi.groupReposOpen
+import uniffi.atem_client_ffi.groupReposRead
+import uniffi.atem_client_ffi.groupReposSeal
 
 /**
  * Why a repos document call failed: `unauthorized`, `invalid_response`, `unavailable`, `missing_key` (the copy is
@@ -32,18 +32,18 @@ internal class MobileGroupReposFailure(val reason: String, val status: Int? = nu
 internal class MobileGroupRepos(
     private val station: String,
     private val token: suspend () -> String,
-    private val build: (String, List<String>) -> ProjectReposData = { group, labels -> projectReposBuild(group, labels) },
-    private val seal: (String, ByteArray, ByteArray) -> String = { kid, key, document -> projectReposSeal(kid, key, document) },
+    private val build: (String, List<String>) -> GroupReposData = { group, labels -> groupReposBuild(group, labels) },
+    private val seal: (String, ByteArray, ByteArray) -> String = { kid, key, document -> groupReposSeal(kid, key, document) },
     private val sealedKid: (String) -> String = { fieldKid(it) },
     private val open: (String, ByteArray, String, String) -> ByteArray =
-        { kid, key, group, text -> projectReposOpen(kid, key, group, text) },
-    private val accept: (ByteArray, String, String) -> ProjectReposData =
-        { document, reposHash, group -> projectReposAccept(document, reposHash, group) },
-    private val parse: (ByteArray) -> ProjectReposData = { projectReposRead(it) },
+        { kid, key, group, text -> groupReposOpen(kid, key, group, text) },
+    private val accept: (ByteArray, String, String) -> GroupReposData =
+        { document, reposHash, group -> groupReposAccept(document, reposHash, group) },
+    private val parse: (ByteArray) -> GroupReposData = { groupReposRead(it) },
 ) {
     /**
      * Stores the document of [labels] (1 to 256 repos as Git spells them, any order) sealed under [key], and returns its
-     * `repos_hash` for the `project_set` signed after it. The core refuses an empty list (a group with no repos has no
+     * `repos_hash` for the `group_set` signed after it. The core refuses an empty list (a group with no repos has no
      * document), so nothing is sent for one. Only a manager's device stores a document. [sign] is the routine `auth_key`
      * signature of a rows request, [time] milliseconds since the Unix epoch.
      */
@@ -73,7 +73,7 @@ internal class MobileGroupRepos(
     }
 
     /** [reseal] of every one of [groups] that has a document; throws at the first one the Station doesn't hold or take. */
-    suspend fun resealAll(groups: List<ProjectInfo>, keys: List<AccountKey>, under: AccountKey, genesis: String,
+    suspend fun resealAll(groups: List<GroupInfo>, keys: List<AccountKey>, under: AccountKey, genesis: String,
         device: String, time: () -> Long, sign: (ByteArray) -> ByteArray) {
         for (group in groups) {
             val reposHash = group.reposHash ?: continue
@@ -111,7 +111,7 @@ internal class MobileGroupRepos(
     /** The path with its query string, exactly as sent: the device signs it. */
     private fun path(reposHash: String, genesis: String, device: String): String {
         require(MobileDeviceEnrollment.hash(reposHash) && MobileDeviceEnrollment.hash(genesis) && MobileDeviceEnrollment.id(device))
-        return "/api/project-repos/$reposHash?id=$device&genesis=$genesis"
+        return "/api/group-repos/$reposHash?id=$device&genesis=$genesis"
     }
 
     private suspend fun call(method: String, path: String, body: ByteArray?, headers: Map<String, String>, expected: Int): ByteArray {

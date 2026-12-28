@@ -13,7 +13,7 @@ import uniffi.atem_client_ffi.CredKeyChanges
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
 import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredScope
 import uniffi.atem_client_ffi.CredStatement
@@ -45,7 +45,7 @@ class MobileCredentialCustodianTest {
     private val group = MobileCredentialScope.group(groupId)
     private val host = MobileCredentialScope.host("dev-1")
     /** dev-1 in the group, which holds the repo. */
-    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf))))
+    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf))))
 
     private fun run(block: suspend () -> Unit) = runBlocking { block() }
 
@@ -754,7 +754,7 @@ class MobileCredentialCustodianTest {
     @Test fun aHostThatLeavesAGroupLosesItsKeyAndTheOnesThatStayGetTheNewOne() = run {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
-        val both = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
+        val both = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveGroup(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
         views(both)
         val storage = CredentialMemoryStorage()
         val custodian = custodian(station, storage, view = { core.view() })
@@ -766,7 +766,7 @@ class MobileCredentialCustodianTest {
         assertEquals("group", station.hostValue("GROUP_KEY", group, "dev-2"))
         val before = checkNotNull(station.directoryStatement)
 
-        views(CredListView(both.hosts, listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf)))))
+        views(CredListView(both.hosts, listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf)))))
         custodian.follow(1)
         assertNull(storage.keystore().behind)
         assertEquals("one commit", before.counter + 1uL, station.directoryStatement?.counter)
@@ -811,7 +811,7 @@ class MobileCredentialCustodianTest {
         assertEquals(commits, station.commitBodies.size)
         assertEquals(connection("key-1"), station.hostRead(group, openRouter))
 
-        // project_remove: its scope and rows go. A named value only it held goes from the list; a connection stays in it
+        // group_remove: its scope and rows go. A named value only it held goes from the list; a connection stays in it
         // with no places, with its description and its default everywhere.
         views(none)
         custodian.follow(2)
@@ -853,7 +853,7 @@ class MobileCredentialCustodianTest {
         assertTrue(custodian.unfinished())
 
         // Another change follows from there: both come in one commit, and the first place stays while it fails.
-        views(CredListView(listOf("dev-1"), listOf(CredLiveProject("other", listOf("dev-1"), emptyList()))))
+        views(CredListView(listOf("dev-1"), listOf(CredLiveGroup("other", listOf("dev-1"), emptyList()))))
         failure(MobileCredentialFailure.CANCELLED) { custodian.follow(2) }
         assertEquals(1, storage.keystore().behind)
         signer.cancel = false
@@ -878,8 +878,8 @@ class MobileCredentialCustodianTest {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
         val storage = CredentialMemoryStorage()
-        val with = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
-        val without = CredListView(listOf("dev-2"), listOf(CredLiveProject(groupId, listOf("dev-2"), listOf(dialf))))
+        val with = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveGroup(groupId, listOf("dev-1", "dev-2"), listOf(dialf))))
+        val without = CredListView(listOf("dev-2"), listOf(CredLiveGroup(groupId, listOf("dev-2"), listOf(dialf))))
         views(with)
         val signer = CredentialTestSigner()
         val custodian = custodian(station, storage, signer, view = { core.view() })
@@ -918,7 +918,7 @@ class MobileCredentialCustodianTest {
 
     /** dev-1 and dev-2 share a group with a repo; dev-2 alone is in the other group. */
     private fun shared(vararg hosts: String) = CredListView(hosts.toList(), listOf(
-        CredLiveProject(groupId, hosts.toList(), listOf(dialf)), CredLiveProject(otherId, listOf("dev-2"), emptyList())))
+        CredLiveGroup(groupId, hosts.toList(), listOf(dialf)), CredLiveGroup(otherId, listOf("dev-2"), emptyList())))
 
     /** Five credentials in six scopes, read by both hosts, and then dev-1's removal, which the credentials don't follow yet. */
     private suspend fun removing(station: CredentialMemoryStation, storage: CredentialMemoryStorage, signer: CredentialTestSigner): MobileCredentialCustodian {
@@ -1103,7 +1103,7 @@ class MobileCredentialCustodianTest {
         core.hostIds = listOf("dev-1", "dev-2")
         val station = CredentialMemoryStation(core)
         val storage = CredentialMemoryStorage()
-        fun group(vararg hosts: String) = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveProject(groupId, hosts.toList(), emptyList())))
+        fun group(vararg hosts: String) = CredListView(listOf("dev-1", "dev-2"), listOf(CredLiveGroup(groupId, hosts.toList(), emptyList())))
         views(group("dev-1", "dev-2"))
         val custodian = custodian(station, storage, view = { core.view() })
         custodian.uploadCertificate("dev-1", CredentialStandIn.certificate())
@@ -1113,7 +1113,7 @@ class MobileCredentialCustodianTest {
 
         // The other manager took dev-2 out and makes its new key itself; this phone's own entry only adds a group.
         core.entries += CredentialStandIn.Entry(group("dev-1"), signer = "mgr-2")
-        views(CredListView(listOf("dev-1", "dev-2"), group("dev-1").projects + CredLiveProject("other", listOf("dev-1"), emptyList())))
+        views(CredListView(listOf("dev-1", "dev-2"), group("dev-1").groups + CredLiveGroup("other", listOf("dev-1"), emptyList())))
         custodian.follow(1)
         assertEquals(counter, station.directoryStatement?.counter)
         assertNull(storage.keystore().behind)

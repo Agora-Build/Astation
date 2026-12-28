@@ -25,7 +25,7 @@ class MobileRowResealDeviceTest {
 
     private fun objects(rows: JSONArray): List<JSONObject> = (0 until rows.length()).map(rows::getJSONObject)
     private fun scope(row: JSONObject) =
-        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("project"), row.getString("repo"))
+        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("group"), row.getString("repo"))
     private fun JSONObject.at(scope: RowScopeData) = apply { scope.fields().forEach { (name, value) -> put(name, value) } }
 
     /** Keeps rows as the Station does, and every body it gets. */

@@ -11,7 +11,7 @@ import uniffi.atem_client_ffi.CredField
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
 import uniffi.atem_client_ffi.CredNamesList
 import uniffi.atem_client_ffi.CredRequest
 import uniffi.atem_client_ffi.CredScope
@@ -39,12 +39,12 @@ private class Account {
     val store get() = MobileCredentialStore(custodian, core)
 
     init {
-        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf)))))
+        core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf)))))
         runBlocking { custodian.uploadCertificate("dev-1", CredentialStandIn.certificate()) }
     }
 
     /** The list's next entry, signed on this phone, whose change of the credentials the owner declines. */
-    suspend fun miss(vararg groups: CredLiveProject) {
+    suspend fun miss(vararg groups: CredLiveGroup) {
         core.entries += CredentialStandIn.Entry(CredListView(listOf("dev-1"), groups.toList()))
         signer.cancel = true
         assertThrows(MobileCredentialFailure::class.java) { runBlocking { custodian.follow(core.entries.size - 1) } }
@@ -162,7 +162,7 @@ class MobileCredentialStoreTest {
         assertEquals(setOf("items"), store.read { "" }.keys)
 
         // dev-1 leaves the group, and the credentials don't follow.
-        account.miss(CredLiveProject(groupId, emptyList(), listOf(dialf)))
+        account.miss(CredLiveGroup(groupId, emptyList(), listOf(dialf)))
         assertEquals(true, store.read { "" }["unfinished"])
         assertEquals("the host still reads", namedValue("npm-1"), account.hostRead(group, "NPM_TOKEN"))
 
@@ -1069,7 +1069,7 @@ class MobileCredentialStoreRequestTest {
 
     @Test fun aWiderScopeIsARowOfItsOwnInTheListOfNames() = run {
         value("NPM_TOKEN", host, "npm-1")
-        for ((answer, scope) in listOf(CredAnswer.REPO to repo, CredAnswer.PROJECT to group, CredAnswer.GLOBAL to global)) {
+        for ((answer, scope) in listOf(CredAnswer.REPO to repo, CredAnswer.GROUP to group, CredAnswer.GLOBAL to global)) {
             approve(request("NPM_TOKEN"), answer)
             assertEquals(namedValue("npm-1"), account.hostRead(scope, "NPM_TOKEN"))
         }
@@ -1101,7 +1101,7 @@ class MobileCredentialStoreRequestTest {
 
     @Test fun aConnectionTickedNowhereGetsItsKeyFromTheService() = run {
         connection()
-        approve(request(devRef), CredAnswer.PROJECT)
+        approve(request(devRef), CredAnswer.GROUP)
         assertEquals(listOf(devRef), fetched)
         assertEquals(key, account.hostRead(group, devRef))
     }
@@ -1114,7 +1114,7 @@ class MobileCredentialStoreRequestTest {
         assertEquals("NPM_TOKEN has different values in different scopes. In Credentials, copy the one the agent needs.", refusal.detail)
         failure(MobileCredentialFailure.NOT_FOUND) { approve(request("Agora:Gone"), CredAnswer.HOST) }
         failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", session = null), CredAnswer.SESSION) }
-        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", groupId = null), CredAnswer.PROJECT) }
+        failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", groupId = null), CredAnswer.GROUP) }
         failure(MobileCredentialFailure.NO_SCOPE) { approve(request("NPM_TOKEN", repo = null), CredAnswer.REPO) }
 
         assertEquals(commits, account.commits)

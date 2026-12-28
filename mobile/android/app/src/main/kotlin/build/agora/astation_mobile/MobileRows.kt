@@ -27,8 +27,8 @@ import uniffi.atem_client_ffi.repoDirectoryRead
 import uniffi.atem_client_ffi.repoDirectorySummary
 import uniffi.atem_client_ffi.repoKeyOfRemote
 import uniffi.atem_client_ffi.rowScopeGlobal
+import uniffi.atem_client_ffi.rowScopeGroup
 import uniffi.atem_client_ffi.rowScopeHost
-import uniffi.atem_client_ffi.rowScopeProject
 import uniffi.atem_client_ffi.rowScopeRepo
 import uniffi.atem_client_ffi.skillOpen
 import uniffi.atem_client_ffi.skillReseal
@@ -48,7 +48,7 @@ internal open class MobileRowsCore {
 
     open fun global(): RowScopeData = rowScopeGlobal()
     open fun host(id: String): RowScopeData = rowScopeHost(id)
-    open fun group(id: String): RowScopeData = rowScopeProject(id)
+    open fun group(id: String): RowScopeData = rowScopeGroup(id)
     open fun repo(key: AccountKey, repoKey: String): RowScopeData = rowScopeRepo(key.kid, key.k, repoKey)
 
     open fun sealFact(key: AccountKey, id: String, scope: RowScopeData, content: String): SealedFactData =
@@ -113,7 +113,7 @@ internal data class MobileVaultRow(val id: String, val scope: RowScopeData, val 
     val writer: String?, val writtenAt: Long?)
 
 /** The four members a row's scope travels as. */
-internal fun RowScopeData.fields(): Map<String, Any?> = mapOf("scope" to scope, "host" to host, "project" to project, "repo" to repo)
+internal fun RowScopeData.fields(): Map<String, Any?> = mapOf("scope" to scope, "host" to host, "group" to group, "repo" to repo)
 
 /**
  * The Station's memory, skill and vault calls (relay-server/README.md), as a manager's app makes them: with the
@@ -230,7 +230,7 @@ internal open class MobileRowsHTTP(private val station: String, private val devi
     }
 
     private fun scope(row: JSONObject) =
-        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("project"), row.getString("repo"))
+        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("group"), row.getString("repo"))
 
     private fun objects(rows: JSONArray): List<JSONObject> = (0 until rows.length()).map(rows::getJSONObject)
 

@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import uniffi.atem_client_ffi.ProjectInfo
+import uniffi.atem_client_ffi.GroupInfo
 
 /**
  * The Groups page's read and save on the JVM. The device list, the hosts and the Station need a device, so each
@@ -31,8 +31,8 @@ class MobileAccountGroupTest {
     private inner class Account(var list: MobileGroupList) {
         val steps = mutableListOf<String>()
         val documents = mutableMapOf<String, List<String>>()
-        var signed: ProjectInfo? = null
-        var groupsAfterKeys: List<ProjectInfo>? = null
+        var signed: GroupInfo? = null
+        var groupsAfterKeys: List<GroupInfo>? = null
 
         val saving = MobileGroupSaving(
             list = { list },
@@ -44,7 +44,7 @@ class MobileAccountGroupTest {
             },
             readRepos = { _, hash -> steps += "read $hash"; documents[hash]?.let(MobileGroupRepos::names) },
             saveRepos = { _, saved -> steps += "store"; documents[stored] = saved; stored },
-            setGroup = { steps += "project_set"; signed = it },
+            setGroup = { steps += "group_set"; signed = it },
         )
 
         fun save(group: MobileAccountGroup, revision: String = head) = runBlocking { saving.save(group, revision) }
@@ -64,23 +64,23 @@ class MobileAccountGroupTest {
     }
 
     @Test fun theEntryNamesTheReposDocumentOnlyWithRepos() {
-        assertEquals(ProjectInfo(id, "Atem", "atem", listOf(linux, mac), true, kept), group.info(kept))
-        assertEquals(ProjectInfo(id, "Atem", "atem", listOf(linux, mac), true, null), group.copy(repos = emptyList()).info(null))
+        assertEquals(GroupInfo(id, "Atem", "atem", listOf(linux, mac), true, kept), group.info(kept))
+        assertEquals(GroupInfo(id, "Atem", "atem", listOf(linux, mac), true, null), group.copy(repos = emptyList()).info(null))
         assertThrows(IllegalArgumentException::class.java) { group.info(null) }
         assertThrows(IllegalArgumentException::class.java) { group.copy(repos = emptyList()).info(kept) }
     }
 
-    private fun body(reposHash: String? = kept) = JSONObject().put("action", "project_set").put("project",
+    private fun body(reposHash: String? = kept) = JSONObject().put("action", "group_set").put("group",
         JSONObject().put("id", id).put("name", "Atem").put("address", "atem").put("hosts", JSONArray(listOf(linux, mac)))
             .put("messaging", true).apply { if (reposHash != null) put("repos_hash", reposHash) })
 
     @Test fun readsASignedGroupSet() {
         assertEquals(group.info(kept), MobileGroupSet.read(body()))
         assertEquals(group.copy(repos = emptyList()).info(null), MobileGroupSet.read(body(null)))
-        assertThrows(Exception::class.java) { MobileGroupSet.read(body().put("action", "project_remove")) }
-        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("project").put("owner", "x") }) }
-        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("project").remove("hosts") }) }
-        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("project").put("messaging", "true") }) }
+        assertThrows(Exception::class.java) { MobileGroupSet.read(body().put("action", "group_remove")) }
+        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("group").put("owner", "x") }) }
+        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("group").remove("hosts") }) }
+        assertThrows(Exception::class.java) { MobileGroupSet.read(body().apply { getJSONObject("group").put("messaging", "true") }) }
     }
 
     @Test fun aSavedGroupSetIsTheSameChangeOnlyForTheSameGroup() {
@@ -94,10 +94,10 @@ class MobileAccountGroupTest {
 
     @Test fun aSavedGroupRemoveIsTheSameChangeOnlyForTheSameGroup() {
         val review = MobileGroupRemoval("56".repeat(32), head, id)
-        val entry = JSONObject().put("action", "project_remove").put("project_id", id)
+        val entry = JSONObject().put("action", "group_remove").put("group_id", id)
         assertTrue(review.matches(entry, true))
         assertFalse(review.matches(entry, false))
-        assertFalse(review.matches(JSONObject().put("action", "project_remove").put("project_id", other), true))
+        assertFalse(review.matches(JSONObject().put("action", "group_remove").put("group_id", other), true))
         assertFalse(review.matches(body(), true))
     }
 
@@ -109,7 +109,7 @@ class MobileAccountGroupTest {
     }
 
     @Test fun thePageReadsEachGroupWithItsRepos() = runBlocking {
-        val bare = ProjectInfo(other, "Notes", "notes", listOf(mac), false, null)
+        val bare = GroupInfo(other, "Notes", "notes", listOf(mac), false, null)
         val read = mutableListOf<Pair<String, String>>()
         val portal = "github.com/agora-build/portal"
         val atem = "github.com/agora-build/atem"
@@ -168,7 +168,7 @@ class MobileAccountGroupTest {
     @Test fun aNewGroupGetsItsHostsKeysThenItsDocumentThenItsEntry() {
         val account = Account(MobileGroupList(head, emptyList(), setOf(mac)))
         account.save(group)
-        assertEquals(listOf("ask $linux", "host_enc_key $linux", "store", "project_set"), account.steps)
+        assertEquals(listOf("ask $linux", "host_enc_key $linux", "store", "group_set"), account.steps)
         assertEquals(group.info(stored), account.signed)
         assertEquals(repos, account.documents[stored])
     }
@@ -176,16 +176,16 @@ class MobileAccountGroupTest {
     @Test fun keysAreAskedOnlyForMessagingAndOnlyOfHostsWithNone() {
         val quiet = Account(MobileGroupList(head, emptyList(), emptySet()))
         quiet.save(group.copy(messaging = false, repos = emptyList()))
-        assertEquals(listOf("project_set"), quiet.steps)
-        assertEquals(ProjectInfo(id, "Atem", "atem", listOf(linux, mac), false, null), quiet.signed)
+        assertEquals(listOf("group_set"), quiet.steps)
+        assertEquals(GroupInfo(id, "Atem", "atem", listOf(linux, mac), false, null), quiet.signed)
 
         val listed = Account(MobileGroupList(head, emptyList(), setOf(mac, linux)))
         listed.save(group.copy(repos = emptyList()))
-        assertEquals(listOf("project_set"), listed.steps)
+        assertEquals(listOf("group_set"), listed.steps)
 
         val none = Account(MobileGroupList(head, emptyList(), emptySet()))
         none.save(group.copy(repos = emptyList()))
-        assertEquals(listOf("ask $mac, $linux", "host_enc_key $mac", "host_enc_key $linux", "project_set"), none.steps)
+        assertEquals(listOf("ask $mac, $linux", "host_enc_key $mac", "host_enc_key $linux", "group_set"), none.steps)
     }
 
     @Test fun aHostThatGivesNoKeyEndsTheSave() {
@@ -202,7 +202,7 @@ class MobileAccountGroupTest {
         val account = Account(MobileGroupList(head, listOf(group.info(kept)), setOf(mac, linux)))
         account.documents[kept] = repos.reversed()
         account.save(group.copy(name = "Atem CLI"))
-        assertEquals(listOf("read $kept", "project_set"), account.steps)
+        assertEquals(listOf("read $kept", "group_set"), account.steps)
         assertEquals(group.copy(name = "Atem CLI").info(kept), account.signed)
     }
 
@@ -210,7 +210,7 @@ class MobileAccountGroupTest {
         val account = Account(MobileGroupList(head, listOf(group.info(kept)), setOf(mac, linux)))
         account.documents[kept] = repos
         account.save(group.copy(repos = repos.take(1)))
-        assertEquals(listOf("read $kept", "store", "project_set"), account.steps)
+        assertEquals(listOf("read $kept", "store", "group_set"), account.steps)
         assertEquals(group.copy(repos = repos.take(1)).info(stored), account.signed)
 
         val respelled = Account(MobileGroupList(head, listOf(group.info(kept)), setOf(mac, linux)))
@@ -220,7 +220,7 @@ class MobileAccountGroupTest {
 
         val emptied = Account(MobileGroupList(head, listOf(group.info(kept)), setOf(mac, linux)))
         emptied.save(group.copy(repos = emptyList()))
-        assertEquals(listOf("project_set"), emptied.steps)
+        assertEquals(listOf("group_set"), emptied.steps)
         assertNull(emptied.signed?.reposHash)
     }
 
@@ -239,7 +239,7 @@ class MobileAccountGroupTest {
 
     @Test fun groupsChangedWhileTheKeysWereSignedEndTheSave() {
         val account = Account(MobileGroupList(head, emptyList(), setOf(mac)))
-        account.groupsAfterKeys = listOf(ProjectInfo(other, "Notes", "notes", listOf(mac), false, null))
+        account.groupsAfterKeys = listOf(GroupInfo(other, "Notes", "notes", listOf(mac), false, null))
         assertThrows(MobileGroupStale::class.java) { account.save(group.copy(repos = emptyList())) }
         assertEquals(listOf("ask $linux", "host_enc_key $linux"), account.steps)
         assertNull(account.signed)
@@ -253,17 +253,17 @@ class MobileAccountGroupTest {
 
         fun remove(keep: Boolean, revision: String = head) = runBlocking {
             MobileGroupRemoving(list = { list }, confirm = { steps += "ask"; confirmed }, moveToGlobal = { steps += "move $it"; moving() },
-                removeGroup = { steps += "project_remove $it" }).remove(id, revision, keep)
+                removeGroup = { steps += "group_remove $it" }).remove(id, revision, keep)
         }
     }
 
     @Test fun aGroupsMemoryMovesAfterTheOwnersAnswerAndBeforeTheEntry() {
         val moved = Removal()
         moved.remove(keep = true)
-        assertEquals(listOf("ask", "move $id", "project_remove $id"), moved.steps)
+        assertEquals(listOf("ask", "move $id", "group_remove $id"), moved.steps)
         val deleted = Removal()
         deleted.remove(keep = false)
-        assertEquals(listOf("ask", "project_remove $id"), deleted.steps)
+        assertEquals(listOf("ask", "group_remove $id"), deleted.steps)
     }
 
     @Test fun aDeclinedOrOlderDeleteChangesNothing() {
@@ -297,7 +297,7 @@ class MobileAccountGroupTest {
         val another = Removal()
         another.moving = { another.list = another.list.copy(head = "34".repeat(32)) }
         another.remove(keep = true)
-        assertEquals("another entry doesn't matter", "project_remove $id", another.steps.last())
+        assertEquals("another entry doesn't matter", "group_remove $id", another.steps.last())
     }
 
     @Test fun failuresReadAsThePagesCodesAndSentences() {

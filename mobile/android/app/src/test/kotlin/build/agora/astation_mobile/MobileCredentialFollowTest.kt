@@ -7,9 +7,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
+import uniffi.atem_client_ffi.GroupInfo
 import uniffi.atem_client_ffi.HostClock
-import uniffi.atem_client_ffi.ProjectInfo
 
 /** What the credentials take from the device-list change they follow: its confirmation and the list's groups. */
 class MobileCredentialFollowTest {
@@ -80,7 +80,7 @@ class MobileCredentialFollowTest {
             assertEquals("phone-2", it)
             managed
         }
-        assertTrue(listOf("add_host", "remove_host", "project_set", "project_remove").all { follows(it, managed = false) })
+        assertTrue(listOf("add_host", "remove_host", "group_set", "group_remove").all { follows(it, managed = false) })
         assertFalse(listOf("host_enc_key", "k_backup", "add", null).any { follows(it) })
         // A manager holds every key: its removal, or a role change that takes `manage`.
         assertTrue(follows("remove"))
@@ -94,11 +94,11 @@ class MobileCredentialFollowTest {
 
     @Test fun aGroupComesWithTheReposOfItsDocument() = runBlocking<Unit> {
         val hash = "ab".repeat(32)
-        val with = ProjectInfo("group-1", "Astation", "astation-dev", listOf("dev-1"), true, hash)
-        val without = ProjectInfo("group-2", "Atem", "atem", listOf("dev-1", "dev-2"), false, null)
+        val with = GroupInfo("group-1", "Astation", "astation-dev", listOf("dev-1"), true, hash)
+        val without = GroupInfo("group-2", "Atem", "atem", listOf("dev-1", "dev-2"), false, null)
         val hosts = listOf("dev-1", "dev-2")
-        assertEquals(CredListView(hosts, listOf(CredLiveProject("group-1", listOf("dev-1"), listOf("github.com/agora-build/atem")),
-            CredLiveProject("group-2", listOf("dev-1", "dev-2"), emptyList()))),
+        assertEquals(CredListView(hosts, listOf(CredLiveGroup("group-1", listOf("dev-1"), listOf("github.com/agora-build/atem")),
+            CredLiveGroup("group-2", listOf("dev-1", "dev-2"), emptyList()))),
             MobileCredentialFollow.view(hosts, listOf(with, without)) { group, reposHash ->
                 assertEquals("group-1" to hash, group to reposHash)
                 listOf("github.com/agora-build/atem")

@@ -49,7 +49,7 @@ class MobileAgentRequestsDeviceTest {
         assertEquals("host-a" to plain.getString("request_id"), hint.host to hint.requestId)
         assertEquals(listOf("request_id", "ref", "why", "session_id", "repo").map(plain::getString),
             listOf(request.requestId, request.reference, request.why, request.sessionId, request.repo))
-        assertNull(request.projectId)
+        assertNull(request.groupId)
         assertEquals(plain.getLong("created_at") to plain.getLong("expires_at"), request.createdAt.toLong() to request.expiresAt.toLong())
         assertNull("the same bytes again", phone.receive(rows[1]))
         val over = requireNotNull(phone.receive(rows[3]))

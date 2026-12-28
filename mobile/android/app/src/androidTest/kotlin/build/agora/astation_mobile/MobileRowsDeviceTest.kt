@@ -25,7 +25,7 @@ class MobileRowsDeviceTest {
     private fun objects(rows: JSONArray): List<JSONObject> = (0 until rows.length()).map(rows::getJSONObject)
     private fun sealed(row: JSONObject, name: String = "sealed"): String = row.getJSONObject(name).getString("text")
     private fun scope(row: JSONObject) = row.getJSONObject("scope").let {
-        RowScopeData(it.getString("scope"), it.getString("host"), it.getString("project"), it.getString("repo"))
+        RowScopeData(it.getString("scope"), it.getString("host"), it.getString("group"), it.getString("repo"))
     }
 
     @Test fun aFactOpens() {

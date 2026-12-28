@@ -156,7 +156,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         // A sign-in may take the host's full ten minutes before the agent is spawned.
         val fields = JSONObject().put("profile_id", profile).put("profile_revision", revision)
             .put("workspace", selection).put("expires_at", System.currentTimeMillis() + if (auth == "oauth") 900_000 else 300_000)
-            .put("auth", auth).put("model", model).put("project_id", group)
+            .put("auth", auth).put("model", model).put("group_id", group)
         val wire = welcome.hostWorkRequest("host_launch", exchangeId, id, fields)
         val receipt = MobileLaunchReceipt(id, "pending", auth = auth, model = model, reportable = reports)
         journal.saveLaunch(receipt)
@@ -339,7 +339,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
 /** A `forbidden` that names the group gets a code of its own. Atem's contract fixes the two texts. */
 internal fun launchRefusal(code: String, detail: String?) = when {
     code != "forbidden" -> code
-    detail == "the workspace is in several projects; name one" -> "several_groups"
-    detail == "the workspace isn't in that project" -> "other_group"
+    detail == "the workspace is in several groups; name one" -> "several_groups"
+    detail == "the workspace isn't in that group" -> "other_group"
     else -> code
 }

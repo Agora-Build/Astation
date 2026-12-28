@@ -90,7 +90,7 @@ internal class MobileHostLocks(private val scope: MobileCustody.Scope, private v
      * agent set for its own session isn't among them. */
     fun defaults(): List<Map<String, Any?>> = creds.flatMap { (host, cred) ->
         cred.defaults.filter { it.scope !is DefaultScope.Session }.map {
-            mapOf("host" to host, "ref" to it.reference, "group" to (it.scope as? DefaultScope.Project)?.projectId)
+            mapOf("host" to host, "ref" to it.reference, "group" to (it.scope as? DefaultScope.Group)?.groupId)
         }
     }
 

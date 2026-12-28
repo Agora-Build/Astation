@@ -204,7 +204,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
 
     private fun place(scope: RowScopeData, repos: Map<String, String>): MobileConnectionPlace? = when (scope.scope) {
         "host" -> MobileConnectionPlace("host", scope.host)
-        "project" -> MobileConnectionPlace("group", scope.project)
+        "group" -> MobileConnectionPlace("group", scope.group)
         "repo" -> repos[scope.repo]?.let { MobileConnectionPlace("repo", core.repoKey(it)) }
         else -> MobileConnectionPlace("global", null)
     }

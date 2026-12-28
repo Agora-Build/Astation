@@ -582,7 +582,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private suspend fun sessionRow(host: String, id: String): Map<String, Any> {
         val known = env.session(host, id) ?: return mapOf("id" to id, "name" to "An agent")
         val group = known.group?.let { group ->
-            try { env.log().projects().firstOrNull { it.id == group }?.name } catch (cancelled: CancellationException) { throw cancelled }
+            try { env.log().groups().firstOrNull { it.id == group }?.name } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
         }
         return mapOf("id" to id, "name" to display("${known.agent} in ${known.workspace}")) +

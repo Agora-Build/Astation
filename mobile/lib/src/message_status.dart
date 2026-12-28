@@ -249,7 +249,7 @@ class ActivityEntry {
       'ActivityEntry($row, ${kind.name}, ${status.name}, $reason, $n)';
 }
 
-/// What a host answers to `activity_list {project_id, after}`: at most 64
+/// What a host answers to `activity_list {group_id, after}`: at most 64
 /// entries in ascending `seq`, the next page's `after`, and whether there is
 /// one.
 typedef ActivityAnswer = ({List<ActivityEntry> entries, int next, bool more});

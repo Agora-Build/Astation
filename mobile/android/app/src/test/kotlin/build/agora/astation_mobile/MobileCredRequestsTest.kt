@@ -143,7 +143,7 @@ class MobileCredRequestsTest {
 
     // The answer
 
-    private fun answer(answer: CredAnswer = CredAnswer.PROJECT, host: () -> Unit) = runBlocking {
+    private fun answer(answer: CredAnswer = CredAnswer.GROUP, host: () -> Unit) = runBlocking {
         val sent = async { runCatching { requests.answer(this@MobileCredRequestsTest.host, "q-1", answer, channel) } }
         yield()
         host()
@@ -160,7 +160,7 @@ class MobileCredRequestsTest {
             assertEquals(outcome, result.getOrThrow())
             assertEquals(listOf("q-2"), ids())
         }
-        assertEquals(List(2) { "q-1" to CredAnswer.PROJECT }, channel.answers)
+        assertEquals(List(2) { "q-1" to CredAnswer.GROUP }, channel.answers)
         assertEquals("recorded" to "ended", MobileCredRequests.outcome(CredAnswerOutcome.RECORDED) to MobileCredRequests.outcome(CredAnswerOutcome.ENDED))
     }
 
@@ -188,7 +188,7 @@ class MobileCredRequestsTest {
     }
 
     @Test fun theAnswersAreDartsNames() {
-        assertEquals(listOf(CredAnswer.SESSION, CredAnswer.REPO, CredAnswer.PROJECT, CredAnswer.HOST, CredAnswer.GLOBAL, CredAnswer.DENIED),
+        assertEquals(listOf(CredAnswer.SESSION, CredAnswer.REPO, CredAnswer.GROUP, CredAnswer.HOST, CredAnswer.GLOBAL, CredAnswer.DENIED),
             listOf("session", "repo", "group", "host", "global", "denied").map(MobileCredRequests::answer))
         assertNull(MobileCredRequests.answer("everyone"))
         assertNull(MobileCredRequests.answer(null))

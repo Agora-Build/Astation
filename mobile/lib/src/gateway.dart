@@ -173,7 +173,7 @@ abstract class AstationGateway {
   /// group repo's.
   Future<String?> repoKey(String remote);
 
-  /// `project_set`: a new group, or the live one with the same ID replaced.
+  /// `group_set`: a new group, or the live one with the same ID replaced.
   /// One signed change, made once the device's check showing [reason] passes.
   /// [revision] is the read the change is based on; when the groups changed
   /// since, the save fails as [GatewayFailure.stale]. When the group was
@@ -187,7 +187,7 @@ abstract class AstationGateway {
     String revision,
   );
 
-  /// `project_remove`, confirmed and based the same way. Its credentials go
+  /// `group_remove`, confirmed and based the same way. Its credentials go
   /// with it. Its memory and vaults move to Global first when [moveToGlobal],
   /// else they go too.
   Future<void> removeAccountGroup(
@@ -248,7 +248,7 @@ abstract class AstationGateway {
     String? reason,
   );
 
-  /// `activity_list {project_id, after}` on [host]'s channel: one page of
+  /// `activity_list {group_id, after}` on [host]'s channel: one page of
   /// the group's messages and tasks as that host lists them. [after] is
   /// the `seq` of the last entry read from that host, 0 at first.
   Future<ActivityAnswer> groupActivity(

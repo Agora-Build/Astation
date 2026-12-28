@@ -232,7 +232,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     /** A running session as the pages name it. */
     fun sessionName(id: String): MobileSessionName? = sessions[id]?.takeIf { online }?.let {
-        MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.projectId)
+        MobileSessionName(MobileAgentRequests.agent(it.provider), it.cwdLabel.ifEmpty { it.sessionId }, it.groupId)
     }
 
     fun runs(session: String) = session in sessions

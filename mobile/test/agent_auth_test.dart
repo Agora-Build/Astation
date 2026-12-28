@@ -415,7 +415,7 @@ void main() {
           'id': 'ws-aaaaaaaaaaaa',
           'root': '~/Dev',
           'path': 'atem',
-          'project': ?repo,
+          'repo': ?repo,
           'state': 'ready',
           'last_used': 1,
         },

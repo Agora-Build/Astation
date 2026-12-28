@@ -206,8 +206,8 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
             when (scope.kind) {
                 CredScopeKind.GLOBAL -> true
                 CredScopeKind.HOST -> scope.id == host
-                CredScopeKind.PROJECT -> view.projects.any { it.projectId == scope.id && host in it.hosts }
-                CredScopeKind.REPO -> view.projects.any { scope.id in it.repos && host in it.hosts }
+                CredScopeKind.GROUP -> view.groups.any { it.groupId == scope.id && host in it.hosts }
+                CredScopeKind.REPO -> view.groups.any { scope.id in it.repos && host in it.hosts }
             }
         })
     }
@@ -228,7 +228,7 @@ internal class CredentialStandIn(private val account: String = "acct-1") : Mobil
         val deleted = scopes.filter { scope ->
             when (scope.kind) {
                 CredScopeKind.HOST -> scope.id in before.hosts && scope.id !in after.hosts
-                CredScopeKind.PROJECT -> before.projects.any { it.projectId == scope.id } && after.projects.none { it.projectId == scope.id }
+                CredScopeKind.GROUP -> before.groups.any { it.groupId == scope.id } && after.groups.none { it.groupId == scope.id }
                 else -> false
             }
         }

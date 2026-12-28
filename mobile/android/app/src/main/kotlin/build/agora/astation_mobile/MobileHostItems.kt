@@ -47,7 +47,7 @@ internal class MobileHostItems(
     private val agentNeeds: MobileAgentNeeds = MobileAgentNeeds(now),
 ) {
     sealed interface Request {
-        /** `activity_list {project_id?, after}` */
+        /** `activity_list {group_id?, after}` */
         data class Activity(val group: String?, val after: Long) : Request
         /** `work_resume {task_id, request_id}` */
         data class Resume(val task: String, val request: String) : Request
@@ -254,7 +254,7 @@ internal class MobileHostItems(
             "from" to entry.from.sender, "status" to statusName(entry.status), "n" to entry.n.toLong(),
             "createdAt" to entry.createdAt.toLong())
         (entry.to as? ActivityTo.Host)?.let { row["host"] = it.hostId }
-        entry.projectId?.let { row["group"] = it }
+        entry.groupId?.let { row["group"] = it }
         entry.reason?.let { row["reason"] = it.text }
         return row
     }

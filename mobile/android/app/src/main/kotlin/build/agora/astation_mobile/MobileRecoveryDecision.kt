@@ -239,8 +239,8 @@ internal object MobileDecisionJournal {
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
             "remove_host" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")))
-            "project_set" -> MobileGroupSet.read(body)
-            "project_remove" -> require(body.getString("project_id").isNotEmpty())
+            "group_set" -> MobileGroupSet.read(body)
+            "group_remove" -> require(body.getString("group_id").isNotEmpty())
             "host_enc_key" -> {
                 require(!body.has("retire_previous"))
                 MobileHostMessagingKey.fields(body)

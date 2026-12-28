@@ -242,7 +242,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 detail += " · " + (row.lastFetch?.let { "last used by ${it.host} ${whenText(it.at)}" } ?: "never fetched")
             // A default names a reference, so the same name with the same service in another scope is that default there.
             val isDefault = entry.service?.let { service ->
-                list.defaults.any { it.projectId == null && sameService(it.service, service) && key(it.reference) == key(entry.reference) }
+                list.defaults.any { it.groupId == null && sameService(it.service, service) && key(it.reference) == key(entry.reference) }
             } ?: false
             MobileScopedItem(listOf(place.scope, place.id.orEmpty(), key(entry.reference)).joinToString(" "),
                 MobileScopedItem.Kind.CREDENTIAL, entry.reference, entry.description, detail, place, entry.service, isDefault)
@@ -310,7 +310,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         }
         /** A service has one default with no group. */
         fun makeDefault(reference: String, service: String) {
-            defaults = defaults.filterNot { it.projectId == null && sameService(it.service, service) } +
+            defaults = defaults.filterNot { it.groupId == null && sameService(it.service, service) } +
                 CredListDefault(service, reference, null)
         }
         var rows = emptyList<MobileCredentialChange>()
@@ -320,7 +320,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
                 rows = listOf(put(value, own))
                 entries += CredListEntry(item.name, item.service, item.description, listOf(own))
                 // The page's list may be old: a default set meanwhile stays.
-                if (item.isDefault && item.service != null && defaults.none { it.projectId == null && sameService(it.service, item.service) })
+                if (item.isDefault && item.service != null && defaults.none { it.groupId == null && sameService(it.service, item.service) })
                     makeDefault(item.name, item.service)
             }
             MobileScopedChange.Op.CHANGE_VALUE -> {
@@ -413,7 +413,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
             val defaults = overview.names.defaults.filter { key(it.reference) == key(ref) }
             ticked += item.id
             read.copy(description = entry.description, places = entry.scopes.mapNotNull(MobileConnectionPlace::of),
-                isDefault = defaults.any { it.projectId == null }, defaultIn = defaults.mapNotNull { it.projectId })
+                isDefault = defaults.any { it.groupId == null }, defaultIn = defaults.mapNotNull { it.groupId })
         }
         return connection.copy(only = ticked, items = items) to revision(overview)
     }
@@ -504,7 +504,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         // A service has one default in each group and one with none, so a named value keeps its own only where no
         // connection has it now.
         val others = stored.defaults.filter { other ->
-            !isConnection(other.reference) && defaults.none { it.projectId == other.projectId && sameService(it.service, other.service) }
+            !isConnection(other.reference) && defaults.none { it.groupId == other.groupId && sameService(it.service, other.service) }
         }
         return rows + MobileCredentialChange.Names(CredNamesList(entries + stored.entries.filterNot { isConnection(it.reference) },
             defaults + others))
@@ -530,7 +530,7 @@ internal class MobileCredentialStore(private val custodian: MobileCredentialCust
         val place = scope(when (answer) {
             CredAnswer.SESSION, CredAnswer.HOST -> MobileConnectionPlace("host", host)
             CredAnswer.REPO -> request.repo?.let { MobileConnectionPlace("repo", it) }
-            CredAnswer.PROJECT -> request.projectId?.let { MobileConnectionPlace("group", it) }
+            CredAnswer.GROUP -> request.groupId?.let { MobileConnectionPlace("group", it) }
             CredAnswer.GLOBAL -> MobileConnectionPlace("global", null)
             CredAnswer.DENIED -> null
         })

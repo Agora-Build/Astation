@@ -36,14 +36,14 @@ private object RowsCore : MobileRowsCore() {
         return text.removePrefix(head(key, record, field))
     }
 
-    private fun record(scope: RowScopeData, name: String, version: Long) = "${scope.scope}:${scope.project}:$name:$version"
+    private fun record(scope: RowScopeData, name: String, version: Long) = "${scope.scope}:${scope.group}:$name:$version"
 
     override fun kid(text: String) = Regex("e1\\.([0-9a-f]{8})\\..*", RegexOption.DOT_MATCHES_ALL).matchEntire(text)?.groupValues?.get(1)
         ?: throw AtemException.Field("malformed", "")
 
     override fun global() = RowScopeData("global", "", "", "")
     override fun host(id: String) = RowScopeData("host", id, "", "")
-    override fun group(id: String) = RowScopeData("project", "", id, "")
+    override fun group(id: String) = RowScopeData("group", "", id, "")
     override fun repo(key: AccountKey, repoKey: String) = RowScopeData("repo", "", "", hash(key, repoKey))
 
     override fun sealFact(key: AccountKey, id: String, scope: RowScopeData, content: String) =
@@ -160,7 +160,7 @@ class MobileRowsTest {
     @After fun close() = station.close()
 
     private fun scope(row: JSONObject) =
-        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("project"), row.getString("repo"))
+        RowScopeData(row.getString("scope"), row.getString("host"), row.getString("group"), row.getString("repo"))
 
     private fun JSONObject.at(scope: RowScopeData) = apply { scope.fields().forEach { (name, value) -> put(name, value) } }
 

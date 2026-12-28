@@ -134,7 +134,7 @@ internal data class MobileServiceAccess(
         require(change == MobileIntegrationChange.approve && hosts.all { log.host(it) != null } && log.member(service) == null)
         return body.put("hosts", JSONArray(hosts)).apply {
                 if (sessions.isNotEmpty()) put("sessions", JSONArray(sessions))
-                if (groups.isNotEmpty()) put("projects", JSONArray(groups))
+                if (groups.isNotEmpty()) put("groups", JSONArray(groups))
                 if (markTasks) put("markTasks", true)
             }
     }
@@ -225,7 +225,7 @@ internal data class MobileServiceAccess(
             if (refusal is ChangeRefusalInfo.ServiceChangeTooSoon) throw MobileLoginFailure("renewal_too_soon")
             require(refusal == null && expiry.toLong() > now && log.draftEntry(manager, stamp, action) == body)
             return mapOf("integration" to integration, "name" to record.getValue("name"), "head" to head, "service" to service,
-                "hosts" to scope.hosts, "sessions" to scope.sessions.orEmpty(), "groups" to scope.projects.orEmpty(),
+                "hosts" to scope.hosts, "sessions" to scope.sessions.orEmpty(), "groups" to scope.groups.orEmpty(),
                 "operations" to scope.ops, "expiresAtMs" to expiry.toLong(), "previousExpiryMs" to grant.expiresAt.toLong(),
                 "change" to change.name, "fingerprint" to record.getValue("r9Svc"))
         }

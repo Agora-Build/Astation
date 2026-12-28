@@ -2,13 +2,13 @@ package build.agora.astation_mobile
 
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import uniffi.atem_client_ffi.GroupInfo
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
-import uniffi.atem_client_ffi.ProjectInfo
 import uniffi.atem_client_ffi.SigningPurpose
+import uniffi.atem_client_ffi.groupRemoveAction
+import uniffi.atem_client_ffi.groupSetAction
 import uniffi.atem_client_ffi.membershipRequiredVersion
-import uniffi.atem_client_ffi.projectRemoveAction
-import uniffi.atem_client_ffi.projectSetAction
 
 /** The groups changed since the read a save is based on: nothing more is signed. */
 internal class MobileGroupStale : Exception("Groups: stale")
@@ -17,22 +17,22 @@ internal class MobileGroupStale : Exception("Groups: stale")
 internal class MobileGroupMemoryNotMoved(cause: Exception) : Exception("Groups: memory not moved", cause)
 
 /**
- * A group as the Groups page reads and saves it (mobile/lib/src/account_group.dart): the signed `project_set`
+ * A group as the Groups page reads and saves it (mobile/lib/src/account_group.dart): the signed `group_set`
  * entry's fields, with the repos of its repos document in place of their hash. The page reads [repos] by key, and
  * saves them as Git spells them.
  */
 internal data class MobileAccountGroup(val id: String, val name: String, val address: String, val hosts: List<String>,
     val messaging: Boolean, val repos: List<String>) {
-    constructor(group: ProjectInfo, repos: List<String>) :
+    constructor(group: GroupInfo, repos: List<String>) :
         this(group.id, group.name, group.address, group.hosts, group.messaging, repos)
 
     fun json(): Map<String, Any> = mapOf("id" to id, "name" to name, "address" to address, "hosts" to hosts,
         "messaging" to messaging, "repos" to repos)
 
     /** The entry's group: its hosts sorted as the entry signs them, and [reposHash] naming its repos document. */
-    fun info(reposHash: String?): ProjectInfo {
+    fun info(reposHash: String?): GroupInfo {
         require((reposHash == null) == repos.isEmpty())
-        return ProjectInfo(id, name, address, hosts.sorted(), messaging, reposHash)
+        return GroupInfo(id, name, address, hosts.sorted(), messaging, reposHash)
     }
 
     companion object {
@@ -50,56 +50,56 @@ internal data class MobileAccountGroup(val id: String, val name: String, val add
     }
 }
 
-/** `project_set`: a group's whole state as one signed device-list change. */
+/** `group_set`: a group's whole state as one signed device-list change. */
 internal data class MobileGroupSet(override val genesis: String, override val head: String,
-    val group: ProjectInfo) : MobileMemberReview {
-    override val purpose = SigningPurpose.PROJECT
+    val group: GroupInfo) : MobileMemberReview {
+    override val purpose = SigningPurpose.GROUP
 
     override fun at(head: String) = copy(head = head)
 
-    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "project_set" &&
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "group_set" &&
         read(fields) == group
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         val signer = requireNotNull(list.member(manager))
         require(allow && list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
             signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles)
-        val action = projectSetAction(group, stamp)
+        val action = groupSetAction(group, stamp)
         require(list.checkChange(action, stamp) == null)
-        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "project_set") }
+        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "group_set") }
     }
 
     companion object {
-        /** The group a signed `project_set` body carries. */
-        fun read(fields: JSONObject): ProjectInfo {
-            require(fields.get("action") == "project_set")
-            val group = fields.getJSONObject("project")
+        /** The group a signed `group_set` body carries. */
+        fun read(fields: JSONObject): GroupInfo {
+            require(fields.get("action") == "group_set")
+            val group = fields.getJSONObject("group")
             require(group.keys().asSequence().toSet() - "repos_hash" == setOf("id", "name", "address", "hosts", "messaging"))
-            return ProjectInfo(group.get("id") as String, group.get("name") as String, group.get("address") as String,
+            return GroupInfo(group.get("id") as String, group.get("name") as String, group.get("address") as String,
                 MobileDeviceEnrollment.strings(group.getJSONArray("hosts")), group.get("messaging") as Boolean,
                 if (group.has("repos_hash")) group.get("repos_hash") as String else null)
         }
     }
 }
 
-/** `project_remove`: ends a group as one signed device-list change. */
+/** `group_remove`: ends a group as one signed device-list change. */
 internal data class MobileGroupRemoval(override val genesis: String, override val head: String,
     val group: String) : MobileMemberReview {
-    override val purpose = SigningPurpose.PROJECT
+    override val purpose = SigningPurpose.GROUP
 
     override fun at(head: String) = copy(head = head)
 
-    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "project_remove" &&
-        fields.opt("project_id") == group
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "group_remove" &&
+        fields.opt("group_id") == group
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         val signer = requireNotNull(list.member(manager))
         require(allow && list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
             signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
-            list.project(group) != null)
-        val action = projectRemoveAction(group, stamp)
+            list.group(group) != null)
+        val action = groupRemoveAction(group, stamp)
         require(list.checkChange(action, stamp) == null)
-        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "project_remove") }
+        return list.draftEntry(manager, stamp, action).also { require(membershipRequiredVersion(it)?.action == "group_remove") }
     }
 }
 
@@ -107,11 +107,11 @@ internal data class MobileGroupRemoval(override val genesis: String, override va
  * What the Groups page needs of the device list: its head, its live groups and the hosts whose messaging key is
  * on it.
  */
-internal data class MobileGroupList(val head: String, val groups: List<ProjectInfo>, val keys: Set<String>)
+internal data class MobileGroupList(val head: String, val groups: List<GroupInfo>, val keys: Set<String>)
 
 /**
  * `setAccountGroup` in the design's order (designs/groups/README.md, 4.1): the messaging keys the group's hosts
- * lack, the repos document, then `project_set` with the whole group. Each step is a parameter so a JVM test can
+ * lack, the repos document, then `group_set` with the whole group. Each step is a parameter so a JVM test can
  * stand in for the device list, the hosts and the Station.
  */
 internal class MobileGroupSaving(
@@ -125,8 +125,8 @@ internal class MobileGroupSaving(
     private val readRepos: suspend (String, String) -> Map<String, String>?,
     /** Stores a group's new repos document and answers its hash ([MobileGroupRepos.save]). */
     private val saveRepos: suspend (String, List<String>) -> String,
-    /** Signs and appends the `project_set`. */
-    private val setGroup: suspend (ProjectInfo) -> Unit,
+    /** Signs and appends the `group_set`. */
+    private val setGroup: suspend (GroupInfo) -> Unit,
 ) {
     /**
      * [revision] is the list head the page read the groups at. False when the list holds the group as it is saved
@@ -160,7 +160,7 @@ internal class MobileGroupSaving(
 }
 
 /**
- * `removeAccountGroup`: the owner's answer, then the group's memory to Global when it is kept, then `project_remove`.
+ * `removeAccountGroup`: the owner's answer, then the group's memory to Global when it is kept, then `group_remove`.
  * The Station erases what is still in the group when it stores the entry. Each step is a parameter, as in
  * [MobileGroupSaving].
  */
@@ -171,7 +171,7 @@ internal class MobileGroupRemoving(
     private val confirm: suspend () -> Boolean,
     /** [MobileRowsStore.moveToGlobal]. */
     private val moveToGlobal: suspend (String) -> Unit,
-    /** Signs and appends the `project_remove`. */
+    /** Signs and appends the `group_remove`. */
     private val removeGroup: suspend (String) -> Unit,
 ) {
     /** [revision] is the list head the page read the groups at, and [keep] moves the group's memory to Global. */

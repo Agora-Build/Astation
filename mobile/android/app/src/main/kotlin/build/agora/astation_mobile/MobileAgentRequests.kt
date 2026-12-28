@@ -20,7 +20,7 @@ internal object MobileAgentRequests {
             "kind" to if (MobileCredentialStore.namesConnection(request.reference)) "connection" else "credential", "ref" to request.reference,
             "why" to request.why, "host" to open.host, "expiresAt" to request.expiresAt.toLong())
         request.sessionId?.let { row["session"] = it }
-        request.projectId?.let { row["group"] = it }
+        request.groupId?.let { row["group"] = it }
         request.repo?.let { row["repo"] = it }
         named(row, session)
         return row

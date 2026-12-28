@@ -30,7 +30,7 @@ import uniffi.atem_client_ffi.CredGrantType
 import uniffi.atem_client_ffi.CredListDefault
 import uniffi.atem_client_ffi.CredListEntry
 import uniffi.atem_client_ffi.CredListView
-import uniffi.atem_client_ffi.CredLiveProject
+import uniffi.atem_client_ffi.CredLiveGroup
 import uniffi.atem_client_ffi.CredManifest
 import uniffi.atem_client_ffi.CredManifestEntry
 import uniffi.atem_client_ffi.CredNamesList
@@ -76,7 +76,7 @@ class MobileCredentialCustodianDeviceTest {
     private val global = MobileCredentialScope.global
     private val repo = MobileCredentialScope.repo(dialf)
     /** dev-1 in the vectors' group, which holds the vectors' repo. */
-    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveProject(groupId, listOf("dev-1"), listOf(dialf))))
+    private val groupView = CredListView(listOf("dev-1"), listOf(CredLiveGroup(groupId, listOf("dev-1"), listOf(dialf))))
 
     private lateinit var vectors: JSONObject
     private lateinit var account: String
@@ -152,7 +152,7 @@ class MobileCredentialCustodianDeviceTest {
     /** A vector's scope, `{"scope": kind, "id": id}`. */
     private fun scope(value: Any): CredScope = (value as JSONObject).let {
         val kind = it.getString("scope")
-        checkNotNull(MobileCredentialScope.of(if (kind == "project") "group" else kind, if (it.isNull("id")) null else it.getString("id")))
+        checkNotNull(MobileCredentialScope.of(if (kind == "group") "group" else kind, if (it.isNull("id")) null else it.getString("id")))
     }
 
     /** A vector's content, read by the core as the sealed JSON it is. */
@@ -671,7 +671,7 @@ class MobileCredentialCustodianDeviceTest {
         // dev-1 and dev-2 share a group with the repo; dev-2 and dev-3 share the other one.
         val view = { list: MembershipLog ->
             val hosts = MobileCredentialHostCheck.hosts(list)
-            CredListView(hosts, listOf(CredLiveProject(groupId, hosts - "dev-3", listOf(dialf)), CredLiveProject(otherId, hosts - "dev-1", emptyList())))
+            CredListView(hosts, listOf(CredLiveGroup(groupId, hosts - "dev-3", listOf(dialf)), CredLiveGroup(otherId, hosts - "dev-1", emptyList())))
         }
         val station = certified()
         val storage = Storage()
@@ -1164,7 +1164,7 @@ class MobileCredentialCustodianDeviceTest {
         assertEquals("nobody was asked", asked + 2, signer.summaries.size)
         assertEquals(emptyList<Any>(), store.sessionAccesses())
 
-        approve(sessions[0], CredAnswer.PROJECT)
+        approve(sessions[0], CredAnswer.GROUP)
         assertEquals("npm-1", station.hostValue("NPM_TOKEN", MobileCredentialScope.group(groupId)))
     }
 

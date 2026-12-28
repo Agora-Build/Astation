@@ -305,7 +305,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     grants[row["id"]]?.let { grant ->
                         put("canRestrictSessions", MobileIntegrationChange.restrictSessions in changes)
                         put("approvedAccess", mapOf("hosts" to grant.scope.hosts, "operations" to grant.scope.ops,
-                            "sessions" to grant.scope.sessions.orEmpty(), "groups" to grant.scope.projects.orEmpty(),
+                            "sessions" to grant.scope.sessions.orEmpty(), "groups" to grant.scope.groups.orEmpty(),
                             "expiresAtMs" to grant.expiresAt.toLong(), "head" to head.hash))
                     }
                     if (row["id"] in completed) put("removalComplete", true)
@@ -1455,16 +1455,16 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         MobileCredentialCustodian(log.accountId(), log.genesisHash(), identity.deviceId, identity.deviceId,
             MobileCredentialHTTP(station) { auth.custodyToken(owner) }, identity.credentialKeystore(log.genesisHash()),
             membership = { log }, signing = signing, clock = ::now, listView = { list ->
-                MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.projects()) { group, reposHash ->
+                MobileCredentialFollow.view(MobileCredentialHostCheck.hosts(list), list.groups()) { group, reposHash ->
                     readGroupRepos(group, reposHash, current)?.keys?.sorted()
                 }
             }, handedKeys = { handedCredentialKeys(it, current) }, keysChanged = keysChanged,
             certificates = identity.hostCertificates(log.genesisHash())::all, name = { id -> groupName(log, id) ?: name(id) })
 
     /** A group's name on [log], or the last one it had there. */
-    private fun groupName(log: MembershipLog, id: String): String? = log.project(id)?.name
+    private fun groupName(log: MembershipLog, id: String): String? = log.group(id)?.name
         ?: log.entries().asReversed().firstNotNullOfOrNull { entry ->
-            JSONObject(signedObjectInfo(entry).bodyJcs).optJSONObject("project")?.takeIf { it.opt("id") == id }?.getString("name")
+            JSONObject(signedObjectInfo(entry).bodyJcs).optJSONObject("group")?.takeIf { it.opt("id") == id }?.getString("name")
         }
 
     /** A client that signs nothing. */
@@ -1781,7 +1781,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     private fun groupList(log: MembershipLog): MobileGroupList {
         // The list answers no key for a host verified again since its last one.
-        return MobileGroupList(log.head().hash, log.projects(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet())
+        return MobileGroupList(log.head().hash, log.groups(), hosts(log).keys.filter { log.hostEncKey(it) != null }.toSet())
     }
 
     private fun groupRepos() = MobileGroupRepos(station, { auth.custodyToken(owner) })
@@ -1802,7 +1802,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val held = heldKeys(state, log)
         try {
             val key = held.firstOrNull { it.kid == kid } ?: throw MobileGroupReposFailure("missing_key", kid = kid)
-            groupRepos().resealAll(log.projects(), held, key, log.genesisHash(), identity.deviceId, System::currentTimeMillis,
+            groupRepos().resealAll(log.groups(), held, key, log.genesisHash(), identity.deviceId, System::currentTimeMillis,
                 identity::signRowsRequest)
         } finally { held.forEach { it.k.fill(0) } }
     }
@@ -1822,7 +1822,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /**
      * `setAccountGroup` ([MobileGroupSaving]) of the page's [group], read at the list head [revision]. [confirm]
      * shows the owner what changes; one answer covers the entries signed while [MobileOwnerConfirmation.covers] holds.
-     * It is asked before this phone connects to the hosts whose messaging key it needs, and `project_set` goes through
+     * It is asked before this phone connects to the hosts whose messaging key it needs, and `group_set` goes through
      * the device check of [decideMembership], which asks [confirmConnections] only before it connects to a host it
      * remembers no answer of. [credentials] follow it.
      */
@@ -1868,11 +1868,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /**
      * `removeAccountGroup` ([MobileGroupRemoving]) of [group], read at the list head [revision]. [confirm] shows
      * the owner what is deleted, before anything changes; it is asked again when its answer no longer covers the
-     * `project_remove` ([MobileOwnerConfirmation.covers]), which is signed as [setGroup]'s entry is.
+     * `group_remove` ([MobileOwnerConfirmation.covers]), which is signed as [setGroup]'s entry is.
      */
     suspend fun removeGroup(group: String, revision: String, moveToGlobal: Boolean, current: () -> Boolean,
         confirmConnections: suspend () -> Boolean, credentials: MobileCredentialFollow, confirm: suspend () -> Boolean) {
-        fun own(entry: JSONObject) = entry.opt("action") == "project_remove" && entry.opt("project_id") == group
+        fun own(entry: JSONObject) = entry.opt("action") == "group_remove" && entry.opt("group_id") == group
         // Its own entry waits for the memory to be moved. On the list already, only its answer was lost.
         val sent = sendSaved(current) { _, entry -> own(entry) }
         if (sent.any { own(fields(it)) }) return follow(sent, credentials, current)

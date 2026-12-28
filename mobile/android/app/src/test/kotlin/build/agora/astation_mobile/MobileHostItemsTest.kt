@@ -60,7 +60,7 @@ class MobileHostItemsTest {
         val from = row.getJSONObject("from")
         val to = row.getJSONObject("to")
         val sessions = to.optJSONArray("sessions")?.let { ids -> (0 until ids.length()).map(ids::getString) }.orEmpty()
-        return ActivityEntry(row.getLong("seq").toULong(), row.getString("id"), kind(row), text(row, "project_id"),
+        return ActivityEntry(row.getLong("seq").toULong(), row.getString("id"), kind(row), text(row, "group_id"),
             ActivityFrom(from.getString("sender"), text(from, "session")),
             if (to.has("astation")) ActivityTo.Astation else ActivityTo.Host(to.getString("host_id"), sessions),
             status(row), reason(row), row.getLong("n").toULong(), row.getLong("created_at").toULong(),
@@ -85,7 +85,7 @@ class MobileHostItemsTest {
         val data = JSONObject().put("v", 1).put("id", exchange).put("host", host)
         when (request) {
             // JSONObject leaves a null out, as the core does.
-            is Request.Activity -> data.put("op", "activity_list").put("project_id", request.group).put("after", request.after)
+            is Request.Activity -> data.put("op", "activity_list").put("group_id", request.group).put("after", request.after)
             is Request.Resume -> data.put("op", "work_resume").put("task_id", request.task).put("request_id", request.request)
             is Request.Done -> data.put("op", "work_done").put("task_id", request.task).put("request_id", request.request)
             is Request.Cancel -> data.put("op", "work_cancel").put("task_id", request.item)
@@ -151,7 +151,7 @@ class MobileHostItemsTest {
         val items = items()
         val page = async { items.activity(group, 41) }
         yield()
-        assertEquals(plain(named("requests", "one project's activity after a cursor").getJSONObject("message")), plain(sealed.single()))
+        assertEquals(plain(named("requests", "one group's activity after a cursor").getJSONObject("message")), plain(sealed.single()))
         assertArrayEquals(sealed.single().toString().toByteArray(), frames.single())
         assertTrue(items.receive(result("the first page, more to come")))
         assertEquals(mapOf("entries" to listOf(
@@ -178,7 +178,7 @@ class MobileHostItemsTest {
             "createdAt" to created), row("a message to the people in Astation, read"))
         assertEquals(mapOf("id" to "aaaaaaaa-0000-4000-8000-000000000006", "kind" to "task", "from" to "member:dev-mac",
             "host" to "host-a", "status" to "delivered", "reason" to "agent working", "n" to 2L, "createdAt" to created),
-            row("an item with no project"))
+            row("an item with no group"))
         assertEquals("a reason the table doesn't hold is shown as it is", "queued behind a backup",
             row("a reason the table doesn't hold")["reason"])
         assertEquals("cancelled", row("a task this host sent, expired before any receipt")["status"])
@@ -317,12 +317,12 @@ class MobileHostItemsTest {
         yield()
         val page = async { items.activity(group, 0) }
         yield()
-        assertEquals(group, sealed.last().getJSONObject("data").getString("project_id"))
+        assertEquals(group, sealed.last().getJSONObject("data").getString("group_id"))
         assertTrue(items.receive(result("the first page, more to come")))
         page.await()
         yield()
         val again = sealed.last().getJSONObject("data")
-        assertEquals("from the last entry read without one", listOf(false, 9L), listOf(again.has("project_id"), again.getLong("after")))
+        assertEquals("from the last entry read without one", listOf(false, 9L), listOf(again.has("group_id"), again.getLong("after")))
         assertEquals(3, sealed.size)
         following.cancelAndJoin()
     }

@@ -152,7 +152,7 @@ internal open class MobileCredentialCore {
 internal object MobileCredentialScope {
     val global: CredScope get() = CredScope(CredScopeKind.GLOBAL, null)
     fun host(id: String) = CredScope(CredScopeKind.HOST, id)
-    fun group(id: String) = CredScope(CredScopeKind.PROJECT, id)
+    fun group(id: String) = CredScope(CredScopeKind.GROUP, id)
     fun repo(key: String) = CredScope(CredScopeKind.REPO, key)
 
     /** A repo's scope from a picked or typed Git remote, by [MobileRepoKey]. A `local:` key is never a scope. */
@@ -171,7 +171,7 @@ internal object MobileCredentialScope {
         return when (scope.kind) {
             CredScopeKind.GLOBAL -> "Global"
             CredScopeKind.HOST -> "host ${name(id) ?: id}"
-            CredScopeKind.PROJECT -> "group ${name(id) ?: id}"
+            CredScopeKind.GROUP -> "group ${name(id) ?: id}"
             CredScopeKind.REPO -> name(id) ?: id
         }
     }
@@ -179,14 +179,14 @@ internal object MobileCredentialScope {
     fun kindName(scope: CredScope): String = when (scope.kind) {
         CredScopeKind.GLOBAL -> "global"
         CredScopeKind.HOST -> "host"
-        CredScopeKind.PROJECT -> "group"
+        CredScopeKind.GROUP -> "group"
         CredScopeKind.REPO -> "repo"
     }
 
     fun of(kindName: String, id: String?): CredScope? = when (kindName) {
         "global" -> CredScope(CredScopeKind.GLOBAL, id)
         "host" -> CredScope(CredScopeKind.HOST, id)
-        "group" -> CredScope(CredScopeKind.PROJECT, id)
+        "group" -> CredScope(CredScopeKind.GROUP, id)
         "repo" -> CredScope(CredScopeKind.REPO, id)
         else -> null
     }
@@ -731,8 +731,8 @@ internal class MobileCredentialCustodian(
             if (scopes.size == entry.scopes.size || scopes.isNotEmpty() || ':' in entry.reference) entry.copy(scopes = scopes) else null
         }
         val kept = entries.map { key(it.reference) }.toSet()
-        val groups = deleted.filter { it.kind == CredScopeKind.PROJECT }.mapNotNull { it.id }.toSet()
-        return CredNamesList(entries, list.defaults.filter { key(it.reference) in kept && it.projectId !in groups })
+        val groups = deleted.filter { it.kind == CredScopeKind.GROUP }.mapNotNull { it.id }.toSet()
+        return CredNamesList(entries, list.defaults.filter { key(it.reference) in kept && it.groupId !in groups })
     }
 
     // The Station's state against the floor

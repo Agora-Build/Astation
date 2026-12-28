@@ -1080,7 +1080,7 @@ class WorkspaceCatalog {
           id: _string(row, 'id'),
           root: _string(row, 'root'),
           path: _string(row, 'path'),
-          repo: row['project'] as String?,
+          repo: row['repo'] as String?,
         ),
     ];
     final unavailable = rows.where((row) => row['state'] != 'ready');
@@ -1126,7 +1126,7 @@ class WorkspaceFolder {
     }
     return WorkspaceFolder(
       name,
-      repo: json['project'] == null ? null : _string(json, 'project'),
+      repo: json['repo'] == null ? null : _string(json, 'repo'),
       workspaceId: json['workspace_id'] as String?,
       inUse: _bool(json, 'in_use'),
     );
