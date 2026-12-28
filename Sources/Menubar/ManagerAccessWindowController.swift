@@ -319,6 +319,10 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                     guard try await auth.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
                         throw RemoteRecoveryError.confirmationRequired
                     }
+                    guard self.generation == epoch else { throw AccountLoginError.changed }
+                    // macOS may put another app in front once the prompt closes.
+                    self.window?.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
                     try await AstationChannelSigner.waitForForeground(active: current, timeout: .seconds(15))
                 }
                 guard current() else { return }
@@ -333,11 +337,14 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                 }
                 updateButtons()
             } catch {
+                Log.warn("[Manager] Couldn't \(entered == nil ? "deny" : "approve") a manager request: \(error.localizedDescription)")
                 guard generation == epoch else { return }
                 if error as? RemoteDeviceEnrollmentTransportError == .closed {
                     showExpired()
                 } else if AstationRecoveryCoordinator.clock().wallMs >= review.expires {
                     showMessage("Check request status", detail: "The code has expired. Click Refresh to check for current requests. The requesting device can check whether its request was approved.")
+                } else if error as? RemoteOwnerAuthenticationError == .notForeground {
+                    status.stringValue = "Nothing was sent, because this window wasn’t in front. Try again."
                 } else {
                     status.stringValue = error.localizedDescription
                 }
