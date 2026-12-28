@@ -104,6 +104,8 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
                         : controller.snapshot?.account == null
                         ? WelcomeScreen(controller: controller)
                         : SafeArea(
+                            // The tab bar and the chat colour the bottom.
+                            bottom: false,
                             child: AdaptiveWorkspace(
                               hasSelection: controller.selected != null,
                               master: WorkspaceMaster(controller: controller),
