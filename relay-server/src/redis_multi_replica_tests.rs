@@ -211,6 +211,7 @@ async fn start_replica(shared: &Shared) -> Replica {
         &shared.accounts,
     );
     let state = AppState {
+        ai: None,
         recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
         relay: cluster.relay.clone(),
         rtc_sessions: cluster.rtc_sessions.clone(),

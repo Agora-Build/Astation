@@ -73,14 +73,22 @@ void main() {
       _message('b', MessageRole.assistant, '', const [
         ToolActivity(title: 'Read', detail: '/home/dev/app/lib/src/chat.dart'),
         ToolActivity(title: 'TodoWrite', detail: ''),
+        ToolActivity(
+          title: 'Shell',
+          detail: 'cd /home/dev/app && A=1; ls /home/dev/app/lib',
+        ),
+        ToolActivity(title: 'Zsh', detail: 'cd /srv/app'),
       ]),
       _message('c', MessageRole.assistant, 'Fixed.'),
     ]);
     // One heading and one copy button, for the answer.
     expect(find.text('Claude'), findsOneWidget);
-    expect(find.byTooltip('Copy reply'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
     expect(find.text(command), findsOneWidget);
     expect(find.text('…/src/chat.dart'), findsOneWidget);
+    // A command without the folder it moves to, unless that is all it does.
+    expect(find.text('ls ~/app/lib'), findsOneWidget);
+    expect(find.text('cd /srv/app'), findsOneWidget);
     // The tools of both messages are rows of one panel, one right after another.
     final bash = tester.getRect(find.text('Bash'));
     final read = tester.getRect(find.text('Read'));

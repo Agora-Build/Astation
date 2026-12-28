@@ -829,6 +829,7 @@ mod tests {
             knowledge: Arc::new(InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: Arc::new(crate::account_store::InMemoryAccountStore::default()),
+            ai: None,
         };
         state.accounts = crate::vault_routes::tests::accounts(&state);
         let session_id = bind_session(&state, astation_id).await;
@@ -1560,6 +1561,7 @@ mod tests {
             knowledge: Arc::new(InMemoryKnowledgeStore::new()),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: accounts.clone(),
+            ai: None,
         };
         let session = bind_session(&state, "ws-1").await;
         accounts
@@ -1688,6 +1690,7 @@ mod tests {
             knowledge,
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: accounts.clone(),
+            ai: None,
         };
         let session = bind_session(&state, "ws-1").await;
         let app = crate::router(state);
@@ -1749,6 +1752,7 @@ mod tests {
             knowledge: knowledge.clone(),
             identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
             accounts: accounts.clone(),
+            ai: None,
         };
         let session = bind_session(&state, "ws-1").await;
         let app = crate::router(state);

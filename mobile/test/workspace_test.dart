@@ -254,6 +254,29 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a chat and the tab bar colour the bottom edge of an iPhone', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(bottom: 34);
+    addTearDown(tester.view.resetPadding);
+    final gateway = await openCodex(tester, (_) {});
+    final bottom = tester.view.physicalSize.height;
+    expect(tester.getRect(find.byType(ConversationPane)).bottom, bottom);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('send-message'))).bottom,
+      lessThanOrEqualTo(bottom - 34),
+    );
+    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(NavigationBar)).bottom, bottom);
+    expect(
+      tester.getRect(find.text('Account')).bottom,
+      lessThanOrEqualTo(bottom - 34),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('swipes move between Chats, Chat and Tasks', (tester) async {
     // A phone's own distance for a drag. Text to select waits for 18.
     tester.view.gestureSettings = GestureSettings(physicalTouchSlop: 8);

@@ -494,6 +494,33 @@ class ChatMessage {
   final String markdown;
   final DateTime createdAt;
   final List<ToolActivity> tools;
+
+  // What Claude Code adds to the agent's prompts in tags of its own, the size
+  // of each picture, and the lines it puts around pasted text.
+  static final _notes = RegExp(
+    r'^<(system-reminder|task-notification|agent-message|'
+    r'local-command-[a-z]+|command-[a-z]+)\b[^>]*>'
+    // Atem may have cut a long one short.
+    r'[\s\S]*?(?:</\1>|(?![\s\S]))'
+    r'|^\[Image: (?:original|source)[^\n]*\]$'
+    r'|^</?pasted_content[^>\n]*>$',
+    multiLine: true,
+  );
+
+  /// The message as its sender wrote it, or null when nobody did.
+  ChatMessage? get withoutNotes {
+    if (role != MessageRole.user || !_notes.hasMatch(markdown)) return this;
+    final words = markdown.replaceAll(_notes, '').trim();
+    if (words.isEmpty && tools.isEmpty) return null;
+    return ChatMessage(
+      id: id,
+      role: role,
+      markdown: words,
+      createdAt: createdAt,
+      tools: tools,
+    );
+  }
+
   factory ChatMessage.fromJson(Map<String, Object?> json) => ChatMessage(
     id: _string(json, 'id'),
     role: _enum(json, 'role', MessageRole.values),
@@ -524,11 +551,8 @@ class FramedPrompt {
     r'/ workflow \S+ from ([^\s,]+)',
   );
 
-  // Claude Code puts pasted text between lines of its own.
-  static final _pasted = RegExp(r'^\s*<pasted_content[^>]*>\n');
-
   static FramedPrompt? parse(String text) {
-    final lines = text.replaceFirst(_pasted, '').split('\n');
+    final lines = text.split('\n');
     final header = _header.firstMatch(lines.first);
     if (header == null) return null;
     final tag = '[atem ${header[1]}]';
@@ -657,7 +681,14 @@ class Conversation {
   };
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
-    messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
+    messages: [
+      for (final message in _list(
+        json['messages'],
+        ChatMessage.fromJson,
+        maximum: 500,
+      ))
+        ?message.withoutNotes,
+    ],
     requests: _list(
       json['requests'] ?? [],
       ChatRequestStatus.fromJson,

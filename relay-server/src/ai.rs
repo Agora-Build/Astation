@@ -1,0 +1,227 @@
+//! The Station's own AI: one address, key and model for whatever the Station
+//! asks an AI, in the Claude Messages format. Unset, those features answer
+//! that they aren't set up.
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use reqwest::Url;
+use serde_json::{json, Value};
+
+const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
+const DEFAULT_MODEL: &str = "claude-opus-5-6";
+const API_VERSION: &str = "2026-10-21";
+/// The apps wait 30 seconds.
+const TIMEOUT: Duration = Duration::from_secs(25);
+/// Per account and UTC day on each replica: any signed-in account can ask, and
+/// the Station's operator pays.
+const DAILY_LIMIT: u32 = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiError {
+    /// The account used up its day.
+    Limited,
+    /// It refused, or its answer was cut off or empty.
+    NoAnswer,
+    Unavailable,
+}
+
+pub struct StationAi {
+    http: reqwest::Client,
+    messages: Url,
+    key: String,
+    model: String,
+    /// The day being counted and each account's answers in it.
+    used: Mutex<(i64, HashMap<String, u32>)>,
+}
+
+impl StationAi {
+    pub fn from_env() -> Option<Arc<Self>> {
+        let set = |name| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let key = set("STATION_AI_KEY");
+        let base = set("STATION_AI_BASE_URL");
+        match (key, base) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                tracing::error!("Station AI is off: STATION_AI_BASE_URL is set without STATION_AI_KEY");
+                None
+            }
+            (Some(key), base) => {
+                let model = set("STATION_AI_MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
+                match Self::new(base.as_deref().unwrap_or(DEFAULT_BASE_URL), key, model.clone()) {
+                    Ok(ai) => {
+                        tracing::info!("Station AI is on, model {model}");
+                        Some(Arc::new(ai))
+                    }
+                    Err(reason) => {
+                        tracing::error!("Station AI is off: {reason}");
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn new(base: &str, key: String, model: String) -> Result<Self, &'static str> {
+        let messages = Url::parse(&format!("{}/v1/messages", base.trim_end_matches('/')))
+            .map_err(|_| "STATION_AI_BASE_URL is not an address")?;
+        let local = matches!(messages.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if messages.scheme() != "https" && !(local && messages.scheme() == "http") {
+            return Err("STATION_AI_BASE_URL must start with https://");
+        }
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("STATION_AI_KEY has characters a key can't have");
+        }
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(TIMEOUT)
+            .build()
+            .map_err(|_| "its HTTP client can't start")?;
+        Ok(Self { http, messages, key, model, used: Mutex::default() })
+    }
+
+    fn admit(&self, account: &str, day: i64) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 != day {
+            *used = (day, HashMap::new());
+        }
+        let count = used.1.entry(account.to_owned()).or_default();
+        *count += 1;
+        *count <= DAILY_LIMIT
+    }
+
+    /// `system` says what to do with `text`. Neither is logged or kept.
+    pub async fn answer(&self, account: &str, system: &str, text: &str) -> Result<String, AiError> {
+        if !self.admit(account, chrono::Utc::now().timestamp().div_euclid(86_400)) {
+            return Err(AiError::Limited);
+        }
+        let mut request = self
+            .http
+            .post(self.messages.clone())
+            .header("anthropic-version", API_VERSION)
+            .header("x-api-key", &self.key);
+        // Other addresses serving this format mostly take the key as a bearer token.
+        if self.messages.host_str() != Some("api.anthropic.com") {
+            request = request.bearer_auth(&self.key);
+        }
+        let response = request
+            .json(&json!({
+                "model": self.model,
+                "max_tokens": 16_000,
+                "output_config": {"effort": "low"},
+                "system": system,
+                "messages": [{"role": "user", "content": text}],
+            }))
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::warn!("Station AI didn't answer: {}", if e.is_timeout() { "timed out" } else { "no connection" });
+                AiError::Unavailable
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            tracing::warn!("Station AI answered {status} {}", body["error"]["type"].as_str().unwrap_or("without a reason"));
+            return Err(AiError::Unavailable);
+        }
+        let answer: String = body["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        let answer = answer.trim();
+        if body["stop_reason"] != "end_turn" || answer.is_empty() {
+            tracing::warn!("Station AI stopped without an answer: {}", body["stop_reason"]);
+            return Err(AiError::NoAnswer);
+        }
+        Ok(answer.to_owned())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use axum::{http::{HeaderMap, StatusCode}, routing::post, Json, Router};
+
+    pub(crate) type Asked = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
+
+    /// A made-up AI on this machine that always answers `reply`.
+    pub(crate) async fn fake(status: StatusCode, reply: Value) -> (Arc<StationAi>, Asked) {
+        let asked = Asked::default();
+        let seen = asked.clone();
+        let app = Router::new().route("/gateway/v1/messages", post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+            seen.lock().unwrap().push((headers, body));
+            (status, Json(reply))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/gateway/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (Arc::new(StationAi::new(&base, "test-key".into(), "claude-test".into()).unwrap()), asked)
+    }
+
+    pub(crate) fn says(text: &str) -> Value {
+        json!({"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}]})
+    }
+
+    #[tokio::test]
+    async fn it_sends_the_text_apart_from_the_instructions_and_returns_only_the_answer() {
+        let (ai, asked) = fake(StatusCode::OK, says("  Yes, please.\n")).await;
+        assert_eq!(ai.answer("one", "Answer it.", "Shall I?").await, Ok("Yes, please.".into()));
+        let (headers, body) = asked.lock().unwrap().remove(0);
+        assert_eq!(headers["x-api-key"], "test-key");
+        assert_eq!(headers["authorization"], "Bearer test-key");
+        assert_eq!(headers["anthropic-version"], API_VERSION);
+        assert_eq!(body["model"], "claude-test");
+        assert_eq!(body["system"], "Answer it.");
+        assert_eq!(body["messages"], json!([{"role": "user", "content": "Shall I?"}]));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_a_cut_off_answer_and_an_empty_one_are_no_answer() {
+        for reply in [
+            json!({"stop_reason": "refusal", "content": []}),
+            json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "Yes, and"}]}),
+            says("  "),
+        ] {
+            let (ai, _) = fake(StatusCode::OK, reply).await;
+            assert_eq!(ai.answer("one", "", "Shall I?").await, Err(AiError::NoAnswer));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_from_the_ai_is_not_an_answer() {
+        let (ai, _) = fake(StatusCode::UNAUTHORIZED, json!({"error": {"type": "authentication_error"}})).await;
+        assert_eq!(ai.answer("one", "", "Shall I?").await, Err(AiError::Unavailable));
+    }
+
+    #[tokio::test]
+    async fn each_account_has_its_own_day() {
+        let (ai, asked) = fake(StatusCode::OK, says("Yes.")).await;
+        for _ in 0..DAILY_LIMIT {
+            assert!(ai.admit("one", 5));
+        }
+        assert!(!ai.admit("one", 5));
+        assert!(ai.admit("two", 5));
+        assert!(ai.admit("one", 6));
+        let today = chrono::Utc::now().timestamp().div_euclid(86_400);
+        *ai.used.lock().unwrap() = (today, HashMap::from([("one".to_owned(), DAILY_LIMIT)]));
+        assert_eq!(ai.answer("one", "", "Shall I?").await, Err(AiError::Limited));
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_address_must_be_encrypted_unless_it_is_this_machine() {
+        let ai = |base: &str, key: &str| StationAi::new(base, key.into(), "m".into()).map(|ai| ai.messages.to_string());
+        assert_eq!(ai("https://ai.example/", "k").unwrap(), "https://ai.example/v1/messages");
+        assert_eq!(ai("https://ai.example/claude", "k").unwrap(), "https://ai.example/claude/v1/messages");
+        assert!(ai("http://localhost:4000", "k").is_ok());
+        for (base, key) in [("http://ai.example", "k"), ("ai.example", "k"), ("ftp://ai.example", "k"), ("https://ai.example", "a b")] {
+            assert!(ai(base, key).is_err(), "{base}");
+        }
+    }
+}
