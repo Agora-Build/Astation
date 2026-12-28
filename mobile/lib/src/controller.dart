@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'gateway.dart';
 import 'host_lock.dart';
@@ -187,6 +188,63 @@ class WorkspaceController extends ChangeNotifier {
   String draft(AgentTarget target) => _drafts[target] ?? '';
   void saveDraft(AgentTarget target, String text) {
     _drafts[target] = text;
+  }
+
+  /// The message the Station's AI is drafting an answer to.
+  ({AgentTarget target, String message})? draftingReply;
+
+  /// "Reply with AI": puts a draft answer to [message] in [target]'s empty
+  /// message box. Answers why it didn't, null once done.
+  Future<String?> draftReply(AgentTarget target, ChatMessage message) async {
+    if (draftingReply != null) return null;
+    if (draft(target).trim().isNotEmpty) {
+      return 'Empty the message box to use Reply with AI.';
+    }
+    final generation = _generation;
+    draftingReply = (target: target, message: message.id);
+    notifyListeners();
+    final (:text, :problem) = await _askAi(AiAction.reply, message);
+    draftingReply = null;
+    if (_disposed || generation != _generation) return null;
+    final written = draft(target).trim().isNotEmpty;
+    if (text != null && !written) saveDraft(target, text);
+    notifyListeners();
+    return text != null && written
+        ? 'You started writing, so the AI’s reply wasn’t used.'
+        : problem;
+  }
+
+  /// "Explain with AI": what [message] says, in the phone's language.
+  Future<({String? text, String? problem})> explain(ChatMessage message) =>
+      _askAi(AiAction.explain, message);
+
+  Future<({String? text, String? problem})> _askAi(
+    AiAction action,
+    ChatMessage message,
+  ) async {
+    try {
+      final text = await gateway.askAi(
+        snapshot?.context ?? '',
+        action,
+        message.markdown,
+        language: WidgetsBinding.instance.platformDispatcher.locale
+            .toLanguageTag(),
+      );
+      return (text: text, problem: null);
+    } on GatewayFailure catch (failure) {
+      return (
+        text: null,
+        problem: switch (failure.code) {
+          'ai_not_set_up' => 'AI isn’t set up on your Station yet.',
+          'ai_daily_limit' =>
+            'You’ve used today’s AI answers. Try again tomorrow.',
+          'message_too_long' => 'This message is too long for the AI.',
+          'ai_no_answer' => 'The AI had no answer for this message.',
+          'sign_in_required' => 'Sign in to Agora.Build again.',
+          _ => 'The AI didn’t answer. Try again.',
+        },
+      );
+    }
   }
 
   bool canOperate(AgentTarget target) =>

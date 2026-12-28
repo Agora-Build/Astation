@@ -1744,6 +1744,16 @@ final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }
+    case "askAI":
+      guard args["context"] as? String == contextID, let login = accountLogin, let action = args["action"] as? String,
+            let message = args["message"] as? String, let language = args["language"] as? String else {
+        reply(FlutterError(code: "context_changed", message: nil, details: nil)); return
+      }
+      Task {
+        do { reply(try await login.askAI(action, about: message, language: language)) } catch {
+          reply(FlutterError(code: (error as? RemoteStationRefusal)?.code ?? "unavailable", message: nil, details: nil))
+        }
+      }
     case "repoKey":
       reply((args["remote"] as? String).flatMap(RemoteProjectRepo.key))
     case "projectActivity", "sendWorkRequest":

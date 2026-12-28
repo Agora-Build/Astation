@@ -779,6 +779,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
                 }
             }
+            "askAI" -> {
+                val active = account
+                val owner = active?.subject
+                val action = call.argument<String>("action")
+                val message = call.argument<String>("message")
+                val language = call.argument<String>("language")
+                val context = contextId
+                if (call.argument<String>("context") != context || active == null || owner == null || action == null ||
+                    message == null || language == null) {
+                    result.error("context_changed", null, null); return
+                }
+                accountScope.launch {
+                    try {
+                        result.success(active.askAI(owner, action, message, language) { account === active && contextId == context })
+                    } catch (error: Exception) {
+                        result.error(MobileMessageAI.code(error), null, null)
+                    }
+                }
+            }
             "repoKey" -> result.success(call.argument<String>("remote")?.let { MobileRepoKey.read(it) })
             "scopedItems", "saveScopedItem", "finishCredentials", "startCredentialsOver" -> scopedItems(call, result)
             "accountConnections", "saveAccountConnections" -> accountConnections(call, result)

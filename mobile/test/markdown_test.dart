@@ -42,7 +42,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('[Image: tracking]'), findsOneWidget);
     expect(find.byType(Image), findsNothing);
-    expect(find.byTooltip('Copy reply'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
     expect(gateway.lastExternal, isNull);
     expect(gateway.commandCount, 0);
     expect(tester.takeException(), isNull);

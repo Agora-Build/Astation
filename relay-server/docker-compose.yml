@@ -13,6 +13,9 @@ services:
       - PORT=${PORT:-3000}
       - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=${DATABASE_URL:-postgres://vault:vault@postgres:5432/vault}
+      - STATION_AI_KEY=${STATION_AI_KEY:-}
+      - STATION_AI_BASE_URL=${STATION_AI_BASE_URL:-}
+      - STATION_AI_MODEL=${STATION_AI_MODEL:-}
 
     ports:
       - "3000:3000"

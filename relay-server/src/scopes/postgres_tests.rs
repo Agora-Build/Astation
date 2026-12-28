@@ -36,6 +36,7 @@ impl Stored {
         let mut f = Fixture::new(created);
         f.add_native("desk", &signing::secret("desk"), &[Control, Manage, View]);
         let state = AppState {
+            ai: None,
             recovery: RecoveryStore::postgres(pool.clone()),
             relay: crate::relay::RelayHub::new(),
             rtc_sessions: crate::rtc_session::RtcSessionStore::new(),
