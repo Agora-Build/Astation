@@ -503,24 +503,32 @@ class ChatMessage {
   );
 }
 
-/// A task as Atem frames it for the agent (host-work prompt framing v1): a
-/// tagged header naming the task, then the sender's text between the tag's
-/// begin and end prompt lines, with a `|` added before lines that look like
-/// a tag. Display only: it decides nothing about who sent the text.
+/// A task or another agent's message as Atem frames it for the agent
+/// (host-work prompt framing v1): a tagged header naming the item and its
+/// sender, then the sender's text between the tag's begin and end prompt
+/// lines, with a `|` added before lines that look like a tag. Display only:
+/// it decides nothing about who sent the text.
 @immutable
-class FramedTask {
-  const FramedTask(this.taskId, this.prompt);
-  final String taskId;
-  final String prompt;
+class FramedPrompt {
+  const FramedPrompt._(this.isTask, this.id, this.sender, this.text);
+  final bool isTask;
+  final String id;
+
+  /// The sender's principal, such as `host:genie`.
+  final String sender;
+  final String text;
 
   static final _header = RegExp(
-    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem task '
+    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem (task|message) '
     r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) '
-    r'/ workflow ',
+    r'/ workflow \S+ from ([^\s,]+)',
   );
 
-  static FramedTask? parse(String text) {
-    final lines = text.split('\n');
+  // Claude Code puts pasted text between lines of its own.
+  static final _pasted = RegExp(r'^\s*<pasted_content[^>]*>\n');
+
+  static FramedPrompt? parse(String text) {
+    final lines = text.replaceFirst(_pasted, '').split('\n');
     final header = _header.firstMatch(lines.first);
     if (header == null) return null;
     final tag = '[atem ${header[1]}]';
@@ -532,7 +540,7 @@ class FramedTask {
     final end = lines.indexOf('$tag end prompt', start + 1);
     if (end < 0) return null;
     final prompt = lines.sublist(start + 1, end).map(_unescape).join('\n');
-    return FramedTask(header[2]!, prompt);
+    return FramedPrompt._(header[2] == 'task', header[3]!, header[4]!, prompt);
   }
 
   // Atem's fold also catches look-alike letters; a line it escaped that
@@ -643,8 +651,9 @@ class Conversation {
   Map<String, String> get framedTasks => {
     for (final message in messages)
       if (message.role == MessageRole.user)
-        if (FramedTask.parse(message.markdown) case final framed?)
-          framed.taskId: framed.prompt,
+        if (FramedPrompt.parse(message.markdown) case final framed?
+            when framed.isTask)
+          framed.id: framed.text,
   };
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
