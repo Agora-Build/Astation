@@ -22,22 +22,28 @@ enum WindowLook {
     }
 }
 
-/// Sizes a window for the screen it opens on. A size the owner chose stays until it opens on another screen.
+/// Puts a window on the screen the owner clicked on, sized for it. A size and place the owner chose there stay.
 struct ScreenFit {
+    static let largest = NSSize(width: 1200, height: 800)
     let smallestWidth: CGFloat
     private var fitted: NSRect?
 
     init(smallestWidth: CGFloat) { self.smallestWidth = smallestWidth }
 
     mutating func fit(_ window: NSWindow) {
-        guard let screen = NSScreen.main, screen.frame != fitted else { return }
+        // It needn't be the screen with the keyboard's focus.
+        let clicked = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+        guard let screen = clicked ?? .main,
+              screen.frame != fitted || !screen.frame.contains(NSPoint(x: window.frame.midX, y: window.frame.midY)) else { return }
         fitted = screen.frame
         window.setFrame(Self.frame(on: screen.visibleFrame, smallestWidth: smallestWidth), display: false)
     }
 
-    /// Two thirds of the screen's width and three quarters of its height, in the middle.
+    /// Two thirds of the screen's width and three quarters of its height, in the middle. A large external screen gets
+    /// no more than `largest`.
     static func frame(on screen: NSRect, smallestWidth: CGFloat) -> NSRect {
-        let size = NSSize(width: max((screen.width * 2 / 3).rounded(.up), smallestWidth), height: (screen.height * 3 / 4).rounded(.up))
+        let size = NSSize(width: min(max((screen.width * 2 / 3).rounded(.up), smallestWidth), largest.width),
+            height: min((screen.height * 3 / 4).rounded(.up), largest.height))
         return NSRect(x: (screen.midX - size.width / 2).rounded(), y: (screen.midY - size.height / 2).rounded(),
             width: size.width, height: size.height)
     }

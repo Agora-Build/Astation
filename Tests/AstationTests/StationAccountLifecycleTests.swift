@@ -817,11 +817,12 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
-    func testAWindowOpensAtTwoThirdsOfTheScreen() {
-        for screen in [NSRect(x: 0, y: 0, width: 2560, height: 1055), NSRect(x: -1512, y: 98, width: 1512, height: 944)] {
+    func testAWindowOpensAtTwoThirdsOfALaptopsScreenAndNoLargerOnABigOne() {
+        for screen in [NSRect(x: 0, y: 0, width: 1352, height: 848), NSRect(x: -1512, y: 98, width: 1512, height: 944),
+                       NSRect(x: 0, y: 0, width: 2560, height: 1055), NSRect(x: 1512, y: 0, width: 3840, height: 2130)] {
             let frame = ScreenFit.frame(on: screen, smallestWidth: 810)
-            XCTAssertGreaterThanOrEqual(frame.width, screen.width * 2 / 3)
-            XCTAssertLessThan(frame.width, screen.width * 0.7)
+            XCTAssertEqual(frame.width, min(screen.width * 2 / 3, 1200), accuracy: 1)
+            XCTAssertEqual(frame.height, min(screen.height * 3 / 4, 800), accuracy: 1)
             XCTAssertTrue(screen.contains(frame))
             XCTAssertEqual(frame.midX, screen.midX, accuracy: 1)
             XCTAssertEqual(frame.midY, screen.midY, accuracy: 1)
