@@ -817,6 +817,17 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
+    func testSettingsOpensAtTwoThirdsOfTheScreen() {
+        for screen in [NSRect(x: 0, y: 0, width: 2560, height: 1055), NSRect(x: -1512, y: 98, width: 1512, height: 944)] {
+            let frame = SettingsWindowController.defaultFrame(on: screen)
+            XCTAssertGreaterThanOrEqual(frame.width, screen.width * 2 / 3)
+            XCTAssertLessThan(frame.width, screen.width * 0.7)
+            XCTAssertTrue(screen.contains(frame))
+            XCTAssertEqual(frame.midX, screen.midX, accuracy: 1)
+            XCTAssertEqual(frame.midY, screen.midY, accuracy: 1)
+        }
+    }
+
     func testOnlyThisMacsRowOffersRename() throws {
         let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
         let settings = settings(fixture)

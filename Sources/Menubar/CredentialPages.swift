@@ -90,6 +90,7 @@ struct ProjectsPane: View {
             projects: projects.projects, created: projects.created, hostKeys: projects.hostKeys, unread: projects.unread, saving: projects.saving,
             connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
             showAgents: showAgents, showConnections: showConnections)
+            .groupBoxStyle(CardGroupBoxStyle())
             // As this Mac last committed the list, then again once the credentials have read it from the Station.
             .task(id: hubManager.agoraProjectIDs) { await projects.refresh(); await pages.refresh(); await projects.refresh() }
     }
@@ -107,6 +108,7 @@ struct CredentialsPane: View {
         AccountCredentialsView(projects: projects.projects, hosts: hubManager.pairedHosts,
             connections: hubManager.accountConnections(saved: pages.saved), store: pages.items,
             requests: hubManager.agentRequests, sessions: hubManager.sessionAccesses, showConnections: showConnections)
+            .groupBoxStyle(CardGroupBoxStyle())
             // The credentials read the list from the Station; the projects are read as this Mac then committed it.
             .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
     }
@@ -123,6 +125,7 @@ struct ConnectionsPane: View {
         AccountConnectionsPage(hubManager: hubManager, saved: pages.saved, unread: pages.unread, projects: projects.projects,
             saving: pages.connections, startOver: pages.lost ? { try await pages.startOver() } : nil,
             requests: hubManager.agentRequests, showCredentials: showCredentials)
+            .groupBoxStyle(CardGroupBoxStyle())
             .task(id: hubManager.agoraProjectIDs) { await pages.refresh(); await projects.refresh() }
             .task { await hubManager.agentRequests.read() }
     }

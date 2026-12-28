@@ -243,11 +243,12 @@ struct ProjectsView: View {
                         Button { selected = item.id; closeRepoField() } label: {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(item.name).fontWeight(.semibold).lineLimit(1)
-                                Text(item.summary).font(.caption).foregroundStyle(.secondary)
+                                Text(item.summary).font(.caption).foregroundStyle(item.id == project?.id ? Color.white.opacity(0.82) : Color.secondary)
                             }
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(item.id == project?.id ? Color.accentColor.opacity(0.12) : Color.clear)
+                            .foregroundStyle(item.id == project?.id ? Color.white : Color.primary)
+                            .background(item.id == project?.id ? Color(SettingsLook.chosenItem) : Color.clear)
                             .cornerRadius(6)
                             .contentShape(Rectangle())
                         }
@@ -262,7 +263,7 @@ struct ProjectsView: View {
                 .disabled(busy)
                 .padding(8)
         }
-        .background(Color(NSColor.controlBackgroundColor))
+        .background(Color(SettingsLook.list))
     }
 
     // MARK: - Project page
@@ -340,7 +341,7 @@ struct ProjectsView: View {
                 Divider()
                 Button("Delete Project…", role: .destructive) { sheet = .delete(project) }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)

@@ -81,7 +81,7 @@ final class IntegrationApprovalViewController: NSViewController {
             restrictButton, revokeButton, interruptButton, removeButton, pendingElsewhere])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
-        let document = NSView(); scroll.documentView = document
+        let document = FlippedSettingsView(); scroll.documentView = document
         view.addSubview(scroll); document.addSubview(stack)
         scroll.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
         document.translatesAutoresizingMaskIntoConstraints = false
