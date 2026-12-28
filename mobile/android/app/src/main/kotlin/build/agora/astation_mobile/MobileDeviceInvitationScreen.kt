@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.WindowManager
@@ -20,7 +19,7 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
     private val owner: suspend (String, String) -> Boolean) {
 
     suspend fun run(manager: MobileDeviceInvitations): String? = coroutineScope {
-        var qr: AlertDialog? = null
+        var qr: MobileSheet? = null
         var displayed: String? = null
         var cancelInvitation = false
         var roles: List<String>? = null
@@ -82,7 +81,7 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
     }
 
     private suspend fun chooseAccess(): List<String>? = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(activity).setTitle("Add a trusted device")
+        val dialog = MobileSheet.Builder(activity).setTitle("Add a trusted device")
             .setItems(arrayOf("View only", "View and control")) { _, index ->
                 if (waiter.isActive) waiter.resume(if (index == 0) listOf("view") else listOf("control", "view"))
             }.setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(null) }
@@ -90,7 +89,7 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
         waiter.invokeOnCancellation { activity.runOnUiThread { dialog.dismiss() } }
     }
 
-    private fun showCode(invitation: MobileEnrollmentInvitation, cancel: () -> Unit, close: () -> Unit): AlertDialog {
+    private fun showCode(invitation: MobileEnrollmentInvitation, cancel: () -> Unit, close: () -> Unit): MobileSheet {
         val size = activity.resources.displayMetrics.widthPixels.coerceIn(280, 840)
         val matrix = QRCodeWriter().encode(invitation.json(), BarcodeFormat.QR_CODE, size, size,
             mapOf(EncodeHintType.CHARACTER_SET to "UTF-8", EncodeHintType.MARGIN to 4))
@@ -102,7 +101,7 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
             maxHeight = (activity.resources.displayMetrics.heightPixels * 0.45).toInt()
             setImageBitmap(bitmap)
         }
-        return AlertDialog.Builder(activity).setTitle("Scan on the other device")
+        return MobileSheet.Builder(activity).setTitle("Scan on the other device")
             .setMessage("Sign in to the same Agora.Build account and scan this code in Astation.")
             .setView(image).setNegativeButton("Cancel invitation") { _, _ -> cancel() }
             .setPositiveButton("Close") { _, _ -> close() }.setOnCancelListener { close() }.create().also {

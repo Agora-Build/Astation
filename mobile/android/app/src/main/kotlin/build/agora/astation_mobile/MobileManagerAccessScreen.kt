@@ -1,14 +1,10 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Typeface
-import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import java.text.DateFormat
 import java.util.Date
@@ -93,28 +89,23 @@ internal class MobileManagerAccessScreen(private val activity: Activity, private
     suspend fun run() = coroutineScope {
         scope = this
         val closed = CompletableDeferred<Unit>()
-        fun button(label: String? = null, action: () -> Unit) = Button(activity).apply {
-            label?.let { text = it }
-            isAllCaps = false
-            setOnClickListener { action() }
-        }
-        detail = TextView(activity).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
-        code = TextView(activity).apply {
-            typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
-            letterSpacing = 0.1f
-        }
-        primary = button { advance() }
+        fun button(label: String, primary: Boolean = false, action: () -> Unit) =
+            MobileSheet.button(activity, label, primary).apply { setOnClickListener { action() } }
+        detail = MobileSheet.text(activity, 15f)
+        code = MobileSheet.code(activity, 36f)
+        primary = button("", primary = true) { advance() }
         again = button("Request a new code") { run(MobileManagerAccessAction.Request) }
         cancel = button("Cancel request") { (state as? MobileManagerAccessState.Waiting)?.let { run(MobileManagerAccessAction.Cancel(it.id)) } }
-        val padding = (24 * activity.resources.displayMetrics.density).toInt()
+        val gap = (18 * activity.resources.displayMetrics.density).toInt()
         val stack = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding / 2, padding, 0)
-            listOf(detail, code, primary, again, cancel).forEach(::addView)
+            for (part in listOf(detail, code, primary, again, cancel)) addView(part, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = if (part === code || part === primary) gap else 0
+            })
         }
         content = stack
-        val dialog = AlertDialog.Builder(activity).setTitle("Manager access").setView(ScrollView(activity).apply { addView(stack) })
+        val dialog = MobileSheet.Builder(activity).setTitle("Manager access").setView(stack)
             .setNegativeButton("Done") { _, _ -> closed.complete(Unit) }
             .setOnCancelListener { closed.complete(Unit) }.create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

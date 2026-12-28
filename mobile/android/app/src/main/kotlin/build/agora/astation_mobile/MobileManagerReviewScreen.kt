@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.DialogInterface
 import android.os.Build
 import android.os.SystemClock
@@ -11,7 +10,6 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.view.WindowManager
-import android.widget.EditText
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -234,7 +232,7 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
     override suspend fun pick(pending: List<MobileManagerReview>): String? = suspendCancellableCoroutine { waiter ->
         // Names repeat across devices; each row also shows the device ID.
         val rows = pending.map { "${it.name}\n${it.target}" }.toTypedArray()
-        val dialog = AlertDialog.Builder(activity).setTitle("Manager requests")
+        val dialog = MobileSheet.Builder(activity).setTitle("Manager requests")
             .setItems(rows) { _, index -> if (waiter.isActive) waiter.resume(pending[index].id) }
             .setNeutralButton("Refresh") { _, _ -> if (waiter.isActive) waiter.resume("") }
             .setNegativeButton("Close") { _, _ -> if (waiter.isActive) waiter.resume(null) }
@@ -244,7 +242,7 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
 
     override suspend fun enter(review: MobileManagerReview, notice: String?, remaining: Long): MobileManagerReviewFlow.Answer =
         suspendCancellableCoroutine { waiter ->
-            val field = EditText(activity).apply {
+            val field = MobileSheet.field(activity, mono = true).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                 filters = arrayOf(InputFilter.LengthFilter(6))
                 hint = "Six-digit code"
@@ -252,10 +250,10 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
             }
             fun code() = field.text.toString().takeIf { text -> text.length == 6 && text.all { it in '0'..'9' } }
             val expires = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(System.currentTimeMillis() + remaining))
-            val message = "${review.name} asks to manage this account.\n\nDevice ID\n${review.target}\n\nSigning key\n" +
-                "${review.signingKey}\n\nEncryption key\n${review.encryptionKey}\n\nEnter the code shown on that device. " +
+            val message = "${review.name} asks to manage this account. Enter the code shown on that device. " +
                 "It expires at $expires." + (notice?.let { "\n\n$it" } ?: "")
-            val dialog = AlertDialog.Builder(activity).setTitle("Manager request").setMessage(message).setView(field)
+            val details = "Device ID\n${review.target}\n\nSigning key\n${review.signingKey}\n\nEncryption key\n${review.encryptionKey}"
+            val dialog = MobileSheet.Builder(activity).setTitle("Manager request").setMessage(message).setDetails(details).setView(field)
                 .setPositiveButton("Approve", null).setNegativeButton("Deny", null).setNeutralButton("Back", null)
                 .setOnCancelListener { if (waiter.isActive) waiter.resume(MobileManagerReviewFlow.Answer.Back) }.create()
             fun finish(answer: MobileManagerReviewFlow.Answer) {
@@ -284,10 +282,10 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
     override suspend fun owed(promotion: MobileManagerPendingPromotion): MobileManagerReviewFlow.Owed =
         suspendCancellableCoroutine { waiter ->
             fun finish(choice: MobileManagerReviewFlow.Owed) { if (waiter.isActive) waiter.resume(choice) }
-            val dialog = AlertDialog.Builder(activity).setTitle("Finish manager setup")
-                .setMessage("You approved ${promotion.name} as a manager, but its manager access isn't published yet." +
-                    "\n\nDevice ID\n${promotion.device}\n\nPublish it now, or discard the approval and request manager " +
-                    "access again on that device.")
+            val dialog = MobileSheet.Builder(activity).setTitle("Finish manager setup")
+                .setMessage("You approved ${promotion.name} as a manager, but its manager access isn't published yet. " +
+                    "Publish it now, or discard the approval and request manager access again on that device.")
+                .setDetails("Device ID\n${promotion.device}")
                 .setPositiveButton("Publish") { _, _ -> finish(MobileManagerReviewFlow.Owed.PUBLISH) }
                 .setNegativeButton("Discard") { _, _ -> finish(MobileManagerReviewFlow.Owed.DISCARD) }
                 .setNeutralButton("Back") { _, _ -> finish(MobileManagerReviewFlow.Owed.BACK) }
@@ -296,7 +294,7 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
         }
 
     override suspend fun ask(title: String, message: String, accept: String): Boolean = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+        val dialog = MobileSheet.Builder(activity).setTitle(title).setMessage(message)
             .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
             .setNegativeButton("Close") { _, _ -> if (waiter.isActive) waiter.resume(false) }
             .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.show()
@@ -305,7 +303,7 @@ internal class MobileManagerReviewScreen(private val activity: Activity, reviewe
 
     override suspend fun inform(title: String, message: String) {
         suspendCancellableCoroutine { waiter ->
-            val dialog = AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+            val dialog = MobileSheet.Builder(activity).setTitle(title).setMessage(message)
                 .setPositiveButton("OK") { _, _ -> if (waiter.isActive) waiter.resume(Unit) }
                 .setOnCancelListener { if (waiter.isActive) waiter.resume(Unit) }.show()
             waiter.invokeOnCancellation { activity.runOnUiThread { dialog.dismiss() } }

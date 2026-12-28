@@ -1,6 +1,5 @@
 package build.agora.astation_mobile
 
-import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
@@ -57,7 +56,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** Taking the account keys by itself, and whether this opening of the app already asked the owner. */
     private var managerKeysJob: Job? = null
     private var managerKeysAsked = false
-    private var managerDialog: AlertDialog? = null
+    private var managerDialog: MobileSheet? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
     private val shownRecoveryKey by lazy {
@@ -2637,12 +2636,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         disconnectAgents()
         val credentials = credentialFollow(::current)
         managerJob = accountScope.launch {
-            var waiting: AlertDialog? = null
+            var waiting: MobileSheet? = null
             var paired: MobileHomeRelay.Connection? = null
             try {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
-                val field = EditText(this@MainActivity).apply {
+                val field = MobileSheet.field(this@MainActivity, mono = true).apply {
                     isSingleLine = true
                     hint = "ABCD-2345"
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
@@ -2665,7 +2664,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         "atem config set astation_relay_url '${active.config.station}'"
                 if (dialog("Pair host", "Run atem pair on the machine, then type its code.$station", "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair host")
+                    waiting = MobileSheet.Builder(this@MainActivity).setTitle("Pair host")
                         .setMessage("Waiting for the machine…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
@@ -2691,7 +2690,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 dialog("Pair $name?", "Host ID: $id", "Pair")
                             }, { name, id, code, grantsKey ->
                                 val policy = if (grantsKey) " Pairing shares your account key with it." else ""
-                                dialog("Do the codes match?", "$code\n\nThe machine must show the same safety code. Confirm it there too.$policy", "They match") &&
+                                dialog("Do the codes match?", "The machine must show the same safety code. Confirm it there too.$policy", "They match", code = code) &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "This phone confirmed the code for ${requireNotNull(paired.paired).host}. Confirm it in atem pair too." +
@@ -2759,7 +2758,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         if (current() && message != null) notice = message
                     } else if (setup == Setup.RESTORE) {
                         val kit = if (saved == null) {
-                            val field = EditText(this@MainActivity).apply {
+                            val field = MobileSheet.field(this@MainActivity).apply {
                                 hint = "Recovery Kit"
                                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                                     android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -2828,11 +2827,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private enum class Setup(val label: String) {
-        CREATE("Create a device list"), JOIN("Scan a trusted device’s setup code"), RESTORE("Restore from Recovery Kit")
+        JOIN("Scan a setup code\nJoin the device list your Mac or another phone manages."),
+        CREATE("Create a device list\nStart a new list with this phone as its first manager."),
+        RESTORE("Restore from Recovery Kit\nFor when every manager is lost.")
     }
 
     private suspend fun chooseSetup(): Setup? = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(this).setTitle("Set up this phone")
+        val dialog = MobileSheet.Builder(this).setTitle("Set up this phone")
             .setItems(Setup.entries.map { it.label }.toTypedArray()) { _, index ->
                 if (waiter.isActive) waiter.resume(Setup.entries[index])
             }
@@ -2864,9 +2865,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->
-        val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .apply { if (field != null) setView(field) }
+    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null, code: String? = null): Boolean = suspendCancellableCoroutine { waiter ->
+        val dialog = MobileSheet.Builder(this).setTitle(title).setMessage(message)
+            .apply { field?.let(::setView); code?.let(::setCode) }
             .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
             .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(false) }
             .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.create()
