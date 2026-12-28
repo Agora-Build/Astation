@@ -16,6 +16,13 @@ abstract final class AppColors {
   static const live = Color(0xFF3F9A55);
 }
 
+/// A time of day on the phone's own clock, of 12 or 24 hours.
+String clockTime(BuildContext context, DateTime time) =>
+    MaterialLocalizations.of(context).formatTimeOfDay(
+      TimeOfDay.fromDateTime(time.toLocal()),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+
 /// Without these Android draws a grey bar above the app and a black one below.
 /// The app itself shows behind the top one, so it dims under a sheet.
 final astationSystemBars = SystemUiOverlayStyle.dark.copyWith(

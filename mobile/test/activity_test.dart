@@ -838,6 +838,10 @@ void main() {
       activityTime(DateTime(2026, 12, 24, 22, 41), now, dates),
       '10:41 PM',
     );
+    expect(
+      activityTime(DateTime(2026, 12, 24, 22, 41), now, dates, use24Hour: true),
+      '22:41',
+    );
     expect(activityTime(DateTime(2026, 12, 24, 0, 0), now, dates), '12:00 AM');
     expect(
       activityTime(DateTime(2026, 12, 23, 22, 41), now, dates),

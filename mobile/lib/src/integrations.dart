@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'theme.dart';
 import 'reveal.dart';
 
 class IntegrationsPage extends StatefulWidget {
@@ -534,7 +535,7 @@ class _ApprovedAccessDetails extends StatelessWidget {
           ),
           (
             'Device-list access expires',
-            '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}',
+            '${dates.formatFullDate(local)} · ${clockTime(context, local)}',
           ),
         ])
           ListTile(title: Text(label), subtitle: SelectableText(value)),
@@ -760,7 +761,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     final dates = MaterialLocalizations.of(context);
     String dateTime(DateTime date) {
       final local = date.toLocal();
-      return '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+      return '${dates.formatFullDate(local)} · ${clockTime(context, local)}';
     }
 
     return Scaffold(

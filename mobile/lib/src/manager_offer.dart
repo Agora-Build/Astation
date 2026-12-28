@@ -190,7 +190,6 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dates = MaterialLocalizations.of(context);
     final device = progress?.device ?? widget.device;
     final result = progress;
     // An offer that never started shows why in place of the steps.
@@ -213,7 +212,7 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
       ManagerOfferState.waiting => (
         'Waiting for $device',
         'On that device, open Account > Devices and Security and accept. The offer '
-            'expires at ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(result!.expires!.toLocal()))}. '
+            'expires at ${clockTime(context, result!.expires!)}. '
             "Keep this screen open until it's done.",
       ),
       ManagerOfferState.added => (
