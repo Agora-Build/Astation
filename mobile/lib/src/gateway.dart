@@ -670,13 +670,15 @@ class NativeGateway implements AstationGateway {
     if (data == null) {
       throw const GatewayFailure('context_changed', 'Open Projects again.');
     }
+    final labels = (data['repos'] as Map).cast<String, String>();
+    AccountProject.repoLabels = labels;
     return (
       projects: [
         for (final row in (data['projects'] as List).cast<Map>())
           AccountProject.fromJson(Map<String, Object?>.from(row)),
       ],
       keys: (data['keys'] as List).cast<String>().toSet(),
-      repos: (data['repos'] as List).cast<String>(),
+      repos: labels.keys.toList()..sort(),
       revision: data['revision'] as String,
     );
   }

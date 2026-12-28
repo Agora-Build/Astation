@@ -32,7 +32,7 @@ final class CredentialPages: ObservableObject {
 
     convenience init(hub: AstationHubManager) {
         self.init(custodian: { try hub.atemCredentials.custodian() }, rows: { try RemoteRowsStore(hub: hub) }, projects: { hub.agoraSignInEnded ? nil : hub.projects },
-            key: { try await hub.projectWithCertificate(id: $0) }, appeared: { await hub.atemCredentials.offerCertificates() })
+            key: { try await hub.projectWithCertificate(id: $0) }, appeared: { hub.readRepoLabels(); await hub.atemCredentials.offerCertificates() })
     }
 
     /// The named values, the memory and the vaults, each in the store of its kind.

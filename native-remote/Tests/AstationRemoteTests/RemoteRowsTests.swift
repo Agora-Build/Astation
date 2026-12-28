@@ -272,6 +272,8 @@ final class RemoteRowsTests: XCTestCase {
     private let genesis = String(repeating: "12", count: 32)
     private let project = "3f0c9a52-7d1e-4b8a-9c46-2e5d8f71a0b3"
     private let repo = "github.com/agora-build/atem"
+    /// As Git spells it.
+    private let label = "github.com/Agora-Build/Atem"
     private let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
     private let old = AccountKey(kid: "4567cdef", k: Data(repeating: 0x66, count: 32))
     private let signer = P256.Signing.PrivateKey()
@@ -406,7 +408,7 @@ final class RemoteRowsTests: XCTestCase {
 
     func testAFactShowsItsTextScopeAndWhoSavedIt() async throws {
         let inRepo = try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo)
-        try station.directory([repo], key: key)
+        try station.directory([label], key: key)
         let ids = [
             try station.fact("Station listens on 3000", in: rowScopeGlobal(), key: key, machine: "dev-2", at: 100),
             try station.fact("Builds need Java 17", in: rowScopeHost(atemId: "dev-1"), key: old, machine: station.device, at: 200),
@@ -427,13 +429,26 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(logged, [])
     }
 
-    func testTheDirectoryNamesTheReposHostsHaveUsed() async throws {
-        var repos = try await store().repos()
-        XCTAssertEqual(repos, [])
-        try station.directory([repo], key: key)
-        try station.directory(["github.com/agora-build/dialf"], key: old)
-        repos = try await store().repos()
-        XCTAssertEqual(repos, [repo, "github.com/agora-build/dialf"])
+    func testTheDirectoryNamesTheReposAsGitSpellsThem() async throws {
+        var labels = try await store().repoLabels()
+        XCTAssertEqual(labels, [:])
+        // The name with capitals counts, in whichever vault it is and under whichever key.
+        try station.directory([repo, "github.com/Agora-Build/dialf"], key: key)
+        try station.directory([label, "github.com/agora-build/dialf"], key: old)
+        try station.directory([repo, "github.com/agora-build/vox"], key: key)
+        labels = try await store().repoLabels()
+        XCTAssertEqual(labels, [repo: label, "github.com/agora-build/dialf": "github.com/Agora-Build/dialf",
+            "github.com/agora-build/vox": "github.com/agora-build/vox"])
+    }
+
+    func testAFactSavedInANamedRepoKeepsItsKeyAndItsName() async throws {
+        let directory = try station.directory([label], key: key)
+        try await save(.add, item(.fact, "One", in: inRepo))
+        XCTAssertEqual(station.facts.last?["repo"] as? String, try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo)
+        XCTAssertEqual(station.entries[directory]?.count, 1, "its key isn't written beside its name")
+        let facts = try await items(.fact), labels = try await store().repoLabels()
+        XCTAssertEqual(facts.map(\.scope), [inRepo])
+        XCTAssertEqual(labels, [repo: label])
     }
 
     func testRowsThatCantBeShownAreLeftOutAndLoggedById() async throws {
@@ -774,7 +789,7 @@ final class RemoteRowsTests: XCTestCase {
         let notes = try station.vault("Notes", in: olderRepo, entries: ["one", "two"], key: older)
         try station.vault("Empty", in: rowScopeGlobal(), key: old)
         // The directory names the repo under the older key only.
-        let directory = try station.directory([repo], key: older)
+        let directory = try station.directory([label], key: older)
         XCTAssertEqual(station.kids, [key.kid, old.kid, older.kid])
 
         let listed = [key.kid, old.kid, older.kid], store = try store(keys: [key, old, older])
@@ -786,7 +801,7 @@ final class RemoteRowsTests: XCTestCase {
         XCTAssertEqual(try station.opened([key]).map(\.text), ["Global", "Host", "Repo", "Done"])
         XCTAssertEqual(try station.texts(notes, key: key), ["one", "two"])
         XCTAssertEqual(try repoDirectoryRead(kid: key.kid, accountKey: key.k, id: directory, entries: station.entries[directory]!).names,
-            [hash: repo])
+            [hash: label], "still as Git spells it")
         let files = station.skills[2]["files"] as! [String: String]
         XCTAssertEqual(try skillOpen(kid: key.kid, accountKey: key.k, scope: rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo),
             name: "build", version: 3, files: files).map { String(decoding: $0.bytes, as: UTF8.self) }, ["v3"])

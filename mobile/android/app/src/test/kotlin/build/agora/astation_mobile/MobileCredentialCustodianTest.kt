@@ -1209,6 +1209,8 @@ class MobileCredentialCustodianTest {
             "Grants Truck: the credential index, project Astation, Global.", signer.summaries.last().text)
         custodian.save("HOST_KEY", "host", host)
         assertEquals("Save HOST_KEY in host Truck.", signer.summaries.last().title)
+        val label = "github.com/Agora-Build/Dialf"
+        assertEquals("a repo as Git spells it", label, MobileCredentialScope.plainName(repo, mapOf(dialf to label)::get))
         // One with no known name stays as it is.
         assertEquals(listOf("Global", "host dev-2", "project other", dialf), listOf(global, MobileCredentialScope.host("dev-2"),
             MobileCredentialScope.project("other"), repo).map { MobileCredentialScope.plainName(it, names::get) })

@@ -550,9 +550,24 @@ class MobileRowsTest {
         vault("atem.repos", global, astation)
         vault("atem.repos", inProject, atem)
         assertEquals(listOf(repoPlace(atem), repoPlace(astation)), facts().map { it.scope })
+        assertEquals("the ones a project's sheets offer", mapOf(astation to astation, atem to atem), runBlocking { store().repoLabels() })
         assertEquals("a directory isn't listed; only Global holds one", listOf("Notes" to repoPlace(astation), "atem.repos" to projectPlace),
             listed().map { it.name to it.scope })
-        assertEquals("the ones a project's sheets offer", listOf(astation, atem), runBlocking { store().repoKeys() })
+    }
+
+    @Test fun aRepoIsNamedAsGitSpellsItAndKeepsItsKey() {
+        val label = "github.com/Agora-Build/Atem"
+        fact("mem_1", "In atem", RowsCore.repo(key, atem))
+        // The spelling with capitals counts, in whichever vault it is and under whichever key.
+        vault("atem.repos", global, atem)
+        vault("atem.repos", global, label, "github.com/Agora-Build/Astation")
+        vault("atem.repos", global, astation, atem)
+        assertEquals(mapOf(atem to label, astation to "github.com/Agora-Build/Astation"), runBlocking { store().repoLabels() })
+        assertEquals(listOf(repoPlace(atem)), facts().map { it.scope })
+
+        save(MobileScopedChange.Op.ADD, item(MobileScopedItem.Kind.FACT, "Use Rust", repoPlace(atem)))
+        assertEquals("saved under the key's hash", RowsCore.repo(key, atem), scope(facts.values.last()))
+        assertEquals("its key isn't written beside its name", listOf(1, 2, 2), vaults.map { it.entries.size })
     }
 
     @Test fun aReposFirstRowPutsItsNameInTheDirectory() {
@@ -653,7 +668,8 @@ class MobileRowsTest {
 
     @Test fun everyRowUnderAnOlderKeyIsSealedAgain() {
         val inRepo = RowsCore.repo(old, atem)
-        vault("atem.repos", global, atem, with = old)
+        val label = "github.com/Agora-Build/Atem"
+        vault("atem.repos", global, label, with = old)
         vault("Release notes", inRepo, "one", "two", with = old)
         vault("Empty", with = old)
         vault("New already", global, "three")
@@ -676,7 +692,7 @@ class MobileRowsTest {
         assertEquals("x", String(RowsCore.openSkill(key, there, "deploy", 1, file).single().bytes))
         assertEquals(listOf(global, there, global, global), vaults.map { it.scope })
         assertEquals(listOf("atem.repos", "Release notes", "Empty", "New already"), vaults.map { RowsCore.openSummary(key, it.id, it.summary) })
-        assertEquals(listOf(listOf(atem), listOf("one", "two"), emptyList(), listOf("three")),
+        assertEquals("the repo's name stays as Git spells it", listOf(listOf(label), listOf("one", "two"), emptyList(), listOf("three")),
             vaults.map { vault -> vault.entries.map { RowsCore.openEntry(key, vault.id, it) } })
 
         val sent = changes().size

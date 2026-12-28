@@ -1,4 +1,5 @@
 import AstationRemote
+import Observation
 import XCTest
 @testable import Menubar
 
@@ -77,6 +78,26 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(ProjectPage.badRepo, "Enter a Git remote such as github.com/owner/repo.")
         XCTAssertEqual(AccountProject.shortName(repo: astation), "agora-build/astation")
         XCTAssertEqual(AccountProject.shortName(repo: "git.example.com/team/tool"), "git.example.com/team/tool")
+    }
+
+    func testARepoIsShownAsGitSpellsItAndSavedByItsKey() {
+        defer { RepoLabels.shared.byKey = [:] }
+        let tool = "git.example.com/team/tool"
+        var followed = false
+        withObservationTracking { _ = AccountProject.shortName(repo: astation) } onChange: { followed = true }
+        RepoLabels.shared.byKey = [astation: "github.com/Agora-Build/Astation", tool: "git.example.com/Team/Tool"]
+        XCTAssertTrue(followed, "an open page shows the names once they are read")
+
+        XCTAssertEqual(AccountProject.shortName(repo: astation), "Agora-Build/Astation")
+        XCTAssertEqual(AccountProject.shortName(repo: tool), "git.example.com/Team/Tool")
+        XCTAssertEqual(AccountProject.shortName(repo: atem), "agora-build/atem", "one the directory doesn't name")
+        XCTAssertEqual(ProjectPage.repoDetail(astation, ticked: ["Truck-1a2b"], hosts: hosts, seen: seen(["Truck-1a2b": [astation]])),
+            "github.com/Agora-Build/Astation · checked out on Truck")
+        XCTAssertEqual(ProjectPage.example(project(), ticked: project().hosts, repos: [astation]), "truck-genie/Genie-3c4d/Astation")
+
+        guard case .save(let created, _) = ProjectPage.create(name: "Site", hosts: [], repos: [astation], messaging: false, existing: [])
+        else { return XCTFail("not saved") }
+        XCTAssertEqual(created.repos, [astation])
     }
 
     func testCredentialsInARemoteNeverReachThePage() {

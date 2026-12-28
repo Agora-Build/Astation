@@ -116,6 +116,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     /** Station's word on the account's devices, by device ID, from the last home link. Shown only. */
     private var stationDevices = emptyMap<String, MobileStationDevice>()
+    /** The repos' names as Git spells them, by key, as the projects were last read. */
+    private var repoLabels: Map<*, *> = emptyMap<String, String>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     /** The newest `k_backup`'s first kid and kid count, and whether a rotation is due, at the last directory. */
     private var keyCurrent: String? = null
@@ -325,6 +327,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeJob?.cancel()
             homeHosts = emptySet()
             stationDevices = emptyMap()
+            repoLabels = emptyMap<String, String>()
             custodyKnown = null
             custody.reset()
             channelApproval.clear()
@@ -2483,7 +2486,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             manager.setProject(requireNotNull(project), requireNotNull(revision), ::current, ::confirmConnections,
                                 credentials, ::confirm)
                             null
-                        } else manager.accountProjects(::current)
+                        } else manager.accountProjects(::current).also { repoLabels = it["repos"] as Map<*, *> }
                     }
                 }
                 if (!saving && !current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -2505,8 +2508,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         job.start()
     }
 
-    /** A host's or device's name as this phone shows it; null without one. */
-    private fun nameOf(id: String): String? = hostNames.get(id)?.let(MobileHostName::isolate) ?: stationDevices[id]?.name
+    /** A host's, a device's or a repo's name as this phone shows it; null without one. */
+    private fun nameOf(id: String): String? =
+        repoLabels[id] as String? ?: hostNames.get(id)?.let(MobileHostName::isolate) ?: stationDevices[id]?.name
 
     /** When something was last read or written, as the Mac says it: "at 21:40" today, "on Dec 24" before. */
     private fun fetchTime(at: Long): String {

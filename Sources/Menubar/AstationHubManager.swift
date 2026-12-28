@@ -71,7 +71,7 @@ class AstationHubManager: ObservableObject {
             deviceRound?.cancel()
             MainActor.assumeIsolated {
                 activity.clear(); hostLocks.forget()
-                seenRepos = RemoteSeenRepos(); reposAsked = [:]
+                seenRepos = RemoteSeenRepos(); reposAsked = [:]; RepoLabels.shared.byKey = [:]
             }
         }
     }
@@ -1361,7 +1361,7 @@ class AstationHubManager: ObservableObject {
         repos: { [weak self] project, hash, log in
             guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
             return try await self.accountProjects.document(hash, of: project, in: log)
-        }, hostName: { [weak self] in self?.name(of: $0) ?? $0 })
+        }, nameOf: { [weak self] in RepoLabels.shared.byKey[$0] ?? self?.name(of: $0) ?? $0 })
     /// Settings › Projects. The credentials read the projects' repos through it, so each document is opened once.
     @MainActor private(set) lazy var accountProjects = AccountProjects(hub: self)
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
@@ -2469,10 +2469,16 @@ class AstationHubManager: ObservableObject {
     @MainActor private func readSeenRepos() {
         reposAsked = [:]
         for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
+        readRepoLabels()
+    }
+
+    /// A page that shows repos opened: the account's directory says how Git spells each one.
+    @MainActor func readRepoLabels() {
         let epoch = accountGeneration
         Task { @MainActor [weak self] in
-            guard let self, let named = try? await RemoteRowsStore(hub: self).repos(), epoch == self.accountGeneration else { return }
-            self.seenRepos.named = named
+            guard let self, let labels = try? await RemoteRowsStore(hub: self).repoLabels(), epoch == self.accountGeneration else { return }
+            self.seenRepos.named = Set(labels.keys)
+            RepoLabels.shared.byKey = labels
         }
     }
 

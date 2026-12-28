@@ -97,6 +97,9 @@ class PreviewGateway implements AstationGateway {
   Set<String> projectKeys = {};
   List<String> seenRepos = [];
 
+  /// Those repos' names as Git spells them, by key.
+  Map<String, String> repoLabels = {};
+
   /// Counts the changes to the projects. A read's `revision` is this number,
   /// and a change based on another is refused as stale; a test raises it to
   /// stand for another device's change.
@@ -134,6 +137,7 @@ class PreviewGateway implements AstationGateway {
   ) async {
     final failure = projectReadFailure;
     if (failure != null) throw GatewayFailure('preview', failure);
+    AccountProject.repoLabels = {...repoLabels};
     return (
       projects: [...projects],
       keys: {...projectKeys},

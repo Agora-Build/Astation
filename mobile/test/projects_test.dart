@@ -4,11 +4,13 @@ import 'package:astation_mobile/src/account_connection.dart';
 import 'package:astation_mobile/src/account_project.dart';
 import 'package:astation_mobile/src/account_widgets.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/projects.dart';
 import 'package:astation_mobile/src/scoped_item.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'open_target_test.dart' show ManagerGateway;
@@ -200,6 +202,37 @@ void main() {
     test('shows a GitHub repo without its host, and any other in full', () {
       expect(AccountProject.shortName(_astation), 'agora-build/astation');
       expect(AccountProject.shortName('gitlab.com/a/b'), 'gitlab.com/a/b');
+    });
+
+    test('a read of the projects names the repos as Git spells them', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('build.agora.astation/mobile.v1');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        AccountProject.repoLabels = const {};
+      });
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => {
+          'projects': [_project().toJson()],
+          'keys': <String>[],
+          'repos': {
+            _atem: 'github.com/Agora-Build/Atem',
+            _astation: 'github.com/Agora-Build/Astation',
+          },
+          'revision': 'r1',
+        },
+      );
+      final read = await const NativeGateway().accountProjects('c', 'a');
+      expect(AccountProject.shortName(_astation), 'Agora-Build/Astation');
+      expect(
+        AccountProject.shortName('github.com/agora-build/vox'),
+        'agora-build/vox',
+      );
+      expect(read.repos, [_astation, _atem]);
+      expect(read.projects.single.repos, [_astation]);
     });
 
     test('a repo key is what the gateway makes of a remote', () async {
@@ -505,12 +538,15 @@ void main() {
   testWidgets('Add project saves one change and opens the new project', (
     tester,
   ) async {
-    final gateway = _gateway();
+    final gateway = _gateway()
+      ..repoLabels = {_atem: 'github.com/Agora-Build/Atem'};
     await _open(tester, gateway);
     await _tap(tester, _key('add-project'));
     expect(find.text('Add project'), findsNWidgets(2));
     expect(_in(_key('tick-host-$_genie'), 'Connected'), findsOneWidget);
     expect(_in(_key('tick-repo-$_atem'), 'Seen on your hosts'), findsOneWidget);
+    // Shown as Git spells it, and saved below by its key.
+    expect(_in(_key('tick-repo-$_atem'), 'Agora-Build/Atem'), findsOneWidget);
 
     // Nothing is saved without a name, or with messaging and one host.
     await _tap(tester, _saveButton);

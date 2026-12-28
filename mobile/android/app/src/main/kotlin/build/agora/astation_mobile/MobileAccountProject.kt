@@ -198,17 +198,17 @@ internal object MobileProjectsPage {
     /**
      * `accountProjects`: `{projects, keys, repos, revision}`. Each live project comes with the repos [readRepos] opens
      * from its document; one with no `repos_hash` has none, and nothing is read for it. A document the Station doesn't
-     * hold fails the read: a project shown without its repos would lose them at its next save. `repos` are [seenRepos],
-     * the hosts' for the picker, or none when they can't be read.
+     * hold fails the read: a project shown without its repos would lose them at its next save. `repos` are
+     * [repoLabels], the names of the repos seen on the hosts by their keys, or none when they can't be read.
      */
-    suspend fun read(list: MobileProjectList, seenRepos: suspend () -> List<String>,
+    suspend fun read(list: MobileProjectList, repoLabels: suspend () -> Map<String, String>,
         readRepos: suspend (String, String) -> List<String>?): Map<String, Any> = mapOf(
         "projects" to list.projects.map { project ->
             val repos = project.reposHash?.let { readRepos(project.id, it) ?: throw MobileProjectReposFailure("refused", 404) }
             MobileAccountProject(project, repos.orEmpty()).json()
         },
         "keys" to list.keys.sorted(),
-        "repos" to try { seenRepos() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() },
+        "repos" to try { repoLabels() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyMap() },
         "revision" to list.head)
 
     /**

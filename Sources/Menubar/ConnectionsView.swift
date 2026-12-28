@@ -130,7 +130,7 @@ struct ConnectionsView: View {
             selectAvailableClientIfNeeded()
         }
         .onDisappear { hubManager.hostListVisible(false) }
-        .task(id: hubManager.listedHostIDs) { await hubManager.accountProjects.refresh() }
+        .task(id: hubManager.listedHostIDs) { hubManager.readRepoLabels(); await hubManager.accountProjects.refresh() }
         .task(id: hubManager.activityHosts) { await hubManager.readActivity() }
         .modifier(ActivityFailureAlert(model: hubManager.activity))
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in

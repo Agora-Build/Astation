@@ -1812,7 +1812,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /** `accountProjects`: the projects on the refreshed device list, as the Projects page reads them. */
     suspend fun accountProjects(current: () -> Boolean): Map<String, Any> =
         MobileProjectsPage.read(withList(current) { _, log -> projectList(log) },
-            seenRepos = { withRows(current, { null }) { it.repoKeys() } }) { project, reposHash ->
+            repoLabels = { withRows(current, { null }) { it.repoLabels() } }) { project, reposHash ->
             readProjectRepos(project, reposHash, current)
         }
 

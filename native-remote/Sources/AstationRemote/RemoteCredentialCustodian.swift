@@ -200,7 +200,7 @@ public actor RemoteCredentialCustodian {
     private let handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])?
     private let keysChanged: (@Sendable () -> Void)?
     private let certificates: @Sendable () async throws -> [String: RemoteCredentialCertificate]
-    private let hostName: @Sendable (String) async -> String
+    private let nameOf: @Sendable (String) async -> String
     /// The operations that use the keystore run one at a time: an actor's calls interleave at every await.
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -212,7 +212,7 @@ public actor RemoteCredentialCustodian {
     /// isn't here. `keysChanged` runs after this device's key set changed and was saved (a commit
     /// that made, replaced or deleted a key landed, or handed keys were taken), so the app can hand
     /// the set on; it runs inside an operation, so it only starts that work. `certificates` are those of
-    /// the hosts paired on this device, and `hostName` is what the owner knows a host by, else its id.
+    /// the hosts paired on this device, and `nameOf` is what the owner knows a host or a repo by, else its id.
     public init(account: String, genesis: String, signer: String, keyID: String, station: RemoteCredentialStation,
         storage: RemoteCredentialKeystoreStorage, membership: @escaping @Sendable () async throws -> MembershipLog,
         listView: @escaping @Sendable (MembershipLog) async throws -> CredListView = {
@@ -223,7 +223,7 @@ public actor RemoteCredentialCustodian {
         handedKeys: (@Sendable (MembershipLog) async throws -> [RemoteCredentialKeySet])? = nil,
         keysChanged: (@Sendable () -> Void)? = nil,
         certificates: @escaping @Sendable () async throws -> [String: RemoteCredentialCertificate] = { [:] },
-        hostName: @escaping @Sendable (String) async -> String = { $0 }) {
+        nameOf: @escaping @Sendable (String) async -> String = { $0 }) {
         self.account = account
         self.genesis = genesis
         self.signer = signer
@@ -238,7 +238,7 @@ public actor RemoteCredentialCustodian {
         self.handedKeys = handedKeys
         self.keysChanged = keysChanged
         self.certificates = certificates
-        self.hostName = hostName
+        self.nameOf = nameOf
     }
 
     private func enter() async {
@@ -1310,21 +1310,21 @@ public actor RemoteCredentialCustodian {
         }
         var lines: [String] = []
         for host in byHost.keys.sorted() {
-            lines.append("Grants \(await hostName(host)): \(byHost[host]!.joined(separator: ", ")).")
+            lines.append("Grants \(await nameOf(host)): \(byHost[host]!.joined(separator: ", ")).")
         }
         return lines
     }
 
-    /// A scope as the owner knows it: `Global`, a repo's key, or a host or a project by name, else by its id.
+    /// A scope as the owner knows it: `Global`, or a host, a project or a repo by name, else by its id.
     private func title(_ scope: CredScope, in lists: [MembershipLog]) async -> String {
         let id = scope.id ?? ""
         switch scope.kind {
         case .global: return "Global"
-        case .host: return "host \(await hostName(id))"
+        case .host: return "host \(await nameOf(id))"
         case .project:
             let name = lists.lazy.compactMap { $0.projects().first { $0.id == id }?.name }.first
             return "project \(name ?? id)"
-        case .repo: return id
+        case .repo: return await nameOf(id)
         }
     }
 

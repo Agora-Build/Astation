@@ -165,14 +165,14 @@ internal object MobileCredentialScope {
         return scope
     }
 
-    /** `Global`, a repo's key, or a host or project by the [name] of its id, or by the id when it has none. */
+    /** `Global`, or a host, a project or a repo by the [name] of its id, or by the id when it has none. */
     fun plainName(scope: CredScope, name: (String) -> String?): String {
         val id = scope.id.orEmpty()
         return when (scope.kind) {
             CredScopeKind.GLOBAL -> "Global"
             CredScopeKind.HOST -> "host ${name(id) ?: id}"
             CredScopeKind.PROJECT -> "project ${name(id) ?: id}"
-            CredScopeKind.REPO -> id
+            CredScopeKind.REPO -> name(id) ?: id
         }
     }
 

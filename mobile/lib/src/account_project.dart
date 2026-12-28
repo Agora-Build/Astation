@@ -61,10 +61,18 @@ class AccountProject {
         : address;
   }
 
-  /// "agora-build/astation" for a GitHub remote; any other remote in full.
-  static String shortName(String repo) => repo.startsWith('github.com/')
-      ? repo.substring('github.com/'.length)
-      : repo;
+  /// The repos' names as Git spells them, by key, as the projects were last
+  /// read. Only for showing.
+  static Map<String, String> repoLabels = const {};
+
+  /// "Agora-Build/Astation" for a GitHub remote; any other remote in full. The
+  /// key's own spelling for a repo that [repoLabels] doesn't have.
+  static String shortName(String repo) {
+    final label = repoLabels[repo] ?? repo;
+    return repo.startsWith('github.com/')
+        ? label.substring('github.com/'.length)
+        : label;
+  }
 
   /// A random UUID (version 4), in lowercase.
   static String newId() {

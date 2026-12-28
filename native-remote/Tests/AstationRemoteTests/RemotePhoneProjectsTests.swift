@@ -53,7 +53,8 @@ final class RemotePhoneProjectsTests: XCTestCase {
         try list.set(list.project("Site", hosts: ["host"], messaging: false, reposHash: hashA))
         try list.set(list.project("Lab", id: otherID, hosts: [], messaging: false))
         var opened: [String] = []
-        let page = try await RemotePhoneProjectPage.read(list.log, seen: { ["github.com/agora-build/vox"] }) { project, hash in
+        let labels = ["github.com/agora-build/vox": "github.com/Agora-Build/Vox"]
+        let page = try await RemotePhoneProjectPage.read(list.log, labels: { labels }) { project, hash in
             opened.append(project + " " + hash)
             return ["github.com/agora-build/astation", "github.com/agora-build/atem"]
         }
@@ -62,10 +63,10 @@ final class RemotePhoneProjectsTests: XCTestCase {
             ["id": otherID, "name": "Lab", "address": "lab", "hosts": [String](), "messaging": false, "repos": [String]()],
             ["id": projectID, "name": "Site", "address": "site", "hosts": ["host"], "messaging": false,
              "repos": ["github.com/agora-build/astation", "github.com/agora-build/atem"]],
-        ], "keys": ["host"], "repos": ["github.com/agora-build/vox"], "revision": list.log.head().hash] as NSDictionary)
+        ], "keys": ["host"], "repos": labels, "revision": list.log.head().hash] as NSDictionary)
 
         do {
-            _ = try await RemotePhoneProjectPage.read(list.log, seen: { [] }) { _, _ in throw RemoteProjectReposError.refused(404) }
+            _ = try await RemotePhoneProjectPage.read(list.log, labels: { [:] }) { _, _ in throw RemoteProjectReposError.refused(404) }
             XCTFail("a document that can't be opened fails the read")
         } catch { XCTAssertEqual(error as? RemoteProjectReposError, .refused(404)) }
     }
@@ -428,19 +429,20 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
         _ = try await phone.activateManager(current: { true }) { _ in true }
         let memory = RowsStation(device: f.phoneID, genesis: f.list.kit.genesisHash, key: f.identity.publicIdentity.authKey)
         let rows = rows(f, memory)
-        func expect(_ seen: [String]) async throws {
+        func expect(_ labels: [String: String]) async throws {
             let read = try await phone.accountProjects(station: station(state), rows: rows, current: { true })
             XCTAssertEqual(read as NSDictionary, ["projects": [page(project, repos: repos)], "keys": ["host-b"],
-                "repos": seen, "revision": f.list.log.head().hash] as NSDictionary)
+                "repos": labels, "revision": f.list.log.head().hash] as NSDictionary)
         }
-        try await expect([])
-        try memory.directory(["github.com/agora-build/vox", "github.com/agora-build/atem"], key: f.key)
-        try memory.directory(["github.com/agora-build/vox"], key: f.key)
-        try await expect(["github.com/agora-build/atem", "github.com/agora-build/vox"])
+        try await expect([:])
+        try memory.directory(["github.com/agora-build/vox", "github.com/Agora-Build/Atem"], key: f.key)
+        try memory.directory(["github.com/Agora-Build/Vox"], key: f.key)
+        try await expect(["github.com/agora-build/atem": "github.com/Agora-Build/Atem",
+            "github.com/agora-build/vox": "github.com/Agora-Build/Vox"])
         XCTAssertEqual(memory.refused, 0)
         memory.answer = { _, _ in (503, [:]) }
-        // The picker's repos can't be read: the page is whole without them.
-        try await expect([])
+        // The repos' names can't be read: the page is whole without them.
+        try await expect([:])
 
         // The Station lost the copy: the page fails, never showing the project without its repos.
         do {

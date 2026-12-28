@@ -1,6 +1,7 @@
 import AstationRemote
 import AtemClient
 import Foundation
+import Observation
 
 /// A project on the account: one signed `project_set` entry in the device list. Its repos come from the
 /// project's sealed repo document, so Station sees only their digest.
@@ -46,10 +47,22 @@ struct AccountProject: Equatable, Identifiable {
     /// remote.
     static func repo(_ input: String) -> String? { RemoteProjectRepo.key(input) }
 
-    /// "agora-build/astation" for a GitHub remote; any other remote in full.
+    /// A repo's name as Git spells it, "github.com/Agora-Build/Astation". Its key until the account's directory is read,
+    /// or when it isn't there.
+    static func label(repo: String) -> String { RepoLabels.shared.byKey[repo] ?? repo }
+
+    /// "Agora-Build/Astation" for a GitHub remote; any other remote in full.
     static func shortName(repo: String) -> String {
-        repo.hasPrefix("github.com/") ? String(repo.dropFirst("github.com/".count)) : repo
+        repo.hasPrefix("github.com/") ? String(label(repo: repo).dropFirst("github.com/".count)) : label(repo: repo)
     }
+}
+
+/// The repos' names as Git spells them, by key, from the account's directory of repos. Only for showing: a view that
+/// uses one follows it.
+@Observable
+final class RepoLabels {
+    static let shared = RepoLabels()
+    var byKey: [String: String] = [:]
 }
 
 /// What a save throws when the `revision` it was given is no longer the newest: another device changed it first.
@@ -228,12 +241,12 @@ enum ProjectPage {
             : "Let \(names(ticked, in: hosts)) send each other messages and tasks."
     }
 
-    /// "github.com/agora-build/astation · checked out on Truck, Genie". That it is on none is said once they all reported.
+    /// "github.com/Agora-Build/Astation · checked out on Truck, Genie". That it is on none is said once they all reported.
     static func repoDetail(_ repo: String, ticked: [String], hosts: [ProjectHost], seen: RemoteSeenRepos) -> String {
-        let on = seen.hosts(with: repo, of: ticked)
-        if !on.isEmpty { return repo + " · checked out on " + list(on, in: hosts) }
+        let on = seen.hosts(with: repo, of: ticked), label = AccountProject.label(repo: repo)
+        if !on.isEmpty { return label + " · checked out on " + list(on, in: hosts) }
         let reported = !ticked.isEmpty && ticked.allSatisfy { seen.byHost[$0] != nil }
-        return reported ? repo + " · not checked out on these hosts yet" : repo
+        return reported ? label + " · not checked out on these hosts yet" : label
     }
 
     /// Under a repo that Add Project offers. The account's directory names some without saying where they are.
@@ -246,9 +259,10 @@ enum ProjectPage {
         ids.map { id in hosts.first { $0.id == id }?.name ?? id }.joined(separator: ", ")
     }
 
-    /// `truck-genie/Genie-1a2b/astation`: the project, a host in it and a repo, as a sender types them.
+    /// `truck-genie/Genie-1a2b/Astation`: the project, a host in it and a repo, as a sender types them.
     static func example(_ project: AccountProject, ticked: [String], repos: [String]) -> String? {
-        guard let host = ticked.dropFirst().first ?? ticked.first, let repo = repos.first else { return nil }
+        guard let host = ticked.dropFirst().first ?? ticked.first,
+              let repo = repos.first.map(AccountProject.label(repo:)) else { return nil }
         return [project.address, host, repo.split(separator: "/").last.map(String.init) ?? repo].joined(separator: "/")
     }
 
