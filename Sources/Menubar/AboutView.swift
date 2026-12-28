@@ -10,7 +10,7 @@ struct AboutView: View {
         VStack(spacing: 0) {
             AstationMark().frame(width: 104, height: 104).shadow(color: .black.opacity(0.25), radius: 10, y: 5)
             Text("Astation").font(.system(size: 30, weight: .semibold)).padding(.top, 20)
-            Text("Your hosts and coding agents, from anywhere").foregroundStyle(.secondary).padding(.top, 4)
+            Text("Talk to and steer your coding agents in real time").foregroundStyle(.secondary).padding(.top, 4)
             VStack(spacing: 0) {
                 row("Version", version)
                 if let built {

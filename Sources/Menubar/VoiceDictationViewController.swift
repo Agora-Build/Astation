@@ -1,7 +1,5 @@
 import AppKit
 
-private final class DictationSettingsDocument: NSView { override var isFlipped: Bool { true } }
-
 final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate {
     private let manager: VoiceDictationManager
     let polishKnob = PolishKnob(frame: .zero)
@@ -9,7 +7,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
     private let sendToAtem = NSButton(checkboxWithTitle: "Send to active Atem", target: nil, action: nil)
     private let saveToFiles = NSButton(checkboxWithTitle: "Save dictation to files", target: nil, action: nil)
     private let fileControls = NSStackView()
-    private let folder = NSTextField(labelWithString: "")
+    private let folder = NSTextField(wrappingLabelWithString: "")
     private let showFiles = NSButton(title: "Show Saved Dictation", target: nil, action: nil)
     private let fileStatus = NSTextField(wrappingLabelWithString: "")
     private let provider = NSPopUpButton()
@@ -33,80 +31,58 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
         if let transcriptionObserver { NotificationCenter.default.removeObserver(transcriptionObserver) }
     }
     override func loadView() {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
-        scroll.drawsBackground = true; scroll.backgroundColor = .windowBackgroundColor
-        let document = DictationSettingsDocument(); document.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = document; view = scroll
-        let stack = NSStackView()
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
-        stack.setHuggingPriority(.required, for: .vertical)
-        stack.translatesAutoresizingMaskIntoConstraints = false; document.addSubview(stack)
-        NSLayoutConstraint.activate([
-            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-        let eyebrow = label("SPEAK. REFINE. USE.", size: 10, weight: .semibold); eyebrow.textColor = .systemTeal
-        stack.addArrangedSubview(eyebrow)
-        stack.addArrangedSubview(label("Voice Dictation", size: 24, weight: .semibold))
-        stack.addArrangedSubview(label("Push-to-talk captures while you hold the shortcut; release to finish. Hands-Free listens continuously until you stop it. Both use only your local microphone."))
-        stack.addArrangedSubview(label("Dictation uses the installed local ASR model selected in Live Transcription. It pauses all other transcription sources while listening, then resumes your selection. Original audio recordings and RTC continue."))
-        let asr = NSButton(title: "Choose / Download Speech Model...", target: self, action: #selector(configureASR)); asr.bezelStyle = .rounded
-        stack.addArrangedSubview(asr)
-        stack.addArrangedSubview(label("Use result", size: 12, weight: .medium))
-        let outputs = NSStackView(views: [typeInActiveTextField, sendToAtem, saveToFiles])
-        outputs.orientation = .vertical; outputs.alignment = .leading; outputs.spacing = 8
-        stack.addArrangedSubview(outputs)
+        let (scroll, page) = SettingsPage.make()
+        view = scroll
+        func button(_ title: String, _ action: Selector) -> NSButton {
+            let button = NSButton(title: title, target: self, action: action); button.bezelStyle = .rounded
+            return button
+        }
         for control in [typeInActiveTextField, sendToAtem, saveToFiles] {
             control.target = self; control.action = #selector(changeOutputs)
             control.setAccessibilityLabel(control.title)
         }
-        stack.addArrangedSubview(label("Choose any combination, including files only. Typing requires Accessibility permission and never presses Return. Results also appear in floating captions. Atem delivery requires the original Atem to remain active and connected. File saving is independent of live transcription saving."))
-        fileControls.orientation = .vertical; fileControls.alignment = .leading; fileControls.spacing = 8
-        folder.font = .systemFont(ofSize: 11); folder.lineBreakMode = .byTruncatingMiddle
-        let choose = NSButton(title: "Choose Dictation Folder...", target: self, action: #selector(chooseFolder)); choose.bezelStyle = .rounded
         showFiles.target = self; showFiles.action = #selector(showSavedFiles); showFiles.bezelStyle = .rounded
-        fileControls.addArrangedSubview(folder)
-        fileControls.addArrangedSubview(NSStackView(views: [choose, showFiles]))
-        fileControls.addArrangedSubview(fileStatus); stack.addArrangedSubview(fileControls)
-        let accessibility = NSButton(title: "Allow Accessibility for Typing...", target: self, action: #selector(allowAccessibility)); accessibility.bezelStyle = .rounded
-        stack.addArrangedSubview(accessibility)
-        let divider = NSBox(); divider.boxType = .separator; stack.addArrangedSubview(divider)
-        let polishDescription = label("Refine the words, keep the meaning.\nPunctuation, grammar, and filler cleanup after ASR.", size: 12)
-        let polishRow = NSStackView(views: [polishKnob, polishDescription]); polishRow.spacing = 12
-        stack.addArrangedSubview(polishRow)
         polishKnob.target = self; polishKnob.action = #selector(togglePolish)
         provider.addItems(withTitles: DictationLLMProvider.allCases.map(\.title))
         provider.target = self; provider.action = #selector(changeSettings)
-        stack.addArrangedSubview(row("Polishing LLM", provider))
-        stack.addArrangedSubview(details)
-        remoteControls.orientation = .vertical; remoteControls.alignment = .leading; remoteControls.spacing = 10
         endpoint.placeholderString = "Full /v1/chat/completions endpoint"
         endpoint.delegate = self
         model.placeholderString = "Model name installed / available at this endpoint"
         key.placeholderString = "LLM API key (stored in Keychain, never in preferences)"
-        remoteControls.addArrangedSubview(row("Endpoint", endpoint)); remoteControls.addArrangedSubview(row("Model", model))
-        remoteControls.addArrangedSubview(consent)
         consent.target = self; consent.action = #selector(confirmConsent)
-        remoteControls.addArrangedSubview(row("API key", key))
-        let save = NSButton(title: "Save LLM Key", target: self, action: #selector(saveKey))
-        let clear = NSButton(title: "Clear LLM Key", target: self, action: #selector(clearKey))
-        save.bezelStyle = .rounded; clear.bezelStyle = .rounded
-        let apply = NSButton(title: "Apply Model Settings", target: self, action: #selector(changeSettings)); apply.bezelStyle = .rounded
-        remoteControls.addArrangedSubview(NSStackView(views: [apply, save, clear]))
-        remoteControls.addArrangedSubview(keyStatus); stack.addArrangedSubview(remoteControls)
-        stack.addArrangedSubview(label("Polishing is optional and defaults off. If the selected model fails, raw ASR stays in captions; nothing is typed or sent as a fallback. The knob on floating captions controls this same setting."))
-        stack.addArrangedSubview(status)
-        for field in [details, status, keyStatus, fileStatus] { field.font = .systemFont(ofSize: 11); field.textColor = .secondaryLabelColor }
-        for child in [details, remoteControls, status, keyStatus, fileControls, polishRow, divider] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
+        SettingsPage.quiet(status)
+        fileControls.orientation = .vertical; fileControls.alignment = .leading; fileControls.spacing = 6
+        SettingsPage.add([SettingsPage.row("Folder", detail: folder, showFiles, button("Choose Dictation Folder...", #selector(chooseFolder))),
+            SettingsPage.quiet(fileStatus)], to: fileControls)
+        remoteControls.orientation = .vertical; remoteControls.alignment = .leading; remoteControls.spacing = 10
+        SettingsPage.add([SettingsPage.row("Endpoint", endpoint, width: 360), SettingsPage.row("Model", model, width: 360), consent,
+            SettingsPage.row("API key", detail: keyStatus, key, width: 360),
+            SettingsPage.buttons([button("Apply Model Settings", #selector(changeSettings)), button("Save LLM Key", #selector(saveKey)),
+                button("Clear LLM Key", #selector(clearKey)), NSView()])], to: remoteControls)
+        let speech = RowCard([
+            SettingsPage.row("Speech model", detail: SettingsPage.note("Dictation uses the installed local model selected in Live Transcription. It pauses all other transcription sources while listening, then resumes your selection. Original audio recordings and RTC continue."),
+                button("Choose / Download Speech Model...", #selector(configureASR))),
+            SettingsPage.row("Typing", detail: SettingsPage.note("Needs macOS's Accessibility permission."),
+                button("Allow Accessibility for Typing...", #selector(allowAccessibility)))
+        ])
+        let use = SettingsPage.note("Choose any combination, including files only. Typing never presses Return. Results also appear in floating captions. Atem delivery requires the original Atem to remain active and connected. File saving is independent of live transcription saving.")
+        SettingsPage.add([
+            SettingsPage.title("Voice Dictation"),
+            SettingsPage.note("Push-to-talk captures while you hold the shortcut; release to finish. Hands-Free listens continuously until you stop it. Both use only your local microphone."),
+            status,
+            speech,
+            SettingsPage.heading("Use result"),
+            RowCard([typeInActiveTextField, sendToAtem, saveToFiles, fileControls]),
+            use,
+            SettingsPage.heading("Polish"),
+            RowCard([
+                SettingsPage.row("Refine the words, keep the meaning", detail: SettingsPage.note("Punctuation, grammar, and filler cleanup after speech recognition."), polishKnob),
+                SettingsPage.row("Polishing LLM", detail: details, provider),
+                remoteControls
+            ]),
+            SettingsPage.note("Polishing is optional and defaults off. If the selected model fails, raw ASR stays in captions; nothing is typed or sent as a fallback. The knob on floating captions controls this same setting.")
+        ], to: page)
+        for part in [speech, use] { page.setCustomSpacing(20, after: part) }
         observer = NotificationCenter.default.addObserver(forName: .voiceDictationChanged, object: manager, queue: .main) { [weak self] _ in self?.refresh() }
         transcriptionObserver = NotificationCenter.default.addObserver(forName: .transcriptionChanged, object: nil, queue: .main) { [weak self] _ in self?.refreshStatus() }
         refresh()
@@ -119,7 +95,7 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
         sendToAtem.state = settings.sendToAtem ? .on : .off
         saveToFiles.state = settings.saveToFiles ? .on : .off
         fileControls.isHidden = !settings.saveToFiles
-        folder.stringValue = settings.folderPath
+        folder.stringValue = (settings.folderPath as NSString).abbreviatingWithTildeInPath
         fileStatus.stringValue = manager.fileMessage ?? "Final dictation is saved as TXT and JSONL, with private file permissions."
         showFiles.isEnabled = manager.lastDictationFolder != nil
         provider.selectItem(at: DictationLLMProvider.allCases.firstIndex(of: settings.provider)!)
@@ -199,20 +175,4 @@ final class VoiceDictationViewController: NSViewController, NSTextFieldDelegate 
         var value = manager.settings; value.folderPath = url.path; manager.updateSettings(value)
     }
     @objc private func showSavedFiles() { if let url = manager.lastDictationFolder { NSWorkspace.shared.open(url) } }
-    private func label(_ text: String, size: CGFloat = 11, weight: NSFont.Weight = .regular) -> NSTextField {
-        let field = NSTextField(wrappingLabelWithString: text); field.font = .systemFont(ofSize: size, weight: weight)
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return field
-    }
-    private func row(_ title: String, _ control: NSView) -> NSStackView {
-        control.setAccessibilityLabel(title)
-        let heading = label(title, size: 12, weight: .medium)
-        heading.widthAnchor.constraint(equalToConstant: 100).isActive = true
-        let row = NSStackView(views: [heading, control]); row.spacing = 10; row.alignment = .centerY
-        row.translatesAutoresizingMaskIntoConstraints = false
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
-        return row
-    }
 }

@@ -1,6 +1,5 @@
 import AppKit
 
-private final class RecordingDocumentView: NSView { override var isFlipped: Bool { true } }
 private final class RecordingApplicationButton: NSButton { var bundleID = "" }
 
 final class AudioRecordingViewController: NSViewController {
@@ -40,41 +39,8 @@ final class AudioRecordingViewController: NSViewController {
     }
 
     override func loadView() {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = .windowBackgroundColor
-        let document = RecordingDocumentView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = document
-        NSLayoutConstraint.activate([
-            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
-        ])
+        let (scroll, page) = SettingsPage.make()
         view = scroll
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.setHuggingPriority(.required, for: .vertical)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-        let eyebrow = text("LOCAL AUDIO", size: 10, weight: .semibold)
-        eyebrow.textColor = .systemTeal
-        stack.addArrangedSubview(eyebrow)
-        stack.addArrangedSubview(text("Audio & Recording", size: 24, weight: .semibold))
-        let intro = text("See your sound before you record. Save separate, lossless original tracks from your microphone and selected apps.")
-        stack.addArrangedSubview(intro)
-        let controls = NSStackView(views: [previewButton, recordButton, pauseButton, NSView(), elapsedLabel])
-        controls.spacing = 8
         elapsedLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
         for (button, action) in [(previewButton, #selector(togglePreview)), (recordButton, #selector(toggleRecording)),
                                  (pauseButton, #selector(togglePause)), (chooseFolderButton, #selector(chooseFolder)),
@@ -84,48 +50,39 @@ final class AudioRecordingViewController: NSViewController {
             button.bezelStyle = .rounded
         }
         recordButton.contentTintColor = .systemRed
-        stack.addArrangedSubview(controls)
-        messageLabel.font = .systemFont(ofSize: 11)
-        stack.addArrangedSubview(messageLabel)
+        microphoneToggle.target = self
+        microphoneToggle.action = #selector(changeSettings)
+        outputPicker.addItems(withTitles: RecordingOutputMode.allCases.map(\.title))
+        formatPicker.addItems(withTitles: RecordingFileFormat.allCases.map(\.title))
+        splitPicker.addItems(withTitles: ["15 minutes", "30 minutes", "60 minutes"])
+        SettingsPage.quiet(messageLabel)
         sourceStack.orientation = .vertical
         sourceStack.alignment = .leading
         sourceStack.spacing = 12
         sourceStack.setHuggingPriority(.required, for: .vertical)
-        stack.addArrangedSubview(sourceStack)
-        let scale = text("Last 5 seconds  /  Fixed waveform scale  /  Original input")
-        scale.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
-        stack.addArrangedSubview(scale)
-        let separator = NSBox()
-        separator.boxType = .separator
-        stack.addArrangedSubview(separator)
-        stack.addArrangedSubview(text("Sources", size: 14, weight: .semibold))
-        microphoneToggle.target = self
-        microphoneToggle.action = #selector(changeSettings)
-        stack.addArrangedSubview(microphoneToggle)
-        stack.addArrangedSubview(row("Input device", control: microphonePicker, width: stack.widthAnchor))
-        outputPicker.addItems(withTitles: RecordingOutputMode.allCases.map(\.title))
-        stack.addArrangedSubview(row("Output audio", control: outputPicker, width: stack.widthAnchor))
         applicationStack.orientation = .vertical
         applicationStack.alignment = .leading
         applicationStack.spacing = 6
-        stack.addArrangedSubview(applicationStack)
         let refresh = NSButton(title: "Refresh Devices & Apps", target: self, action: #selector(refreshCatalog))
         refresh.bezelStyle = .rounded
-        stack.addArrangedSubview(refresh)
-        stack.addArrangedSubview(text("Files", size: 14, weight: .semibold))
-        formatPicker.addItems(withTitles: RecordingFileFormat.allCases.map(\.title))
-        splitPicker.addItems(withTitles: ["15 minutes", "30 minutes", "60 minutes"])
-        stack.addArrangedSubview(row("Format", control: formatPicker, width: stack.widthAnchor))
-        stack.addArrangedSubview(row("Split files every", control: splitPicker, width: stack.widthAnchor))
-        folderLabel.font = .systemFont(ofSize: 11)
-        folderLabel.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(folderLabel)
-        stack.addArrangedSubview(NSStackView(views: [chooseFolderButton, revealButton]))
-        let note = text("Recording saves original tracks locally. Preview alone creates no files, playback, or uploads. Captions are configured separately in Settings > Live Transcription; you can run both together.")
-        stack.addArrangedSubview(note)
-        for child in stack.arrangedSubviews where !(child is NSButton) {
-            child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
+        let scale = SettingsPage.note("The last 5 seconds of the original input, at a fixed scale.")
+        SettingsPage.add([
+            SettingsPage.title("Audio & Recording"),
+            SettingsPage.note("See your sound before you record. Save separate, lossless original tracks from your microphone and selected apps."),
+            SettingsPage.buttons([previewButton, recordButton, pauseButton, NSView(), elapsedLabel]),
+            messageLabel,
+            sourceStack,
+            scale,
+            SettingsPage.heading("Sources"),
+            RowCard([microphoneToggle, SettingsPage.row("Input device", microphonePicker),
+                SettingsPage.row("Output audio", outputPicker), applicationStack]),
+            refresh,
+            SettingsPage.heading("Files"),
+            RowCard([SettingsPage.row("Format", formatPicker), SettingsPage.row("Split files every", splitPicker),
+                SettingsPage.row("Folder", detail: folderLabel, revealButton, chooseFolderButton)]),
+            SettingsPage.note("Recording saves original tracks locally. Preview alone creates no files, playback, or uploads. Captions are configured separately in Live Transcription; you can run both together.")
+        ], to: page)
+        for part in [scale, refresh] { page.setCustomSpacing(20, after: part) }
         for picker in [microphonePicker, outputPicker, formatPicker, splitPicker] {
             picker.target = self
             picker.action = #selector(changeSettings)
@@ -146,22 +103,6 @@ final class AudioRecordingViewController: NSViewController {
             timer = Timer.scheduledTimer(timeInterval: 1.0 / 30, target: self, selector: #selector(updateMeters), userInfo: nil, repeats: true)
             RunLoop.main.add(timer!, forMode: .common)
         } else if !manager.isRecording && !manager.transcription.isActive { manager.stopPreview() }
-    }
-
-    private func text(_ value: String, size: CGFloat = 11, weight: NSFont.Weight = .regular) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: value)
-        label.font = .systemFont(ofSize: size, weight: weight)
-        label.textColor = size <= 11 ? .secondaryLabelColor : .labelColor
-        return label
-    }
-
-    private func row(_ title: String, control: NSView, width: NSLayoutDimension) -> NSView {
-        let label = text(title, size: 12)
-        label.widthAnchor.constraint(equalToConstant: 110).isActive = true
-        let row = NSStackView(views: [label, control])
-        row.spacing = 12
-        control.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        return row
     }
 
     @objc private func refreshCatalog() {
@@ -188,7 +129,7 @@ final class AudioRecordingViewController: NSViewController {
         for selected in manager.settings.applicationBundleIDs where !apps.contains(where: { $0.0 == selected }) {
             apps.append((selected, "\(selected) (not running)"))
         }
-        if apps.isEmpty { applicationStack.addArrangedSubview(text("Open an application, then refresh to select it.")) }
+        if apps.isEmpty { applicationStack.addArrangedSubview(SettingsPage.note("Open an application, then refresh to select it.")) }
         for (identity, name) in apps {
             let button = RecordingApplicationButton(checkboxWithTitle: name, target: self, action: #selector(selectApplication(_:)))
             button.bundleID = identity
@@ -205,7 +146,7 @@ final class AudioRecordingViewController: NSViewController {
         outputPicker.selectItem(at: RecordingOutputMode.allCases.firstIndex(of: manager.settings.outputMode)!)
         formatPicker.selectItem(at: RecordingFileFormat.allCases.firstIndex(of: manager.settings.format)!)
         splitPicker.selectItem(at: [15, 30, 60].firstIndex(of: manager.settings.splitMinutes) ?? 1)
-        folderLabel.stringValue = manager.settings.folderPath
+        folderLabel.stringValue = (manager.settings.folderPath as NSString).abbreviatingWithTildeInPath
         for control in [microphoneToggle, microphonePicker, outputPicker, formatPicker, splitPicker, chooseFolderButton] as [NSControl] {
             control.isEnabled = !manager.controlsLocked
         }
