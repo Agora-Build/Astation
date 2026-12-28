@@ -140,6 +140,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       );
     }
     final conversation = controller.conversation(widget.target);
+    final messages = conversation?.messages ?? const <ChatMessage>[];
     // Only a host that answered about tasks gets the switch.
     final tasksOffered =
         conversation != null &&
@@ -335,11 +336,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 style: TextStyle(color: AppColors.muted),
                               ),
                             ),
-                          for (final message
-                              in conversation?.messages ?? <ChatMessage>[])
+                          for (final (index, message) in messages.indexed)
                             MessageView(
                               key: ValueKey(('message', message.id)),
                               message: message,
+                              previous: index == 0 ? null : messages[index - 1],
+                              next: messages.elementAtOrNull(index + 1),
                               provider: agent.provider,
                               controller: controller,
                               target: agent.target,
@@ -359,9 +361,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ),
                           if (agent.connected &&
                               agent.activity == AgentActivity.working)
-                            _AgentTyping(
+                            _AgentWorking(
                               key: const ValueKey('agent-working'),
                               provider: agent.provider,
+                              replying:
+                                  messages.lastOrNull?.role ==
+                                  MessageRole.assistant,
                             ),
                         ],
                       ),
@@ -1293,170 +1298,95 @@ class _ChatScrollPhysics extends ScrollPhysics {
   }
 }
 
+/// One message. The agent's reply is plain text on the page, and all it does
+/// until the next message from someone else reads as one: only its first
+/// message is headed, and tools it uses one after another share a panel.
 class MessageView extends StatelessWidget {
   const MessageView({
     super.key,
     required this.message,
     required this.provider,
     required this.controller,
+    this.previous,
+    this.next,
     this.target,
   });
   final ChatMessage message;
+  final ChatMessage? previous;
+  final ChatMessage? next;
   final String provider;
   final WorkspaceController controller;
   final AgentTarget? target;
 
+  static bool _wordless(ChatMessage message) => message.markdown.trim().isEmpty;
+
   @override
   Widget build(BuildContext context) {
-    final user = message.role == MessageRole.user;
-    final framed = user ? FramedTask.parse(message.markdown) : null;
-    final body = MarkdownBody(
-      data: framed?.prompt ?? message.markdown,
-      selectable: true,
-      imageBuilder: (_, _, alt) => Text(
-        alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
-        style: const TextStyle(
-          color: AppColors.muted,
-          fontStyle: FontStyle.italic,
-        ),
-      ),
-      onTapLink: (_, href, _) => _openLink(context, controller, href),
-      styleSheet: MarkdownStyleSheet(
-        p: const TextStyle(fontSize: 16, height: 1.5, color: AppColors.ink),
-        listBullet: const TextStyle(fontSize: 16, color: AppColors.ink),
-        code: const TextStyle(
-          fontFamily: 'PlexMono',
-          fontSize: 13,
-          height: 1.5,
-        ),
-        codeblockDecoration: BoxDecoration(
-          color: AppColors.sage,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        h1: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
-        h2: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-        h3: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-        a: const TextStyle(
-          color: AppColors.deep,
-          decoration: TextDecoration.underline,
-        ),
-      ),
-    );
-    if (user) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: LayoutBuilder(
-          builder: (context, constraints) => Align(
-            alignment: Alignment.centerRight,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                decoration: const BoxDecoration(
-                  color: AppColors.sage,
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(18),
-                    topRight: Radius.circular(18),
-                    bottomLeft: Radius.circular(18),
-                    bottomRight: Radius.circular(6),
-                  ),
-                ),
-                child: framed == null ? body : _framedTask(framed, body),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    final assistant = message.role == MessageRole.assistant;
+    final role = message.role;
+    if (role == MessageRole.user) return _sent(context);
+    final words = !_wordless(message);
+    final next = this.next?.role == role ? this.next : null;
+    final toolsAbove =
+        !words && previous?.role == role && previous!.tools.isNotEmpty;
+    final toolsBelow =
+        message.tools.isNotEmpty &&
+        next != null &&
+        _wordless(next) &&
+        next.tools.isNotEmpty;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                assistant
-                    ? ProviderSymbol(provider: provider, size: 28)
-                    : const SizedBox(width: 28),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: (constraints.maxWidth - 36) * 0.88,
-                  ),
-                  child: Material(
-                    color: assistant ? Colors.white : AppColors.paper,
-                    shape: const RoundedRectangleBorder(
-                      side: BorderSide(color: AppColors.line),
-                      borderRadius: BorderRadius.only(
-                        topLeft: Radius.circular(18),
-                        topRight: Radius.circular(18),
-                        bottomLeft: Radius.circular(6),
-                        bottomRight: Radius.circular(18),
+      padding: EdgeInsets.only(
+        bottom: toolsBelow
+            ? 0
+            : next != null
+            ? 14
+            : 22,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (previous?.role != role)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: role == MessageRole.assistant
+                  ? _AgentLine(provider: provider, time: message.createdAt)
+                  : const Text(
+                      'Activity',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (!assistant)
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 4),
-                              child: Text(
-                                'Activity',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.muted,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          body,
-                          for (final tool in message.tools)
-                            ExpansionTile(
-                              tilePadding: EdgeInsets.zero,
-                              dense: true,
-                              title: Text(
-                                tool.title,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  color: AppColors.muted,
-                                ),
-                              ),
-                              children: [
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: SelectableText(
-                                    tool.detail,
-                                    style: const TextStyle(
-                                      fontFamily: 'PlexMono',
-                                      fontSize: 12,
-                                      height: 1.5,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
             ),
-            if (assistant)
-              Padding(
-                padding: const EdgeInsets.only(left: 36),
+          if (words) _markdown(context, message.markdown),
+          if (message.tools.isNotEmpty)
+            Container(
+              margin: EdgeInsets.only(top: words ? 10 : 0),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                toolsAbove ? 0 : 5,
+                8,
+                toolsBelow ? 0 : 5,
+              ),
+              decoration: BoxDecoration(
+                color: AppColors.paper,
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(toolsAbove ? 0 : 14),
+                  bottom: Radius.circular(toolsBelow ? 0 : 14),
+                ),
+              ),
+              child: Column(
+                children: [for (final tool in message.tools) _ToolRow(tool)],
+              ),
+            )
+          // Words before the agent's next step need no button: they can be selected.
+          else if (role == MessageRole.assistant &&
+              words &&
+              (next == null || !_wordless(next)))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Transform.translate(
+                offset: const Offset(-8, 2),
                 child: IconButton(
                   tooltip: 'Copy reply',
                   visualDensity: VisualDensity.compact,
@@ -1471,31 +1401,140 @@ class MessageView extends StatelessWidget {
                       Clipboard.setData(ClipboardData(text: message.markdown)),
                 ),
               ),
-          ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// What the owner or another agent sent this one.
+  Widget _sent(BuildContext context) {
+    final framed = FramedPrompt.parse(message.markdown);
+    final body = _LongText(
+      framed?.text ?? message.markdown,
+      builder: (text) => _markdown(context, text),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.86),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: const BoxDecoration(
+                color: AppColors.sage,
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(18),
+                  topRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(18),
+                  bottomRight: Radius.circular(6),
+                ),
+              ),
+              child: framed == null ? body : _framed(framed, body),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  /// A task the agent received shows its words under a Task label, with its
-  /// status and a way to its card when Tasks lists it.
-  Widget _framedTask(FramedTask framed, Widget body) {
+  Widget _markdown(BuildContext context, String text) => SelectionArea(
+    child: MarkdownBody(
+      data: text,
+      imageBuilder: (_, _, alt) => Text(
+        alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
+        style: const TextStyle(
+          color: AppColors.muted,
+          fontStyle: FontStyle.italic,
+        ),
+      ),
+      onTapLink: (_, href, _) => _openLink(context, controller, href),
+      styleSheet: MarkdownStyleSheet(
+        p: const TextStyle(fontSize: 15.5, height: 1.5, color: AppColors.ink),
+        pPadding: EdgeInsets.zero,
+        blockSpacing: 9,
+        listBullet: const TextStyle(
+          fontSize: 15.5,
+          height: 1.5,
+          color: AppColors.olive,
+        ),
+        code: const TextStyle(
+          fontFamily: 'PlexMono',
+          fontSize: 13,
+          height: 1.5,
+          color: AppColors.deep,
+          backgroundColor: AppColors.paper,
+        ),
+        codeblockPadding: const EdgeInsets.all(12),
+        codeblockDecoration: BoxDecoration(
+          color: AppColors.paper,
+          border: Border.all(color: AppColors.line),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
+        blockquoteDecoration: const BoxDecoration(
+          border: Border(left: BorderSide(color: AppColors.line, width: 3)),
+        ),
+        tableHead: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        tableHeadAlign: TextAlign.left,
+        tableBody: const TextStyle(fontSize: 14, height: 1.4),
+        tableCellsPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 8,
+        ),
+        tableBorder: TableBorder.all(
+          color: AppColors.line,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        horizontalRuleDecoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: AppColors.line)),
+        ),
+        h1: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+        h2: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        h3: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        a: const TextStyle(
+          color: AppColors.deep,
+          decoration: TextDecoration.underline,
+        ),
+      ),
+    ),
+  );
+
+  /// What Atem brought shows its words under a label: a task's with its status
+  /// and a way to its card when Tasks lists it, a message's with its sender.
+  Widget _framed(FramedPrompt framed, Widget body) {
     final target = this.target;
-    final task = target == null
+    final task = target == null || !framed.isTask
         ? null
         : controller
               .conversation(target)
               ?.tasks
-              .where((item) => item.id == framed.taskId)
+              .where((item) => item.id == framed.id)
               .firstOrNull;
+    final host = framed.sender.startsWith('host:')
+        ? framed.sender.substring(5)
+        : null;
+    final sender = host == null
+        ? 'Message from an agent'
+        : 'Message from ${controller.host(host)?.displayName ?? host}';
     final label = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.checklist_rounded, size: 16, color: AppColors.olive),
+        Icon(
+          framed.isTask ? Icons.checklist_rounded : Icons.forum_outlined,
+          size: 16,
+          color: AppColors.olive,
+        ),
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            task == null ? 'Task' : 'Task · ${task.entry.status.label}',
+            !framed.isTask
+                ? sender
+                : task == null
+                ? 'Task'
+                : 'Task · ${task.entry.status.label}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
@@ -1514,7 +1553,7 @@ class MessageView extends StatelessWidget {
       ],
     );
     return Column(
-      key: ValueKey(('framed-task', framed.taskId)),
+      key: ValueKey(('framed-prompt', framed.id)),
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1541,40 +1580,240 @@ class MessageView extends StatelessWidget {
   }
 }
 
-class _AgentTyping extends StatelessWidget {
-  const _AgentTyping({super.key, required this.provider});
+/// Who replies, and since when.
+class _AgentLine extends StatelessWidget {
+  const _AgentLine({required this.provider, this.time});
   final String provider;
+  final DateTime? time;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      ProviderSymbol(provider: provider, size: 22),
+      const SizedBox(width: 8),
+      Text(
+        provider.isEmpty
+            ? 'Agent'
+            : '${provider[0].toUpperCase()}${provider.substring(1)}',
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+      if (time case final time?) ...[
+        const SizedBox(width: 8),
+        Text(
+          activityTime(time, DateTime.now(), MaterialLocalizations.of(context)),
+          style: const TextStyle(fontSize: 12, color: AppColors.muted),
+        ),
+      ],
+    ],
+  );
+}
+
+/// A tool the agent used, on one line: its name, then the command or file. A
+/// tap shows all of it.
+class _ToolRow extends StatefulWidget {
+  const _ToolRow(this.tool);
+  final ToolActivity tool;
+
+  @override
+  State<_ToolRow> createState() => _ToolRowState();
+}
+
+class _ToolRowState extends State<_ToolRow> {
+  bool open = false;
+
+  static IconData _icon(String tool) => switch (tool.toLowerCase()) {
+    'bash' || 'shell' || 'exec_command' => Icons.terminal_rounded,
+    'read' => Icons.description_outlined,
+    'write' ||
+    'edit' ||
+    'multiedit' ||
+    'notebookedit' ||
+    'apply_patch' => Icons.edit_outlined,
+    'glob' || 'grep' => Icons.search_rounded,
+    'webfetch' || 'websearch' || 'web_search' => Icons.public_rounded,
+    _ => Icons.build_outlined,
+  };
+
+  /// A long path starts like every other, so its end is what tells.
+  static String _preview(String detail) {
+    final parts = detail.split('/');
+    return detail.startsWith('/') && parts.length > 3 && !detail.contains(' ')
+        ? '…/${parts.sublist(parts.length - 2).join('/')}'
+        : detail;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = widget.tool.detail.trim();
+    const mono = TextStyle(
+      fontFamily: 'PlexMono',
+      fontSize: 12,
+      height: 1.4,
+      color: AppColors.muted,
+    );
+    return Semantics(
+      button: detail.isNotEmpty,
+      expanded: detail.isEmpty ? null : open,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: detail.isEmpty ? null : () => setState(() => open = !open),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    _icon(widget.tool.title),
+                    size: 15,
+                    color: AppColors.olive,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    flex: detail.isEmpty ? 1 : 0,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: detail.isEmpty ? double.infinity : 130,
+                      ),
+                      child: Text(
+                        widget.tool.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (detail.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: open
+                          ? const SizedBox.shrink()
+                          : Text(
+                              _preview(detail),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: mono,
+                            ),
+                    ),
+                    Icon(
+                      open
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 17,
+                      color: AppColors.muted,
+                    ),
+                  ],
+                ],
+              ),
+              if (open)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(23, 4, 4, 2),
+                  child: SelectionArea(
+                    child: Text(
+                      detail,
+                      style: mono.copyWith(color: AppColors.ink),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A long message starts folded, so the reply after it is near.
+class _LongText extends StatefulWidget {
+  const _LongText(this.text, {required this.builder});
+  final String text;
+  final Widget Function(String text) builder;
+
+  @override
+  State<_LongText> createState() => _LongTextState();
+}
+
+class _LongTextState extends State<_LongText> {
+  static const _lines = 8;
+  static const _length = 300;
+  bool open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.text;
+    final lines = text.split('\n');
+    // Folding away only a little would be more in the way than the text.
+    if (text.length <= _length * 2 && lines.length <= _lines * 2) {
+      return widget.builder(text);
+    }
+    var start = lines.take(_lines).join('\n');
+    if (start.length > _length) {
+      start = String.fromCharCodes(start.runes.take(_length));
+      final word = start.lastIndexOf(RegExp(r'\s'));
+      if (word > _length ~/ 2) start = start.substring(0, word);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        widget.builder(open ? text : '${start.trimRight()}…'),
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.deep,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: () => setState(() => open = !open),
+          child: Text(open ? 'Show less' : 'Show all'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AgentWorking extends StatelessWidget {
+  const _AgentWorking({
+    super.key,
+    required this.provider,
+    required this.replying,
+  });
+  final String provider;
+
+  /// Its reply has begun above, so it isn't headed again.
+  final bool replying;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ProviderSymbol(provider: provider, size: 28),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: AppColors.line),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(strokeWidth: 1.5),
+        if (!replying) ...[
+          _AgentLine(provider: provider),
+          const SizedBox(height: 10),
+        ],
+        const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: AppColors.live,
               ),
-              SizedBox(width: 8),
-              Text(
-                'Working…',
-                style: TextStyle(fontSize: 14, color: AppColors.muted),
-              ),
-            ],
-          ),
+            ),
+            SizedBox(width: 8),
+            Text(
+              'Working…',
+              style: TextStyle(fontSize: 14, color: AppColors.muted),
+            ),
+          ],
         ),
       ],
     ),

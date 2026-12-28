@@ -1,4 +1,9 @@
-import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
+import 'dart:ui'
+    show
+        DisplayFeature,
+        DisplayFeatureState,
+        DisplayFeatureType,
+        GestureSettings;
 
 import 'package:astation_mobile/src/adaptive.dart';
 import 'package:astation_mobile/src/app.dart';
@@ -250,6 +255,9 @@ void main() {
   });
 
   testWidgets('swipes move between Chats, Chat and Tasks', (tester) async {
+    // A phone's own distance for a drag. Text to select waits for 18.
+    tester.view.gestureSettings = GestureSettings(physicalTouchSlop: 8);
+    addTearDown(tester.view.resetGestureSettings);
     final gateway = await openCodex(tester, (g) => g.canSendTask = true);
     final body = find.byKey(const ValueKey('conversation-swipe'));
     Future<void> swipe(double dx) async {
@@ -267,10 +275,18 @@ void main() {
     expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
     expect(find.text('Message your agent…'), findsOneWidget);
     // A slow drag counts once it travels far enough.
-    await tester.drag(body, const Offset(-120, 0));
+    await tester.timedDrag(
+      body,
+      const Offset(-120, 0),
+      const Duration(milliseconds: 600),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
-    await tester.drag(body, const Offset(40, 0));
+    await tester.timedDrag(
+      body,
+      const Offset(40, 0),
+      const Duration(milliseconds: 600),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
     await swipe(300);
@@ -307,7 +323,7 @@ void main() {
           ),
         ],
     );
-    final bubble = find.byKey(const ValueKey(('framed-task', taskId)));
+    final bubble = find.byKey(const ValueKey(('framed-prompt', taskId)));
     await tester.ensureVisible(bubble);
     expect(
       find.descendant(
