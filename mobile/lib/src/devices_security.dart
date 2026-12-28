@@ -143,19 +143,11 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
           key: const ValueKey('open-device-setup'),
           controller: controller,
           target: setup ? OpenTarget.managerSetup : null,
-          open: (context) => showDeviceAccess(context, controller),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Your trusted devices authorize access to your account’s Atem instances.',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-                style: _muted,
-              ),
-              if (setup) ...[
+              Text(deviceSetupText(state)),
+              if (setup && state.enrollmentAvailable) ...[
                 const SizedBox(height: 20),
                 DeviceAccessButton(controller: controller),
               ],
@@ -668,8 +660,9 @@ class _DevicesSecurityPageState extends State<DevicesSecurityPage> {
         state.deviceId,
         style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
       ),
-    if (state.access == DeviceAccess.notEnrolled ||
-        state.access == DeviceAccess.pending) ...[
+    if (state.enrollmentAvailable &&
+        (state.access == DeviceAccess.notEnrolled ||
+            state.access == DeviceAccess.pending)) ...[
       const SizedBox(height: 18),
       Align(
         alignment: AlignmentDirectional.centerStart,

@@ -90,6 +90,32 @@ enum PhonePageStyle {
   static func primary(_ button: UIButton) { fill(button, .filled(), background: deep, title: surface) }
   static func secondary(_ button: UIButton) { fill(button, .plain(), background: .clear, title: deep) }
 
+  /// One of several ways on: its name, and when to choose it.
+  static func choice(_ button: UIButton, _ name: String, _ when: String) {
+    func text(_ size: CGFloat, _ color: UIColor) -> UIConfigurationTextAttributesTransformer {
+      UIConfigurationTextAttributesTransformer { attributes in
+        var changed = attributes
+        changed.font = font(.sans, size)
+        changed.foregroundColor = color
+        return changed
+      }
+    }
+    var look = UIButton.Configuration.plain()
+    look.title = name
+    look.subtitle = when
+    look.titleAlignment = .leading
+    look.titlePadding = 4
+    look.titleTextAttributesTransformer = text(17, ink)
+    look.subtitleTextAttributesTransformer = text(14, muted)
+    look.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
+    look.background.strokeColor = line
+    look.background.strokeWidth = 1
+    look.background.cornerRadius = 12
+    look.cornerStyle = .fixed
+    button.configuration = look
+    button.contentHorizontalAlignment = .leading
+  }
+
   private static func fill(_ button: UIButton, _ base: UIButton.Configuration, background: UIColor, title: UIColor) {
     var look = base
     look.baseBackgroundColor = background

@@ -374,19 +374,17 @@ class _EnrollmentCard extends StatelessWidget {
         ),
         const SizedBox(height: 9),
         Text(
-          controller.snapshot?.access == DeviceAccess.pending
-              ? 'Continue the saved request to finish setup on this phone.'
-              : controller.snapshot?.enrollmentAvailable == true
-              ? 'Create a device list on this phone, scan a manager’s invitation, or restore with your Recovery Kit.'
-              : '$deviceSetupUnavailable You are signed in; agent access still requires device verification.',
+          deviceSetupText(controller.snapshot!),
           style: const TextStyle(
             fontSize: 12,
             height: 1.6,
             color: AppColors.muted,
           ),
         ),
-        const SizedBox(height: 12),
-        DeviceAccessButton(controller: controller),
+        if (controller.snapshot!.enrollmentAvailable) ...[
+          const SizedBox(height: 12),
+          DeviceAccessButton(controller: controller),
+        ],
       ],
     ),
   );

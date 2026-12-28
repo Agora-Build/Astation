@@ -26,7 +26,7 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
             val qr = scan() ?: return null
             val name = MobilePhoneName.current(activity)
             applicant.apply(qr, name) { roles ->
-                current() && confirm("Join this device list", "Request " + roles.joinToString(" and ") + " access for this phone?")
+                current() && confirm("Add this phone to your account", "Request " + roles.joinToString(" and ") + " access for this phone?")
             }
         }
         return waitForApproval(applicant, pending)

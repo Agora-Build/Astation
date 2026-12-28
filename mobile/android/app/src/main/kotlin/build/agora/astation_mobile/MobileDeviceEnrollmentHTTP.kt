@@ -28,11 +28,11 @@ internal class MobileEnrollmentTransportFailure(val reason: String) : Exception(
 
         /** What setup says of [reason]. */
         fun setupText(reason: String) = when (reason) {
-            ACCOUNT_HAS_LIST -> "This account already has a device list. Add this phone from another manager, or restore it with your Recovery Kit."
+            ACCOUNT_HAS_LIST -> "You already use Astation on another device. Scan a setup code from it, or use your Recovery Kit."
             LIST_ENDED -> "This device list has ended. Set up this phone again."
             "security_record_not_found" -> "Sign in with the account that saved this device list and select its Station."
             "closed", "conflict", "not_found" -> "The setup code is no longer available. Show a new code on your trusted device."
-            else -> "Station could not confirm the device list. Check the connection and retry."
+            else -> "Station could not confirm your account's devices. Check the connection and retry."
         }
     }
 }

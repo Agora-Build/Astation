@@ -2766,26 +2766,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
                                 filters = arrayOf(android.text.InputFilter.LengthFilter(16_384))
                             }
-                            if (!dialog("Restore from Recovery Kit", "Enter the complete kit for your existing device list.", "Continue", field)) return@use
+                            if (!dialog("Use your Recovery Kit", "Enter the complete kit.", "Continue", field)) return@use
                             field.text.toString().also { field.text.clear() }
                         } else null
                         var status: MobileReplacementRecovery.Status
                         do {
                             status = manager.restore(kit, ::current) { dataAccount ->
-                                confirmOwner("Add this phone to the device list", "Approve control, manage, and view access to $dataAccount.")
+                                confirmOwner("Add this phone to your account", "Approve control, manage, and view access to $dataAccount.")
                             }
                         } while (status == MobileReplacementRecovery.Status.WAITING_FOR_HOST && current() &&
-                            dialog("Waiting for an Atem host", "Turn on a host in this device list to confirm its signed history.", "Retry"))
+                            dialog("Waiting for an Atem host", "Turn on one of your Atem hosts to confirm the recovery.", "Retry"))
                         notice = when (status) {
                             MobileReplacementRecovery.Status.ACTIVE -> "Account restored. Open Agents to choose an Atem host."
                             MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested for ${identity.deviceId}. Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours."
-                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of the Atem hosts in this device list, then retry recovery."
-                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "The device list changed. Continue recovery to check its latest version."
+                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of your Atem hosts, then retry recovery."
+                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "Your account's devices changed. Continue recovery to check again."
                         }
                         if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
                             dialog("Waiting for device approval", requireNotNull(notice), "Done")
-                    } else if (setup == Setup.CREATE && dialog("Set up this phone as a manager?",
-                        "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
+                    } else if (setup == Setup.CREATE && dialog("Start with this phone?",
+                        "Account: $owner\n\nThis phone becomes your account's first manager. If you use Astation on another device, scan a setup code from it instead.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner, {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
                         }) { genesis, kid ->
@@ -2808,7 +2808,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     "camera_unavailable" -> "The camera could not start. Close other camera apps and try again."
                     "invalid_invitation" -> "Scan a current Astation setup code for this Agora.Build account and Station."
                     "invitation_expired" -> "Setup code expired. Show a new code on your trusted device and scan again."
-                    "unverified_list" -> "Station could not confirm the signed device list. Reopen setup to check again."
+                    "unverified_list" -> "Station could not confirm your account's devices. Reopen setup to check again."
                     else -> "Device setup was interrupted. Unlock this phone and retry."
                 }
                 result.error("setup_incomplete", message, null)
@@ -2827,9 +2827,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private enum class Setup(val label: String) {
-        JOIN("Scan a setup code\nJoin the device list your Mac or another phone manages."),
-        CREATE("Create a device list\nStart a new list with this phone as its first manager."),
-        RESTORE("Restore from Recovery Kit\nFor when every manager is lost.")
+        JOIN("Scan a setup code\nShown on your Mac or another phone."),
+        CREATE("Start with this phone\nOnly if this is your first device."),
+        RESTORE("Use your Recovery Kit\nOnly if you've lost all your other devices.")
     }
 
     private suspend fun chooseSetup(): Setup? = suspendCancellableCoroutine { waiter ->
@@ -2879,7 +2879,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's device list and Recovery Kit.")
+    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's manager setup and its Recovery Kit.")
 
     @Suppress("DEPRECATION")
     private suspend fun confirmOwner(title: String, description: String): Boolean {

@@ -108,8 +108,8 @@ A phone can set up its account as the first manager. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
 The Profile build compiles Dart ahead of time for a standalone launch.
-Sign in, open **Set up access**, and
-choose to create a device list on the phone. Station verifies the phone's room
+Sign in, tap **Set up access**, and
+choose **Start with this phone**. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
@@ -146,12 +146,12 @@ reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. If the Station refuses the list because
 the account already has one or this one ended, the saved entry is dropped and
 setup starts over. The list's first account data key is on from the start.
-Creating a new list gives it its own hosts. To join an existing list on iOS
-or Android, sign in to its Agora.Build account, select the same Station, and
-open **Set up access**. Scan the QR on a trusted manager, request the displayed
-access, and compare the safety codes. If the app closes, reopen setup to check
+An account has one device list, so this works only for its first device. To add a
+phone later, sign in to the same Agora.Build account, select the same Station, tap
+**Set up access** and choose **Scan a setup code**. Scan the QR on a trusted manager,
+request the displayed access, and compare the safety codes. If the app closes, reopen setup to check
 the saved request. After approval, open **Agents** to choose a paired host.
-If the invitation closes while the phone is waiting, choose **Clear request and
+If the setup code closes while the phone is waiting, choose **Clear request and
 return to setup** on iPhone or **Cancel setup** on Android. If the manager
 already approved this phone, it is listed under **Devices and Security → Devices**.
 If a fresh invitation receives a device ID already used on the list, the
@@ -200,7 +200,7 @@ When another device saves a change, an enrolled phone confirms by itself that
 its app can read it, from anywhere in Astation while the app is in front.
 
 On a replacement iPhone or Android, sign in to the account that saved the list.
-Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
+Tap **Set up access**, choose **Use your Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed
 head. Approve adding the phone to the original list with your device credentials.
 On an existing phone manager, open **Chats** or **Account** and refresh the

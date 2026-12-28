@@ -368,7 +368,7 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         }
         for (code, message) in [
             ("account_has_device_list",
-             "This account already has a device list. Restore this Mac with your Recovery Kit."),
+             "You already use Astation on another device. Restore this Mac with your Recovery Kit."),
             ("device_list_ended", "This device list has ended. Set up this Mac again.")
         ] {
             do { _ = try await append("{\"error\":{\"code\":\"\(code)\"}}"); XCTFail("accepted \(code)") }

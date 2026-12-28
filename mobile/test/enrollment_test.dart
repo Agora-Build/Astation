@@ -116,32 +116,17 @@ void main() {
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();
     expect(find.textContaining(deviceSetupUnavailable), findsOneWidget);
-    expect(find.text('Set up access'), findsNothing);
-
-    await tester.tap(find.text('View setup status'));
-    await tester.pumpAndSettle();
-    expect(find.text('Signed in to Agora.Build'), findsOneWidget);
-    expect(find.text(deviceSetupUnavailable), findsOneWidget);
-    expect(find.text('Start device setup'), findsNothing);
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
+    expect(find.byType(DeviceAccessButton), findsNothing);
 
     await tester.tap(find.byTooltip('Open account'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Devices and Security'));
     await tester.pumpAndSettle();
-    for (final tab in ['Devices', 'This Phone']) {
-      await tester.tap(find.text(tab));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('View setup status'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('View setup status'));
-      await tester.pumpAndSettle();
-      expect(find.text(deviceSetupUnavailable), findsOneWidget);
-      expect(find.text('Start device setup'), findsNothing);
-      await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
-    }
+    expect(find.text(deviceSetupUnavailable), findsOneWidget);
+    expect(find.byType(DeviceAccessButton), findsNothing);
+    await tester.tap(find.text('This Phone'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeviceAccessButton), findsNothing);
     expect(gateway.enrollmentCalls, 0);
     expect(gateway.access, DeviceAccess.notEnrolled);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -198,54 +183,42 @@ void main() {
     await tester.tap(find.text('Recovery'));
     await tester.pumpAndSettle();
     expect(find.text(lostManagersHelp), findsOneWidget);
-    expect(lostManagersHelp, contains('Restore from Recovery Kit'));
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
 
-  testWidgets(
-    'enrollment errors stay visible above the account sheet on resume',
-    (tester) async {
-      final gateway = EnrollmentGateway(available: true)
-        ..access = DeviceAccess.notEnrolled;
-      await tester.pumpWidget(AstationApp(gateway: gateway));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Open account'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Devices and Security'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Set up access'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Set up access'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Start device setup'));
-      await tester.pumpAndSettle();
-      final sheet = find.byType(BottomSheet).last;
-      expect(
-        find.descendant(
-          of: sheet,
-          matching: find.text('Device setup is unavailable.'),
-        ),
-        findsOneWidget,
-      );
-      expect(gateway.enrollmentCalls, 1);
+  testWidgets('the setup button opens setup and keeps its error on resume', (
+    tester,
+  ) async {
+    final gateway = EnrollmentGateway(available: true)
+      ..access = DeviceAccess.notEnrolled;
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Open account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Devices and Security'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Set up access'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Set up this phone to see your hosts and chats.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Set up access'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Device setup is unavailable.'), findsOneWidget);
+    expect(gateway.enrollmentCalls, 1);
 
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      await tester.pumpAndSettle();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: sheet,
-          matching: find.text('Device setup is unavailable.'),
-        ),
-        findsOneWidget,
-      );
-      expect(gateway.access, DeviceAccess.notEnrolled);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await gateway.dispose();
-    },
-  );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Device setup is unavailable.'), findsOneWidget);
+    expect(gateway.access, DeviceAccess.notEnrolled);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
 
   test('enrollment is refused when unsupported, signed out, revoked or in the background', () async {
     for (final available in [false, true]) {
