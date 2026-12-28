@@ -1,4 +1,4 @@
-//! A project's repos document (Atem's projects.md, section 3): one sealed copy per
+//! A group's repos document (Atem's groups.md, section 3): one sealed copy per
 //! account and digest, served by the digest. The Station can't read or check it.
 //! Any host or app of the account reads it; only a manager's app stores it.
 
@@ -27,7 +27,7 @@ fn unavailable(error: impl std::fmt::Display) -> Response {
     err(StatusCode::INTERNAL_SERVER_ERROR, "temporarily unavailable").into_response()
 }
 
-/// PUT /api/project-repos/:repos_hash  `e1.` text -> 204
+/// PUT /api/group-repos/:repos_hash  `e1.` text -> 204
 pub async fn put_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -60,14 +60,14 @@ pub async fn put_handler(
     let Some(sealed) = std::str::from_utf8(&bytes).ok().filter(|text| envelope_kid(text).is_some()) else {
         return err(StatusCode::BAD_REQUEST, "invalid repos document").into_response();
     };
-    match caller.vault(&state).put_project_repos(&caller.account, &repos_hash, sealed).await {
+    match caller.vault(&state).put_group_repos(&caller.account, &repos_hash, sealed).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(crate::vault_store::VaultError::NotCurrent) => err(StatusCode::FORBIDDEN, NOT_CURRENT).into_response(),
         Err(e) => unavailable(e),
     }
 }
 
-/// GET /api/project-repos/:repos_hash -> 200 with the `e1.` text, or 404
+/// GET /api/group-repos/:repos_hash -> 200 with the `e1.` text, or 404
 pub async fn get_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -87,7 +87,7 @@ pub async fn get_handler(
     if !digest(&repos_hash) {
         return missing();
     }
-    match state.vault.get_project_repos(&caller.account, &repos_hash).await {
+    match state.vault.get_group_repos(&caller.account, &repos_hash).await {
         Ok(Some(sealed)) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], sealed).into_response(),
         Ok(None) => missing(),
         Err(e) => unavailable(e),

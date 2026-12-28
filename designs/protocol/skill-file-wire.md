@@ -18,8 +18,8 @@ files. R9 and the account encryption policy are unchanged.
 | --- | --- | --- |
 | GET | `/api/skills?id=...&since=...&limit=...` | `{skills:[...]}` |
 | POST | `/api/skills/batch?id=...` | `{results:[...]}` |
-| GET | `/api/skills/versions?id=...&scope=...&project=...&name=...` | `{versions:[...]}` |
-| GET | `/api/skills/version?id=...&scope=...&project=...&name=...&version=...` | `{skill:...}` |
+| GET | `/api/skills/versions?id=...&scope=...&group=...&name=...` | `{versions:[...]}` |
+| GET | `/api/skills/version?id=...&scope=...&group=...&name=...&version=...` | `{skill:...}` |
 
 Authentication, query semantics, metadata and error shapes stay the same. There
 are no `/v2` routes or `wire_version`. The history index contains metadata only.

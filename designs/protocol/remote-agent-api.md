@@ -106,7 +106,7 @@ membership or proof of endpoint identity.
 | Kind | Authority |
 | --- | --- |
 | Native | Log member with its own pinned authentication and encryption keys; view/control/manage roles are distinct. |
-| Service | Manager-enrolled identity with signed host/project/session/operation scope and mandatory expiry, at most 90 days; no manage or redelegation. |
+| Service | Manager-enrolled identity with signed host/group/session/operation scope and mandatory expiry, at most 90 days; no manage or redelegation. |
 | Browser | Native-approved, non-transitive QR companion grant, at most one hour; limited to the issuer's authority and target. Not a standalone native member. |
 | Host | Ceremony-pinned `add_host` identity/key and trust generation, independent of a locked credential key agent or Mac availability. |
 

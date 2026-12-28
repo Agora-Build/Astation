@@ -54,7 +54,7 @@ the agent a task, which it has 24 hours to finish. The terminal keeps running
 behind the other two.
 
 A task that waits for your decision also shows on its host's page, with
-**Review**, and in its project's Activity. In-app alerts tell you once about
+**Review**, and in its group's Activity. In-app alerts tell you once about
 each; the alert's **Review** opens the agent at Tasks.
 
 When the agent asks to use a tool, the request appears in its Chat, above the
@@ -180,7 +180,7 @@ This Mac falls back to its own name, and is marked "(this Mac)". A device Statio
 "another device".
 
 **Host page.** Selecting a host in the **Agents** window shows its page: the host's
-name, its status and "Paired on", the folders its agents start in, its projects,
+name, its status and "Paired on", the folders its agents start in, its groups,
 **New Agent…**, tasks that wait for your decision, its agents, and a ⋯ menu with
 **Copy Host ID**, the host's lock and **Revoke Host from Account…**.
 

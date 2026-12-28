@@ -9,7 +9,8 @@ use crate::{
 use atem_client::host_route::HostChallenge;
 use axum::http::StatusCode;
 
-/// Bound to an earlier list, its account key or an earlier message shape.
+/// Bound to an earlier list, its account key or an earlier message shape, under the
+/// names the tables had then.
 const ENDED: &[&str] = &[
     "cred_devices",
     "cred_directory",

@@ -524,7 +524,7 @@ async fn controlled_host_scenario(
                     message["data"]["messageId"] = json!("m1");
                     message["data"]["role"] = json!("assistant");
                     message["data"]["history"] = json!(true);
-                    message["data"]["parts"] = json!([{"id":"p1","kind":"text","markdown":"**Ready**\n\n[Project](https://example.test)"}]);
+                    message["data"]["parts"] = json!([{"id":"p1","kind":"text","markdown":"**Ready**\n\n[Group](https://example.test)"}]);
                     for item in [opened, message] {
                         let bytes = channel
                             .seal(&serde_json::to_vec(&item).unwrap(), 0)
@@ -579,8 +579,8 @@ async fn controlled_host_scenario(
                     let request = Request::decode(&serde_json::to_vec(&plain).unwrap()).unwrap();
                     let result = match &request {
                         Request::Profiles { .. } => json!({"kind":"profiles","profiles":[{"id":"backend","revision":2,"label":"Backend","provider":"codex"}]}),
-                        Request::Launch { request_id, project_id, .. } => {
-                            assert!(project_id.is_some());
+                        Request::Launch { request_id, group_id, .. } => {
+                            assert!(group_id.is_some());
                             launches.entry(request_id.clone()).or_insert_with(||
                                 json!({"kind":"launch","launch":{"request_id":request_id,"session_id":"ses-aaaaaaaaaaaa",
                                     "process_gen":"11111111-1111-4111-8111-111111111111","state":"started"}})).clone()
@@ -827,7 +827,7 @@ async fn postgres_service_registry_without_mac_and_membership_policy_fences() {
         assert!(!events.is_empty());
         if matches!(operation, operations::Operation::History) {
             assert!(events.iter().any(|e| e["data"]["parts"][0]["markdown"]
-                == "**Ready**\n\n[Project](https://example.test)"));
+                == "**Ready**\n\n[Group](https://example.test)"));
             assert!(events
                 .iter()
                 .any(|e| e["data"]["page"]["coverage"] == "complete"));
@@ -973,7 +973,7 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
     assert_eq!(next_client_json(&mut socket).await["data"]["op"], "opened");
     assert_eq!(
         next_client_json(&mut socket).await["data"]["parts"][0]["markdown"],
-        "**Ready**\n\n[Project](https://example.test)"
+        "**Ready**\n\n[Group](https://example.test)"
     );
     assert_eq!(
         next_client_json(&mut socket).await["data"]["op"],
@@ -1042,7 +1042,7 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     let target = json!({"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1});
     let request_id = new_id();
     let launch = json!({"host":target,"request_id":request_id,"profile_id":"backend","profile_revision":2,
-        "workspace":{"root":"/projects","path":"backend"},"project_id":new_id(),"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
+        "workspace":{"root":"/groups","path":"backend"},"group_id":new_id(),"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
     let result = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;
     let recovered = http_json(http.post(format!("{prefix}/launches/{request_id}")).bearer_auth(&token).json(&json!({"host":target})).send().await.unwrap(), StatusCode::OK).await;
     let retried = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;
@@ -1561,7 +1561,7 @@ async fn postgres_http_api_authentication_operations_reconnect_and_revocation_wi
     for (suffix, body, expected_kind) in [
         (
             "prompts",
-            json!({"target":target,"request_id":prompt_id,"text":"**Hello**\n\n[Project](https://example.test)"}),
+            json!({"target":target,"request_id":prompt_id,"text":"**Hello**\n\n[Group](https://example.test)"}),
             Some("prompt"),
         ),
         (
@@ -1603,7 +1603,7 @@ async fn postgres_http_api_authentication_operations_reconnect_and_revocation_wi
                 .any(|e| e["data"]["receipts"][0]["request_id"] == prompt_id));
         } else {
             assert!(events.iter().any(|e| e["data"]["parts"][0]["markdown"]
-                == "**Ready**\n\n[Project](https://example.test)"));
+                == "**Ready**\n\n[Group](https://example.test)"));
             assert!(events
                 .iter()
                 .any(|e| e["data"]["page"]["coverage"] == "complete"));
@@ -1669,7 +1669,7 @@ async fn postgres_http_api_authentication_operations_reconnect_and_revocation_wi
     assert_eq!(next_client_json(&mut socket).await["data"]["op"], "opened");
     assert_eq!(
         next_client_json(&mut socket).await["data"]["parts"][0]["markdown"],
-        "**Ready**\n\n[Project](https://example.test)"
+        "**Ready**\n\n[Group](https://example.test)"
     );
     assert_eq!(
         next_client_json(&mut socket).await["data"]["op"],

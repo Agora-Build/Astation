@@ -1162,7 +1162,7 @@ async fn merge_postgres_data(
     sqlx::query(
         "WITH ranked AS ( \
            SELECT id, row_number() OVER ( \
-             PARTITION BY scope, host, project, repo, content_hash \
+             PARTITION BY scope, host, group_id, repo, content_hash \
              ORDER BY created_at, id \
            ) AS duplicate_rank \
            FROM memories \
@@ -1188,10 +1188,10 @@ async fn merge_postgres_data(
     .map_err(db_err)?;
 
     let skills: Vec<PgSkillMergeRow> = sqlx::query_as(
-        "SELECT account_id, scope, host, project, repo, name, files::text AS files, content_hash, \
+        "SELECT account_id, scope, host, group_id, repo, name, files::text AS files, content_hash, \
            source_agent, source_machine, created_at, deleted, purged \
          FROM skill_versions WHERE account_id = ANY($1) \
-         ORDER BY scope, host, project, repo, name, \
+         ORDER BY scope, host, group_id, repo, name, \
            CASE WHEN account_id = $2 THEN 0 ELSE 1 END, version, created_at, account_id",
     )
     .bind(sources)
@@ -1211,7 +1211,7 @@ async fn merge_postgres_data(
         let version = versions.entry(key).or_insert(0);
         *version += 1;
         sqlx::query(
-            "INSERT INTO skill_versions (account_id, scope, host, project, repo, name, version, \
+            "INSERT INTO skill_versions (account_id, scope, host, group_id, repo, name, version, \
                files, content_hash, source_agent, source_machine, created_at, deleted, purged, seq) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, \
                nextval('knowledge_seq'))",
@@ -1219,7 +1219,7 @@ async fn merge_postgres_data(
         .bind(destination)
         .bind(skill.scope.scope)
         .bind(skill.scope.host)
-        .bind(skill.scope.project)
+        .bind(skill.scope.group)
         .bind(skill.scope.repo)
         .bind(skill.name)
         .bind(*version)
@@ -1241,19 +1241,19 @@ async fn merge_postgres_data(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
-    merge_project_repos(tx, sources, destination).await
+    merge_group_repos(tx, sources, destination).await
 }
 
 /// Moves the sources' sealed repos documents. One copy per account and digest:
 /// a digest both sides hold names the same document, so the destination's stays.
-pub(crate) async fn merge_project_repos(
+pub(crate) async fn merge_group_repos(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     sources: &[String],
     destination: &str,
 ) -> Result<(), AccountError> {
     sqlx::query(
-        "INSERT INTO project_repos (account_id, repos_hash, sealed, updated_at) \
-         SELECT $1, repos_hash, sealed, updated_at FROM project_repos \
+        "INSERT INTO group_repos (account_id, repos_hash, sealed, updated_at) \
+         SELECT $1, repos_hash, sealed, updated_at FROM group_repos \
          WHERE account_id = ANY($2) AND account_id <> $1 \
          ON CONFLICT (account_id, repos_hash) DO NOTHING",
     )
@@ -1262,7 +1262,7 @@ pub(crate) async fn merge_project_repos(
     .execute(&mut **tx)
     .await
     .map_err(db_err)?;
-    sqlx::query("DELETE FROM project_repos WHERE account_id = ANY($2) AND account_id <> $1")
+    sqlx::query("DELETE FROM group_repos WHERE account_id = ANY($2) AND account_id <> $1")
         .bind(destination)
         .bind(sources)
         .execute(&mut **tx)
@@ -2035,7 +2035,7 @@ mod tests {
         let migrations = sqlx::migrate!("./migrations");
         // The merge below moves rows in today's shape, so the old schema also gets the
         // repos documents and the scope columns; neither touches what 0010 converts.
-        for migration in migrations.iter().filter(|m| m.version < 10 || [65, 66].contains(&m.version)) {
+        for migration in migrations.iter().filter(|m| m.version < 10 || [65, 66, 70].contains(&m.version)) {
             sqlx::raw_sql(&migration.sql).execute(&database.pool).await.unwrap();
         }
         let store = PgAccountStore::new(database.pool.clone());

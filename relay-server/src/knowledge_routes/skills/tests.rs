@@ -10,7 +10,7 @@ use tower::ServiceExt;
 
 const ACCOUNT: &str = "skill-wire-test";
 const BATCH: &str = "/api/skills/batch?id=host-1";
-const KEY: &str = "scope=global&project=&name=demo";
+const KEY: &str = "scope=global&group=&name=demo";
 
 fn envelope(kid: &str, marker: u8, bytes: usize) -> String {
     format!("e1.{kid}.{}", STANDARD.encode(vec![marker; bytes]))

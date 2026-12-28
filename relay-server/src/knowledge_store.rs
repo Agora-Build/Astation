@@ -122,7 +122,7 @@ pub enum KnowledgeError {
     VersionConflict { current_version: i64 },
     /// The device list stopped naming the caller after it was judged (`Judged::hold`).
     NotCurrent,
-    /// A new row's host or project stopped being live after the caller was judged.
+    /// A new row's host or group stopped being live after the caller was judged.
     OutOfScope,
     Db(String),
 }
@@ -925,13 +925,13 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
     }
 }
 
-const MEMORY_COLS: &str = "id, scope, host, project, repo, content, content_hash, confidence, \
+const MEMORY_COLS: &str = "id, scope, host, group_id, repo, content, content_hash, confidence, \
      source_agent, source_machine, created_at, (deleted_at IS NOT NULL) AS deleted, deleted_at, \
      valid_at, invalid_at, superseded_by, seq";
-const SKILL_COLS: &str = "scope, host, project, repo, name, version, files::text AS files, \
+const SKILL_COLS: &str = "scope, host, group_id, repo, name, version, files::text AS files, \
      content_hash, source_agent, source_machine, created_at, deleted, purged, seq";
 /// A skill by its account, scope fields and name: `$1` to `$6`.
-const SKILL_KEY: &str = "account_id = $1 AND scope = $2 AND host = $3 AND project = $4 \
+const SKILL_KEY: &str = "account_id = $1 AND scope = $2 AND host = $3 AND group_id = $4 \
      AND repo = $5 AND name = $6";
 
 /// Serialize every write transaction of one account; call it FIRST in each
@@ -1130,12 +1130,12 @@ async fn existing_memory_outcome(
     m: &MemoryRow,
 ) -> Result<Option<MemoryAddOutcome>, KnowledgeError> {
     let by_id: Option<(String, i64, String, String, String, String)> =
-        sqlx::query_as("SELECT account_id, seq, scope, host, project, repo FROM memories WHERE id = $1")
+        sqlx::query_as("SELECT account_id, seq, scope, host, group_id, repo FROM memories WHERE id = $1")
             .bind(&m.id)
             .fetch_optional(&mut *conn)
             .await
             .map_err(db_err)?;
-    if let Some((owner, seq, scope, host, project, repo)) = by_id {
+    if let Some((owner, seq, scope, host, group, repo)) = by_id {
         if owner != account {
             return Err(KnowledgeError::IdConflict);
         }
@@ -1143,18 +1143,18 @@ async fn existing_memory_outcome(
             id: m.id.clone(),
             canonical_id: None,
             seq,
-            scope: Scope { scope, host, project, repo },
+            scope: Scope { scope, host, group, repo },
         }));
     }
     let dup: Option<(String, i64)> = sqlx::query_as(
         "SELECT id, seq FROM memories WHERE account_id = $1 AND scope = $2 AND host = $3 \
-         AND project = $4 AND repo = $5 AND content_hash = $6 \
+         AND group_id = $4 AND repo = $5 AND content_hash = $6 \
          AND deleted_at IS NULL AND invalid_at IS NULL",
     )
     .bind(account)
     .bind(&m.scope.scope)
     .bind(&m.scope.host)
-    .bind(&m.scope.project)
+    .bind(&m.scope.group)
     .bind(&m.scope.repo)
     .bind(&m.content_hash)
     .fetch_optional(&mut *conn)
@@ -1243,7 +1243,7 @@ impl KnowledgeStore for PgKnowledgeStore {
             return Ok(o);
         }
         let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-            "INSERT INTO memories (id, account_id, scope, host, project, repo, content, \
+            "INSERT INTO memories (id, account_id, scope, host, group_id, repo, content, \
              content_hash, confidence, source_agent, source_machine, created_at, valid_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING seq",
         )
@@ -1251,7 +1251,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&m.scope.scope)
         .bind(&m.scope.host)
-        .bind(&m.scope.project)
+        .bind(&m.scope.group)
         .bind(&m.scope.repo)
         .bind(&m.content)
         .bind(&m.content_hash)
@@ -1304,7 +1304,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(now_secs())
         .bind(reach.host())
-        .bind(reach.projects())
+        .bind(reach.groups())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1335,7 +1335,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(invalid_at)
         .bind(superseded_by)
         .bind(reach.host())
-        .bind(reach.projects())
+        .bind(reach.groups())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1360,7 +1360,7 @@ impl KnowledgeStore for PgKnowledgeStore {
             .bind(since)
             .bind(clamp_limit(limit))
             .bind(reach.host())
-            .bind(reach.projects())
+            .bind(reach.groups())
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)
@@ -1391,7 +1391,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&s.scope.scope)
         .bind(&s.scope.host)
-        .bind(&s.scope.project)
+        .bind(&s.scope.group)
         .bind(&s.scope.repo)
         .bind(&s.name)
         .fetch_one(&mut *tx)
@@ -1399,14 +1399,14 @@ impl KnowledgeStore for PgKnowledgeStore {
         .map_err(db_err)?;
         let version = checked_skill_version(s.version, base_version, cur)?;
         let seq: i64 = sqlx::query_scalar(
-            "INSERT INTO skill_versions (account_id, scope, host, project, repo, name, version, \
+            "INSERT INTO skill_versions (account_id, scope, host, group_id, repo, name, version, \
              files, content_hash, source_agent, source_machine, created_at, deleted) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, false) RETURNING seq",
         )
         .bind(account)
         .bind(&s.scope.scope)
         .bind(&s.scope.host)
-        .bind(&s.scope.project)
+        .bind(&s.scope.group)
         .bind(&s.scope.repo)
         .bind(&s.name)
         .bind(version)
@@ -1440,7 +1440,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .fetch_optional(&mut *tx)
@@ -1458,14 +1458,14 @@ impl KnowledgeStore for PgKnowledgeStore {
         };
         let version = cur + 1;
         let seq: i64 = sqlx::query_scalar(
-            "INSERT INTO skill_versions (account_id, scope, host, project, repo, name, version, \
+            "INSERT INTO skill_versions (account_id, scope, host, group_id, repo, name, version, \
              files, content_hash, source_agent, source_machine, created_at, deleted) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb, '', $8, $9, $10, true) RETURNING seq",
         )
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .bind(version)
@@ -1502,13 +1502,13 @@ impl KnowledgeStore for PgKnowledgeStore {
              UPDATE skill_versions sv SET files = '{{}}'::jsonb, content_hash = '', \
                deleted = true, purged = true, seq = renum.new_seq \
              FROM renum WHERE sv.account_id = $1 AND sv.scope = $2 AND sv.host = $3 \
-               AND sv.project = $4 AND sv.repo = $5 AND sv.name = $6 \
+               AND sv.group_id = $4 AND sv.repo = $5 AND sv.name = $6 \
                AND sv.version = renum.version"
         ))
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .bind(versions)
@@ -1533,7 +1533,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .fetch_all(&self.pool)
@@ -1554,7 +1554,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .bind(version)
@@ -1581,7 +1581,7 @@ impl KnowledgeStore for PgKnowledgeStore {
             .bind(since)
             .bind(clamp_limit(limit))
             .bind(reach.host())
-            .bind(reach.projects())
+            .bind(reach.groups())
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)?;
@@ -1622,7 +1622,7 @@ impl KnowledgeStore for PgKnowledgeStore {
                seq = nextval('knowledge_seq') WHERE account_id = $1 AND id = $2 \
                AND (scope = 'repo') = ($3 <> '') AND {} AND deleted_at IS NULL AND invalid_at IS NULL \
                AND EXISTS (SELECT 1 FROM memories live WHERE live.account_id = $1 AND live.id <> $2 \
-                 AND live.scope = old.scope AND live.host = old.host AND live.project = old.project \
+                 AND live.scope = old.scope AND live.host = old.host AND live.group_id = old.group_id \
                  AND live.repo = $3 AND live.content_hash = $4 \
                  AND live.deleted_at IS NULL AND live.invalid_at IS NULL) RETURNING seq",
             sent_sql("$6", "$7")
@@ -1633,7 +1633,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(content_hash)
         .bind(now_secs())
         .bind(reach.host())
-        .bind(reach.projects())
+        .bind(reach.groups())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1655,7 +1655,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(content)
         .bind(content_hash)
         .bind(reach.host())
-        .bind(reach.projects())
+        .bind(reach.groups())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1688,13 +1688,13 @@ impl KnowledgeStore for PgKnowledgeStore {
         // First as a duplicate: moved, its row would break the primary key.
         let kept: Option<i64> = sqlx::query_scalar(&format!(
             "WITH kept AS (SELECT seq FROM skill_versions WHERE account_id = $1 AND scope = $2 \
-               AND host = $3 AND project = $4 AND repo = $8 AND repo <> $5 AND name = $6 AND version = $7) \
+               AND host = $3 AND group_id = $4 AND repo = $8 AND repo <> $5 AND name = $6 AND version = $7) \
              DELETE FROM skill_versions USING kept WHERE {SKILL_KEY} AND version = $7 RETURNING kept.seq"
         ))
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .bind(version)
@@ -1715,7 +1715,7 @@ impl KnowledgeStore for PgKnowledgeStore {
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .bind(name)
         .bind(version)
@@ -2833,10 +2833,10 @@ mod tests {
                 "created_at",
                 "deleted",
                 "deleted_at",
+                "group",
                 "host",
                 "id",
                 "invalid_at",
-                "project",
                 "repo",
                 "scope",
                 "seq",
@@ -2869,9 +2869,9 @@ mod tests {
                 "created_at",
                 "deleted",
                 "files",
+                "group",
                 "host",
                 "name",
-                "project",
                 "repo",
                 "scope",
                 "seq",

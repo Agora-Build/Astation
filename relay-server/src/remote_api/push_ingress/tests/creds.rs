@@ -25,7 +25,7 @@ impl Fixture {
             reference: "FISH_AUDIO_DEMO_KEY".into(),
             why: "Run the audio test".into(),
             session_id: Some("ses-aaaaaaaaaaaa".into()),
-            project_id: None,
+            group_id: None,
             repo: None,
             created_at: self.created,
             expires_at: self.created + REQUEST_LIFETIME_MS,

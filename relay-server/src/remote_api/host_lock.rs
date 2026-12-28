@@ -1,4 +1,4 @@
-//! A host's lock statement (designs/projects/host-lock-station.md, section 1):
+//! A host's lock statement (designs/groups/host-lock-station.md, section 1):
 //! the newest `atem-host-lock-v1` statement of each host id of a list, kept as
 //! the bytes it was given. PostgreSQL only, as the custody slots: both replicas
 //! read one database.

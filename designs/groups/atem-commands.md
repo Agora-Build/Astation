@@ -1,7 +1,7 @@
 # Atem's commands: what exists, and what to change
 
-> **Decided for v0.20.0.** The owner agreed "Decided by the owner", `--repo` and `--project`, and "Tidying" on
-> 2026-12-23. Atem agreed the last four removals (`agent tag`, `runtime start`, `runtime check` and
+> **Decided for v0.20.0.** The owner agreed "Decided by the owner", `--repo` and `--group`, and "Tidying" on
+> 2026-12-23 (`--group` was `--project` until 2026-12-28). Atem agreed the last four removals (`agent tag`, `runtime start`, `runtime check` and
 > `cred projects`) on 2026-12-24.
 
 Counted on 2026-12-23 from `atem --help` (0.12.0) and checked against Atem's main branch.
@@ -44,7 +44,7 @@ problem is that one word means several things, and some commands exist only for 
   | Run a command with an env file | `cred run --env-file .env -- npm start` |
   | Ask for access | `cred request NPM_TOKEN --why "Publish the test package"` |
   | Ask for something new | `message send --to astation "I need a Docker Hub token"` |
-  | Choose the default for this project on this host | `cred default Agora` to pick from a list, or `cred default "Agora:Playground"` |
+  | Choose the default for this group on this host | `cred default Agora` to pick from a list, or `cred default "Agora:Playground"` |
 - **`atem token`, `serv rtc` and `serv convo` don't change.** They use the default.
 - **`atem repl` stays for now.**
 
@@ -85,7 +85,8 @@ given as flags or in the environment. So without a login, nothing refreshes that
 ## What's wrong
 
 1. **"Project" means three things.** `atem project` is an Agora Console project (an App ID). `--project` in `cred`
-   and `memory` is a Git repo. In the signed device list, and in the new design, a project is a set of hosts and repos.
+   and `memory` is a Git repo. In the signed device list, a project is a set of hosts. The new design calls a set of
+   hosts and repos a group, and leaves "project" to Agora Console.
 2. **`message` and `task` are two views of the same thing.** The new design gives them one set of statuses and one
    group of commands.
 3. **Some commands exist only for routes and labels:** `agent tag` and `runtime check`.
@@ -96,8 +97,8 @@ given as flags or in the environment. So without a login, nothing refreshes that
 
 | Today | New | Why |
 |---|---|---|
-| `cred get --project <remote>`, `memory … --project` | `--repo <remote>`; `--project <name>` is the new project | Four scopes |
-| `memory add --scope project` (a repo) or `machine` | `--scope repo` or `host`; `--scope project` is the new project | Four scopes |
+| `cred get --project <remote>`, `memory … --project` | `--repo <remote>`; `--group <name>` means a group | Four scopes |
+| `memory add --scope project` (a repo) or `machine` | `--scope repo` or `host`; `--scope group` is new | Four scopes |
 | `vault new` | adds `--scope` | Four scopes |
 | `agent tag add`, `list`, `remove` | gone | Labels only choose routes. To reach one agent, a session ID can end an address |
 | `runtime start`, `runtime check` | gone | It starts at boot, and `status` shows what's wrong. `runtime restart` stays, for upgrades |
@@ -117,7 +118,7 @@ Agreed by the owner on 2026-12-23, in the same release, so commands change only 
 | `vault set-summary`, `--vault-id` | `vault write ID --summary …`, and the ID without a flag everywhere |
 | `serv info ID`, `serv killall` | `serv list ID`, `serv kill --all` |
 
-`message directory` stays. It lists the project's hosts, repos and agents you can send to.
+`message directory` stays. It lists the group's hosts, repos and agents you can send to.
 
 ## Result: the commands in v0.20.0
 

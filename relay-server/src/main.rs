@@ -23,7 +23,7 @@ mod service_keys;
 mod service_signing_ceilings;
 mod push_tokens;
 mod push_delivery;
-mod project_repos;
+mod group_repos;
 mod scopes;
 mod vault_store;
 mod vault_routes;
@@ -507,12 +507,12 @@ fn router(state: AppState) -> Router {
             post(vault_routes::rewrite_encryption_handler)
                 .layer(DefaultBodyLimit::max(vault_routes::VAULT_REWRITE_BODY_LIMIT)),
         )
-        // A project's sealed repos document (Atem v0.20.0, projects.md section 3)
+        // A group's sealed repos document (Atem v0.20.0, groups.md section 3)
         .route(
-            "/api/project-repos/:repos_hash",
-            put(project_repos::put_handler)
-                .get(project_repos::get_handler)
-                .layer(DefaultBodyLimit::max(project_repos::MAX_SEALED)),
+            "/api/group-repos/:repos_hash",
+            put(group_repos::put_handler)
+                .get(group_repos::get_handler)
+                .layer(DefaultBodyLimit::max(group_repos::MAX_SEALED)),
         )
         // Atem Credentials, a host's reads (Atem #236)
         .route("/api/cred/v1/device", get(credentials::host::device))

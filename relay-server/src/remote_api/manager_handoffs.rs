@@ -94,8 +94,8 @@ fn changes(action: &Action, parties: &[&str]) -> bool {
         | Action::RemoveHost { .. }
         | Action::SetRecoveryKey { .. }
         | Action::KBackup(_)
-        | Action::ProjectSet { .. }
-        | Action::ProjectRemove { .. }
+        | Action::GroupSet { .. }
+        | Action::GroupRemove { .. }
         | Action::HostEncKey { .. } => false,
     }
 }
