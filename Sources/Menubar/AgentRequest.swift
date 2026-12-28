@@ -220,7 +220,7 @@ struct AgentRequestReview: Equatable {
                 return Choice(answer: answer, title: "This Git repo: \(name)", detail: detail, reason: reason)
             case .project:
                 // A project this Mac doesn't have can't be named.
-                return project == nil ? nil : Choice(answer: answer, title: "This project: \(name)", detail: detail, reason: reason)
+                return project == nil ? nil : Choice(answer: answer, title: "This group: \(name)", detail: detail, reason: reason)
             case .host: return Choice(answer: answer, title: "This host: \(name)", detail: detail, reason: reason)
             case .global: return Choice(answer: answer, title: "Every host", detail: detail, reason: reason)
             case .denied: return nil
@@ -250,7 +250,7 @@ enum AgentReply {
         let name = ScopedList.name(item.scope, projects: projects, hosts: hosts)
         switch item.scope {
         case .repo: return "\(item.name) was added for the Git repo \(name)"
-        case .project: return "\(item.name) was added for the project \(name)"
+        case .project: return "\(item.name) was added for the group \(name)"
         case .host: return "\(item.name) was added for the host \(name)"
         case .global: return "\(item.name) was added for every host"
         }

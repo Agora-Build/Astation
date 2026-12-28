@@ -73,7 +73,7 @@ final class ProjectsPageTests: XCTestCase {
         for nonsense in ["not a remote", "  ", "https://", "x", "github.com", "github.com/org/re po"] {
             XCTAssertNil(AccountProject.repo(nonsense), nonsense)
         }
-        XCTAssertNil(AccountProject.repo("local:astation"), "a folder with no remote is no project repo")
+        XCTAssertNil(AccountProject.repo("local:astation"), "a folder with no remote is no group repo")
         XCTAssertNil(AccountProject.repo(" Local:astation"))
         XCTAssertEqual(ProjectPage.badRepo, "Enter a Git remote such as github.com/owner/repo.")
         XCTAssertEqual(AccountProject.shortName(repo: astation), "agora-build/astation")
@@ -145,7 +145,7 @@ final class ProjectsPageTests: XCTestCase {
     func testAHostJoinsWithItsKeyOnFileOrWhileItCanGiveOne() {
         XCTAssertEqual(hosts.map(\.canJoin), [true, true, true, true, false])
         XCTAssertEqual(genie.detail, "Paired on Truck")
-        XCTAssertEqual(laptop.detail, "Paired on another device · Connect it once to add it to a project")
+        XCTAssertEqual(laptop.detail, "Paired on another device · Connect it once to add it to a group")
         let unknown = ProjectHost(id: "h", name: "h", label: "h", pairing: "Paired on Truck", status: nil, hasKey: false)
         XCTAssertFalse(unknown.canJoin, "until Station answers, nothing says the host can give its key")
     }
@@ -164,7 +164,7 @@ final class ProjectsPageTests: XCTestCase {
                 hasKey: true),
             ProjectHost(id: "Genie-3c4d", name: "Genie-3c4d", label: "Genie-3c4d", pairing: "Paired on another device", status: nil,
                 hasKey: false),
-        ], "a host linked to this Mac but off the device list can't be in a project")
+        ], "a host linked to this Mac but off the device list can't be in a group")
     }
 
     func testOfflineHostsStayBehindTheLinkUnlessTicked() {
@@ -173,7 +173,7 @@ final class ProjectsPageTests: XCTestCase {
             ["Truck", "Genie", "Mac mini", "CI Runner"])
         XCTAssertEqual(ProjectPage.shown(hosts, ticked: project.hosts, showOffline: true), hosts)
         XCTAssertEqual(ProjectPage.offered(hosts).map(\.name), ["Truck", "Genie", "Mac mini", "CI Runner"],
-            "Add Project offers an offline host only with its key on file")
+            "Add Group offers an offline host only with its key on file")
     }
 
     // MARK: - The page
@@ -238,7 +238,7 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(ProjectPage.unsaved(left, hosts: hosts), "Unsaved: Adding 1 repo, removing 1 repo.")
         let unpaired = hosts.filter { $0.id != "Mini-5e6f" }
         XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: unpaired).project.hosts, ["Truck-1a2b"],
-            "a host that is no longer paired is never signed into a project")
+            "a host that is no longer paired is never signed into a group")
     }
 
     func testMessagingSaysWhoCanMessageOrWhatItNeeds() {
@@ -275,32 +275,32 @@ final class ProjectsPageTests: XCTestCase {
             ProjectPage.create(name: name, hosts: hosts, repos: [atem, astation], messaging: messaging, existing: existing, id: "new-id")
         }
         XCTAssertEqual(create("  Portal release "), .save(AccountProject(id: "new-id", name: "Portal release", address: "Portal-release",
-            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation, atem]), reason: "create the project “Portal release”"))
+            hosts: ["Truck-1a2b", "Genie-3c4d"], messaging: true, repos: [astation, atem]), reason: "create the group “Portal release”"))
         XCTAssertEqual(create("Solo", hosts: ["Truck-1a2b"], messaging: false), .save(AccountProject(id: "new-id", name: "Solo",
-            address: "Solo", hosts: ["Truck-1a2b"], messaging: false, repos: [astation, atem]), reason: "create the project “Solo”"))
-        XCTAssertEqual(create("   "), .refused("Give the project a name."))
-        XCTAssertEqual(create("Truck-Genie"), .refused("A project with that name already exists."))
-        XCTAssertEqual(create("truck genie"), .refused("A project with that name already exists."), "senders would type the same address")
+            address: "Solo", hosts: ["Truck-1a2b"], messaging: false, repos: [astation, atem]), reason: "create the group “Solo”"))
+        XCTAssertEqual(create("   "), .refused("Give the group a name."))
+        XCTAssertEqual(create("Truck-Genie"), .refused("A group with that name already exists."))
+        XCTAssertEqual(create("truck genie"), .refused("A group with that name already exists."), "senders would type the same address")
         XCTAssertEqual(create("Solo", hosts: ["Truck-1a2b"]), .refused("Pick at least two hosts to turn on messaging, or untick it."))
         XCTAssertEqual(create("line\nbreak"), .refused(MacDeviceName.refusal))
         XCTAssertEqual(create("発売"), .refused(ProjectPage.noAddress))
         guard case .save(let made, _) = ProjectPage.create(name: "Fresh", hosts: [], repos: [], messaging: false, existing: [])
-        else { return XCTFail("a project needs no hosts") }
+        else { return XCTFail("a group needs no hosts") }
         XCTAssertNotNil(UUID(uuidString: made.id))
-        XCTAssertNil(made.revision, "a new project has no revision to pass back")
+        XCTAssertNil(made.revision, "a new group has no revision to pass back")
     }
 
     func testAProjectStaysWithinTheDeviceListsBounds() {
         func create(hosts: Int = 2, repos: Int = 1, existing: Int = 1) -> ProjectEdit {
             ProjectPage.create(name: "Portal release", hosts: (0..<hosts).map { "host-\($0)" },
                 repos: (0..<repos).map { "github.com/org/repo-\($0)" }, messaging: false,
-                existing: (0..<existing).map { self.project("project \($0)") }, id: "new-id")
+                existing: (0..<existing).map { self.project("group \($0)") }, id: "new-id")
         }
         func saved(_ edit: ProjectEdit) -> Bool { if case .save = edit { return true } else { return false } }
         XCTAssertTrue(saved(create(hosts: 64, repos: 256, existing: 63)))
-        XCTAssertEqual(create(hosts: 65), .refused("A project can have 64 hosts at most."))
-        XCTAssertEqual(create(repos: 257), .refused("A project can have 256 repos at most."))
-        XCTAssertEqual(create(existing: 64), .refused("An account can have 64 projects. Delete one before you add another."))
+        XCTAssertEqual(create(hosts: 65), .refused("A group can have 64 hosts at most."))
+        XCTAssertEqual(create(repos: 257), .refused("A group can have 256 repos at most."))
+        XCTAssertEqual(create(existing: 64), .refused("An account can have 64 groups. Delete one before you add another."))
 
         // The same bounds hold for what Save Changes… signs.
         let many = (0..<65).map { ProjectHost(id: "host-\($0)", name: "Host \($0)", label: "Host \($0)", pairing: "Paired on Truck",
@@ -311,9 +311,9 @@ final class ProjectsPageTests: XCTestCase {
         draft.keep(repo: "github.com/org/repo-255", true, in: project)
         XCTAssertNil(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "64 hosts and 256 repos fit")
         draft.keep(repo: "github.com/org/repo-256", true, in: project)
-        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A project can have 256 repos at most.")
+        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A group can have 256 repos at most.")
         draft.tick("host-64", true, in: project)
-        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A project can have 64 hosts at most.")
+        XCTAssertEqual(ProjectSave(project, draft: draft, mode: .changes, hosts: many).refusal, "A group can have 64 hosts at most.")
     }
 
     func testEnableMessagingSavesTheTickedHostsWithMessagingOn() {
@@ -329,8 +329,8 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(save.lines, [
             .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
             .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link\n"
-                + "Gets 1 project credential, and the project’s memory and vaults", status: .available),
-            .init(mark: .removed, title: "Mac mini (Mini-5e6f)", note: "Leaves the project. It stays paired. It could read "
+                + "Gets 1 group credential, and the group’s memory and vaults", status: .available),
+            .init(mark: .removed, title: "Mac mini (Mini-5e6f)", note: "Leaves the group. It stays paired. It could read "
                 + "NPM_TOKEN: change it at the provider if you don’t trust this host."),
         ], "the sheet lists every host the change signs: the ticked ones, and the one unticked")
         XCTAssertEqual(save.button, "Continue with Touch ID")
@@ -353,7 +353,7 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(save.lines, [
             .init(mark: .kept, title: "Truck (Truck-1a2b)", note: "Messaging key on file", status: .connected),
             .init(mark: .added, title: "Genie (Genie-3c4d)", note: "Key fetched from the host over its verified link\n"
-                + "Gets the project’s memory and vaults", status: .available),
+                + "Gets the group’s memory and vaults", status: .available),
             .init(mark: .added, title: atem),
             .init(mark: .removed, title: astation),
         ], "the sheet lists every host and every repo edit the change signs")
@@ -370,13 +370,13 @@ final class ProjectsPageTests: XCTestCase {
         draft.keep(repo: astation, false, in: project)
         let save = ProjectSave(project, draft: draft, mode: .turnOff, hosts: hosts)
         XCTAssertEqual(save.title, "Turn off messaging in truck-genie")
-        XCTAssertEqual(save.text, "Truck and Genie will stop accepting messages and tasks from each other. The project and its hosts stay.")
+        XCTAssertEqual(save.text, "Truck and Genie will stop accepting messages and tasks from each other. The group and its hosts stay.")
         XCTAssertEqual(save.lines, [])
         XCTAssertEqual(save.button, "Turn Off with Touch ID")
         XCTAssertEqual(save.reason, "turn off messaging in truck-genie")
         var saved = project
         saved.messaging = false
-        XCTAssertEqual(save.project, saved, "it signs the project as it is saved, with none of the unsaved ticks")
+        XCTAssertEqual(save.project, saved, "it signs the group as it is saved, with none of the unsaved ticks")
     }
 
     func testSaveChangesListsWhatJoinsAndLeaves() {
@@ -389,7 +389,7 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(fewer.text, "Messaging turns off, because it needs at least two hosts.")
         XCTAssertEqual(fewer.lines, [
             .init(mark: .kept, title: "Truck (Truck-1a2b)", status: .connected),
-            .init(mark: .removed, title: "Genie (Genie-3c4d)", note: "Leaves the project. It stays paired."),
+            .init(mark: .removed, title: "Genie (Genie-3c4d)", note: "Leaves the group. It stays paired."),
             .init(mark: .removed, title: astation),
         ])
         XCTAssertEqual(fewer.reason, "update truck-genie")
@@ -402,11 +402,11 @@ final class ProjectsPageTests: XCTestCase {
         let more = ProjectSave(project, draft: draft, mode: .changes, hosts: hosts)
         XCTAssertTrue(more.text.hasPrefix("Truck, Genie and Mac mini will be able to send each other messages and tasks."))
         XCTAssertEqual(more.lines.last, .init(mark: .added, title: "Mac mini (Mini-5e6f)",
-            note: "Key fetched from the host over its verified link\nGets the project’s memory and vaults", status: .connecting))
+            note: "Key fetched from the host over its verified link\nGets the group’s memory and vaults", status: .connecting))
         XCTAssertTrue(more.project.messaging)
 
         let quiet = self.project(messaging: false)
-        XCTAssertEqual(ProjectSave(quiet, draft: draft, mode: .changes, hosts: hosts).text, "These hosts and repos will make up the project.")
+        XCTAssertEqual(ProjectSave(quiet, draft: draft, mode: .changes, hosts: hosts).text, "These hosts and repos will make up the group.")
         XCTAssertNil(ProjectSave(quiet, draft: draft, mode: .changes, hosts: hosts).lines.first?.note, "no key lines with messaging off")
     }
 
@@ -417,10 +417,10 @@ final class ProjectsPageTests: XCTestCase {
         func notes(_ credentials: [String]?) -> [String?] {
             ProjectSave(project, draft: draft, mode: .changes, hosts: hosts, credentials: credentials).lines.map(\.note)
         }
-        XCTAssertEqual(notes(["ANTHROPIC_API_KEY", "FISH_AUDIO_API_KEY"]), [nil, "Gets 2 project credentials, and the project’s memory and vaults"])
-        XCTAssertEqual(notes(["NPM_TOKEN"]), [nil, "Gets 1 project credential, and the project’s memory and vaults"])
-        XCTAssertEqual(notes([]), [nil, "Gets the project’s memory and vaults"])
-        XCTAssertEqual(notes(nil), [nil, "Gets the project’s credentials, memory and vaults"], "they couldn't be read")
+        XCTAssertEqual(notes(["ANTHROPIC_API_KEY", "FISH_AUDIO_API_KEY"]), [nil, "Gets 2 group credentials, and the group’s memory and vaults"])
+        XCTAssertEqual(notes(["NPM_TOKEN"]), [nil, "Gets 1 group credential, and the group’s memory and vaults"])
+        XCTAssertEqual(notes([]), [nil, "Gets the group’s memory and vaults"])
+        XCTAssertEqual(notes(nil), [nil, "Gets the group’s credentials, memory and vaults"], "they couldn't be read")
     }
 
     func testAHostThatLeavesIsListedWithTheCredentialsItCouldRead() {
@@ -430,11 +430,11 @@ final class ProjectsPageTests: XCTestCase {
         func note(_ credentials: [String]) -> String? {
             ProjectSave(project, draft: draft, mode: .changes, hosts: hosts, credentials: credentials).lines.last?.note
         }
-        XCTAssertEqual(note(["ANTHROPIC_API_KEY", "FISH_AUDIO_API_KEY"]), "Leaves the project. It stays paired. It could read "
+        XCTAssertEqual(note(["ANTHROPIC_API_KEY", "FISH_AUDIO_API_KEY"]), "Leaves the group. It stays paired. It could read "
             + "ANTHROPIC_API_KEY, FISH_AUDIO_API_KEY: change them at the provider if you don’t trust this host.")
         XCTAssertEqual(note(["NPM_TOKEN"]),
-            "Leaves the project. It stays paired. It could read NPM_TOKEN: change it at the provider if you don’t trust this host.")
-        XCTAssertEqual(note([]), "Leaves the project. It stays paired.", "a project with no credentials of its own")
+            "Leaves the group. It stays paired. It could read NPM_TOKEN: change it at the provider if you don’t trust this host.")
+        XCTAssertEqual(note([]), "Leaves the group. It stays paired.", "a group with no credentials of its own")
         draft.tick("Mini-5e6f", true, in: project)
         XCTAssertNil(ProjectSave(project, draft: ProjectDraft(), mode: .changes, hosts: hosts, credentials: ["NPM_TOKEN"]).lines
             .first { $0.note?.contains("NPM_TOKEN") ?? false }, "a host that stays isn't told about")
@@ -448,12 +448,12 @@ final class ProjectsPageTests: XCTestCase {
         XCTAssertEqual(ProjectPage.rename(project, to: " Night shift ", existing: [project, other]),
             .save(renamed, reason: "rename truck-genie to Night shift"))
         XCTAssertEqual(ProjectPage.rename(project, to: "astation APP", existing: [project, other]),
-            .refused("A project with that name already exists."))
+            .refused("A group with that name already exists."))
         var recased = project
         recased.name = "Truck-Genie"
         recased.address = "Truck-Genie"
         XCTAssertEqual(ProjectPage.rename(project, to: "Truck-Genie", existing: [project, other]),
-            .save(recased, reason: "rename truck-genie to Truck-Genie"), "a project's own name doesn't block it")
+            .save(recased, reason: "rename truck-genie to Truck-Genie"), "a group's own name doesn't block it")
         var read = project
         read.revision = "r7"
         guard case .save(let again, _) = ProjectPage.rename(read, to: "Night shift", existing: [read, other]) else { return XCTFail() }

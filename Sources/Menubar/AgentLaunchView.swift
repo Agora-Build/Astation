@@ -3,8 +3,8 @@ import SwiftUI
 
 /// New Agent: a project, a workspace, an agent, its sign-in and its model.
 struct AgentLaunchView: View {
-    static let byFolder = "Atem uses the project that holds the folder’s repo, if there is one."
-    static let inProject = "Uses this project’s credentials, memory and vaults, and the repo’s own."
+    static let byFolder = "Atem uses the group that holds the folder’s repo, if there is one."
+    static let inProject = "Uses this group’s credentials, memory and vaults, and the repo’s own."
 
     @ObservedObject var hub: AstationHubManager
     let clientID: String
@@ -90,8 +90,8 @@ struct AgentLaunchView: View {
     private func form(_ work: RemoteHostWork, _ profile: RemoteLaunchProfile, _ attachment: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if !projects.isEmpty {
-                field("Project") {
-                    Picker("Project", selection: $project) {
+                field("Group") {
+                    Picker("Group", selection: $project) {
                         Text("By folder").tag(String?.none)
                         ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
                     }

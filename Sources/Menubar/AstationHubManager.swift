@@ -1402,7 +1402,7 @@ class AstationHubManager: ObservableObject {
     private struct PresenceScope: Equatable { let owner: String, origin: String, genesis: String }
     @MainActor private var stationPresence: (scope: PresenceScope, presence: RemoteHostPresence)?
     /// What shows the hosts now: the Agents window, and Settings › Projects.
-    @MainActor private var hostLists: Set<String> = []
+    @MainActor private var hostListShown = false
     private let injectedPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)?
     private lazy var hostNames = HostNameCache(defaults: accountDefaults)
     @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
@@ -2447,12 +2447,15 @@ class AstationHubManager: ObservableObject {
 
     /// The repos seen on the hosts, for the Projects page's suggestions.
     @Published private(set) var seenRepos = RemoteSeenRepos()
-    /// The attachment each open host was asked on since the Projects page opened.
+    /// The attachment each open host was asked on since a group's page opened.
     @MainActor private var reposAsked: [String: String] = [:]
+    @MainActor private var readsSeenRepos = false
 
-    /// The Projects page opened: the hosts with an open session say which repos they have, and the account's directory
-    /// names the ones the rest have used.
-    @MainActor private func readSeenRepos() {
+    /// While a group's page or New Group… is open, the hosts with an open session say which repos they have, and the
+    /// account's directory names the ones the rest have used.
+    @MainActor func seenReposShown(_ shown: Bool) {
+        readsSeenRepos = shown
+        guard shown else { return }
         reposAsked = [:]
         for clientID in r9Connections.keys where hostWorkClient(for: clientID) != nil { readRepos(clientID: clientID) }
         readRepoLabels()
@@ -2470,7 +2473,7 @@ class AstationHubManager: ObservableObject {
 
     /// A host lists its workspaces once its launch profiles are read.
     @MainActor private func readRepos(clientID: String) {
-        guard hostLists.contains("settings"), let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
+        guard readsSeenRepos, let work = hostWorkClients[clientID], let host = sessionContext(for: clientID)?.device,
               let attachment = work.workspaceAttachment, reposAsked[clientID] != attachment, !work.loadingProfiles, !work.profiles.isEmpty
         else { return }
         reposAsked[clientID] = attachment
@@ -2498,7 +2501,7 @@ class AstationHubManager: ObservableObject {
     /// Connects to one of a project's hosts, for its Activity tab.
     @MainActor func connectForActivity(_ host: String, owner: OwnerConfirmation) async throws {
         guard !activityHosts.contains(host) else { return }
-        try await connect(host, reason: "read this project’s activity", owner: owner)
+        try await connect(host, reason: "read this group’s activity", owner: owner)
     }
     /// Each `activity_changed`, with the host it came from.
     let activityChanges = PassthroughSubject<(entry: ActivityEntry, host: String), Never>()
@@ -2958,14 +2961,12 @@ class AstationHubManager: ObservableObject {
             macName: thisMacName)
     }
 
-    /// Station is asked which listed hosts it reaches only while a host list is on screen.
-    @MainActor func hostListVisible(_ visible: Bool, in list: String = "agents") {
+    /// Station is asked which listed hosts it reaches only while the host list is on screen.
+    @MainActor func hostListVisible(_ visible: Bool) {
         // Phones can rename themselves on Station, so reread the device names each time the list opens.
-        if visible, hostLists.isEmpty { requestRelayAccountState() }
-        let opened = visible && !hostLists.contains(list)
-        if visible { hostLists.insert(list) } else { hostLists.remove(list) }
+        if visible, !hostListShown { requestRelayAccountState() }
+        hostListShown = visible
         updateStationPresence()
-        if opened, list == "settings" { readSeenRepos() }
     }
 
     /// One presence per owner, Station and list, so an answer never outlives the sign-in or list it was asked for.
@@ -2977,7 +2978,7 @@ class AstationHubManager: ObservableObject {
             stationPresence?.presence.stop()
             stationPresence = scope.flatMap { scope in (try? makeStationPresence(scope)).map { (scope, $0) } }
         }
-        if !hostLists.isEmpty { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
+        if hostListShown { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
         publishStationPresence()
     }
 

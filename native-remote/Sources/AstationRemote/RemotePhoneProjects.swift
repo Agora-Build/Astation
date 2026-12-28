@@ -94,7 +94,7 @@ public enum RemotePhoneProjectPage {
         case AccountLoginError.changed: return ("context_changed", "Open the page again.")
         case RemoteRecoveryError.busy: return ("account_error", "Another change is in progress. Try again in a moment.")
         case RemoteRecoveryError.requiresReview:
-            return ("account_error", "The device list didn’t take this change. Open Projects again and try once more.")
+            return ("account_error", "The device list didn’t take this change. Open the group again and try once more.")
         // The owner declined the check that lets this phone reach the hosts.
         case is RemoteOwnerAuthenticationError:
             return ("account_error", RemoteRecoveryError.confirmationRequired.localizedDescription)

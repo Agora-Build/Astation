@@ -45,7 +45,7 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
         status.font = .systemFont(ofSize: 11.5)
         status.preferredMaxLayoutWidth = 240
         let step = PairingStepWindow(heading: "Pair a host",
-            detail: "On the machine you want to add, run `atem pair`. Enter the code it shows.",
+            detail: "On the host you want to add, run `atem pair`. Enter the code it shows.",
             content: [entry], notes: [progress, status], action: "Continue", leave: "Cancel")
         step.buttons[0].target = self; step.buttons[0].action = #selector(begin)
         step.buttons[1].target = self; step.buttons[1].action = #selector(leave)

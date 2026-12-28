@@ -102,7 +102,7 @@ struct ProjectSaving {
 
 /// A paired host as the Projects page shows it.
 struct ProjectHost: Equatable, Identifiable {
-    static let cannotJoin = "Connect it once to add it to a project"
+    static let cannotJoin = "Connect it once to add it to a group"
 
     let id: String
     /// The host's own name, else its ID. Sentences use it.
@@ -184,17 +184,17 @@ enum ProjectEdit: Equatable {
 enum ProjectPage {
     static let noProjects = "No projects yet."
     static let empty = "Add a project to group hosts and repos, and let those hosts message each other."
-    static let noName = "Give the project a name."
-    static let nameTaken = "A project with that name already exists."
+    static let noName = "Give the group a name."
+    static let nameTaken = "A group with that name already exists."
     static let noAddress = "Senders type the name in --to, so it needs letters or digits from A to Z and 0 to 9, and it can’t be “astation”."
     static let needsTwoHosts = "Pick at least two hosts to turn on messaging, or untick it."
     static let renameText = "Senders use this name in --to. Nothing else changes."
     static let badRepo = "Enter a Git remote such as github.com/owner/repo."
-    static let tooManyProjects = "An account can have 64 projects. Delete one before you add another."
-    static let tooManyHosts = "A project can have 64 hosts at most."
-    static let tooManyRepos = "A project can have 256 repos at most."
+    static let tooManyProjects = "An account can have 64 groups. Delete one before you add another."
+    static let tooManyHosts = "A group can have 64 hosts at most."
+    static let tooManyRepos = "A group can have 256 repos at most."
 
-    /// What Delete Project… says. `credentials` is how many the project has, nil when they couldn't be read.
+    /// What Delete Group… says. `credentials` is how many the project has, nil when they couldn't be read.
     static func deleteText(credentials: Int?) -> String {
         "Its hosts stay paired and its repos aren’t touched. " + (credentials.map {
             "Its \(AccountProject.counted($0, "credential")) \($0 == 1 ? "is" : "are") deleted."
@@ -220,7 +220,7 @@ enum ProjectPage {
         hosts.filter { showOffline || $0.status != .offline || ticked.contains($0.id) }
     }
 
-    /// Hosts the Add Project sheet offers: an offline one only with its messaging key on file.
+    /// Hosts the New Group sheet offers: an offline one only with its messaging key on file.
     static func offered(_ hosts: [ProjectHost]) -> [ProjectHost] {
         hosts.filter { $0.status != .offline || $0.hasKey }
     }
@@ -254,7 +254,7 @@ enum ProjectPage {
         return reported ? label + " · not checked out on these hosts yet" : label
     }
 
-    /// Under a repo that Add Project offers. The account's directory names some without saying where they are.
+    /// Under a repo that New Group offers. The account's directory names some without saying where they are.
     static func seenOn(_ repo: String, hosts: [ProjectHost], seen: RemoteSeenRepos) -> String {
         let on = seen.hosts(with: repo, of: hosts.map(\.id))
         return on.isEmpty ? "Used on your hosts" : "Seen on " + list(on, in: hosts)
@@ -281,7 +281,7 @@ enum ProjectPage {
             if messaging, hosts.count < 2 { return .refused(needsTwoHosts) }
             if let refusal = overLimit(hosts: hosts.count, repos: repos.count) { return .refused(refusal) }
             return .save(AccountProject(id: id, name: name, address: address, hosts: hosts, messaging: messaging,
-                repos: repos.sorted()), reason: "create the project “\(name)”")
+                repos: repos.sorted()), reason: "create the group “\(name)”")
         }
     }
 
@@ -347,13 +347,13 @@ struct ProjectSave: Equatable, Identifiable {
     static let offlineDevice = "Offline · catches up later"
     static let keyOnFile = "Messaging key on file"
     static let keyFetched = "Key fetched from the host over its verified link"
-    static let leaves = "Leaves the project. It stays paired."
+    static let leaves = "Leaves the group. It stays paired."
 
     /// What an added host gets. nil: the project's credentials couldn't be read.
     static func joins(getting credentials: Int?) -> String {
-        guard let credentials else { return "Gets the project’s credentials, memory and vaults" }
-        return credentials == 0 ? "Gets the project’s memory and vaults"
-            : "Gets \(credentials) project credential\(credentials == 1 ? "" : "s"), and the project’s memory and vaults"
+        guard let credentials else { return "Gets the group’s credentials, memory and vaults" }
+        return credentials == 0 ? "Gets the group’s memory and vaults"
+            : "Gets \(credentials) group credential\(credentials == 1 ? "" : "s"), and the group’s memory and vaults"
     }
 
     /// What a leaving host's line says, with the project's credentials it could read.
@@ -403,14 +403,14 @@ struct ProjectSave: Equatable, Identifiable {
         }
         if mode == .turnOff {
             text = ProjectPage.names(project.hosts, in: hosts)
-                + " will stop accepting messages and tasks from each other. The project and its hosts stay."
+                + " will stop accepting messages and tasks from each other. The group and its hosts stay."
         } else if project.messaging, !messaging {
             text = "Messaging turns off, because it needs at least two hosts."
         } else if messaging {
             text = ProjectPage.names(members, in: hosts) + " will be able to send each other messages and tasks. Each host "
                 + "gets the others’ public keys from your signed device list."
         } else {
-            text = "These hosts and repos will make up the project."
+            text = "These hosts and repos will make up the group."
         }
         button = mode == .turnOff ? "Turn Off with Touch ID" : "Continue with Touch ID"
         func host(_ id: String) -> ProjectHost? { hosts.first { $0.id == id } }

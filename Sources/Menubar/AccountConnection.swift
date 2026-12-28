@@ -240,7 +240,7 @@ enum ConnectionPage {
     static let noHosts = "No hosts yet"
     static let everyScope = "Global"
 
-    /// A place as the page writes it: "Project" and "truck-genie".
+    /// A place as the page writes it: "Group" and "truck-genie".
     struct Chip: Equatable, Identifiable {
         let scope: String
         let name: String
@@ -263,7 +263,7 @@ enum ConnectionPage {
         func chip(_ place: ConnectionPlace) -> (rank: Int, chip: Chip)? {
             switch place {
             case .repo(let repo): return (0, Chip(scope: "Git repo", name: AccountProject.shortName(repo: repo)))
-            case .project(let id): return projects.first { $0.id == id }.map { (1, Chip(scope: "Project", name: $0.name)) }
+            case .project(let id): return projects.first { $0.id == id }.map { (1, Chip(scope: "Group", name: $0.name)) }
             case .host(let id): return hosts.first { $0.id == id }.map { (2, Chip(scope: "Host", name: $0.name)) }
             case .global: return (3, Chip(scope: everyScope, name: "Every host"))
             }
@@ -280,7 +280,7 @@ enum ConnectionPage {
     /// The hosts of every project that has the repo.
     static func who(repo: String, projects: [AccountProject], hosts: [ProjectHost]) -> String {
         let ids = hosts.map(\.id).filter { id in projects.contains { $0.repos.contains(repo) && $0.hosts.contains(id) } }
-        return ids.isEmpty ? "\(noHosts): add the repo to a project" : ProjectPage.names(ids, in: hosts)
+        return ids.isEmpty ? "\(noHosts): add the repo to a group" : ProjectPage.names(ids, in: hosts)
     }
 
     /// The repos an item can be given to: every project's.
@@ -390,7 +390,7 @@ struct ConnectionAccess: Equatable {
         reason = "change where agents can use \(connection.service)"
         let groups = [
             Group(title: "Global", rows: [Row(place: .global, title: "Every host", detail: "All agents on your account")]),
-            Group(title: "Projects", rows: projects.map {
+            Group(title: "Groups", rows: projects.map {
                 Row(place: .project($0.id), title: $0.name, detail: ConnectionPage.who(project: $0, hosts: hosts))
             }),
             Group(title: "Hosts", rows: hosts.map { Row(place: .host($0.id), title: $0.label, detail: "All agents on this host") }),
@@ -444,7 +444,7 @@ struct ConnectionDefault: Equatable {
         title = "Make \(item.name) the default \(connection.service)?"
         text = "Agents that ask for \(connection.service) without a name get the default. They still need access to it."
         let reason = "make \(item.name) the default \(connection.service)"
-        rows = [Row(project: nil, title: "Everywhere", detail: "Unless a project has its own", reason: reason)] + projects.map {
+        rows = [Row(project: nil, title: "Everywhere", detail: "Unless a group has its own", reason: reason)] + projects.map {
             Row(project: $0.id, title: "Only in \($0.name)", detail: ConnectionPage.who(project: $0, hosts: hosts),
                 reason: "\(reason) in \($0.name)")
         }

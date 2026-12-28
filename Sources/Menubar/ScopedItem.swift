@@ -27,7 +27,7 @@ struct ScopedItem: Equatable, Identifiable {
         func lead(project: String) -> String {
             switch self {
             case .credential:
-                return "Keys and passwords agents in \(project) can use. The closest scope wins: Git repo, project, host, then Global."
+                return "Keys and passwords agents in \(project) can use. The closest scope wins: Git repo, group, host, then Global."
             case .fact: return "Facts agents in \(project) are told. They see every scope that applies to them."
             case .vault:
                 return "Shared notes agents in \(project) can read and add to. They see every scope that applies to them."
@@ -108,7 +108,7 @@ enum ScopedEdit: Equatable {
 }
 
 enum ScopedList {
-    static let unfinished = "Credentials weren’t fully updated after a change to your hosts or projects."
+    static let unfinished = "Credentials weren’t fully updated after a change to your hosts or groups."
     static let allCredentials = "Everything agents can ask to use. Every host sees the names and descriptions. "
         + "Values go only where you give access."
     static let nothing = "Nothing in this scope."
@@ -132,10 +132,10 @@ enum ScopedList {
     }
 
     /// The scope filter: All, then each scope as Atem writes it, in the list's order.
-    static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("project", "Project"),
+    static let filters: [(scope: String?, label: String)] = [(nil, "All"), ("repo", "Git repo"), ("project", "Group"),
         ("host", "Host"), ("global", "Global")]
 
-    /// "Git repo", "Project", "Host" or "Global".
+    /// "Git repo", "Group", "Host" or "Global".
     static func label(_ scope: ConnectionPlace) -> String {
         filters.first { $0.scope == scope.scope }?.label ?? ""
     }
@@ -376,8 +376,8 @@ struct ScopePick: Equatable, Identifiable {
         }
         let rows = [
             row("repo", "One Git repo", repos.map { .repo($0) },
-                empty: project == nil ? "Add a repo to a project first" : "Add a repo to this project first", menu: true),
-            row("project", project.map { "This project: \($0.name)" } ?? "One project",
+                empty: project == nil ? "Add a repo to a group first" : "Add a repo to this group first", menu: true),
+            row("project", project.map { "This group: \($0.name)" } ?? "One group",
                 (project.map { [$0] } ?? projects).map { .project($0.id) }, empty: ConnectionPage.noHosts, menu: project == nil),
             row("host", "One host", hosts.filter { project?.hosts.contains($0.id) ?? true }.map { .host($0.id) },
                 empty: ConnectionPage.noHosts, menu: true),

@@ -33,10 +33,10 @@ public enum RemoteRowsError: LocalizedError, Equatable {
         case .missingKey: return "This device doesn’t hold the account key that memory and vaults are sealed under."
         case .unreadable(.memory): return "Some of the memory couldn’t be opened."
         case .unreadable(.vault): return "A vault couldn’t be opened."
-        case .outOfScope: return "That host or project isn’t there any more."
+        case .outOfScope: return "That host or group isn’t there any more."
         case .refused(.memory, let why): return "The Station refused the memory request (\(why))."
         case .refused(.vault, let why): return "The Station refused the vault request (\(why))."
-        case .notMoved(let why): return "The project wasn’t deleted because its memory couldn’t be moved. \(why)"
+        case .notMoved(let why): return "The group wasn’t deleted because its memory couldn’t be moved. \(why)"
         case .rowsLeft: return "Some items weren’t deleted. Check how many are left, then try again."
         }
     }

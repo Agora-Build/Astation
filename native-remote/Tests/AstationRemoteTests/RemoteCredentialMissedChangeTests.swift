@@ -204,15 +204,15 @@ final class RemoteCredentialMissedChangeTests: XCTestCase {
         try await custodian.save("HOST_KEY", "host", in: .host("dev-2"))
         XCTAssertEqual(signer.summaries.last?.title, "Save HOST_KEY in host Laptop.")
         try await custodian.save("SHOP_TOKEN", "project", in: CredVectors.project)
-        XCTAssertEqual(signer.summaries.last?.title, "Save SHOP_TOKEN in project Shop.")
+        XCTAssertEqual(signer.summaries.last?.title, "Save SHOP_TOKEN in group Shop.")
         try CredVectors.removeHost("dev-1", from: log, now: now)
         try await follow()
         let granted = try XCTUnwrap(signer.summaries.last?.details.last)
         XCTAssertTrue(granted.hasPrefix("Grants Laptop: "), granted)
-        for key in ["the credential index", "Global", "project Shop", "host Laptop"] { XCTAssertTrue(granted.contains(key), granted) }
+        for key in ["the credential index", "Global", "group Shop", "host Laptop"] { XCTAssertTrue(granted.contains(key), granted) }
         try CredVectors.removeProject(CredVectors.projectID, from: log, now: now)
         try await follow()
-        XCTAssertEqual(signer.summaries.last?.title, "Delete project Shop and its credentials.")
+        XCTAssertEqual(signer.summaries.last?.title, "Delete group Shop and its credentials.")
         for summary in signer.summaries { XCTAssertFalse(summary.text.contains(CredVectors.projectID), summary.text) }
     }
 

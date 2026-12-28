@@ -357,7 +357,7 @@ final class AtemVerificationUITests: XCTestCase {
             prompt.show()
             let content = prompt.step.content
             XCTAssertTrue(prompt.projectPicker.isDescendant(of: content))
-            XCTAssertEqual(prompt.projectPicker.accessibilityLabel(), "Add to a project")
+            XCTAssertEqual(prompt.projectPicker.accessibilityLabel(), "Add to a group")
             XCTAssertEqual(prompt.projectPicker.itemTitles, ["Not now", "Android", "Web", "Web"])
             XCTAssertEqual(prompt.projectPicker.titleOfSelectedItem, "Not now")
             XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
@@ -384,7 +384,7 @@ final class AtemVerificationUITests: XCTestCase {
         defer { none.finish(false) }
         let content = none.step.content
         XCTAssertFalse(none.projectPicker.isDescendant(of: content))
-        XCTAssertFalse(textFields(in: content).contains { $0.stringValue == "Add to a project" })
+        XCTAssertFalse(textFields(in: content).contains { $0.stringValue == "Add to a group" })
         XCTAssertEqual(textFields(in: content).filter { $0.stringValue == hint }.count, 1)
     }
 

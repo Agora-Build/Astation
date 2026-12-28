@@ -41,7 +41,7 @@ final class ScopedItemsTests: XCTestCase {
     private var credentials: [ScopedItem] {
         [
             credential("c1", "APPLE_NOTARY_KEY", .repo(astation), description: "Notarizes the Mac app", detail: "Version 1 · never fetched"),
-            credential("c2", "ANTHROPIC_API_KEY", .project("p1"), description: "Claude Code in this project",
+            credential("c2", "ANTHROPIC_API_KEY", .project("p1"), description: "Claude Code in this group",
                 detail: "Version 2 · last used by Genie at 21:40"),
             credential("c8", "FISH_AUDIO_API_KEY", .project("p1"), service: "Fish Audio", isDefault: true),
             credential("c4", "NPM_TOKEN", .project("p2")),
@@ -82,7 +82,7 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(name(.repo(astation)), "agora-build/astation")
         XCTAssertEqual(ScopedList.label(.repo(astation)), "Git repo")
         XCTAssertEqual(ScopedList.label(.global), "Global")
-        XCTAssertEqual(ScopedList.filters.map(\.label), ["All", "Git repo", "Project", "Host", "Global"])
+        XCTAssertEqual(ScopedList.filters.map(\.label), ["All", "Git repo", "Group", "Host", "Global"])
     }
 
     func testAccessFollowsTheScope() {
@@ -92,8 +92,8 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(who(.global), "Every paired host")
         XCTAssertEqual(who(.host("Genie-3c4d")), "Only Genie")
         XCTAssertEqual(who(.project("p1")), "Truck and Genie")
-        XCTAssertEqual(who(.repo(astation)), "Truck, Genie and Build Linux", "the hosts of every project that has the repo")
-        XCTAssertEqual(who(.repo("github.com/agora-build/vox")), "No hosts yet: add the repo to a project")
+        XCTAssertEqual(who(.repo(astation)), "Truck, Genie and Build Linux", "the hosts of every group that has the repo")
+        XCTAssertEqual(who(.repo("github.com/agora-build/vox")), "No hosts yet: add the repo to a group")
         XCTAssertEqual(who(.repo(astation), .fact), "Agents working in this repo", "facts and vaults go to every host")
         XCTAssertEqual(who(.repo(astation), .vault), "Agents working in this repo")
         XCTAssertEqual(who(.project("p1"), .fact), "Truck and Genie")
@@ -106,11 +106,11 @@ final class ScopedItemsTests: XCTestCase {
     func testAProjectsListHasWhatItsAgentsCanUseByScope() {
         let groups = groups(credentials, in: truckGenie)
         XCTAssertEqual(groups.map(\.scope), [.repo(astation), .project("p1"), .host("Genie-3c4d"), .global],
-            "Git repo, project, host, then Global; Truck has nothing of its own")
+            "Git repo, group, host, then Global; Truck has nothing of its own")
         XCTAssertEqual(groups.map(\.title), ["agora-build/astation", "truck-genie", "Genie", "Everywhere"])
         XCTAssertEqual(groups.map(\.who), ["Truck, Genie and Build Linux", "Truck and Genie", "Only Genie", "Every paired host"])
         XCTAssertEqual(groups.map { $0.rows.map(\.item.id) }, [["c1"], ["c2", "c8"], ["c7", "c9"], ["c5", "c6"]],
-            "another project's NPM_TOKEN isn't here")
+            "another group's NPM_TOKEN isn't here")
         XCTAssertEqual(groups[0].rows[0].detail, "Notarizes the Mac app · Version 1 · never fetched")
         XCTAssertEqual(groups[1].rows[1].detail, "")
         XCTAssertEqual(groups[3].rows[1].detail, "Version 1 · last used by Truck on Dec 20")
@@ -130,7 +130,7 @@ final class ScopedItemsTests: XCTestCase {
 
     func testAnEmptyRepoOrHostShowsOnlyWhenItsScopeIsAskedFor() {
         XCTAssertEqual(groups([], in: truckGenie).map(\.scope), [.project("p1"), .global],
-            "the project and Global say that they hold nothing")
+            "the group and Global say that they hold nothing")
         XCTAssertEqual(groups([], in: truckGenie).map(\.rows.count), [0, 0])
         XCTAssertEqual(groups(credentials, in: truckGenie, filter: "host").map(\.title), ["Truck", "Genie"])
         XCTAssertEqual(groups(credentials, in: truckGenie, filter: "host").map(\.rows.count), [0, 2])
@@ -142,11 +142,11 @@ final class ScopedItemsTests: XCTestCase {
     func testTheAccountsListHasEveryScope() {
         let groups = groups(credentials, in: nil)
         XCTAssertEqual(groups.map(\.title), ["agora-build/astation", "truck-genie", "Astation app", "Genie", "Everywhere"],
-            "the repos that hold something, every project, the hosts that hold something, then Global")
+            "the repos that hold something, every group, the hosts that hold something, then Global")
         XCTAssertEqual(groups.map(\.rows.count), [1, 2, 1, 2, 2])
         XCTAssertEqual(self.groups(credentials, in: nil, filter: "host").map(\.title), ["Truck", "Genie", "Build Linux"])
         XCTAssertEqual(self.groups(credentials, in: nil, filter: "repo").map(\.title), ["agora-build/astation"])
-        XCTAssertTrue(groups.flatMap(\.rows).allSatisfy { !$0.unused }, "nothing is hidden outside a project")
+        XCTAssertTrue(groups.flatMap(\.rows).allSatisfy { !$0.unused }, "nothing is hidden outside a group")
         XCTAssertEqual(groups[4].rows[0].detail, "Claude Code everywhere else")
     }
 
@@ -195,7 +195,7 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, project, repo]),
             "Not used here: agora-build/astation, truck-genie and Genie have their own")
         XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, project]), "Not used here: truck-genie and Genie have their own")
-        XCTAssertEqual(hidden(project, [everywhere, project, onGenie]), nil, "the project's wins over the host's and Global")
+        XCTAssertEqual(hidden(project, [everywhere, project, onGenie]), nil, "the group's wins over the host's and Global")
         XCTAssertEqual(hidden(project, [project, repo]), "Except in agora-build/astation: the repo has its own")
         XCTAssertEqual(hidden(everywhere, [everywhere, repo, onGenie]), "Except in agora-build/astation and on Genie: each has its own",
             "the host's own is named too, not only the repo's")
@@ -206,7 +206,7 @@ final class ScopedItemsTests: XCTestCase {
         XCTAssertEqual(hidden(everywhere, [everywhere, onGenie, onTruck]), "Except on Genie and Truck: the host has its own")
         XCTAssertEqual(hidden(repo, [everywhere, project, onGenie, repo]), nil, "nothing is closer than the repo")
         XCTAssertEqual(hidden(onGenie, [everywhere, onGenie]), nil)
-        XCTAssertEqual(hidden(everywhere, [everywhere, other]), nil, "a repo the project doesn't have")
+        XCTAssertEqual(hidden(everywhere, [everywhere, other]), nil, "a repo the group doesn't have")
         XCTAssertEqual(hidden(everywhere, [everywhere, other, repo], in: app),
             "Except in agora-build/atem and agora-build/astation: the repo has its own")
         XCTAssertEqual(hidden(everywhere, [everywhere, credential("x", "OPENAI_API_KEY", .project("p1"))]), nil)
@@ -272,38 +272,38 @@ final class ScopedItemsTests: XCTestCase {
 
     func testAProjectsSheetOffersItsOwnScopes() {
         let add = pick(.add(.credential), in: truckGenie)
-        XCTAssertEqual(add.rows.map(\.title), ["One Git repo", "This project: truck-genie", "One host", "Global"])
+        XCTAssertEqual(add.rows.map(\.title), ["One Git repo", "This group: truck-genie", "One host", "Global"])
         XCTAssertEqual(add.rows.map(\.scope), ["repo", "project", "host", "global"])
         XCTAssertEqual(add.rows.map { $0.choices.map(\.name) }, [["agora-build/astation"], ["truck-genie"], ["Truck", "Genie"], ["Global"]])
         XCTAssertEqual(add.rows.map { $0.choices.map(\.who) },
             [["Truck, Genie and Build Linux"], ["Truck and Genie"], ["Only Truck", "Only Genie"], ["Every paired host"]])
-        XCTAssertEqual(add.rows.map(\.menu), [true, false, true, false], "the project and Global have nothing to choose")
+        XCTAssertEqual(add.rows.map(\.menu), [true, false, true, false], "the group and Global have nothing to choose")
         XCTAssertEqual(add.rows.map(\.initial), [.repo(astation), .project("p1"), .host("Truck-1a2b"), .global])
         XCTAssertEqual(pick(.add(.fact), in: truckGenie).rows[0].choices.map(\.who), ["Agents working in this repo"])
 
         let bare = AccountProject(id: "p3", name: "Bare", address: "Bare", hosts: [], messaging: false, repos: [])
         let none = pick(.add(.credential), in: bare, projects: projects + [bare])
         XCTAssertEqual(none.rows.map(\.choices.count), [0, 1, 0, 1], "a row with nothing to choose can't be picked")
-        XCTAssertEqual(none.rows.map(\.empty), ["Add a repo to this project first", "No hosts yet", "No hosts yet", ""])
+        XCTAssertEqual(none.rows.map(\.empty), ["Add a repo to this group first", "No hosts yet", "No hosts yet", ""])
         XCTAssertEqual(none.rows[1].choices.map(\.who), ["No hosts yet"])
     }
 
     func testTheAccountsSheetAndACopyOfferEveryScope() {
         let add = pick(.add(.credential))
-        XCTAssertEqual(add.rows.map(\.title), ["One Git repo", "One project", "One host", "Global"])
+        XCTAssertEqual(add.rows.map(\.title), ["One Git repo", "One group", "One host", "Global"])
         XCTAssertEqual(add.rows.map { $0.choices.map(\.name) }, [["agora-build/astation", "agora-build/atem"],
             ["truck-genie", "Astation app"], ["Truck", "Genie", "Build Linux"], ["Global"]])
         XCTAssertEqual(add.rows.map(\.menu), [true, true, true, false])
-        XCTAssertEqual(pick(.add(.credential), projects: []).rows[0].empty, "Add a repo to a project first")
+        XCTAssertEqual(pick(.add(.credential), projects: []).rows[0].empty, "Add a repo to a group first")
 
         let onGenie = credentials[4]
         XCTAssertEqual(pick(.copy(onGenie), in: truckGenie).rows.map { $0.choices.map(\.name) }, add.rows.map { $0.choices.map(\.name) },
-            "a copy may go to any project, host or repo")
+            "a copy may go to any group, host or repo")
         XCTAssertEqual(pick(.copy(onGenie), in: truckGenie).rows.map(\.initial),
             [.repo(astation), .project("p1"), .host("Genie-3c4d"), .global], "each menu starts at the item's own, else the first")
         let stray = credential("s", "VOX_KEY", .repo("github.com/agora-build/vox"))
         XCTAssertEqual(pick(.move(stray)).rows[0].choices.map(\.name), ["agora-build/astation", "agora-build/atem", "agora-build/vox"],
-            "with the item's own repo, though no project has it")
+            "with the item's own repo, though no group has it")
     }
 
     func testANewItemStartsInTheProjectElseTheHostAndNeverGlobal() {
@@ -324,7 +324,7 @@ final class ScopedItemsTests: XCTestCase {
             among: credentials),
             .save(.add(ScopedItem(kind: .credential, name: "NPM_TOKEN", description: "Publishes the packages", scope: .project("p1")),
                 value: "secret"), reason: "save NPM_TOKEN for truck-genie"),
-            "the same name may exist in another project")
+            "the same name may exist in another group")
         XCTAssertEqual(add.edit(name: "DEPLOY_KEY", value: "secret", to: .global, among: []),
             .save(.add(ScopedItem(kind: .credential, name: "DEPLOY_KEY", scope: .global), value: "secret"), reason: "save DEPLOY_KEY for Global"))
         guard case .save(_, let reason) = add.edit(name: "K", value: "v", to: .repo(astation), among: []) else { return XCTFail() }
@@ -577,7 +577,7 @@ final class ScopedItemsTests: XCTestCase {
 
     func testAProjectsTabSaysWhatItLists() {
         XCTAssertEqual(ScopedItem.Kind.credential.lead(project: "truck-genie"),
-            "Keys and passwords agents in truck-genie can use. The closest scope wins: Git repo, project, host, then Global.")
+            "Keys and passwords agents in truck-genie can use. The closest scope wins: Git repo, group, host, then Global.")
         XCTAssertEqual(ScopedItem.Kind.fact.lead(project: "truck-genie"),
             "Facts agents in truck-genie are told. They see every scope that applies to them.")
         XCTAssertEqual(ScopedItem.Kind.vault.lead(project: "truck-genie"),

@@ -10,7 +10,6 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var settingsWindowController: SettingsWindowController = {
         let settings = SettingsWindowController(hubManager: hubManager, hotkeyManager: hotkeyManager,
                                                 recordingManager: recordingManager, dictationManager: dictationManager)
-        settings.showAgents = { [weak self] host in MainActor.assumeIsolated { self?.agentsWindowController.show(host: host) } }
         return settings
     }()
     private lazy var devConsoleController = DevConsoleController(hubManager: hubManager)
@@ -19,8 +18,11 @@ class StatusBarController: NSObject, NSMenuDelegate {
     private lazy var pairingWindowController = MainActor.assumeIsolated {
         PairRemoteAtemWindowController(hub: hubManager) { [weak self] in self?.agentsWindowController.showAndFocus() }
     }
-    private lazy var agentsWindowController = AgentsWindowController(hubManager: hubManager,
-        pairHost: { [weak self] in self?.pairRemoteAtem() }, showProjects: { [weak self] in self?.showProjects() })
+    private lazy var agentsWindowController = MainActor.assumeIsolated {
+        AgentsWindowController(hubManager: hubManager, pages: settingsWindowController.credentialPages,
+            pairHost: { [weak self] in self?.pairRemoteAtem() },
+            showConnections: { [weak self] in self?.settingsWindowController.showRequests(.connections) })
+    }
     private lazy var deviceSharingWindowController = DeviceSharingWindowController(androidDeviceManager: androidDeviceManager)
     let hotkeyManager: HotkeyManager
     let recordingManager: AudioRecordingManager

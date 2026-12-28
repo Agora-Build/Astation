@@ -41,7 +41,7 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
             projectPicker.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
         }
         sections.append(request.projects.isEmpty ? AtemAuthenticationLayout.note(hint)
-            : AtemAuthenticationLayout.picker("Add to a project", projectPicker, hint: hint))
+            : AtemAuthenticationLayout.picker("Add to a group", projectPicker, hint: hint))
         step = PairingStepWindow(heading: "Do these codes match?",
             detail: "Compare this with the safety code shown by `atem pair` on the host.",
             content: sections + [touchID], action: "Pair with Touch ID", leave: "They Don’t Match")

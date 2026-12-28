@@ -280,7 +280,7 @@ final class ScopedCredentialStoreTests: XCTestCase {
             "save NPM_TOKEN for truck-genie")
         XCTAssertEqual(account.station.commits, 1, "the row and the list of names in one commit")
         XCTAssertEqual(account.prompts.count, 1, "one Touch ID")
-        XCTAssertEqual(account.prompts.first?.hasPrefix("sign this change to Atem credentials: Save NPM_TOKEN in project "), true,
+        XCTAssertEqual(account.prompts.first?.hasPrefix("sign this change to Atem credentials: Save NPM_TOKEN in group "), true,
             "it shows the client's own summary of the commit, not the page's reason")
         let names = try await account.names()
         XCTAssertEqual(names, CredNamesList(entries: [entry("NPM_TOKEN", [project], description: "Publishes the npm packages")],
@@ -1169,16 +1169,15 @@ final class CredentialPagesTests: XCTestCase {
         XCTAssertEqual(certified.station.uploaded, [:])
     }
 
-    func testProjectsConnectionsAndCredentialsAreSettingsPanesOnTheSameProjects() async throws {
+    func testConnectionsAndCredentialsAreSettingsPanesOnTheSameProjects() async throws {
         _ = NSApplication.shared
         let list = try ProjectListFixture(), store = AccountProjects(access: list.access)
-        var agents = 0
-        let (projects, connections, credentials) = SettingsWindowController.credentialTabItems(
-            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store, showAgents: { _ in agents += 1 })
-        XCTAssertEqual([projects, connections, credentials].map { $0.identifier as? String }, ["projects", "connections", "credentials"])
-        XCTAssertEqual([projects, connections, credentials].map(\.label), ["Projects", "Connections", "Credentials"])
+        let (connections, credentials) = SettingsWindowController.credentialTabItems(
+            hubManager: AstationHubManager(skipProjectLoad: true), pages: pages(), projects: store)
+        XCTAssertEqual([connections, credentials].map { $0.identifier as? String }, ["connections", "credentials"])
+        XCTAssertEqual([connections, credentials].map(\.label), ["Connections", "Credentials"])
         // Each page has the design's colour behind its symbol.
-        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "projects": 0x6E56CF, "connections": 0x0B7285, "integrations": 0x2F9E57,
+        for (pane, color) in ["general": 0x8E8E93, "account": 0x3478F6, "groups": 0x6E56CF, "connections": 0x0B7285, "integrations": 0x2F9E57,
             "credentials": 0xE8890C, "shortcuts": 0x7C7C84, "recording": 0x0F9AA8, "transcription": 0x5B6CF0, "dictation": 0xE5484D,
             "security": 0x1C7ED6, "about": 0x8E8E93] {
             // Drawn as on a Retina screen: a thin symbol has no whole white pixel at 20.
@@ -1197,7 +1196,7 @@ final class CredentialPagesTests: XCTestCase {
 
         // Integrations sits between Connections and Credentials in the sidebar.
         let tabs = NSTabView(), integrations = NSTabViewItem(identifier: "integrations")
-        for item in [projects, connections, integrations, credentials] { tabs.addTabViewItem(item) }
+        for item in [connections, integrations, credentials] { tabs.addTabViewItem(item) }
         tabs.selectTabViewItem(integrations)
         let credentialsPane = try XCTUnwrap(credentials.viewController as? NSHostingController<CredentialsPane>)
         credentialsPane.rootView.showConnections()
@@ -1205,19 +1204,13 @@ final class CredentialPagesTests: XCTestCase {
         let connectionsPane = try XCTUnwrap(connections.viewController as? NSHostingController<ConnectionsPane>)
         connectionsPane.rootView.showCredentials()
         XCTAssertTrue(tabs.selectedTabViewItem === credentials)
-        let projectsPane = try XCTUnwrap(projects.viewController as? NSHostingController<ProjectsPane>)
-        projectsPane.rootView.showConnections()
-        XCTAssertTrue(tabs.selectedTabViewItem === connections)
-        projectsPane.rootView.showAgents("truck")
-        XCTAssertEqual(agents, 1)
 
-        // The three pages show the one store's projects, and Projects saves through it.
+        // Both pages show the one store's groups, which a group's page saves through.
         guard case .save(let web, let reason) = ProjectPage.create(name: "Web", hosts: ["truck"], repos: [], messaging: false,
             existing: []) else { return XCTFail("the page refused the project") }
         await store.refresh()
-        try await projectsPane.rootView.projects.saving.set(web, reason)
+        try await store.saving.set(web, reason)
         XCTAssertEqual(store.projects.map(\.name), ["Web"])
-        XCTAssertTrue(projectsPane.rootView.projects === store)
         XCTAssertTrue(connectionsPane.rootView.projects === store)
         XCTAssertTrue(credentialsPane.rootView.projects === store)
     }

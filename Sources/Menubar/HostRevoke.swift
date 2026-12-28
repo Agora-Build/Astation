@@ -13,7 +13,7 @@ enum HostRevoke: Equatable {
 
     static func title(_ name: String) -> String { "Revoke \(name) from your account?" }
     static let text = "Use this when a host is lost, sold, or shouldn’t be trusted any more. "
-        + "It leaves every project, its own credentials, memory and vaults are deleted, and your account key is replaced. "
+        + "It leaves every group, its own credentials, memory and vaults are deleted, and your account key is replaced. "
         + "If it’s online, it locks at once. To use it again, pair it again."
     static let changeCertificate = "If someone you don’t trust may have used this host while it was unlocked, "
         + "also change the certificate in Agora Console."

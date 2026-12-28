@@ -50,14 +50,17 @@ extension AstationHubManager {
     }
 
     /// Every paired host, as Connections and Credentials list them.
-    var pairedHosts: [ProjectHost] {
+    var pairedHosts: [ProjectHost] { pairedHosts(keys: []) }
+
+    /// `keys`: the hosts whose messaging key is on the device list.
+    func pairedHosts(keys: Set<String>) -> [ProjectHost] {
         let rows = AtemClientListModel.hostRows(
             online: AtemClientListModel.onlineClients(supportedAtemClients),
             listed: needsAccountSignIn ? [] : listedHostIDs,
             displayName: stationHostName, pairedOn: pairedOnLabel(host:), status: hostStatus(clientID:))
         return ProjectHost.hosts(rows, name: { host in
             supportedAtemClients.first { $0.atemId == host }?.displayName ?? stationHostName(host)
-        }, keys: [])
+        }, keys: keys)
     }
 }
 

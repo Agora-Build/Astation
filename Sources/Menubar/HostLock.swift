@@ -71,8 +71,8 @@ struct HostUnlockRequest: Equatable, Identifiable {
         var text: String {
             switch self {
             case .network: return "A different network"
-            case .copy: return "Another machine says it is this host"
-            case .machine: return "A different machine"
+            case .copy: return "Another computer says it is this host"
+            case .machine: return "A different computer"
             case .oldKey: return "Its key copy is more than 7 days old"
             case .unchecked: return "Astation couldn’t check"
             }
@@ -83,8 +83,8 @@ struct HostUnlockRequest: Equatable, Identifiable {
             let lead: String
             switch self {
             case .network: lead = "It restarted on a different network"
-            case .copy: lead = "Another machine says it is this host"
-            case .machine: lead = "It restarted on a different machine"
+            case .copy: lead = "Another computer says it is this host"
+            case .machine: lead = "It restarted on a different computer"
             case .oldKey: lead = "Its key copy is more than 7 days old"
             case .unchecked: lead = "It restarted and what changed couldn’t be checked"
             }
@@ -100,7 +100,7 @@ struct HostUnlockRequest: Equatable, Identifiable {
         switch by {
         case .auto: return "Atem on this host, after a restart"
         case .person: return "Someone in a terminal on this host"
-        case .session(let session): return session.name + (session.project.map { ", project \($0)" } ?? "")
+        case .session(let session): return session.name + (session.project.map { ", group \($0)" } ?? "")
         }
     }
 
@@ -267,7 +267,7 @@ enum HostLockPage {
         case (_, .start): return "Locked \(when), when it restarted"
         case (_, .command): return "Locked \(when) with atem cred lock"
         case (_, .manager) where lock?.copied == true:
-            return "Locked \(when) by Astation, because another machine says it is this host"
+            return "Locked \(when) by Astation, because another computer says it is this host"
         case (_, .manager): return "Locked \(when) by you\(on)"
         case (_, .sessionEnd): return "Locked \(when), when the agent it was unlocked for stopped"
         case (_, .removed), (_, .grant): return "Locked \(when)"

@@ -402,7 +402,7 @@ final class ActivityListTests: XCTestCase {
         XCTAssertEqual(hosts.reads, ["truck 0", "truck 5"], "And none of them moves the cursor")
 
         model.take(entry("e", seq: 6, minutes: 1), from: "truck")
-        XCTAssertEqual(model.list.entries.map(\.id), ["e", "a"], "The project's own is taken")
+        XCTAssertEqual(model.list.entries.map(\.id), ["e", "a"], "The group's own is taken")
     }
 
     /// The channel lists every project, so one read serves the project pages and the Agents window.
@@ -557,7 +557,7 @@ final class ActivityListTests: XCTestCase {
 
         let empty = hosts.model([])
         await empty.load()
-        XCTAssertTrue(empty.read, "A project with no hosts has nothing to read")
+        XCTAssertTrue(empty.read, "A group with no hosts has nothing to read")
         XCTAssertFalse(empty.unread)
     }
 

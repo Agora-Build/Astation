@@ -275,7 +275,7 @@ struct ActivityList: Equatable {
 /// The Activity list of one project, or of every one: what the hosts list, and the owner's decisions on their way.
 @MainActor
 final class ActivityModel: ObservableObject {
-    static let unread = "Couldn’t read this project’s messages and tasks."
+    static let unread = "Couldn’t read this group’s messages and tasks."
 
     /// nil for the items of every project, and of none.
     let project: String?

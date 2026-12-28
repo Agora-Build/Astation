@@ -1,63 +1,97 @@
 import AstationRemote
 import SwiftUI
 
-/// Settings › Projects on the hub's hosts. `projects`, `hostKeys` and `saving` come from the signed device list.
+/// A group's page in the Agents window, on the hub's hosts. The signed device list calls a group a project.
 struct ProjectsPage: View {
     @ObservedObject var hubManager: AstationHubManager
     @ObservedObject var inbox: ApprovalInbox
     @ObservedObject var locks: HostLocks
-    let projects: [AccountProject]
-    /// When each project was first saved, by its ID.
-    var created: [String: Date] = [:]
-    /// Hosts whose messaging key is on the device list.
-    let hostKeys: Set<String>
-    /// Why the projects can't be read.
-    var unread: String?
-    let saving: ProjectSaving
-    /// What the Connections page lists, for the Credentials tab.
-    var connections: [AccountConnection] = []
-    let items: ScopedItemStore
-    var showAgents: (String?) -> Void = { _ in }
+    @ObservedObject var pages: CredentialPages
+    @ObservedObject var projects: AccountProjects
+    @ObservedObject var work: ProjectWork
+    let project: AccountProject
+    var showHost: (String) -> Void = { _ in }
     var showConnections: () -> Void = {}
     @State private var revoking: HostRevokePrompt.Host?
 
-    private var rows: [AtemClientListModel.HostRow] {
-        AtemClientListModel.hostRows(
-            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients),
-            listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
-            displayName: hubManager.stationHostName, pairedOn: hubManager.pairedOnLabel(host:),
+    /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
+    private func agents(_ hosts: [ProjectHost]) -> [String: String] {
+        let rows = AtemClientListModel.hostRows(
+            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients), listed: hosts.map(\.id),
             agents: { id in
                 ((hubManager.agentsByClientId[id] ?? []).filter(\.isRunning).count, inbox.waitingAgents(sourceID: id).count)
             },
             status: hubManager.hostStatus(clientID:))
+        return Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
-        let rows = rows
-        let hosts = ProjectHost.hosts(rows, name: { host in
-            hubManager.supportedAtemClients.first { $0.atemId == host }?.displayName ?? hubManager.stationHostName(host)
-        }, keys: hostKeys)
-        ProjectsView(projects: projects, created: created, hosts: hosts,
-            agents: Dictionary(rows.compactMap { row in row.count.map { (row.atemId, $0) } }, uniquingKeysWith: { first, _ in first }),
+        let hosts = hubManager.pairedHosts(keys: projects.hostKeys)
+        ProjectsView(project: project, projects: projects.projects, created: projects.created[project.id], hosts: hosts,
+            agents: agents(hosts),
             locks: Dictionary(hosts.compactMap { host in locks.badge(host).map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
-            unread: unread, repoSeen: hubManager.seenRepos, saving: saving,
+            repoSeen: hubManager.seenRepos, saving: projects.saving,
             offlineDevices: AccountDeviceRow.offline(hubManager.accountDeviceRows(lastSeen: { _ in "" })),
-            connections: connections, items: items,
+            connections: hubManager.accountConnections(saved: pages.saved), items: pages.items,
             activity: ActivitySource(reading: hubManager.activityReading, connect: hubManager.connectForActivity,
                 reached: hubManager.activityHosts, changes: hubManager.activityChanges.eraseToAnyPublisher()),
-            showAgents: showAgents, showConnections: showConnections, changeLock: changeLock,
+            work: work, showHost: showHost, showConnections: showConnections, changeLock: changeLock,
             revokeHost: { revoking = .init(id: $0.id, name: $0.name) })
             .modifier(HostRevokePrompt(hubManager: hubManager, asked: $revoking))
+            .groupBoxStyle(CardGroupBoxStyle())
+            // As this Mac last committed the list, then again once the credentials have read it from the Station.
+            .task(id: hubManager.agoraProjectIDs) { await projects.refresh(); await pages.refresh(); await projects.refresh() }
+            .onAppear { hubManager.seenReposShown(true) }
+            .onDisappear { hubManager.seenReposShown(false) }
     }
 
-    /// The Agents window has the lock's sheets.
+    /// The host's own page shows how it goes.
     private func changeLock(_ host: ProjectHost) {
-        showAgents(host.id)
+        showHost(host.id)
         if locks.badge(host)?.locked == true { Task { await locks.unlock(host) } } else { locks.sheet = .lock(host) }
     }
 }
 
-/// Revoke Host from Account…, on a host's page and in a project's menus: about the pairing the device list holds, or why
+/// What is unsaved on the groups' pages and the change that waits for Touch ID, kept while the window shows another page.
+@MainActor
+final class ProjectWork: ObservableObject {
+    @Published var drafts: [String: ProjectDraft] = [:]
+    @Published private(set) var busy = false
+    @Published var failure: String?
+    /// The change `failure` is about was saved, and its credentials change failed.
+    private(set) var saved = false
+
+    /// One the store refuses as stale is read again, so the owner checks what another device changed before trying again.
+    func run(_ saving: ProjectSaving, _ change: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        saved = false
+        Task {
+            defer { busy = false }
+            do { try await change() } catch is CancellationError {} catch is StaleRevision {
+                do {
+                    try await saving.refresh()
+                    failure = StaleRevision.text
+                } catch { failure = error.localizedDescription }
+            } catch {
+                saved = [.credentialsNotUpdated, .deletedCredentialsNotUpdated].contains(error as? AccountProjectsError)
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct ProjectFailureAlert: ViewModifier {
+    @ObservedObject var work: ProjectWork
+
+    func body(content: Content) -> some View {
+        content.alert(work.saved ? AtemCredentialService.notUpdatedTitle : "Couldn’t Save the Change",
+            isPresented: Binding(get: { work.failure != nil }, set: { if !$0 { work.failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(work.failure ?? "") }
+    }
+}
+
+/// Revoke Host from Account…, on a host's page and in a group's menus: about the pairing the device list holds, or why
 /// this Mac can't.
 struct HostRevokePrompt: ViewModifier {
     struct Host: Equatable {
@@ -115,18 +149,18 @@ extension ProjectPage {
     }
 }
 
-/// The account's projects, and one project's hosts, messaging and repos, with what its agents can use.
+/// One group's hosts, messaging and repos, with what its agents can use.
 struct ProjectsView: View {
+    let project: AccountProject
     let projects: [AccountProject]
-    /// When each project was first saved, by its ID.
-    var created: [String: Date] = [:]
+    /// When it was first saved.
+    var created: Date?
     /// Every paired host.
     let hosts: [ProjectHost]
     /// "2 agents" or "1 needs you", by host ID, for the hosts an open session says it of.
     var agents: [String: String] = [:]
     /// Locked or Unlocked, by host ID, for the hosts whose lock is known.
     var locks: [String: HostLockBadge] = [:]
-    var unread: String?
     /// The repos the hosts report.
     var repoSeen = RemoteSeenRepos()
     let saving: ProjectSaving
@@ -135,28 +169,24 @@ struct ProjectsView: View {
     var connections: [AccountConnection] = []
     let items: ScopedItemStore
     let activity: ActivitySource
-    /// Opens the Agents window, at a host when one is given.
-    var showAgents: (String?) -> Void = { _ in }
+    @ObservedObject var work: ProjectWork
+    var showHost: (String) -> Void = { _ in }
     var showConnections: () -> Void = {}
     /// Lock Host… or Unlock Host…, whichever the menu offers.
     var changeLock: (ProjectHost) -> Void = { _ in }
     var revokeHost: (ProjectHost) -> Void = { _ in }
 
-    @State private var selected: String?
     @State private var tab = Tab.overview
-    @State private var drafts: [String: ProjectDraft] = [:]
     @State private var showOffline = false
     @State private var addingRepo = false
     @State private var repoInput = ""
     /// Why the remote typed can't be added.
     @State private var repoRefusal: String?
     @State private var sheet: Sheet?
-    @State private var busy = false
-    @State private var failure: String?
-    /// The change `failure` is about was saved, and its credentials change failed.
-    @State private var saved = false
     /// Every credential on the account, for what the sheets say of a project's own. nil while they can't be read.
     @State private var credentials: [ScopedItem]?
+
+    private var busy: Bool { work.busy }
 
     private enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview", credentials = "Credentials", memory = "Memory", vault = "Vault"
@@ -176,11 +206,10 @@ struct ProjectsView: View {
     }
 
     private enum Sheet: Identifiable {
-        case add, save(ProjectSave), rename(AccountProject), delete(AccountProject)
+        case save(ProjectSave), rename(AccountProject), delete(AccountProject)
 
         var id: String {
             switch self {
-            case .add: return "add"
             case .save(let save): return "save " + save.id
             case .rename(let project): return "rename " + project.id
             case .delete(let project): return "delete " + project.id
@@ -188,11 +217,9 @@ struct ProjectsView: View {
         }
     }
 
-    private var project: AccountProject? { projects.first { $0.id == selected } ?? projects.first }
-
     /// What is unsaved on a project's page, as it applies to the project and the paired hosts now.
     private func draft(_ project: AccountProject) -> ProjectDraft {
-        (drafts[project.id] ?? ProjectDraft()).current(for: project, paired: hosts.map(\.id))
+        (work.drafts[project.id] ?? ProjectDraft()).current(for: project, paired: hosts.map(\.id))
     }
 
     /// The names of a project's own credentials. A host that leaves the project could read them.
@@ -201,72 +228,14 @@ struct ProjectsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            list.frame(width: 210)
-            Divider()
-            if let project {
-                detail(project)
-            } else {
-                Text(ProjectPage.empty)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(28)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        detail(project)
+            // The Credentials tab changes them, so each tab reads them again.
+            .task(id: tab) {
+                do { credentials = try await items.read(.credential) } catch is CancellationError {} catch { credentials = nil }
             }
-        }
-        // The Credentials tab changes them, so each tab reads them again.
-        .task(id: tab) {
-            do { credentials = try await items.read(.credential) } catch is CancellationError {} catch { credentials = nil }
-        }
-        .sheet(item: $sheet, content: sheetView)
-        .alert(saved ? AtemCredentialService.notUpdatedTitle : "Couldn’t Save the Change",
-            isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(failure ?? "") }
+            .sheet(item: $sheet, content: sheetView)
+            .onChange(of: project.id) { _, _ in closeRepoField() }
     }
-
-    // MARK: - Project list
-
-    private var list: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Projects")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 6)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    if projects.isEmpty {
-                        Text(unread ?? ProjectPage.noProjects).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
-                    }
-                    ForEach(projects) { item in
-                        Button { selected = item.id; closeRepoField() } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.name).fontWeight(.semibold).lineLimit(1)
-                                Text(item.summary).font(.caption).foregroundStyle(item.id == project?.id ? Color.white.opacity(0.82) : Color.secondary)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .foregroundStyle(item.id == project?.id ? Color.white : Color.primary)
-                            .background(item.id == project?.id ? Color(WindowLook.chosenItem) : Color.clear)
-                            .cornerRadius(6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(item.id == project?.id ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 8)
-            }
-            Divider()
-            Button { sheet = .add } label: { Label("Add Project", systemImage: "plus").frame(maxWidth: .infinity) }
-                .disabled(busy)
-                .padding(8)
-        }
-        .background(Color(WindowLook.list))
-    }
-
-    // MARK: - Project page
 
     private func detail(_ project: AccountProject) -> some View {
         let draft = draft(project), ticked = draft.hosts(in: project), repos = draft.repos(in: project)
@@ -294,7 +263,7 @@ struct ProjectsView: View {
                     reposSection(project, ticked, repos)
                 }
             }
-            .padding(.horizontal, 24).padding(.vertical, 20)
+            .padding(.horizontal, 22).padding(.vertical, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -303,12 +272,12 @@ struct ProjectsView: View {
                     Divider()
                     HStack(spacing: 10) {
                         Text(unsaved).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Revert") { drafts[project.id] = nil }
+                        Button("Revert") { work.drafts[project.id] = nil }
                         Button("Save Changes…") { sheet = .save(signing(project, .changes)) }
                             .buttonStyle(.borderedProminent)
                     }
                     .disabled(busy)
-                    .padding(.horizontal, 24).padding(.vertical, 10)
+                    .padding(.horizontal, 22).padding(.vertical, 10)
                 }
                 .background(.bar)
             }
@@ -329,17 +298,19 @@ struct ProjectsView: View {
 
     private func header(_ project: AccountProject) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(project.name).font(.title2.weight(.semibold)).lineLimit(1)
-                Text(ProjectPage.detail(project, created: created[project.id])).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(project.name).font(.system(size: 20, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 8) {
+                    badge(project.messaging ? "Messaging on" : "Messaging off", on: project.messaging)
+                    Text(ProjectPage.detail(project, created: created)).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
-            badge(project.messaging ? "Messaging on" : "Messaging off", on: project.messaging)
             Menu {
-                Button("Rename Project…") { sheet = .rename(project) }
+                Button("Rename Group…") { sheet = .rename(project) }
                 Divider()
-                Button("Delete Project…", role: .destructive) { sheet = .delete(project) }
+                Button("Delete Group…", role: .destructive) { sheet = .delete(project) }
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -347,7 +318,7 @@ struct ProjectsView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .disabled(busy)
-            .help("More for this project")
+            .help("More for this group")
             .accessibilityLabel("More for \(project.name)")
         }
     }
@@ -355,19 +326,16 @@ struct ProjectsView: View {
     private func hostsSection(_ project: AccountProject, _ ticked: [String]) -> some View {
         let shown = ProjectPage.shown(hosts, ticked: ticked, showOffline: showOffline)
         let offline = hosts.filter { $0.status == .offline }.count, hidden = hosts.count - shown.count
-        var hint = AttributedString("Removed hosts aren’t listed. Pair a new host in ") + link("Agents", "agents") + AttributedString(".")
-        if hidden > 0 {
-            hint = link("Show \(AccountProject.counted(hidden, "offline host"))", "offline") + AttributedString(" · ") + hint
-        } else if showOffline, offline > 0 {
-            hint = link("Hide offline hosts", "offline") + AttributedString(" · ") + hint
-        }
-        return section("Atem hosts", trailing: { Text("Tick the hosts in this project").font(.caption).foregroundStyle(.secondary) }) {
+        return section("Atem hosts", trailing: { Text("Tick the hosts in this group").font(.caption).foregroundStyle(.secondary) }) {
             if !shown.isEmpty {
                 GroupBox {
                     rows(shown) { host in hostRow(host, project, ticked.contains(host.id)) }
                 }
             }
-            Text(hint).font(.caption).foregroundStyle(.secondary)
+            if hidden > 0 || showOffline && offline > 0 {
+                Button(hidden > 0 ? "Show \(AccountProject.counted(hidden, "offline host"))" : "Hide offline hosts") { showOffline.toggle() }
+                    .buttonStyle(.link).font(.caption)
+            }
         }
     }
 
@@ -378,7 +346,9 @@ struct ProjectsView: View {
                 .labelsHidden()
                 .disabled(busy || (!ticked && !host.canJoin))
             VStack(alignment: .leading, spacing: 2) {
-                Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(host.id)
+                Button { showHost(host.id) } label: { Text(host.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle) }
+                    .buttonStyle(.plain)
+                    .help("Open this host")
                 Text([host.detail, agents[host.id]].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -387,11 +357,10 @@ struct ProjectsView: View {
             StatusLabel(status: host.status)
             Menu {
                 if ticked {
-                    Button("Remove from Project") { remove(host, from: project) }
+                    Button("Remove from Group") { remove(host, from: project) }
                 } else {
-                    Button("Add to Project") { tick(host, true, project) }.disabled(!host.canJoin)
+                    Button("Add to Group") { tick(host, true, project) }.disabled(!host.canJoin)
                 }
-                Button("Show in Agents") { showAgents(host.id) }
                 Button(locks[host.id]?.locked == true ? "Unlock Host…" : "Lock Host…") { changeLock(host) }
                 Divider()
                 Button("Revoke Host from Account…", role: .destructive) { revokeHost(host) }
@@ -410,7 +379,6 @@ struct ProjectsView: View {
     private func messagingBox(_ project: AccountProject, _ ticked: [String]) -> some View {
         GroupBox {
             HStack(spacing: 10) {
-                badge(project.messaging ? "On" : "Off", on: project.messaging)
                 Text(ProjectPage.messaging(project, ticked: ticked, hosts: hosts))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -537,9 +505,7 @@ struct ProjectsView: View {
 
     private func follow(_ url: URL, _ project: AccountProject) {
         let action = url.absoluteString.dropFirst("projects:".count)
-        if action == "agents" { showAgents(nil) }
-        else if action == "offline" { showOffline.toggle() }
-        else if action.hasPrefix("repo-"), let index = Int(action.dropFirst(5)) {
+        if action.hasPrefix("repo-"), let index = Int(action.dropFirst(5)) {
             let suggested = suggested(draft(project).repos(in: project))
             if suggested.indices.contains(index) { addRepo(suggested[index], to: project) }
         }
@@ -549,7 +515,7 @@ struct ProjectsView: View {
     private func change(_ project: AccountProject, _ edit: (inout ProjectDraft) -> Void) {
         var draft = draft(project)
         edit(&draft)
-        drafts[project.id] = draft.isEmpty ? nil : draft
+        work.drafts[project.id] = draft.isEmpty ? nil : draft
     }
 
     private func tick(_ host: ProjectHost, _ on: Bool, _ project: AccountProject) {
@@ -561,7 +527,7 @@ struct ProjectsView: View {
         ProjectSave(project, draft: draft(project), mode: mode, hosts: hosts, credentials: credentials(of: project))
     }
 
-    /// Remove from Project unticks the host and asks to save at once.
+    /// Remove from Group unticks the host and asks to save at once.
     private func remove(_ host: ProjectHost, from project: AccountProject) {
         tick(host, false, project)
         if !draft(project).isEmpty { sheet = .save(signing(project, .changes)) }
@@ -585,16 +551,12 @@ struct ProjectsView: View {
 
     @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
         switch sheet {
-        case .add:
-            ProjectAddSheet(hosts: ProjectPage.offered(hosts), repoSeen: repoSeen, existing: projects) { project, reason in
-                run { try await saving.set(project, reason); selected = project.id }
-            }
         case .save(let save):
             ProjectSaveSheet(save: save, offlineDevices: offlineDevices) {
                 run {
                     try await saving.set(save.project, save.reason)
                     // Turn Off… signs none of the draft, so it stays unsaved.
-                    if save.mode != .turnOff { drafts[save.project.id] = nil }
+                    if save.mode != .turnOff { work.drafts[save.project.id] = nil }
                 }
             }
         case .rename(let project):
@@ -605,30 +567,16 @@ struct ProjectsView: View {
             ProjectDeleteSheet(project: project, credentials: credentials(of: project)?.count) { memory in
                 run {
                     try await saving.remove(project, memory, ProjectPage.deleteReason(project, memory: memory))
-                    drafts[project.id] = nil
+                    work.drafts[project.id] = nil
                 }
             }
         }
     }
 
-    /// The sheet closes, and the change waits for the owner's Touch ID. One the store refuses as stale is read
-    /// again, so the owner checks what another device changed before trying again.
-    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+    /// The sheet closes, and the change waits for the owner's Touch ID.
+    private func run(_ change: @escaping @MainActor () async throws -> Void) {
         sheet = nil
-        busy = true
-        saved = false
-        Task { @MainActor in
-            defer { busy = false }
-            do { try await work() } catch is CancellationError {} catch is StaleRevision {
-                do {
-                    try await saving.refresh()
-                    failure = StaleRevision.text
-                } catch { failure = error.localizedDescription }
-            } catch {
-                saved = [.credentialsNotUpdated, .deletedCredentialsNotUpdated].contains(error as? AccountProjectsError)
-                failure = error.localizedDescription
-            }
-        }
+        work.run(saving, change)
     }
 }
 
@@ -708,8 +656,8 @@ struct ProjectAddSheet: View {
     @State private var refusal: String?
 
     var body: some View {
-        ProjectSheet(title: "Add Project",
-            text: "Group hosts and repos. Turn on messaging to let these hosts send each other messages and tasks.",
+        ProjectSheet(title: "New Group",
+            text: "Its hosts and repos share credentials, memory and vaults. Turn on messaging to let its hosts send each other messages and tasks.",
             note: "One Touch ID creates it.", refusal: refusal) {
             field("Name") { TextField("e.g. Portal release", text: $name) }
             if !hosts.isEmpty {
@@ -850,7 +798,7 @@ struct ProjectSaveSheet: View {
     }
 }
 
-/// Delete Project…: its credentials go, and its memory and vaults move to Global or go too.
+/// Delete Group…: its credentials go, and its memory and vaults move to Global or go too.
 struct ProjectDeleteSheet: View {
     let project: AccountProject
     /// How many credentials the project has. nil when they couldn't be read.

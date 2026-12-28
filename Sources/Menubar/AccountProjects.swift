@@ -13,9 +13,9 @@ enum AccountProjectsError: LocalizedError, Equatable {
         case .hostNotConnected(let name):
             return "\(name) isn’t connected to this Mac, so its messaging key can’t be added. Connect it and try again."
         case .credentialsNotUpdated:
-            return "The project is saved, but its hosts’ access to credentials wasn’t fully updated. " + AtemCredentialService.finish
+            return "The group is saved, but its hosts’ access to credentials wasn’t fully updated. " + AtemCredentialService.finish
         case .deletedCredentialsNotUpdated:
-            return "The project is deleted, but its hosts’ access to credentials wasn’t fully updated. " + AtemCredentialService.finish
+            return "The group is deleted, but its hosts’ access to credentials wasn’t fully updated. " + AtemCredentialService.finish
         }
     }
 }

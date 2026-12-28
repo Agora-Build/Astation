@@ -866,7 +866,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         await custody.secondCopies(["host-a"], genesis: vectors.genesis)
         XCTAssertEqual(station.locks.held("host-a").map { [$0.locked, $0.auto] }, [true, true])
         XCTAssertEqual(custody.notices.map(\.title), ["\u{2068}Studio\u{2069} (host-a)"])
-        XCTAssertEqual(custody.notices.map(\.text), ["Another machine says it is this host."])
+        XCTAssertEqual(custody.notices.map(\.text), ["Another computer says it is this host."])
         custody.dismissNotice(custody.notices[0].id)
         await custody.secondCopies(["host-a"], genesis: vectors.genesis)
         XCTAssertEqual(station.locks.stores, 1, "not again while it is locked")

@@ -1323,7 +1323,7 @@ public actor RemoteCredentialCustodian {
         case .host: return "host \(await nameOf(id))"
         case .project:
             let name = lists.lazy.compactMap { $0.projects().first { $0.id == id }?.name }.first
-            return "project \(name ?? id)"
+            return "group \(name ?? id)"
         case .repo: return await nameOf(id)
         }
     }

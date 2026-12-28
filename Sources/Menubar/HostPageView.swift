@@ -14,7 +14,7 @@ struct HostPageNotice: Equatable {
 
 enum HostPage {
     static let reachable = "The host is online, so messages between hosts still reach it."
-    static let notInProject = "Not in a project. Add it in Projects"
+    static let notInGroup = "Not in a group"
     static let noAgents = "No agents yet. Start one here, or run Claude Code or Codex through Atem on the host."
 
     /// nil once the host's agents can show. `opened`: this Mac holds a link or a Station session to the host.
@@ -57,7 +57,7 @@ enum HostPage {
 
     private static func offline(_ reason: String?) -> HostPageNotice {
         HostPageNotice(symbol: "network", title: "Station can’t reach this host",
-            text: [reason, "Check that the machine is on and connected. Messages wait for it at Relayed."].compactMap { $0 }.joined(separator: " "))
+            text: [reason, "Check that the host is on and connected. Messages wait for it at Relayed."].compactMap { $0 }.joined(separator: " "))
     }
 }
 
@@ -69,7 +69,7 @@ struct AgentListPanel: View {
     @ObservedObject var projects: AccountProjects
     let clientId: String?
     let onOpenAgent: (String, AtemAgentInfo, AgentPageTab) -> Void
-    var onShowProjects: () -> Void = {}
+    var onShowGroup: (String) -> Void = { _ in }
     @State private var showingLaunch = false
     @State private var revoking: HostRevokePrompt.Host?
 
@@ -205,9 +205,9 @@ struct AgentListPanel: View {
             if listed, let hostID, projects.revision != nil {
                 let own = projects.projects.filter { $0.hosts.contains(hostID) }
                 if own.isEmpty {
-                    Button(HostPage.notInProject, action: onShowProjects).buttonStyle(.link)
+                    Text(HostPage.notInGroup).foregroundColor(.secondary)
                 } else {
-                    HStack(spacing: 6) { ForEach(own) { ProjectPill($0.name) } }
+                    HStack(spacing: 6) { ForEach(own) { item in Button { onShowGroup(item.id) } label: { ProjectPill(item.name) }.buttonStyle(.plain).help("Open this group") } }
                 }
             }
         }
@@ -263,7 +263,7 @@ struct AgentListPanel: View {
             }
         } else if hubManager.supportedAtemClients.isEmpty && hubManager.listedHostIDs.isEmpty {
             centered(symbol: "antenna.radiowaves.left.and.right.slash", title: "No Atem hosts",
-                text: "Run atem pair on a machine, then choose Pair Host.")
+                text: "Run atem pair on a host, then choose Pair Host.")
         } else {
             centered(symbol: "arrow.left", text: "Select a host to see its agents.")
         }

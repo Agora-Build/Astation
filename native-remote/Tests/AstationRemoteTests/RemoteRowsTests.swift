@@ -702,7 +702,7 @@ final class RemoteRowsTests: XCTestCase {
         try station.fact("Plans", in: scope, key: stranger)
         var error = await thrown { try await self.store().moveToGlobal(project: self.project) }
         XCTAssertEqual(error as? RemoteRowsError, .notMoved("This device doesn’t hold the account key that memory and vaults are sealed under."))
-        XCTAssertEqual(error?.localizedDescription, "The project wasn’t deleted because its memory couldn’t be moved. "
+        XCTAssertEqual(error?.localizedDescription, "The group wasn’t deleted because its memory couldn’t be moved. "
             + "This device doesn’t hold the account key that memory and vaults are sealed under.")
         XCTAssertTrue(station.ops.isEmpty, "everything is opened before anything moves")
 

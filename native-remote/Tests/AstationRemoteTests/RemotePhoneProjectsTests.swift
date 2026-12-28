@@ -193,7 +193,7 @@ final class RemotePhoneProjectsTests: XCTestCase {
         XCTAssertEqual(failure(AccountLoginError.changed), "context_changed: Open the page again.")
         XCTAssertEqual(failure(RemoteRecoveryError.busy), "account_error: Another change is in progress. Try again in a moment.")
         XCTAssertEqual(failure(RemoteRecoveryError.requiresReview),
-            "account_error: The device list didn’t take this change. Open Projects again and try once more.")
+            "account_error: The device list didn’t take this change. Open the group again and try once more.")
         let declined = "account_error: " + RemoteRecoveryError.confirmationRequired.localizedDescription
         XCTAssertEqual(failure(RemoteOwnerAuthenticationError.denied), declined)
         XCTAssertEqual(failure(RemoteRecoveryError.confirmationRequired), declined)
@@ -202,7 +202,7 @@ final class RemotePhoneProjectsTests: XCTestCase {
         XCTAssertEqual(failure(RemoteVerifierGateError.unconfirmedVerifiers),
             "account_error: " + RemoteVerifierGateError.unconfirmedVerifiers.localizedDescription)
         XCTAssertEqual(failure(RemoteProjectReposError.missingKey("0123abcd")),
-            "account_error: This device doesn't hold the account key the project's repos are sealed under.")
+            "account_error: This device doesn't hold the account key the group's repos are sealed under.")
     }
 }
 
@@ -729,7 +729,7 @@ final class RemotePhoneProjectCallsTests: XCTestCase {
             try await remove(revision)
             XCTFail("the fact can't be opened")
         } catch {
-            XCTAssertEqual(RemotePhoneProjectPage.failure(error).message, "The project wasn’t deleted because its memory couldn’t be moved. "
+            XCTAssertEqual(RemotePhoneProjectPage.failure(error).message, "The group wasn’t deleted because its memory couldn’t be moved. "
                 + "This device doesn’t hold the account key that memory and vaults are sealed under.")
         }
         XCTAssertTrue(memory.ops.isEmpty)

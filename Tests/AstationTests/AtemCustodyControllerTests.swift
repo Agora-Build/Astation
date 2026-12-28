@@ -905,7 +905,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         creds["host-a"] = cred(.locked, .start)
         try await ask(custody, by: .session(sessionId: "ses-abcdefgh2345"))
         await page.read("host-a")
-        XCTAssertEqual(page.bar(truck)?.text, "Claude Code in Astation, project truck-genie asks.")
+        XCTAssertEqual(page.bar(truck)?.text, "Claude Code in Astation, group truck-genie asks.")
         let review = try XCTUnwrap(page.review(truck))
         XCTAssertEqual(review.choices.count, 2)
         XCTAssertFalse(review.offersRevoke)

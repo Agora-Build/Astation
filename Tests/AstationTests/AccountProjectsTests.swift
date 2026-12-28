@@ -120,7 +120,7 @@ final class ProjectListFixture {
             },
             sign: { [unowned self] change, keys, head, reason, owner in
                 guard head == log.head() else { throw StaleRevision() }
-                events.append("sign \((keys.map { $0.hostID + "’s key" } + ["the project"]).joined(separator: ", ")) at \(head.seq): \(reason)")
+                events.append("sign \((keys.map { $0.hostID + "’s key" } + ["the group"]).joined(separator: ", ")) at \(head.seq): \(reason)")
                 if let refusal { throw refusal }
                 _ = await owner.answer { self.asked.append(reason); return true }
                 for key in keys { try append(key.initialAction(in: log, signedAt: now.wallMs)) }
@@ -144,7 +144,7 @@ final class AccountProjectsTests: XCTestCase {
         existing: [AccountProject] = []) throws -> (project: AccountProject, reason: String) {
         guard case .save(let project, let reason) = ProjectPage.create(name: name, hosts: hosts, repos: repos, messaging: messaging,
             existing: existing) else {
-            XCTFail("the page refused the project")
+            XCTFail("the page refused the group")
             throw CancellationError()
         }
         return (project, reason)
@@ -198,14 +198,14 @@ final class AccountProjectsTests: XCTestCase {
         let list = try ProjectListFixture(), projects = AccountProjects(access: list.access)
         await projects.refresh()
         let (builders, reason) = try created("Builders", hosts: ["truck", "genie"], repos: [astation], messaging: true)
-        XCTAssertEqual(reason, "create the project “Builders”")
+        XCTAssertEqual(reason, "create the group “Builders”")
         let seq = list.log.head().seq
 
         try await projects.saving.set(builders, reason)
         XCTAssertEqual(list.events, [
             "save repos \(astation)",
             "ask genie for its key at \(seq)", "ask truck for its key at \(seq)",
-            "sign genie’s key, truck’s key, the project at \(seq): \(reason)", "credentials follow"])
+            "sign genie’s key, truck’s key, the group at \(seq): \(reason)", "credentials follow"])
         XCTAssertEqual(list.asked, [reason])
         let saved = try XCTUnwrap(list.log.project(projectId: builders.id))
         XCTAssertEqual(saved.hosts, ["genie", "truck"], "sorted, as the entry signs them")
@@ -223,7 +223,7 @@ final class AccountProjectsTests: XCTestCase {
             return XCTFail("the page refused the name")
         }
         try await projects.saving.set(renamed, renameReason)
-        XCTAssertEqual(list.events, ["sign the project at \(seq + 3): rename Builders to Makers", "credentials follow"])
+        XCTAssertEqual(list.events, ["sign the group at \(seq + 3): rename Builders to Makers", "credentials follow"])
         XCTAssertEqual(list.log.project(projectId: builders.id)?.reposHash, saved.reposHash)
         XCTAssertEqual(list.log.project(projectId: builders.id)?.address, "Makers")
     }
@@ -233,7 +233,7 @@ final class AccountProjectsTests: XCTestCase {
         await projects.refresh()
         let (web, reason) = try created("Web", hosts: ["truck", "dev-1"])
         try await projects.saving.set(web, reason)
-        XCTAssertEqual(list.events, ["sign the project at \(list.log.head().seq - 1): \(reason)", "credentials follow"])
+        XCTAssertEqual(list.events, ["sign the group at \(list.log.head().seq - 1): \(reason)", "credentials follow"])
         XCTAssertEqual(try list.lastAction()["action"] as? String, "project_set")
         XCTAssertEqual(list.log.project(projectId: web.id), ProjectInfo(id: web.id, name: "Web", address: "Web",
             hosts: ["dev-1", "truck"], messaging: false, reposHash: nil))
@@ -262,7 +262,7 @@ final class AccountProjectsTests: XCTestCase {
         shown.repos = []
         list.events = []
         try await projects.saving.set(shown, "update Web")
-        XCTAssertEqual(list.events, ["sign the project at \(list.log.head().seq - 1): update Web", "credentials follow"])
+        XCTAssertEqual(list.events, ["sign the group at \(list.log.head().seq - 1): update Web", "credentials follow"])
         XCTAssertEqual(list.log.project(projectId: web.id)?.reposHash, .some(nil))
         XCTAssertEqual(projects.projects.first?.repos, [])
     }
@@ -379,7 +379,7 @@ final class AccountProjectsTests: XCTestCase {
         // The page reads the list again, as it does after a stale save, and the change goes through.
         try await projects.saving.refresh()
         try await projects.saving.set(try XCTUnwrap(projects.projects.first), "update Web")
-        XCTAssertEqual(list.events, ["sign the project at \(list.log.head().seq - 1): update Web", "credentials follow"])
+        XCTAssertEqual(list.events, ["sign the group at \(list.log.head().seq - 1): update Web", "credentials follow"])
     }
 
     func testAHostWithNoLinkStopsTheSaveBeforeAnythingIsConfirmed() async throws {
@@ -410,19 +410,19 @@ final class AccountProjectsTests: XCTestCase {
         list.projectRefusal = RemoteDeviceCheck.Blocker.station
         do {
             try await projects.saving.set(builders, reason)
-            XCTFail("saved a project that wasn't signed")
+            XCTFail("saved a group that wasn't signed")
         } catch { XCTAssertEqual(error as? RemoteDeviceCheck.Blocker, .station) }
         XCTAssertEqual(list.log.head().seq, seq + 2)
         XCTAssertEqual(projects.hostKeys, ["genie", "truck"])
         XCTAssertEqual(projects.projects, [])
-        XCTAssertEqual(list.events.last, "sign genie’s key, truck’s key, the project at \(seq): \(reason)",
-            "the credentials have no project to follow")
+        XCTAssertEqual(list.events.last, "sign genie’s key, truck’s key, the group at \(seq): \(reason)",
+            "the credentials have no group to follow")
 
         // The next try isn't stale, and asks for no key again.
         list.projectRefusal = nil
         list.events = []
         try await projects.saving.set(builders, reason)
-        XCTAssertEqual(list.events, ["sign the project at \(seq + 2): \(reason)", "credentials follow"])
+        XCTAssertEqual(list.events, ["sign the group at \(seq + 2): \(reason)", "credentials follow"])
         XCTAssertEqual(projects.projects.map(\.name), ["Builders"])
     }
 
@@ -445,10 +445,10 @@ final class AccountProjectsTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AccountProjectsError, .credentialsNotUpdated)
             XCTAssertEqual(error.localizedDescription,
-                "The project is saved, but its hosts’ access to credentials wasn’t fully updated. Open Credentials to finish.")
+                "The group is saved, but its hosts’ access to credentials wasn’t fully updated. Open Credentials to finish.")
         }
         XCTAssertEqual(list.log.project(projectId: builders.id)?.hosts, ["truck"])
-        XCTAssertEqual(projects.projects.first?.hosts, ["truck"], "the page shows the project as it was saved")
+        XCTAssertEqual(projects.projects.first?.hosts, ["truck"], "the page shows the group as it was saved")
         XCTAssertEqual(projects.projects.first?.revision, list.log.head().hash)
     }
 
@@ -462,7 +462,7 @@ final class AccountProjectsTests: XCTestCase {
             try await projects.saving.set(builders, reason)
             XCTFail("saved without the owner")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
-        XCTAssertEqual(list.events.suffix(1), ["sign genie’s key, truck’s key, the project at \(seq): \(reason)"])
+        XCTAssertEqual(list.events.suffix(1), ["sign genie’s key, truck’s key, the group at \(seq): \(reason)"])
         XCTAssertEqual(list.log.head().seq, seq)
     }
 
@@ -484,7 +484,7 @@ final class AccountProjectsTests: XCTestCase {
         let seq = list.log.head().seq, owner = OwnerConfirmation(at: 1_000, now: { 25_999 })
         try await projects.add("studio", to: builders.id, reason: "add studio to Makers", owner: owner)
         XCTAssertEqual(list.events, ["credentials follow", "ask studio for its key at \(seq)",
-            "sign studio’s key, the project at \(seq): add studio to Makers", "credentials follow"])
+            "sign studio’s key, the group at \(seq): add studio to Makers", "credentials follow"])
         XCTAssertEqual(list.asked, [], "the pairing's answer counts for it")
         XCTAssertEqual(list.log.project(projectId: builders.id), ProjectInfo(id: builders.id, name: "Makers", address: "Makers",
             hosts: ["genie", "studio", "truck"], messaging: true, reposHash: hash))
@@ -568,7 +568,7 @@ final class AccountProjectsTests: XCTestCase {
         list.moveRefusal = RemoteRowsError.notMoved("The Station refused the vault request (409).")
         error = await delete(.moveToGlobal)
         XCTAssertEqual(error?.localizedDescription,
-            "The project wasn’t deleted because its memory couldn’t be moved. The Station refused the vault request (409).")
+            "The group wasn’t deleted because its memory couldn’t be moved. The Station refused the vault request (409).")
         XCTAssertEqual(list.events, ["confirm delete Web", "move the memory of Web"])
         XCTAssertEqual(projects.projects.map(\.name), ["api", "Web"])
 
@@ -576,7 +576,7 @@ final class AccountProjectsTests: XCTestCase {
         let web = try XCTUnwrap(projects.projects.last), seq = list.log.head().seq
         error = await delete(.moveToGlobal)
         XCTAssertNil(error)
-        XCTAssertEqual(list.events, ["confirm delete Web", "move the memory of Web", "sign the project at \(seq): delete Web", "credentials follow"])
+        XCTAssertEqual(list.events, ["confirm delete Web", "move the memory of Web", "sign the group at \(seq): delete Web", "credentials follow"])
         XCTAssertEqual(list.asked, ["delete Web"], "one answer covers it all")
         XCTAssertEqual(try list.lastAction()["action"] as? String, "project_remove")
         XCTAssertEqual(try list.lastAction()["project_id"] as? String, web.id)
@@ -615,11 +615,11 @@ final class AccountProjectsTests: XCTestCase {
         XCTAssertEqual(projects.unread, AtemCredentialServiceError.signedOut.localizedDescription)
         do {
             try await projects.saving.refresh()
-            XCTFail("read the projects signed out")
+            XCTFail("read the groups signed out")
         } catch { XCTAssertEqual(error as? AtemCredentialServiceError, .signedOut) }
         list.signedOut = false
         do {
-            try await projects.saving.set(try created("api", hosts: ["truck"]).project, "create the project “api”")
+            try await projects.saving.set(try created("api", hosts: ["truck"]).project, "create the group “api”")
             XCTFail("saved over a list the page hadn't read")
         } catch { XCTAssertTrue(error is StaleRevision, "\(error)") }
     }

@@ -875,7 +875,7 @@ public final class RemotePhoneCustody {
               custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return }
         for host in await session.locks.secondCopies(hosts) where self.session === session {
             // It doesn't say the host is locked: only the host's own report does.
-            post(title: label(host), text: "Another machine says it is this host.")
+            post(title: label(host), text: "Another computer says it is this host.")
         }
     }
 

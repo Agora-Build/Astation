@@ -12,10 +12,10 @@ public enum RemoteProjectReposError: Error, Equatable, LocalizedError {
         switch self {
         case .insecureURL: return "The Station address must use HTTPS."
         case .unauthorized: return AccountLoginError.signInAgain(mac: "Sign in to your account again to reach the Station.")
-        case .invalidResponse: return "The Station sent an unexpected answer for the project's repos."
-        case .unavailable: return "The Station can't be reached for the project's repos. Try again shortly."
-        case .missingKey: return "This device doesn't hold the account key the project's repos are sealed under."
-        case .refused(let status): return "The Station refused the project's repos request (\(status))."
+        case .invalidResponse: return "The Station sent an unexpected answer for the group's repos."
+        case .unavailable: return "The Station can't be reached for the group's repos. Try again shortly."
+        case .missingKey: return "This device doesn't hold the account key the group's repos are sealed under."
+        case .refused(let status): return "The Station refused the group's repos request (\(status))."
         }
     }
 }
