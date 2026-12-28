@@ -205,12 +205,12 @@ Durable, append-only, versioned shared context store for collaborating atems.
 Backed by Postgres (`DATABASE_URL`). Callers and scopes are described under
 [Scopes](#scopes-on-memory-skills-and-vaults-atem-v0200) below.
 
-- `POST /api/vault {summary, scope, host, project, repo}` → `{vault_id}` - Create a vault in a scope
-- `GET /api/vault` → `[{vault_id, summary, scope, host, project, repo, entries, last_writer, last_written_at}]` - List the vaults the caller is sent, oldest first. `entries` counts its entries, and the last two are `null` while it has none
+- `POST /api/vault {summary, scope, host, group, repo}` → `{vault_id}` - Create a vault in a scope
+- `GET /api/vault` → `[{vault_id, summary, scope, host, group, repo, entries, last_writer, last_written_at}]` - List the vaults the caller is sent, oldest first. `entries` counts its entries, and the last two are `null` while it has none
 - `GET /api/vault/:id [?since=<seq>&history=true]` → `[VaultEntry]` - Read (current view or history)
 - `POST /api/vault/:id {text, entry_id?}` → `{entry_no, version, seq}` - Append (no `entry_id`) or override (with `entry_id`)
 - `POST /api/vault/:id/summary {text}` → `{}` - Update summary
-- `POST /api/vault/:id/scope {scope, host, project, repo}` → `{}` - Move the vault to another scope. It keeps its id, entries and history
+- `POST /api/vault/:id/scope {scope, host, group, repo}` → `{}` - Move the vault to another scope. It keeps its id, entries and history
 - `DELETE /api/vault/:id` → `{}` - Delete the vault with its entries and history. Only a manager's app
 - `POST /api/vault/:id/encryption {summary?, repo?, entries}` → `{}` - Seal listed rows again under a new account key. `repo` is the new hash of a vault whose scope is `repo`
 
@@ -234,7 +234,7 @@ the memory, skill and vault tables empty.
   The id is recorded as a vault's `created_by` and an entry's `writer_id`.
 
 **Calls from an app** carry its device's signature: every memory, skill and
-vault call, reads and writes alike, and `PUT /api/project-repos/:repos_hash`.
+vault call, reads and writes alike, and `PUT /api/group-repos/:repos_hash`.
 
 - `Astation-Device-Time: <milliseconds since the Unix epoch>`, in decimal digits.
 - `Astation-Device-Signature: <signature>`: its 64 bytes in base64url without
@@ -262,19 +262,19 @@ and a signature that doesn't verify. A device that signs and that the list
 names without `manage` is `403` as before.
 
 **The scope fields** are on a memory row, a skill row and a vault: `scope`
-(`global`, `host`, `project` or `repo`) with `host`, `project` and `repo`, each
+(`global`, `host`, `group` or `repo`) with `host`, `group` and `repo`, each
 `""` unless its scope uses it. A skill is named by the four fields and `name`, in
 the `delete`, `purge` and `rewrite` ops and in the history queries. A set that
 doesn't fit is `invalid memory`, `invalid skill`, or `400` for a vault.
 
 **What is sent**, judged at the device list's head at each call: `global` and
-`repo` rows to every current host, `host` rows to that host, `project` rows to
-the hosts of that project, and every row to a manager. A pull leaves the other
+`repo` rows to every current host, `host` rows to that host, `group` rows to
+the hosts of that group, and every row to a manager. A pull leaves the other
 rows out before it applies `limit`. A skill or vault the caller isn't sent is
 answered as one that doesn't exist.
 
 **Writes** outside what the caller is sent, or into the scope of a host or
-project that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
+group that isn't live: `{"ok": false, "error": "out of scope"}` for a memory
 `add` or a skill `push`, and `403 out of scope` for `POST /api/vault` and
 `POST /api/vault/:id/scope`. A `delete`, `invalidate`, `purge`, `rewrite` or
 vault write naming a row the caller isn't sent changes nothing.
@@ -285,10 +285,10 @@ the current host or manager it was, and a new row's host is still live.
 A caller the list stopped naming is `403`
 `the device list no longer names this caller` and that write stores nothing;
 in a batch, the ops before it were stored while the list still named it. So
-is a `PUT /api/project-repos/:repos_hash`. Reads take no lock.
+is a `PUT /api/group-repos/:repos_hash`. Reads take no lock.
 
-**Erase.** When the Station stores a `remove_host` or a `project_remove`, it
-deletes every row in that host's or project's scope, history included, and
+**Erase.** When the Station stores a `remove_host` or a `group_remove`, it
+deletes every row in that host's or group's scope, history included, and
 leaves no deletion rows.
 
 **Account key change.** A memory `rewrite` op carries the row's new `repo`
@@ -303,12 +303,12 @@ it was read stays deleted and empty, and only its `repo` moves to the new key.
 is already another hash under the new key, or its scope isn't `repo` any more, the
 answer is `409` and nothing changes: read the vault again.
 
-### Project repos documents (Atem v0.20.0)
+### Group repos documents (Atem v0.20.0)
 One sealed copy per data account and SHA-256 digest (migration 0065). The
 Station can't read or check the text, and doesn't delete copies yet.
 
-- `PUT /api/project-repos/:repos_hash` (body: the `e1.` text, at most 128 KiB) → `204` - Store the copy, or replace the one stored for that digest. Only a manager's app
-- `GET /api/project-repos/:repos_hash` → `200` with the text, or `404` - Any current host or app device of the account
+- `PUT /api/group-repos/:repos_hash` (body: the `e1.` text, at most 128 KiB) → `204` - Store the copy, or replace the one stored for that digest. Only a manager's app
+- `GET /api/group-repos/:repos_hash` → `200` with the text, or `404` - Any current host or app device of the account
 
 A host calls with `Authorization: session <session_id>` and `?id=<atem_id>`, an
 app with `Authorization: Bearer <access token>` and
@@ -410,8 +410,8 @@ see each other's memories or skills.
 - `GET /api/memory [?since=<seq>&limit=<n>]` → `{"memories": [MemoryRow]}` - Pull memories (default `since=0`, `limit=200`, capped at 500). There is no `next_since`: the next cursor is the highest `seq` in the page.
 - `POST /api/skills/batch {ops: [...]}` → `{"results": [OpResult]}` - Batch push/delete/purge skill ops (body limit 16 MB, at most 16 ops)
 - `GET /api/skills [?since=<seq>&limit=<n>]` → `{"skills": [SkillRow]}` - Pull skills (default `since=0`, `limit=200`, capped at 500; no `next_since`)
-- `GET /api/skills/versions?scope=&host=&project=&repo=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
-- `GET /api/skills/version?scope=&host=&project=&repo=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
+- `GET /api/skills/versions?scope=&host=&group=&repo=&name=` → `{"versions": [{version, created_at, source_agent, source_machine, file_count, deleted, purged}]}` - One skill's history, newest first, no file contents (unknown skill → empty list)
+- `GET /api/skills/version?scope=&host=&group=&repo=&name=&version=<n>` → `{"skill": SkillRow}` - One version with its files. 404 `no such skill version` (unknown, or another account's), 410 `skill version purged`; a delete marker comes back as `deleted: true` with `files: {}`. A bad scope/name → 400 `invalid skill`, no `version` → 400 `missing version`
 
 Memory ops and validity (Atem Memory 1.1, migration 0004):
 
@@ -449,7 +449,7 @@ are permanent (atem acks them), so they are only ever input problems:
   memory string field, an invalidate `id`/`superseded_by`, an `invalid_at`
   or `valid_at` that isn't positive → `invalid memory`; in a skill's
   name/scope fields/source/hash or a file relpath → `invalid skill`;
-- a scope the caller isn't sent, or whose host or project isn't live → `out of scope`;
+- a scope the caller isn't sent, or whose host or group isn't live → `out of scope`;
 - skill file bytes that aren't canonical standard base64 → `invalid base64`;
 - a memory id owned by another account, or held by a row the caller isn't
   sent → `id conflict`. Nothing is stored under it.

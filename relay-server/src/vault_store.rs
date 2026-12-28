@@ -70,7 +70,7 @@ pub enum VaultError {
     RepoChanged,
     /// The device list stopped naming the caller after it was judged (`Judged::hold`).
     NotCurrent,
-    /// A vault's new host or project stopped being live after the caller was judged.
+    /// A vault's new host or group stopped being live after the caller was judged.
     OutOfScope,
     Db(String),
 }
@@ -221,16 +221,16 @@ pub trait VaultStore: Send + Sync {
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError>;
 
-    /// A project's sealed repos document (Atem's projects.md, section 3): one copy
+    /// A group's sealed repos document (Atem's groups.md, section 3): one copy
     /// per account and digest. Stores it, or replaces the one stored.
-    async fn put_project_repos(
+    async fn put_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
         sealed: &str,
     ) -> Result<(), VaultError>;
 
-    async fn get_project_repos(
+    async fn get_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
@@ -256,7 +256,7 @@ struct VaultRow {
 pub struct InMemoryVaultStore {
     vaults: Arc<RwLock<HashMap<String, VaultRow>>>,
     /// Sealed repos documents by (account, digest).
-    project_repos: Arc<RwLock<HashMap<(String, String), String>>>,
+    group_repos: Arc<RwLock<HashMap<(String, String), String>>>,
     seq: Arc<AtomicI64>,
 }
 
@@ -264,7 +264,7 @@ impl InMemoryVaultStore {
     pub fn new() -> Self {
         Self {
             vaults: Arc::new(RwLock::new(HashMap::new())),
-            project_repos: Arc::new(RwLock::new(HashMap::new())),
+            group_repos: Arc::new(RwLock::new(HashMap::new())),
             seq: Arc::new(AtomicI64::new(0)),
         }
     }
@@ -509,7 +509,7 @@ impl VaultStore for InMemoryVaultStore {
                 vault.work_session_id = target.to_string();
             }
         }
-        let mut repos = self.project_repos.write().await;
+        let mut repos = self.group_repos.write().await;
         let moved: Vec<(String, String)> =
             repos.keys().filter(|(account, _)| source_set.contains(account.as_str())).cloned().collect();
         for key in moved {
@@ -573,26 +573,26 @@ impl VaultStore for InMemoryVaultStore {
         Ok(())
     }
 
-    async fn put_project_repos(
+    async fn put_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
         sealed: &str,
     ) -> Result<(), VaultError> {
-        self.project_repos
+        self.group_repos
             .write()
             .await
             .insert((account.to_string(), repos_hash.to_string()), sealed.to_string());
         Ok(())
     }
 
-    async fn get_project_repos(
+    async fn get_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
     ) -> Result<Option<String>, VaultError> {
         Ok(self
-            .project_repos
+            .group_repos
             .read()
             .await
             .get(&(account.to_string(), repos_hash.to_string()))
@@ -767,7 +767,7 @@ impl VaultStore for PgVaultStore {
         let mut tx = self.begin(Some(scope)).await?;
         validate_encryption_content(&mut tx, work_session_id, [summary], &scope.repo, false).await?;
         sqlx::query(
-            "INSERT INTO vaults (vault_id, summary, work_session_id, created_by, scope, host, project, repo) \
+            "INSERT INTO vaults (vault_id, summary, work_session_id, created_by, scope, host, group_id, repo) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&vault_id)
@@ -776,7 +776,7 @@ impl VaultStore for PgVaultStore {
         .bind(created_by)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .execute(&mut *tx)
         .await
@@ -791,7 +791,7 @@ impl VaultStore for PgVaultStore {
         reach: &Reach,
     ) -> Result<Vec<VaultListItem>, VaultError> {
         let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(&format!(
-            "SELECT vaults.vault_id, summary, scope, host, project, repo, \
+            "SELECT vaults.vault_id, summary, scope, host, group_id, repo, \
              (SELECT count(DISTINCT entry_no) FROM vault_entries WHERE vault_id = vaults.vault_id) AS entries, \
              last.writer_id, last.written_at \
              FROM vaults LEFT JOIN LATERAL (SELECT writer_id, created_at AS written_at FROM vault_entries \
@@ -802,7 +802,7 @@ impl VaultStore for PgVaultStore {
         ))
         .bind(work_session_id)
         .bind(reach.host())
-        .bind(reach.projects())
+        .bind(reach.groups())
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -830,14 +830,14 @@ impl VaultStore for PgVaultStore {
         let mut tx = self.begin(Some(scope)).await?;
         validate_encryption_content(&mut tx, account, std::iter::empty(), &scope.repo, false).await?;
         let updated = sqlx::query(
-            "UPDATE vaults SET scope = $3, host = $4, project = $5, repo = $6 \
+            "UPDATE vaults SET scope = $3, host = $4, group_id = $5, repo = $6 \
              WHERE vault_id = $1 AND work_session_id = $2",
         )
         .bind(vault_id)
         .bind(account)
         .bind(&scope.scope)
         .bind(&scope.host)
-        .bind(&scope.project)
+        .bind(&scope.group)
         .bind(&scope.repo)
         .execute(&mut *tx)
         .await
@@ -1012,15 +1012,15 @@ impl VaultStore for PgVaultStore {
 
     async fn get_meta(&self, vault_id: &str) -> Result<Option<VaultMeta>, VaultError> {
         let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-            "SELECT work_session_id, scope, host, project, repo FROM vaults WHERE vault_id = $1",
+            "SELECT work_session_id, scope, host, group_id, repo FROM vaults WHERE vault_id = $1",
         )
         .bind(vault_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        Ok(row.map(|(work_session_id, scope, host, project, repo)| VaultMeta {
+        Ok(row.map(|(work_session_id, scope, host, group, repo)| VaultMeta {
             work_session_id,
-            scope: Scope { scope, host, project, repo },
+            scope: Scope { scope, host, group, repo },
         }))
     }
 
@@ -1052,7 +1052,7 @@ impl VaultStore for PgVaultStore {
         .await?;
         // The account's lock, held from here on, keeps `set_scope` out.
         let stored: Option<Scope> = sqlx::query_as(
-            "SELECT scope, host, project, repo FROM vaults WHERE vault_id = $1 AND work_session_id = $2",
+            "SELECT scope, host, group_id, repo FROM vaults WHERE vault_id = $1 AND work_session_id = $2",
         )
         .bind(vault_id)
         .bind(account)
@@ -1086,7 +1086,7 @@ impl VaultStore for PgVaultStore {
         tx.commit().await.map_err(db_err)?;
         Ok(())
     }
-    async fn put_project_repos(
+    async fn put_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
@@ -1094,7 +1094,7 @@ impl VaultStore for PgVaultStore {
     ) -> Result<(), VaultError> {
         let mut tx = self.begin(None).await?;
         sqlx::query(
-            "INSERT INTO project_repos (account_id, repos_hash, sealed) VALUES ($1, $2, $3) \
+            "INSERT INTO group_repos (account_id, repos_hash, sealed) VALUES ($1, $2, $3) \
              ON CONFLICT (account_id, repos_hash) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()",
         )
         .bind(account)
@@ -1107,12 +1107,12 @@ impl VaultStore for PgVaultStore {
         Ok(())
     }
 
-    async fn get_project_repos(
+    async fn get_group_repos(
         &self,
         account: &str,
         repos_hash: &str,
     ) -> Result<Option<String>, VaultError> {
-        sqlx::query_scalar("SELECT sealed FROM project_repos WHERE account_id = $1 AND repos_hash = $2")
+        sqlx::query_scalar("SELECT sealed FROM group_repos WHERE account_id = $1 AND repos_hash = $2")
             .bind(account)
             .bind(repos_hash)
             .fetch_optional(&self.pool)
@@ -1322,7 +1322,7 @@ mod scope_tests {
         let item = store.list_readable("acct", &Reach::Manager).await.unwrap().into_iter().find(|v| v.vault_id == own).unwrap();
         assert_eq!(
             serde_json::to_value(&item).unwrap(),
-            serde_json::json!({"vault_id": own, "summary": "h", "scope": "host", "host": "host-1", "project": "", "repo": "",
+            serde_json::json!({"vault_id": own, "summary": "h", "scope": "host", "host": "host-1", "group": "", "repo": "",
                 "entries": 1, "last_writer": "host-1", "last_written_at": item.last_written_at.unwrap()})
         );
 

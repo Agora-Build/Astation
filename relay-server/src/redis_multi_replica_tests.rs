@@ -789,7 +789,7 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
         "id": "mem-down",
         "scope": "global",
         "host": "",
-        "project": "",
+        "group": "",
         "repo": "",
         "content": "written while Redis was down",
         "content_hash": "h:down",

@@ -728,7 +728,7 @@ pub(crate) struct SkillKeyQuery {
     #[serde(default)]
     host: String,
     #[serde(default)]
-    project: String,
+    group: String,
     #[serde(default)]
     repo: String,
     name: Option<String>,
@@ -740,7 +740,7 @@ fn skill_key(q: &SkillKeyQuery) -> Result<(Scope, String), ErrResp> {
     let scope = Scope {
         scope: q.scope.clone().unwrap_or_default(),
         host: q.host.clone(),
-        project: q.project.clone(),
+        group: q.group.clone(),
         repo: q.repo.clone(),
     };
     let name = q.name.clone().unwrap_or_default();
@@ -750,7 +750,7 @@ fn skill_key(q: &SkillKeyQuery) -> Result<(Scope, String), ErrResp> {
     Ok((scope, name))
 }
 
-/// GET /api/skills/versions ?scope&host&project&repo&name -> {versions:[…]} (newest first, no files)
+/// GET /api/skills/versions ?scope&host&group&repo&name -> {versions:[…]} (newest first, no files)
 pub async fn skill_versions_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -770,7 +770,7 @@ pub async fn skill_versions_handler(
     Ok(Json(json!({ "versions": versions })))
 }
 
-/// GET /api/skills/version ?scope&host&project&repo&name&version -> {skill} | 404 | 410 (purged)
+/// GET /api/skills/version ?scope&host&group&repo&name&version -> {skill} | 404 | 410 (purged)
 pub async fn skill_version_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -875,7 +875,7 @@ mod tests {
             "id": id,
             "scope": "global",
             "host": "",
-            "project": "",
+            "group": "",
             "repo": "",
             "content": content,
             "content_hash": format!("h:{}", content),
@@ -892,7 +892,7 @@ mod tests {
         json!({
             "scope": "global",
             "host": "",
-            "project": "",
+            "group": "",
             "repo": "",
             "name": name,
             "version": 1,
@@ -1231,7 +1231,7 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let ops = |n: usize| {
-            json!({ "ops": (0..n).map(|i| json!({"op": "delete", "scope": "global", "project": "", "name": format!("s{}", i)})).collect::<Vec<_>>() })
+            json!({ "ops": (0..n).map(|i| json!({"op": "delete", "scope": "global", "group": "", "name": format!("s{}", i)})).collect::<Vec<_>>() })
                 .to_string()
         };
         let at_cap = app
@@ -1264,9 +1264,9 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let mut ops = vec![json!({"op": "add", "memory": sample_memory("mem_ok", "fine")})];
-        for field in ["id", "content", "host", "project", "repo", "source_agent", "source_machine", "confidence", "content_hash"] {
+        for field in ["id", "content", "host", "group", "repo", "source_agent", "source_machine", "confidence", "content_hash"] {
             let mut m = sample_memory(&format!("mem_{}", field), &format!("c {}", field));
-            if ["host", "project", "repo"].contains(&field) {
+            if ["host", "group", "repo"].contains(&field) {
                 m["scope"] = json!(field);
             }
             m[field] = json!(format!("bad\u{0}{}", field));
@@ -1296,9 +1296,9 @@ mod tests {
         let app = app(state);
         let good = sample_skill("ok", json!({"SKILL.md": b64("# hi")}));
         let mut ops = vec![json!({"op": "push", "skill": good, "base_version": 0})];
-        for field in ["name", "host", "project", "repo", "source_agent", "source_machine", "content_hash"] {
+        for field in ["name", "host", "group", "repo", "source_agent", "source_machine", "content_hash"] {
             let mut sk = sample_skill("x", json!({"SKILL.md": b64("# hi")}));
-            if ["host", "project", "repo"].contains(&field) {
+            if ["host", "group", "repo"].contains(&field) {
                 sk["scope"] = json!(field);
             }
             sk[field] = json!("bad\u{0}");
@@ -1306,7 +1306,7 @@ mod tests {
         }
         let bad_path = sample_skill("y", json!({"a\u{0}.md": b64("# hi")}));
         ops.push(json!({"op": "push", "skill": bad_path, "base_version": 0}));
-        ops.push(json!({"op": "delete", "scope": "global", "project": "", "name": "n\u{0}"}));
+        ops.push(json!({"op": "delete", "scope": "global", "group": "", "name": "n\u{0}"}));
         ops.push(json!({"op": "purge", "scope": "repo", "repo": "p\u{0}", "name": "n", "versions": null}));
         let resp = app
             .clone()
@@ -1406,8 +1406,8 @@ mod tests {
             ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "delete", "id": "mem_1"}]})),
             ("/api/memory/batch?id=host-1", json!({"ops": [{"op": "invalidate", "id": "mem_1", "invalid_at": 5}]})),
             ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "push", "skill": sample_skill("x", json!({"SKILL.md": b64("# hi")})), "base_version": 0}]})),
-            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "delete", "scope": "global", "project": "", "name": "x"}]})),
-            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "purge", "scope": "global", "project": "", "name": "x", "versions": null}]})),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "delete", "scope": "global", "group": "", "name": "x"}]})),
+            ("/api/skills/batch?id=host-1", json!({"ops": [{"op": "purge", "scope": "global", "group": "", "name": "x", "versions": null}]})),
         ];
         for (uri, body) in cases {
             let resp = app.clone().oneshot(req("POST", uri, &sess, &body.to_string())).await.unwrap();
@@ -2067,7 +2067,7 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let del = json!({ "ops": [
-            {"op": "delete", "scope": "bogus", "project": "", "name": "x"},
+            {"op": "delete", "scope": "bogus", "group": "", "name": "x"},
         ]});
         let resp = app
             .oneshot(req(
@@ -2088,7 +2088,7 @@ mod tests {
         let (state, sess) = test_state("ws-1").await;
         let app = app(state);
         let purge = json!({ "ops": [
-            {"op": "purge", "scope": "bogus", "project": "", "name": "x", "versions": null},
+            {"op": "purge", "scope": "bogus", "group": "", "name": "x", "versions": null},
         ]});
         let resp = app
             .oneshot(req(
@@ -2121,8 +2121,8 @@ mod tests {
             .unwrap();
 
         let del = json!({ "ops": [
-            {"op": "delete", "scope": "global", "project": "", "name": "x"},
-            {"op": "delete", "scope": "global", "project": "", "name": "does-not-exist"},
+            {"op": "delete", "scope": "global", "group": "", "name": "x"},
+            {"op": "delete", "scope": "global", "group": "", "name": "does-not-exist"},
         ]});
         let resp = app
             .oneshot(req(
@@ -2162,7 +2162,7 @@ mod tests {
         }
 
         let purge = json!({ "ops": [
-            {"op": "purge", "scope": "global", "project": "", "name": "x", "versions": null},
+            {"op": "purge", "scope": "global", "group": "", "name": "x", "versions": null},
         ]});
         let resp = app
             .clone()
@@ -2325,7 +2325,7 @@ mod tests {
         json!({"op": "push", "skill": skill, "base_version": base})
     }
 
-    const X_KEY: &str = "scope=global&project=&name=x";
+    const X_KEY: &str = "scope=global&group=&name=x";
 
     #[tokio::test]
     async fn skill_versions_lists_history_without_files() {
@@ -2334,8 +2334,8 @@ mod tests {
         let app = app(state);
         skill_op(&app, &sess, push_op("x", "v1", 0)).await;
         skill_op(&app, &sess, push_op("x", "v2", 1)).await;
-        skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "project": "", "name": "x"})).await;
-        skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "project": "", "name": "x", "versions": [1]})).await;
+        skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "group": "", "name": "x"})).await;
+        skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "group": "", "name": "x", "versions": [1]})).await;
         let (st, v) = call(&app, "GET", &format!("/api/skills/versions?id=host-1&{X_KEY}"), &sess, None).await;
         assert_eq!(st, StatusCode::OK);
         let vs = v["versions"].as_array().unwrap();
@@ -2360,8 +2360,8 @@ mod tests {
         let app = app(state);
         skill_op(&app, &sess, push_op("x", "v1", 0)).await;
         skill_op(&app, &sess, push_op("x", "v2", 1)).await;
-        skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "project": "", "name": "x"})).await;
-        skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "project": "", "name": "x", "versions": [1]})).await;
+        skill_op(&app, &sess, json!({"op": "delete", "scope": "global", "group": "", "name": "x"})).await;
+        skill_op(&app, &sess, json!({"op": "purge", "scope": "global", "group": "", "name": "x", "versions": [1]})).await;
         let get = |v: i64| format!("/api/skills/version?id=host-1&{X_KEY}&version={v}");
         let (st, v) = call(&app, "GET", &get(2), &sess, None).await;
         assert_eq!(st, StatusCode::OK);
@@ -2422,7 +2422,7 @@ mod tests {
 
     // ─────────────────────────── scopes ───────────────────────────
 
-    use crate::vault_routes::tests::{bind_host, manager, set_project};
+    use crate::vault_routes::tests::{bind_host, manager, set_group};
 
     /// Account ws-1 with hosts host-1 and host-2 and its manager's app.
     struct Scoped {
@@ -2586,10 +2586,10 @@ mod tests {
         // Each pulled row carries the four scope fields.
         let (_, body) = s.call("h1", "GET", "/api/memory", "", json!(null)).await;
         let row = &body["memories"][1];
-        assert_eq!((&row["scope"], &row["host"], &row["project"], &row["repo"]), (&json!("host"), &json!("host-1"), &json!(""), &json!("")));
+        assert_eq!((&row["scope"], &row["host"], &row["group"], &row["repo"]), (&json!("host"), &json!("host-1"), &json!(""), &json!("")));
         let (_, body) = s.call("h1", "GET", "/api/skills", "", json!(null)).await;
         let row = &body["skills"][2];
-        assert_eq!((&row["scope"], &row["host"], &row["project"], &row["repo"]), (&json!("repo"), &json!(""), &json!(""), &json!("repo-a")));
+        assert_eq!((&row["scope"], &row["host"], &row["group"], &row["repo"]), (&json!("repo"), &json!(""), &json!(""), &json!("repo-a")));
     }
 
     #[tokio::test]
@@ -2615,20 +2615,20 @@ mod tests {
         assert_eq!(s.pulled("h2", "memory", "").await, ["m-two"]);
     }
 
-    /// A project's rows are sent to the hosts in the project's `hosts` and to
-    /// managers, and a row goes only into a live project.
+    /// A group's rows are sent to the hosts in the group's `hosts` and to
+    /// managers, and a row goes only into a live group.
     #[tokio::test]
-    async fn a_project_row_is_sent_to_the_projects_hosts() {
+    async fn a_group_row_is_sent_to_the_groups_hosts() {
         let s = scoped().await;
-        set_project(&s.state, "ws-1", "p-1", &["host-1"]).await;
+        set_group(&s.state, "ws-1", "p-1", &["host-1"]).await;
         let refused = json!({"ok": false, "error": "out of scope"});
-        // A host outside the project, and a project the list doesn't hold.
-        for (who, project) in [("h2", "p-1"), ("h1", "p-9"), ("manager", "p-9")] {
-            assert_eq!(s.op(who, "memory", scoped_memory("out", "project", project)).await, refused, "{who}");
-            assert_eq!(s.op(who, "skills", scoped_skill("out", "project", project)).await, refused, "{who}");
+        // A host outside the group, and a group the list doesn't hold.
+        for (who, group) in [("h2", "p-1"), ("h1", "p-9"), ("manager", "p-9")] {
+            assert_eq!(s.op(who, "memory", scoped_memory("out", "group", group)).await, refused, "{who}");
+            assert_eq!(s.op(who, "skills", scoped_skill("out", "group", group)).await, refused, "{who}");
         }
-        assert_eq!(s.op("h1", "memory", scoped_memory("in-p", "project", "p-1")).await["ok"], true);
-        assert_eq!(s.op("manager", "skills", scoped_skill("in-p", "project", "p-1")).await["ok"], true);
+        assert_eq!(s.op("h1", "memory", scoped_memory("in-p", "group", "p-1")).await["ok"], true);
+        assert_eq!(s.op("manager", "skills", scoped_skill("in-p", "group", "p-1")).await["ok"], true);
         for (kind, list) in [("memory", "memories"), ("skills", "skills")] {
             for who in ["manager", "h1"] {
                 assert_eq!(s.pulled(who, kind, "").await, ["in-p"], "{kind} {who}");
@@ -2636,11 +2636,11 @@ mod tests {
             assert!(s.pulled("h2", kind, "").await.is_empty(), "{kind}");
             let (_, body) = s.call("manager", "GET", &format!("/api/{kind}"), "", json!(null)).await;
             let row = &body[list][0];
-            assert_eq!((&row["scope"], &row["project"]), (&json!("project"), &json!("p-1")), "{kind}");
+            assert_eq!((&row["scope"], &row["group"]), (&json!("group"), &json!("p-1")), "{kind}");
         }
 
-        // A host that leaves the project is sent none of its rows.
-        set_project(&s.state, "ws-1", "p-1", &["host-2"]).await;
+        // A host that leaves the group is sent none of its rows.
+        set_group(&s.state, "ws-1", "p-1", &["host-2"]).await;
         for kind in ["memory", "skills"] {
             assert!(s.pulled("h1", kind, "").await.is_empty(), "{kind}");
             assert_eq!(s.pulled("h2", kind, "").await, ["in-p"], "{kind}");
@@ -2685,7 +2685,7 @@ mod tests {
         }
 
         // Skills: named by host-2's scope fields, which host-1 isn't sent.
-        let key = json!({"scope": "host", "host": "host-2", "project": "", "repo": ""});
+        let key = json!({"scope": "host", "host": "host-2", "group": "", "repo": ""});
         let with = |op: &str, name: &str, more: Value| {
             let mut op = json!({"op": op, "name": name});
             for (k, v) in key.as_object().unwrap().iter().chain(more.as_object().unwrap()) {
@@ -2769,7 +2769,7 @@ mod tests {
         let hash = |kid: &str, marker: char| format!("h1.{kid}.{}", marker.to_string().repeat(64));
         let envelope = |kid: &str| format!("e1.{kid}.{}", b64(&"s".repeat(40)));
         let files = |kid: &str| Value::Object([(envelope(kid), json!(b64(&envelope(kid))))].into_iter().collect());
-        let scope = |kid: &str, marker: char| json!({"scope": "repo", "host": "", "project": "", "repo": hash(kid, marker)});
+        let scope = |kid: &str, marker: char| json!({"scope": "repo", "host": "", "group": "", "repo": hash(kid, marker)});
         let push = |kid: &str, version: i64| {
             json!({"op": "push", "base_version": version - 1, "skill": {"scope": "repo", "repo": hash(kid, 'a'),
                 "name": "deploy", "version": version, "files_encoding": "base64", "files": files(kid),

@@ -130,16 +130,16 @@ pub struct ScopeFields {
     #[serde(default)]
     pub host: String,
     #[serde(default)]
-    pub project: String,
+    pub group: String,
     #[serde(default)]
     pub repo: String,
 }
 
 impl ScopeFields {
     /// The scope a caller may give a vault: 400 when malformed, 403 `out of
-    /// scope` when the caller isn't sent it or its host or project isn't live.
+    /// scope` when the caller isn't sent it or its host or group isn't live.
     fn writable(self, caller: &RowsCaller, encryption: &EncryptionState) -> Result<Scope, ErrResp> {
-        let scope = Scope { scope: self.scope, host: self.host, project: self.project, repo: self.repo };
+        let scope = Scope { scope: self.scope, host: self.host, group: self.group, repo: self.repo };
         if !scope.well_formed() {
             return Err(err(StatusCode::BAD_REQUEST, "invalid vault scope"));
         }
@@ -161,7 +161,7 @@ pub struct CreateVaultRequest {
     pub scope: ScopeFields,
 }
 
-/// POST /api/vault  {summary, scope, host, project, repo} -> {vault_id}
+/// POST /api/vault  {summary, scope, host, group, repo} -> {vault_id}
 pub async fn create_vault_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -187,7 +187,7 @@ pub async fn create_vault_handler(
     Ok(Json(json!({ "vault_id": vault_id })))
 }
 
-/// POST /api/vault/:id/scope  {scope, host, project, repo} -> {}
+/// POST /api/vault/:id/scope  {scope, host, group, repo} -> {}
 /// The caller must be sent both the old scope and the new one.
 pub async fn set_scope_handler(
     State(state): State<AppState>,
@@ -223,7 +223,7 @@ pub async fn delete_vault_handler(
     Ok(Json(json!({})))
 }
 
-/// GET /api/vault -> [{vault_id, summary, scope, host, project, repo, entries, last_writer, last_written_at}]
+/// GET /api/vault -> [{vault_id, summary, scope, host, group, repo, entries, last_writer, last_written_at}]
 pub async fn list_vaults_handler(
     State(state): State<AppState>,
     parts: Parts,
@@ -439,11 +439,11 @@ pub(crate) mod tests {
         session_id
     }
 
-    /// Makes `project` a live project of `astation_id`'s list, holding `hosts`.
-    pub(crate) async fn set_project(state: &AppState, astation_id: &str, project: &str, hosts: &[&str]) {
+    /// Makes `group` a live group of `astation_id`'s list, holding `hosts`.
+    pub(crate) async fn set_group(state: &AppState, astation_id: &str, group: &str, hosts: &[&str]) {
         let genesis = genesis(astation_id);
         let (owner, mut list) = state.recovery.directory(&genesis).await.unwrap().unwrap();
-        list.projects.insert(project.into(), hosts.iter().map(|host| host.to_string()).collect());
+        list.groups.insert(group.into(), hosts.iter().map(|host| host.to_string()).collect());
         state.recovery.set_directory(&genesis, &owner, list);
     }
 
@@ -1008,7 +1008,7 @@ pub(crate) mod tests {
         // Each item carries the four scope fields.
         let (_, list) = s.call("h2", "GET", "/api/vault", json!(null)).await;
         let item = list.as_array().unwrap().iter().find(|item| item["summary"] == "two").unwrap();
-        assert_eq!(item, &json!({"vault_id": two, "summary": "two", "scope": "host", "host": "host-2", "project": "", "repo": "",
+        assert_eq!(item, &json!({"vault_id": two, "summary": "two", "scope": "host", "host": "host-2", "group": "", "repo": "",
             "entries": 1, "last_writer": "host-2", "last_written_at": item["last_written_at"]}));
 
         // A vault the caller isn't sent is answered as one that doesn't exist, on every call.
@@ -1039,8 +1039,8 @@ pub(crate) mod tests {
             json!({"scope": "machine", "host": "host-1"}),
             json!({"scope": "host"}),
             json!({"scope": "global", "host": "host-1"}),
-            json!({"scope": "repo", "repo": "repo-a", "project": "p-1"}),
-            json!({"scope": "project"}),
+            json!({"scope": "repo", "repo": "repo-a", "group": "p-1"}),
+            json!({"scope": "group"}),
         ] {
             let (status, body) = s.call("h1", "POST", "/api/vault", malformed.clone()).await;
             assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid vault scope")), "{malformed}");
@@ -1056,37 +1056,37 @@ pub(crate) mod tests {
         assert_eq!(s.listed("h2").await, ["for host-2"]);
     }
 
-    /// A project's vault is sent to the hosts in the project's `hosts` and to
-    /// managers, and a vault goes only into a live project.
+    /// A group's vault is sent to the hosts in the group's `hosts` and to
+    /// managers, and a vault goes only into a live group.
     #[tokio::test]
-    async fn a_project_vault_is_sent_to_the_projects_hosts() {
+    async fn a_group_vault_is_sent_to_the_groups_hosts() {
         let s = scoped().await;
-        set_project(&s.state, "ws-1", "p-1", &["host-1"]).await;
-        let project = json!({"summary": "plan", "scope": "project", "project": "p-1"});
-        // A host outside the project, and a project the list doesn't hold.
-        let unlisted = json!({"summary": "plan", "scope": "project", "project": "p-9"});
-        for (who, body) in [("h2", &project), ("h1", &unlisted), ("manager", &unlisted)] {
+        set_group(&s.state, "ws-1", "p-1", &["host-1"]).await;
+        let group = json!({"summary": "plan", "scope": "group", "group": "p-1"});
+        // A host outside the group, and a group the list doesn't hold.
+        let unlisted = json!({"summary": "plan", "scope": "group", "group": "p-9"});
+        for (who, body) in [("h2", &group), ("h1", &unlisted), ("manager", &unlisted)] {
             let (status, body) = s.call(who, "POST", "/api/vault", body.clone()).await;
             assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")), "{who}");
         }
-        let vault_id = s.create("h1", project).await;
+        let vault_id = s.create("h1", group).await;
         assert_eq!(s.listed("manager").await, ["plan"]);
         assert_eq!(s.listed("h1").await, ["plan"]);
         assert!(s.listed("h2").await.is_empty());
         assert_eq!(s.call("h2", "GET", &format!("/api/vault/{vault_id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
 
-        // A vault moves into a project by a caller that is sent the project's vaults.
+        // A vault moves into a group by a caller that is sent the group's vaults.
         let own = s.create("h2", json!({"summary": "notes", "scope": "host", "host": "host-2"})).await;
         let scope = format!("/api/vault/{own}/scope");
-        let moved = json!({"scope": "project", "project": "p-1"});
+        let moved = json!({"scope": "group", "group": "p-1"});
         let (status, body) = s.call("h2", "POST", &scope, moved.clone()).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("out of scope")));
         assert_eq!(s.call("manager", "POST", &scope, moved).await.0, StatusCode::OK);
         assert_eq!(s.listed("h1").await, ["notes", "plan"]);
         assert!(s.listed("h2").await.is_empty());
 
-        // A host that leaves the project is sent none of its vaults.
-        set_project(&s.state, "ws-1", "p-1", &["host-2"]).await;
+        // A host that leaves the group is sent none of its vaults.
+        set_group(&s.state, "ws-1", "p-1", &["host-2"]).await;
         assert!(s.listed("h1").await.is_empty());
         assert_eq!(s.listed("h2").await, ["notes", "plan"]);
     }
