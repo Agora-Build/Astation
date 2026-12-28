@@ -248,7 +248,7 @@ internal object MobileCustodyLink {
         val signature = bytes("signature")
         val ask = ask(data.optJSONObject("ask"))
         if (statement == null || signature == null || ask == null)
-            return Request(ByteArray(0), ByteArray(0), id, UnlockAsk(UnlockAskedBy.Person, null, null))
+            return Request(ByteArray(0), ByteArray(0), id, UnlockAsk(UnlockAskedBy.Person, null))
         return Request(statement, signature, id, ask)
     }
 
@@ -262,7 +262,7 @@ internal object MobileCustodyLink {
             else -> return null
         }
         if (session != null && by !is UnlockAskedBy.Session) return null
-        return UnlockAsk(by, null, null)
+        return UnlockAsk(by, null)
     }
 
     fun code(code: UnlockDeniedCode) = when (code) {

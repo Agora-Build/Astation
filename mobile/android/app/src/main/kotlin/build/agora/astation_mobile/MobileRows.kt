@@ -25,6 +25,7 @@ import uniffi.atem_client_ffi.fieldKid
 import uniffi.atem_client_ffi.repoDirectoryEntrySeal
 import uniffi.atem_client_ffi.repoDirectoryRead
 import uniffi.atem_client_ffi.repoDirectorySummary
+import uniffi.atem_client_ffi.repoKeyOfRemote
 import uniffi.atem_client_ffi.rowScopeGlobal
 import uniffi.atem_client_ffi.rowScopeHost
 import uniffi.atem_client_ffi.rowScopeProject
@@ -66,10 +67,12 @@ internal open class MobileRowsCore {
 
     /** The summary of a vault that names repos. */
     open fun directorySummary(): String = repoDirectorySummary()
-    open fun sealRepo(key: AccountKey, vault: String, repoKey: String): String = repoDirectoryEntrySeal(key.kid, key.k, vault, repoKey)
-    /** The repo keys in a directory's sealed entries, by the hash under [key] that a `repo` scope carries. */
+    open fun sealRepo(key: AccountKey, vault: String, label: String): String = repoDirectoryEntrySeal(key.kid, key.k, vault, label)
+    /** The repos' labels in a directory's sealed entries, by the hash under [key] that a `repo` scope carries. */
     open fun readRepos(key: AccountKey, vault: String, entries: List<String>): Map<String, String> =
         repoDirectoryRead(key.kid, key.k, vault, entries).names
+    /** The key of a repo's label: its name as Git spells it, in lowercase. */
+    open fun repoKey(label: String): String = requireNotNull(repoKeyOfRemote("https://$label"))
 
     /** A stored row sealed again under the one of [keys] that [kid] names. [keys] never holds a retired key. */
     open fun reseal(keys: List<AccountKey>, kid: String, repoKeys: List<String>, row: StoredFactData): ResealedRowData =

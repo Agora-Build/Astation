@@ -192,7 +192,7 @@ internal class MobileRowsStore(private val http: MobileRowsHTTP, private val dev
         val names = mutableMapOf<String, String>()
         for (vault in vaults.filter(::isDirectory)) {
             val entries = http.entries(vault.row.id)
-            for (key in keys) names += core.readRepos(key, vault.row.id, entries)
+            for (key in keys) names += core.readRepos(key, vault.row.id, entries).mapValues { core.repoKey(it.value) }
         }
         return names
     }

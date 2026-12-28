@@ -66,10 +66,11 @@ private object RowsCore : MobileRowsCore() {
     override fun openEntry(key: AccountKey, vault: String, text: String) = open(key, vault, "content", text)
 
     override fun directorySummary() = "atem.repos"
-    override fun sealRepo(key: AccountKey, vault: String, repoKey: String) = sealEntry(key, vault, repoKey)
+    override fun sealRepo(key: AccountKey, vault: String, label: String) = sealEntry(key, vault, label)
     override fun readRepos(key: AccountKey, vault: String, entries: List<String>) = entries.mapNotNull {
         try { openEntry(key, vault, it) } catch (_: AtemException) { null }
-    }.associateBy { hash(key, it) }
+    }.sortedDescending().associateBy { hash(key, repoKey(it)) }
+    override fun repoKey(label: String) = label.lowercase()
 
     /** Every kid a row was sealed again with. */
     val used = mutableSetOf<String>()
@@ -82,7 +83,7 @@ private object RowsCore : MobileRowsCore() {
         val old = scope.repo.takeIf { it.isNotEmpty() }?.split('.')?.get(1) ?: kid
         if (old == kid && texts.all { it.isEmpty() || kid(it) == kid }) return ResealedRowData.Unchanged
         val to = if (old == kid) scope
-            else repo(held(kid), repoKeys.find { hash(held(old), it) == scope.repo } ?: return ResealedRowData.UnnamedRepo)
+            else repo(held(kid), repoKeys.map(::repoKey).find { hash(held(old), it) == scope.repo } ?: return ResealedRowData.UnnamedRepo)
         return ResealedRowData.Rewrite(MobileManagerCoding.jcs(body(held(kid), to) { held(if (it.isEmpty()) kid else kid(it)) }))
     }
 

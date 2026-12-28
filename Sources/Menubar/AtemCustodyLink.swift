@@ -8,7 +8,7 @@ struct AtemCustodyUnlockRequest: Equatable {
     let request: Data
     let signature: Data
     let unlockID: String
-    var ask = UnlockAsk(by: .person, why: nil, machine: nil)
+    var ask = UnlockAsk(by: .person, machine: nil)
 }
 
 enum AtemCustodyLink {

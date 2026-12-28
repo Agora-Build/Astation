@@ -413,10 +413,10 @@ public struct RemoteRowsStore: RemoteScopedStore {
             let directory = try await directory(in: vaultRows())
             guard directory.names[scope.repo] == nil else { return scope }
             if let id = directory.ids.first {
-                try await append(try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, repoKey: repo), to: id)
+                try await append(try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo), to: id)
             } else {
                 try await create(repoDirectorySummary(), in: rowScopeGlobal()) { id in
-                    [try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, repoKey: repo)]
+                    [try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: repo)]
                 }
             }
             return scope
@@ -579,9 +579,9 @@ public struct RemoteRowsStore: RemoteScopedStore {
         var names: [String: String] = [:]
         for id in ids {
             let entries = try await entries(of: id)
-            let repos = try keys.flatMap { try repoDirectoryRead(kid: $0.kid, accountKey: $0.k, id: id, entries: entries).names.values }
+            let labels = try keys.flatMap { try repoDirectoryRead(kid: $0.kid, accountKey: $0.k, id: id, entries: entries).names.values }
             // While the account key changes, a row's hash can be under another key than the entry that names it.
-            for repo in Set(repos) {
+            for repo in Set(labels.compactMap(RemoteProjectRepo.key)) {
                 for key in keys { names[try rowScopeRepo(kid: key.kid, accountKey: key.k, repoKey: repo).repo] = repo }
             }
         }

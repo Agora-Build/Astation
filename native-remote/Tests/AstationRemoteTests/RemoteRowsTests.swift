@@ -222,7 +222,7 @@ final class RowsStation: @unchecked Sendable {
     @discardableResult
     func directory(_ repos: [String], key: AccountKey) throws -> String {
         let id = try vault(repoDirectorySummary(), in: rowScopeGlobal(), key: key)
-        entries[id] = try repos.map { try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, repoKey: $0) }
+        entries[id] = try repos.map { try repoDirectoryEntrySeal(kid: key.kid, accountKey: key.k, id: id, label: $0) }
         return id
     }
 

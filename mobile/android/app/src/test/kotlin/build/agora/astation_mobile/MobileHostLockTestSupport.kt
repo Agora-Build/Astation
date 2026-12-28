@@ -99,7 +99,7 @@ internal class HostLockStandIn : MobileHostLocks.Core() {
             if (!recorded(last.signer).p256) refuse("signer_not_p256")
             if (!verified(last.signer, previous.statement, previous.signature)) refuse("bad_signature")
             if (last.account != ACCOUNT || last.hostId != host) refuse("mismatch")
-            if (last.counter >= 1uL shl 62) refuse("counter_refused")
+            if (last.counter >= (1uL shl 53) - 1uL) refuse("counter_refused")
         }
         val fresh = when {
             last == null -> false
